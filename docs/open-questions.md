@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 011
+Next free number: 012
 
 ## Q-003: What does modding support cover?
 
@@ -38,3 +38,8 @@ Next free number: 011
 
 - Context: ENG-GOAL requires saving at almost any moment, including autosave. A synchronous save of the full world state can stall a frame noticeably; a background save is smoother but must capture a consistent state. Needs a time budget and a hitch rule.
 - Blocks: the saves spec.
+
+## Q-011: How does the engine pick NPCs for full simulation at the cap's edge?
+
+- Context: ENG-GOAL caps full simulation at the NPC budget, engaged NPCs first, then the nearest. Undecided: the tie-break between NPCs at equal distance, and hysteresis, so that two NPCs at nearly the same distance do not swap between full and plausible simulation every frame.
+- Blocks: the time and simulation spec.

@@ -1,7 +1,7 @@
 # CLAUDE.md
 
-Spec-first project: a reusable game engine, and a first game built on it.
-Working title: TBD. The directory name `crunchMunch` is a placeholder (Q-001).
+Spec-first project: **Mudwright**, a reusable RPG engine, and **Mudcrown**, the first game built on it (GAME-VIS).
+The repository directory still has the old placeholder name `crunchMunch`; Nico renames it outside a session.
 
 ## Current phase: docs only
 

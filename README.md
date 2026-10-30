@@ -1,6 +1,6 @@
-# crunchMunch (working title)
+# Mudwright
 
-A reusable game engine, and a first game built on it. The project is spec-first: docs and specs come before code. Right now the repository contains docs only.
+A reusable RPG engine, and Mudcrown, the first game built on it. The project is spec-first: docs and specs come before code. Right now the repository contains docs only.
 
 Docs start at [docs/README.md](docs/README.md).
 

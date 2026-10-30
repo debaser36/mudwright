@@ -1,5 +1,5 @@
 {
-  description = "Reusable game engine and a first game built on it (working title TBD)";
+  description = "Mudwright, a reusable RPG engine, and Mudcrown, the first game built on it";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

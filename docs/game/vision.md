@@ -1,7 +1,7 @@
 ---
 id: GAME-VIS
 title: Game vision
-status: review
+status: accepted
 summary: Pitch, pillars, audience, platforms, scope, and non-goals of Mudcrown, the first game built on the engine.
 depends: []
 ---
@@ -10,65 +10,75 @@ depends: []
 
 ## Purpose
 
-States what the first game is and why it exists, so later game design docs and the engine goals have a fixed anchor. Every design decision for the game should trace back to a pillar here.
+States what the first game is and why it exists, so later game design docs and the engine goals have a fixed anchor. Every design decision for the game should trace back to a pillar or a goal stated here.
 
 ## Scope
 
-- In: pitch and tone, the game's role relative to the engine, pillars, camera, combat scope, world size, audience, platforms, project size, modding, non-goals, name.
-- Out: mechanics, content, progression, art and audio direction (Phase 2 game design docs); engine capabilities and budgets (engine goals).
+- In: pitch and tone, the game's role relative to the engine, the demo, pillars, camera, controls, saves, combat scope, world size, audience, platforms, project size, modding, non-goals, name, implications for the engine.
+- Out: mechanics, content, progression, art and audio direction (Phase 2 game design docs); detailed engine capabilities and budgets (engine goals). Phases are defined in the [roadmap](../roadmap.md).
 
 ## Design
 
 ### Pitch
 
-A 3D fantasy role-playing game in the style of Gothic (Piranha Bytes, 2001): an open world the player explores freely, NPCs the player talks to, quests, items, and an inventory. Dialogue is central, not decoration. The tone is gritty low fantasy: rough people and a world that does not care about the player. The large-scale story is serious and dark. Individual characters and conversations are humorous and down-to-earth rather than psychologically deep. Magic is rare but powerful: few can wield it, so it is feared and valuable. All text is in English.
+A 3D fantasy role-playing game in the style of Gothic (Piranha Bytes, 2001): an open world the player explores freely, NPCs the player talks to, quests, items, and an inventory. Dialogue is central, not decoration. The tone is gritty low fantasy: rough people and a world that does not care about the player. The large-scale story is serious and dark. Individual characters and conversations are humorous and down-to-earth rather than psychologically deep. Magic is rare but powerful: few can wield it, so it is feared and valuable.
 
-Camera: third person is the focus. A first-person option is not ruled out.
+Camera: the demo is third person only. First person may come in the full game.
+
+Controls: keyboard and mouse, and gamepad.
+
+Saves: the player can save anywhere outside combat and dialogue, with quicksave and autosave. Saves are files.
 
 ### Role of the first game
 
-The game is an engine testbed: a playable demo that exercises the engine's features. It is released as a free public demo, not sold. Its job is to force real requirements onto the engine and to show that the engine can carry a game of this kind.
+Mudcrown is the engine testbed. Its job is to force real requirements onto the engine and to show that the engine can carry a game of this kind.
+
+The first deliverable is the demo: the opening part of Mudcrown, released free to the public, not sold. The full game continues past the demo; its scope and release model are open (Q-006). Pillars, tone, and non-goals apply to the whole game. World size, combat, and audience below describe the demo.
 
 ### Pillars
 
-Ranked; when pillars conflict, the higher one wins.
+Ranked, highest first.
 
-1. **Living world**: NPCs follow daily routines, react to the player, and the world runs without the player.
-2. **Handcrafted, dense world**: every place, character, and item is authored by hand. No procedural generation, no level scaling.
-3. **Dialogue with consequences**: conversations, choices, and faction membership change how the world treats the player.
+1. **Dialogue with consequences**: conversations, choices, and faction membership change how the world treats the player.
+2. **Living world**: NPCs follow daily routines on an in-game clock with a day–night cycle, react to the player, and the world appears to run without the player.
+3. **Handcrafted, dense world**: every place, character, and item is designed and placed by hand. No procedural generation, no level scaling. Density targets are Phase 2 design.
 
-Design principle, not a pillar: **earned progression**. The player starts weak and the world does not scale to them. Detailed in the Phase 2 progression doc.
+The living world is plausible on return rather than fully simulated. NPCs near the player are fully simulated; the radius is an engine-goals parameter. The observable rule: an NPC the player meets at in-game time T is at the place and doing the activity its routine specifies for T.
+
+Example conflict: an NPC's routine says to leave while the player is talking to them. Dialogue wins: the NPC stays until the conversation ends, then resumes the routine.
+
+Design principle, not a pillar: **earned progression**. The player starts weak and the world does not scale to them. Detailed in a Phase 2 game design doc.
 
 ### Combat
 
-The demo has melee, ranged, and magic combat, so the world feels dangerous. Weapon classes, enemy types, and spells are Phase 2 design.
+The demo has melee, ranged, and magic combat, so the world feels dangerous. All three are built together, trading a later first combat slice for exercising shared systems such as hit detection and combat AI early. All three are fixed for the demo: if scope must shrink, it shrinks elsewhere or the timeline grows. Weapon classes, enemy types, and spells are Phase 2 design.
 
 ### World size
 
-One small region, a village and its surroundings, roughly 0.5–1 km². The whole region is loaded at once, and the player moves anywhere without loading screens. The game does not need world streaming.
+The demo takes place in one region, a village and its surroundings, of 0.5–1 km². Loading screens appear only at startup, when starting a new game, and when loading a save. Interiors and dungeons are part of the region and are entered without a loading screen. Natural barriers such as mountains and water bound the region. The demo does not need world streaming; whether the full game does depends on Q-006.
 
 ### Audience and platforms
 
-- Audience: the public, as a free demo (e.g. on itch.io). The demo therefore needs settings menus, stable behavior on common hardware, and enough onboarding for a stranger to play it.
-- Platforms: Linux and Windows. No macOS, consoles, or mobile.
+- Audience: the public, through the free demo (e.g. on itch.io). The demo therefore needs settings menus, stable behavior on a defined minimum hardware baseline, and enough onboarding for a stranger to play it. The baseline and frame-rate target are set in the engine goals (Q-004); what onboarding covers is Phase 2 design.
+- Platforms: Linux and Windows only. No macOS, consoles, or mobile.
 
 ### Project size
 
 - Team: Nico alone, part-time, no deadline.
-- Art: starts from free or bought asset packs (e.g. CC0 packs), replaced piece by piece with custom assets over time.
-- Scope: large for a solo, part-time project (3D engine, editor, three combat types, public demo). Accepted, since there are no hard deadlines. Phase 3 milestones still deliver a playable slice early and add features in increments.
+- Art: starts from free or bought asset packs (e.g. CC0 packs), so behavior can be tested early. The final game replaces all of them with custom assets. This intent may be revisited. Whether pack licenses allow redistribution in the demo and in mods is open (Q-005).
+- Scope: large for a solo, part-time project (3D engine, editor, three combat types, a public demo, and a full game beyond it). Accepted, since there are no hard deadlines. The Phase 3 milestones add features in increments, starting from a playable vertical slice.
 
 ### Modding
 
-Players can mod the game. This is an explicit goal. What modding covers is open (Q-003).
+Players can mod the game. This is an explicit goal. The demo already supports at least replacing data and assets; what modding covers beyond that is open (Q-003).
 
 ### Non-goals
 
 - Multiplayer of any kind. This is a single-player game, not only a single-player demo.
 - Voice acting. Dialogue is text only.
-- More than one language. The demo ships in English, with no translation workflow.
+- More than one language. All text is in English, with no translation workflow.
 - Procedural generation and level scaling (see the pillars).
-- Platforms other than Linux and Windows.
+- Platforms other than those listed under Audience and platforms.
 
 ### Name
 
@@ -78,18 +88,25 @@ Assumption: neither name has been checked against trademarks or existing games y
 
 ### Implications for the engine
 
-Capabilities the engine goals must cover, phrased so they can be restated game-agnostically:
+Direction for the engine goals: the engine generalizes to RPGs, not to every genre. Its focus is narrative and content authoring: writing dialogue, connecting story threads, and defining specific content such as characters and armor.
 
-- Full 3D rendering with a free-moving camera; third person first, first person possible later.
-- A seamless region of about 1 km² held fully in memory. Streaming is not required by this game.
+Capabilities the engine goals must cover, phrased so they can be restated game-agnostically. Details live in the sections referenced.
+
+- Full 3D rendering with a free-moving camera. Third person is required; first person MAY be added later, so the engine should not rule it out (Pitch).
+- A seamless region of up to 1 km², including interiors, without loading screens during play (World size). Streaming is not required for the demo.
+- Collision and character movement.
 - Data-driven content: dialogue trees, quests, and item definitions, authored outside engine code.
-- Entities with inventories and per-entity state that persists across play.
-- Scheduled NPC behavior (daily routines) and persistent world state that reacts to player choices.
-- Content authoring tools. Nico pictures an editor with dedicated views, for example one to create characters (backstory, daily routine, clothing) and one to create clothing and armor (stats, descriptions).
-- Nico's direction for the engine goals: the engine generalizes to RPGs, not to every genre. Its focus is narrative and content authoring: writing dialogue, connecting story threads, and defining specific content such as characters and armor. To be specified in the engine goals.
-- Mod support (extent in Q-003).
-- Builds for Linux and Windows.
+- Entities with inventories and per-entity state.
+- Saving and loading the full world state at almost any moment, including quicksave and autosave (Pitch).
+- Input from keyboard and mouse, and from gamepads.
+- An in-game clock with a day–night cycle, scheduled NPC behavior, and a plausible-on-return simulation model (Pillars).
+- Persistent world state that reacts to player choices.
+- In-game UI: menus, a settings mechanism, and dialogue and inventory screens.
+- Audio: sound effects and music.
 - Character animation, hit detection, projectiles, spell effects, and combat AI.
+- Content authoring tools, envisioned as an editor with dedicated views, for example one to create characters (backstory, daily routine, clothing) and one to create clothing and armor (stats, descriptions).
+- Mod support, at least data and asset replacement (Modding).
+- Builds for Linux and Windows.
 - Import of standard 3D asset formats, so third-party asset packs work. glTF 2.0 is the primary format; others may be added if a need comes up.
 
 ## Requirements
@@ -99,6 +116,9 @@ None yet. Testable game requirements come from the Phase 2 design docs.
 ## Open questions
 
 - Q-003: extent of modding support.
+- Q-004: minimum hardware baseline and frame-rate target.
+- Q-005: asset-pack licenses and redistribution.
+- Q-006: scope of Mudcrown beyond the demo.
 
 ## References
 

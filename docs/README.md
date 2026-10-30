@@ -20,7 +20,7 @@ Generated from front matter by `just index`; do not edit by hand.
 
 | ID | Doc | Status | Summary |
 | --- | --- | --- | --- |
-| ENG-ARCH | [Engine architecture](engine/architecture.md) | review | How Mudwright is structured: engine/game boundary, crate layering, ECS data model, fixed-tick main loop, threading, content logic, error handling, frame budget split, edit/play modes, and the order of subsystem specs. |
+| ENG-ARCH | [Engine architecture](engine/architecture.md) | accepted | How Mudwright is structured: engine/game boundary, crate layering, ECS data model, fixed-tick main loop, application states, threading, content logic, error handling, frame budget split, edit/play modes, and the order of subsystem specs. |
 | ENG-GOAL | [Engine goals](engine/goals.md) | accepted | What reusable means for Mudwright, target platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, and non-goals. |
 
 ### Game

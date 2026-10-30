@@ -4,9 +4,13 @@ Every project term is defined here exactly once; other docs use the term without
 
 - **Acceptance criterion**: An observable, measurable check that shows a requirement is met; written as `Accept:` under the requirement.
 - **ADR**: Architecture decision record. A short doc in `decisions/` that records one decision, the options considered, and its consequences.
+- **Application state**: The engine's current mode, such as main menu, loading, play, or paused; it decides whether simulation ticks run and where input goes. Games can register more. See [ENG-ARCH](engine/architecture.md).
+- **Area**: The unit of the world that streaming loads and unloads as a whole; a region consists of one or more areas. See [ENG-ARCH](engine/architecture.md).
 - **Asset**: A media file in a binary source format, such as a mesh, texture, animation, or sound; contrast with data content.
 - **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
+- **Change epoch**: The counter that ECS change detection compares against; it advances separately from simulation ticks. See [ENG-ARCH](engine/architecture.md).
+- **Command buffer**: A queue of spawns, despawns, and component changes recorded during iteration and applied afterward. See [ENG-ARCH](engine/architecture.md).
 - **Condition**: A read-only expression in the engine's condition language that content uses to test world state, such as whether a dialogue line is available. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Content kind**: A category of data content with its own format, such as dialogue, quest, character, item, or place.
 - **Cooking**: The build step that converts human-readable content sources into packages optimized for loading and streaming.
@@ -14,21 +18,33 @@ Every project term is defined here exactly once; other docs use the term without
 - **Data content**: Content authored as human-readable text, such as dialogue, quests, characters, items, and places; contrast with asset.
 - **Demo**: The opening part of Mudcrown, released free to the public before the full game. See [GAME-VIS](game/vision.md).
 - **ECS**: Entity–component–system, the engine's world data model. Entities are IDs, components are plain data attached to them, and systems are functions that run over all entities with a given set of components. See [ENG-ARCH](engine/architecture.md).
+- **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
 - **Effect**: A change to world state triggered by content, such as giving an item or starting a quest, drawn from a set of registered effect types. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Entry**: One identified definition within data content, such as a single item or quest; the unit that mods replace and conflicts are reported on.
-- **Full simulation**: Updating an NPC every frame with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
+- **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
+- **Held state**: The current state of input devices, such as which keys are down and where sticks point, read once per frame. See [ENG-ARCH](engine/architecture.md).
 - **Hitch**: A single frame that takes noticeably longer than the frame budget; the threshold is set in [ENG-GOAL](engine/goals.md).
+- **Hold**: The application state in which the player waits behind a fade until the surroundings they need are loaded; game time does not pass. See [ENG-ARCH](engine/architecture.md).
 - **Hot reload**: Applying changed content to a running development build without restarting it.
 - **Load order**: The order in which active mods are applied; when two mods change the same entry, the later one wins.
 - **Mod**: A package of content that replaces or adds data and assets in a game, made by players rather than the game's author.
 - **Mudcrown**: The first game built on Mudwright; a Gothic-style 3D fantasy RPG whose first part ships as the demo. See [GAME-VIS](game/vision.md).
 - **Mudwright**: The project and its engine, a reusable engine for 3D RPGs.
+- **Persistent entity**: An entity that can be saved or referenced across areas, and so has a persistent ID. See [ENG-ARCH](engine/architecture.md).
+- **Persistent ID**: A stable identity for an entity that survives saves and streaming, unlike its runtime entity ID. See [ENG-ARCH](engine/architecture.md).
+- **Phase**: A named, ordered group of systems in the frame sequence, such as pre-tick or render-extract. See [ENG-ARCH](engine/architecture.md).
 - **Pillar**: One of the ranked core principles in a game vision; when two pillars conflict, the higher-ranked one wins.
+- **Place entry**: An entry of the place content kind; it defines a part of the world and the named entities placed in it. See [ENG-ARCH](engine/architecture.md).
+- **Query function**: A function registered by the engine or a game that conditions call to read world state, such as whether the player has an item. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Reference machine**: The one concrete computer on which performance budgets are verified. See [ENG-GOAL](engine/goals.md).
 - **Region**: A contiguous, bounded part of a game world that forms one continuous play space.
 - **Requirement**: One testable behavior a spec demands, with a stable ID (format in [conventions](conventions.md)) and a keyword: MUST, SHOULD, or MAY.
 - **Simulation tick**: One fixed-length step of gameplay, physics, and AI. Rendering interpolates between ticks. See [ENG-ARCH](engine/architecture.md).
 - **Spec**: A doc in `engine/` or `game/` that explains a subsystem or feature (design) and states its requirements.
+- **Teleported mark**: A flag on an entity that moved discontinuously, or was spawned or re-parented, so rendering draws it and its descendants without interpolation. See [ENG-ARCH](engine/architecture.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
+- **UI command**: A player action from a screen, such as equipping an item or choosing a dialogue line, queued for the simulation instead of changing the world directly. See [ENG-ARCH](engine/architecture.md).
+- **World state**: All persistent state of a running game, which a save holds: the saveable components of persistent entities, world-state variables, the in-game clock, the simulation's random state, the persistent-ID counter, the record of which area holds each persistent entity, the record of destroyed entities, and the stored state of unloaded areas. See [ENG-ARCH](engine/architecture.md).
 - **World streaming**: Loading and unloading parts of the world in the background while the player moves, so the whole world never needs to be in memory at once.
+- **World-state variable**: A named, typed value in world state, declared by content or game code, that conditions read and effects change. See [ENG-ARCH](engine/architecture.md).

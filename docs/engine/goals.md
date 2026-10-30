@@ -1,7 +1,7 @@
 ---
 id: ENG-GOAL
 title: Engine goals
-status: review
+status: accepted
 summary: What reusable means for Mudwright, target platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, and non-goals.
 depends: []
 ---

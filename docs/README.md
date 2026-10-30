@@ -20,7 +20,7 @@ Generated from front matter by `just index`; do not edit by hand.
 
 | ID | Doc | Status | Summary |
 | --- | --- | --- | --- |
-| ENG-GOAL | [Engine goals](engine/goals.md) | review | What reusable means for Mudwright, target platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, and non-goals. |
+| ENG-GOAL | [Engine goals](engine/goals.md) | accepted | What reusable means for Mudwright, target platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, and non-goals. |
 
 ### Game
 

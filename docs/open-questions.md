@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 012
+Next free number: 014
 
 ## Q-003: What does modding support cover?
 
@@ -43,3 +43,13 @@ Next free number: 012
 
 - Context: ENG-GOAL caps full simulation at the NPC budget, engaged NPCs first, then the nearest. Undecided: the tie-break between NPCs at equal distance, and hysteresis, so that two NPCs at nearly the same distance do not swap between full and plausible simulation every frame.
 - Blocks: the time and simulation spec.
+
+## Q-012: Are the names Mudcrown and Mudwright free to use?
+
+- Context: GAME-VIS releases the demo publicly under the name Mudcrown, with the engine named Mudwright. Neither name has been checked against trademarks or existing games.
+- Blocks: public release of the demo.
+
+## Q-013: What are the values in the demo's definition of done?
+
+- Context: GAME-VIS fixes what the demo's definition of done consists of: the story end point, target playtime for a first playthrough, and which placeholder pack assets may remain at release. The values need Phase 2 game design first.
+- Blocks: Phase 3 milestones; public release of the demo.

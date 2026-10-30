@@ -20,6 +20,7 @@ Generated from front matter by `just index`; do not edit by hand.
 
 | ID | Doc | Status | Summary |
 | --- | --- | --- | --- |
+| ENG-ARCH | [Engine architecture](engine/architecture.md) | review | How Mudwright is structured: engine/game boundary, crate layering, ECS data model, fixed-tick main loop, threading, content logic, error handling, frame budget split, edit/play modes, and the order of subsystem specs. |
 | ENG-GOAL | [Engine goals](engine/goals.md) | accepted | What reusable means for Mudwright, target platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, and non-goals. |
 
 ### Game
@@ -33,5 +34,7 @@ Generated from front matter by `just index`; do not edit by hand.
 | ID | Doc | Status | Summary |
 | --- | --- | --- | --- |
 | ADR-0001 | [Use Rust as the engine implementation language](decisions/ADR-0001-implementation-language.md) | accepted | Mudwright, and the game code built on it, are written in Rust on the stable toolchain. |
+| ADR-0002 | [Write Mudwright's own ECS instead of using a library](decisions/ADR-0002-own-ecs.md) | accepted | The engine's ECS is written for Mudwright, scoped to what the engine needs, instead of using bevy_ecs, hecs, flecs, or another library. |
+| ADR-0003 | [Express content logic as declarative data with an engine-owned condition language](decisions/ADR-0003-content-logic.md) | accepted | Logic inside data content uses declarative data, a small typed condition language owned by the engine, and a closed but extensible set of effect types; no embedded scripting language. |
 
 <!-- index:end -->

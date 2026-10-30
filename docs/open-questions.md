@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 014
+Next free number: 015
 
 ## Q-003: What does modding support cover?
 
@@ -53,3 +53,8 @@ Next free number: 014
 
 - Context: GAME-VIS fixes what the demo's definition of done consists of: the story end point, target playtime for a first playthrough, and which placeholder pack assets may remain at release. The values need Phase 2 game design first.
 - Blocks: Phase 3 milestones; public release of the demo.
+
+## Q-014: How does the player move between regions?
+
+- Context: ADR-0004 bounds each region to ±4 km around its own origin, so a larger world consists of several regions. ENG-GOAL requires a seamless world without loading screens during play, but does not say whether that holds across region boundaries. Candidates: a loading screen (Loading state), a hold behind a fade (Hold state), or a seamless transition that switches coordinate frames. Also open: what happens to an entity that leaves the bound at run time, for example by falling.
+- Blocks: the world and areas spec.

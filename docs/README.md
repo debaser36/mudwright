@@ -36,5 +36,6 @@ Generated from front matter by `just index`; do not edit by hand.
 | ADR-0001 | [Use Rust as the engine implementation language](decisions/ADR-0001-implementation-language.md) | accepted | Mudwright, and the game code built on it, are written in Rust on the stable toolchain. |
 | ADR-0002 | [Write Mudwright's own ECS instead of using a library](decisions/ADR-0002-own-ecs.md) | accepted | The engine's ECS is written for Mudwright, scoped to what the engine needs, instead of using bevy_ecs, hecs, flecs, or another library. |
 | ADR-0003 | [Express content logic as declarative data with an engine-owned condition language](decisions/ADR-0003-content-logic.md) | accepted | Logic inside data content uses declarative data, a small typed condition language owned by the engine, and a closed but extensible set of effect types; no embedded scripting language. |
+| ADR-0004 | [Use f32 world coordinates, bounded to ±4 km per region](decisions/ADR-0004-world-coordinates.md) | accepted | World positions are 32-bit floats relative to their region's origin, and every position in a region stays within ±4 km of that origin; no floating origin, cell coordinates, or f64 positions. |
 
 <!-- index:end -->

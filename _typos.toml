@@ -1,0 +1,7 @@
+# Spellchecker config: https://github.com/crate-ci/typos/blob/master/docs/reference.md
+# Add project-specific words that typos wrongly flags under [default.extend-words].
+
+[default.extend-words]
+
+[files]
+extend-exclude = ["flake.lock"]

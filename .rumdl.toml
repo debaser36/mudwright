@@ -1,0 +1,18 @@
+# Markdown lint config: https://github.com/rvben/rumdl
+[global]
+flavor = "gfm"
+# MD013 line length: prose is soft-wrapped by the editor; one paragraph per line diffs fine.
+disable = ["MD013"]
+exclude = [".git", ".direnv"]
+respect-gitignore = true
+
+[MD004]
+style = "dash"
+
+# Front matter `title` is index metadata, not a second H1; every doc also has `# Title`.
+[MD025]
+front-matter-title = ""
+
+# Subagent definitions are system prompts and don't start with a heading.
+[per-file-ignores]
+".claude/agents/*.md" = ["MD041"]

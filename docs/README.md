@@ -1,0 +1,31 @@
+# Documentation
+
+Start here. The specs for the engine and the game live in this directory; the engine and game are implemented from them later.
+
+| File | Purpose |
+| --- | --- |
+| [roadmap.md](roadmap.md) | Which docs get written, in which order |
+| [conventions.md](conventions.md) | Format rules: front matter, IDs, requirements, ADRs |
+| [glossary.md](glossary.md) | Every project term, defined once |
+| [open-questions.md](open-questions.md) | Unresolved questions, parked until decided |
+| [templates/](templates/) | Starting points for specs and ADRs |
+
+## Index
+
+Generated from front matter by `just index`; do not edit by hand.
+
+<!-- index:start -->
+
+### Engine
+
+_None yet._
+
+### Game
+
+_None yet._
+
+### Decisions
+
+_None yet._
+
+<!-- index:end -->

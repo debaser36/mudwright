@@ -2,17 +2,12 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 007
+Next free number: 011
 
 ## Q-003: What does modding support cover?
 
-- Context: GAME-VIS makes player modding a goal; the demo supports at least replacing data and assets, and the extent beyond that is undecided. Options range from swapping data and assets, through new content (characters, items, dialogue, quests), to scripted behavior and shipping the editor to players. The extent shapes content packaging, load order, validation, and how stable the engine's content formats must be.
-- Blocks: the engine goals (content pipeline and tooling scope).
-
-## Q-004: What minimum hardware baseline and frame-rate target must the demo meet?
-
-- Context: GAME-VIS releases the demo to the public and requires stable behavior on a defined minimum hardware baseline. Without a concrete CPU/GPU/RAM baseline and frame-rate target, performance budgets and settings menus have nothing to trace back to.
-- Blocks: the engine goals (performance budgets, quality attributes).
+- Context: GAME-VIS makes player modding a goal. The engine side is settled in ENG-GOAL: mods replace and add content in a load order, with no mod scripting. Still open on the game side: which content kinds Mudcrown lets mods add, whether players get the editor (edit mode), and whether content formats stay stable across game updates.
+- Blocks: Phase 2 game design (modding); release build configuration.
 
 ## Q-005: Do the licenses of third-party asset packs allow redistribution in the free demo and in mods?
 
@@ -21,5 +16,25 @@ Next free number: 007
 
 ## Q-006: What is the scope of Mudcrown beyond the demo?
 
-- Context: GAME-VIS defines the demo as the opening part of Mudcrown, but not the full game: its world size and number of regions, whether it needs world streaming, whether it is free or sold, and whether demo saves carry over to it (which constrains save-format stability). A larger world would make streaming an eventual engine requirement, which shapes the world and asset architecture even if the demo does not use it.
-- Blocks: the engine goals (whether world streaming is a goal or a non-goal).
+- Context: GAME-VIS defines the demo as the opening part of Mudcrown, but not the full game: its world size and number of regions, whether it needs world streaming, which languages it ships and how much dialogue is voiced, whether it is free or sold, and whether demo saves carry over to it (which constrains save-format stability). A larger world would make streaming an eventual engine requirement, which shapes the world and asset architecture even if the demo does not use it.
+- Blocks: Phase 2 game design (world size, number of regions); save-format stability. The engine side is settled: ENG-GOAL makes world streaming an engine goal.
+
+## Q-007: What happens to running state when hot-reloaded content changes its definition?
+
+- Context: ENG-GOAL makes data content hot-reloadable, including logic such as quest steps and routine rules. If a quest is active at step 3 and the reload removes step 3, or an NPC is mid-routine when its routine changes, the engine needs a rule: keep the old definition until the state ends, migrate the state, or reset it.
+- Blocks: the content and hot-reload spec.
+
+## Q-008: How fine-grained are mod conflicts, and what happens to invalid content?
+
+- Context: ENG-GOAL requires conflict reports when two mods change the same entry, and clear errors for invalid content. Open: whether two mods changing different fields of one entry conflict (whole-entry override is simpler; per-field merging spares modders patch mods), and whether an invalid entry, its file, or its whole mod is dropped.
+- Blocks: the mods spec; the content validation spec.
+
+## Q-009: How do daily routines react when world state gets in the way?
+
+- Context: ENG-GOAL-019 requires NPCs outside full simulation to be where their routine places them. A dead NPC, a door the player locked, or a quest that moved an NPC can make the routine impossible or wrong. The rule decides whether ENG-GOAL-019 needs exceptions.
+- Blocks: the time and simulation spec.
+
+## Q-010: How long may saving take, and may it hitch?
+
+- Context: ENG-GOAL requires saving at almost any moment, including autosave. A synchronous save of the full world state can stall a frame noticeably; a background save is smoother but must capture a consistent state. Needs a time budget and a hitch rule.
+- Blocks: the saves spec.

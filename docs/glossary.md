@@ -4,11 +4,22 @@ Every project term is defined here exactly once; other docs use the term without
 
 - **Acceptance criterion**: An observable, measurable check that shows a requirement is met; written as `Accept:` under the requirement.
 - **ADR**: Architecture decision record. A short doc in `decisions/` that records one decision, the options considered, and its consequences.
+- **Asset**: A media file in a binary source format, such as a mesh, texture, animation, or sound; contrast with data content.
+- **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
+- **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
+- **Cooking**: The build step that converts human-readable content sources into packages optimized for loading and streaming; release builds load only cooked content.
 - **Daily routine**: The schedule an NPC follows over one in-game day: where it is and what it does at each time.
+- **Data content**: Content authored as human-readable text, such as dialogue, quests, characters, items, and places; contrast with asset.
 - **Demo**: The opening part of Mudcrown, released free to the public before the full game. See [GAME-VIS](game/vision.md).
+- **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Excluded from release builds.
+- **Full simulation**: Updating an NPC every frame with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
+- **Hot reload**: Applying changed content to a running development build without restarting it.
+- **Load order**: The order in which active mods are applied; when two mods change the same entry, the later one wins.
+- **Mod**: A package of content that replaces or adds data and assets in a game, made by players rather than the game's author.
 - **Mudcrown**: The first game built on Mudwright; a Gothic-style 3D fantasy RPG whose first part ships as the demo. See [GAME-VIS](game/vision.md).
 - **Mudwright**: The project and its engine, a reusable engine for 3D RPGs.
 - **Pillar**: One of the ranked core principles in a game vision; when two pillars conflict, the higher-ranked one wins.
+- **Reference machine**: The one concrete computer on which performance budgets are verified. See [ENG-GOAL](engine/goals.md).
 - **Region**: A contiguous, bounded part of a game world that forms one continuous play space.
 - **Requirement**: One testable behavior a spec demands, with a stable ID (format in [conventions](conventions.md)) and a keyword: MUST, SHOULD, or MAY.
 - **Spec**: A doc in `engine/` or `game/` that explains a subsystem or feature (design) and states its requirements.

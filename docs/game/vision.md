@@ -1,7 +1,7 @@
 ---
 id: GAME-VIS
 title: Game vision
-status: accepted
+status: review
 summary: Pitch, pillars, audience, platforms, scope, and non-goals of Mudcrown, the first game built on the engine.
 depends: []
 ---
@@ -43,7 +43,7 @@ Ranked, highest first.
 2. **Living world**: NPCs follow daily routines on an in-game clock with a day–night cycle, react to the player, and the world appears to run without the player.
 3. **Handcrafted, dense world**: every place, character, and item is designed and placed by hand. No procedural generation, no level scaling. Density targets are Phase 2 design.
 
-The living world is plausible on return rather than fully simulated. NPCs near the player are fully simulated; the radius is an engine-goals parameter. The observable rule: an NPC the player meets at in-game time T is at the place and doing the activity its routine specifies for T.
+The living world is plausible on return rather than fully simulated. NPCs near the player get full simulation; the radius is a game setting, and the number of NPCs that get it is capped by the engine's NPC budget (ENG-GOAL). The observable rule: an NPC the player meets at in-game time T is at the place and doing the activity its routine specifies for T.
 
 Example conflict: an NPC's routine says to leave while the player is talking to them. Dialogue wins: the NPC stays until the conversation ends, then resumes the routine.
 
@@ -59,8 +59,9 @@ The demo takes place in one region, a village and its surroundings, of 0.5–1 k
 
 ### Audience and platforms
 
-- Audience: the public, through the free demo (e.g. on itch.io). The demo therefore needs settings menus, stable behavior on a defined minimum hardware baseline, and enough onboarding for a stranger to play it. The baseline and frame-rate target are set in the engine goals (Q-004); what onboarding covers is Phase 2 design.
+- Audience: the public, through the free demo (e.g. on itch.io). The demo therefore needs settings menus, stable behavior on a defined minimum hardware baseline, and enough onboarding for a stranger to play it. The baseline and frame-rate target are set in the engine goals (ENG-GOAL); what onboarding covers is Phase 2 design.
 - Platforms: Linux and Windows only. No macOS, consoles, or mobile.
+- Languages and voice: the demo is English only and text only. The full game adds voice-over and further languages; which languages, and how much dialogue is voiced, are open along with its scope (Q-006).
 
 ### Project size
 
@@ -75,8 +76,6 @@ Players can mod the game. This is an explicit goal. The demo already supports at
 ### Non-goals
 
 - Multiplayer of any kind. This is a single-player game, not only a single-player demo.
-- Voice acting. Dialogue is text only.
-- More than one language. All text is in English, with no translation workflow.
 - Procedural generation and level scaling (see the pillars).
 - Platforms other than those listed under Audience and platforms.
 
@@ -103,6 +102,7 @@ Capabilities the engine goals must cover, phrased so they can be restated game-a
 - Persistent world state that reacts to player choices.
 - In-game UI: menus, a settings mechanism, and dialogue and inventory screens.
 - Audio: sound effects and music.
+- Localization and voice-over: needed by the full game, not by the demo (Audience and platforms).
 - Character animation, hit detection, projectiles, spell effects, and combat AI.
 - Content authoring tools, envisioned as an editor with dedicated views, for example one to create characters (backstory, daily routine, clothing) and one to create clothing and armor (stats, descriptions).
 - Mod support, at least data and asset replacement (Modding).
@@ -116,7 +116,6 @@ None yet. Testable game requirements come from the Phase 2 design docs.
 ## Open questions
 
 - Q-003: extent of modding support.
-- Q-004: minimum hardware baseline and frame-rate target.
 - Q-005: asset-pack licenses and redistribution.
 - Q-006: scope of Mudcrown beyond the demo.
 

@@ -22,7 +22,9 @@ _None yet._
 
 ### Game
 
-_None yet._
+| ID | Doc | Status | Summary |
+| --- | --- | --- | --- |
+| GAME-VIS | [Game vision](game/vision.md) | review | Pitch, pillars, audience, platforms, scope, and non-goals of Mudcrown, the first game built on the engine. |
 
 ### Decisions
 

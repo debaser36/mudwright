@@ -2,9 +2,9 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 002
+Next free number: 004
 
-## Q-001: What is the project's final name?
+## Q-003: What does modding support cover?
 
-- Context: `crunchMunch` is a placeholder for the repository and project name.
-- Blocks: nothing yet. Once decided, rename the repository directory, the flake description, the README title, and the working-title line in `CLAUDE.md`.
+- Context: GAME-VIS makes player modding a goal, but its extent is undecided. Options range from swapping data and assets, through new content (characters, items, dialogue, quests), to scripted behavior and shipping the editor to players. The extent shapes content packaging, load order, validation, and how stable the engine's content formats must be.
+- Blocks: the engine goals (content pipeline and tooling scope).

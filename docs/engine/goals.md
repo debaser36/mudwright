@@ -15,7 +15,7 @@ States what Mudwright must be good at and what it deliberately is not, so the im
 ## Scope
 
 - In: meaning of reusability, engine users, platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, tooling goals, non-goals.
-- Out: how the engine meets these goals (architecture doc and subsystem specs); the implementation language (its own ADR).
+- Out: how the engine meets these goals (architecture doc and subsystem specs); the implementation language (ADR-0001).
 
 ## Design
 

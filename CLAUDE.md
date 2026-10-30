@@ -5,7 +5,7 @@ The repository directory still has the old placeholder name `crunchMunch`; Nico 
 
 ## Current phase: docs only
 
-We write documentation and specs; no engine or game code exists yet. Don't write implementation code unless asked; small doc tooling in `tools/` is fine when requested. The engine's implementation language is undecided and will be settled by an ADR. Its toolchain gets added to `flake.nix` after that.
+We write documentation and specs; no engine or game code exists yet. Don't write implementation code unless asked; small doc tooling in `tools/` is fine when requested. The implementation language is Rust (ADR-0001); its toolchain is not yet in `flake.nix`.
 
 ## Working with Nico
 

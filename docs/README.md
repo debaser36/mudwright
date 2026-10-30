@@ -30,6 +30,8 @@ Generated from front matter by `just index`; do not edit by hand.
 
 ### Decisions
 
-_None yet._
+| ID | Doc | Status | Summary |
+| --- | --- | --- | --- |
+| ADR-0001 | [Use Rust as the engine implementation language](decisions/ADR-0001-implementation-language.md) | accepted | Mudwright, and the game code built on it, are written in Rust on the stable toolchain. |
 
 <!-- index:end -->

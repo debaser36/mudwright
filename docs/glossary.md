@@ -3,6 +3,8 @@
 Every project term is defined here exactly once; other docs use the term without redefining it. Keep entries alphabetical and one or two sentences long; link to the doc that owns the concept where there is one.
 
 - **Acceptance criterion**: An observable, measurable check that shows a requirement is met; written as `Accept:` under the requirement.
+- **Action**: A named game input, such as jump or move, that bindings map device inputs to; the simulation reads actions, never devices. See [ENG-PLAT](engine/platform.md).
+- **Action set**: A named group of actions for one situation, such as on foot or dialogue, enabled by application states and screens. See [ENG-PLAT](engine/platform.md).
 - **ADR**: Architecture decision record. A short doc in `decisions/` that records one decision, the options considered, and its consequences.
 - **Application state**: The engine's current mode, such as main menu, loading, play, or paused; it decides whether simulation ticks run and where input goes. Games can register more. See [ENG-ARCH](engine/architecture.md).
 - **Area**: The unit of the world that streaming loads and unloads as a whole; a region consists of one or more areas. See [ENG-ARCH](engine/architecture.md).
@@ -24,6 +26,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Effect**: A change to world state triggered by content, such as giving an item or starting a quest, drawn from a set of registered effect types. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Entry**: One identified definition within data content, such as a single item or quest; the unit that mods replace and conflicts are reported on.
 - **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
+- **Glibc floor**: The oldest glibc version that Linux release builds link against, and so the oldest one a player's system may have. See [ENG-PLAT](engine/platform.md).
 - **Handle**: A generational index that refers to a pooled engine object, such as an entity or asset, instead of a Rust reference; a handle to a removed object is detected as stale. See [ENG-CORE](engine/core.md).
 - **Held state**: The current state of input devices, such as which keys are down and where sticks point, read once per frame. See [ENG-ARCH](engine/architecture.md).
 - **Hitch**: A single frame that takes noticeably longer than the frame budget; the threshold is set in [ENG-GOAL](engine/goals.md).

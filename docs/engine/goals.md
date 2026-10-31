@@ -69,7 +69,7 @@ Every budget holds on both operating systems of the reference machine. SATA is t
 
 Not verified: AMD and Intel GPUs, Mesa drivers, and the 4-core, 8-thread CPU floor (the reference CPU has 6 cores and 12 threads). Hardware in the baseline class is expected to perform similarly.
 
-Assumption: OS versions are Windows 10 22H2 or later and a current Linux distribution; the exact Linux baseline is set in the platform spec.
+Supported OS versions are set in ENG-PLAT.
 
 ### Performance budgets
 
@@ -167,7 +167,7 @@ Each capability gets its own subsystem spec; the architecture doc sets the order
 - **World state**: persistent state that records player choices, which content can query and react to.
 - **Time and simulation**: an in-game clock with a day–night cycle, and NPCs following daily routines. Full simulation goes to NPCs within a radius around the player; the radius is a per-game setting. The engine caps full simulation at the NPC budget. NPCs engaged with the player (in dialogue or combat) get it first, wherever they are; the nearest other NPCs in the radius fill the rest. All other NPCs are simulated plausibly: whenever the player meets one, it is where its routine says it should be at that time. How routines react when world state gets in the way is open (Q-009); tie-breaking and switching stability are open (Q-011).
 - **Saves**: saving and loading the full world state at almost any moment, with quicksave and autosave. Saves are files. Every save records its format version, and the engine supports migration steps from older versions. Each game decides which older versions it supports; nothing is promised during development. Saves from a newer format version, and corrupt saves, are rejected with a clear error. Writing a save replaces the previous file atomically, so neither a killed process nor a power loss leaves a damaged save behind. How long saving may take, and whether it may hitch, is open (Q-010).
-- **Input**: keyboard and mouse, and gamepads.
+- **Input**: keyboard and mouse, gamepads, and generic joysticks such as flight sticks and steering wheels.
 - **UI**: in-game menus, a settings mechanism, and screens for dialogue and inventory.
 - **Audio**: sound effects and music.
 - **Localization**: multiple languages, built in from the start, not retrofitted. Player-visible text (any text shown in the game window outside edit mode and debug overlays) is referenced by key, never hard-coded, and the language can be switched in settings. A missing translation falls back to the game's default language; a missing key shows the key itself and reports an error. Supported writing systems are Latin, Cyrillic, and Greek. Translators work outside the engine: text is exported to a standard translation exchange format and imported back. A game may ship a single language.

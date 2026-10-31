@@ -23,6 +23,7 @@ Generated from front matter by `just index`; do not edit by hand.
 | ENG-ARCH | [Engine architecture](engine/architecture.md) | accepted | How Mudwright is structured: engine/game boundary, crate layering, ECS data model, fixed-tick main loop, application states, threading, content logic, error handling, frame budget split, edit/play modes, and the order of subsystem specs. |
 | ENG-CORE | [Core and ECS](engine/core.md) | accepted | The core crate's services (math, handles, errors, logging, timers, worker pool, transition requests) and the ECS in implementable detail, refining the contract in ENG-ARCH. |
 | ENG-GOAL | [Engine goals](engine/goals.md) | accepted | What reusable means for Mudwright, target platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, and non-goals. |
+| ENG-PLAT | [Platform](engine/platform.md) | review | The platform crate: windowing and OS events, input devices and bindings, timing sources, file system paths, supported OS versions, and how the Windows build is produced. |
 
 ### Game
 
@@ -38,5 +39,6 @@ Generated from front matter by `just index`; do not edit by hand.
 | ADR-0002 | [Write Mudwright's own ECS instead of using a library](decisions/ADR-0002-own-ecs.md) | accepted | The engine's ECS is written for Mudwright, scoped to what the engine needs, instead of using bevy_ecs, hecs, flecs, or another library. |
 | ADR-0003 | [Express content logic as declarative data with an engine-owned condition language](decisions/ADR-0003-content-logic.md) | accepted | Logic inside data content uses declarative data, a small typed condition language owned by the engine, and a closed but extensible set of effect types; no embedded scripting language. |
 | ADR-0004 | [Use f32 world coordinates, bounded to ±4 km per region](decisions/ADR-0004-world-coordinates.md) | accepted | World positions are 32-bit floats relative to their region's origin, and every position in a region stays within ±4 km of that origin; no floating origin, cell coordinates, or f64 positions. |
+| ADR-0005 | [Use SDL3 for windowing and input, through an own wrapper over sdl3-sys](decisions/ADR-0005-windowing-input-library.md) | accepted | The platform crate builds on SDL3 for windows, OS events, keyboard, mouse, gamepads, text input, and timing, calling it through the generated sdl3-sys bindings and its own safe wrapper; no winit, gilrs, or sdl3 safe crate. |
 
 <!-- index:end -->

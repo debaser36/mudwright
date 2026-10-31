@@ -10,6 +10,9 @@ Every project term is defined here exactly once; other docs use the term without
 - **Application state**: The engine's current mode, such as main menu, loading, play, or paused; it decides whether simulation ticks run and where input goes. Games can register more. See [ENG-ARCH](engine/architecture.md).
 - **Area**: The unit of the world that streaming loads and unloads as a whole; a region consists of one or more areas. See [ENG-ARCH](engine/architecture.md).
 - **Asset**: A media file in a binary source format, such as a mesh, texture, animation, or sound; contrast with data content.
+- **Asset ID**: The 64-bit hash of a logical path or sub-asset reference, used by cooked data and the runtime. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
+- **Asset kind**: A type of asset with its own cooked format, such as a texture, mesh, or sound. See [ENG-ASSET](engine/assets.md).
+- **Base part**: The part of a cooked asset that loads with it and stays until it unloads; the asset is usable with this part alone. See [ENG-ASSET](engine/assets.md).
 - **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
 - **Change epoch**: The counter that ECS change detection compares against; it advances separately from simulation ticks. See [ENG-ARCH](engine/architecture.md).
@@ -18,10 +21,13 @@ Every project term is defined here exactly once; other docs use the term without
 - **Condition**: A read-only expression in the engine's condition language that content uses to test world state, such as whether a dialogue line is available. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Content kind**: A category of data content with its own format, such as dialogue, quest, character, item, or place.
 - **Content location**: Where a content or asset error comes from: the file, the position within it (line and column, or key path), the entry, and the mod, if any. See [ENG-CORE](engine/core.md).
+- **Content root**: The directory that holds a game's or a mod's content sources; logical paths are relative to it.
+- **Cook cache**: A disposable store of cooked assets, keyed by a hash of their inputs, so unchanged assets are never cooked twice. See [ENG-ASSET](engine/assets.md).
 - **Cooking**: The build step that converts human-readable content sources into packages optimized for loading and streaming.
 - **Daily routine**: The schedule an NPC follows over one in-game day: where it is and what it does at each time.
 - **Data content**: Content authored as human-readable text, such as dialogue, quests, characters, items, and places; contrast with asset.
 - **Demo**: The opening part of Mudgrave, released free to the public before the full game. See [GAME-VIS](game/vision.md).
+- **Detail part**: A part of a cooked asset that the owning subsystem loads and releases on its own, such as a higher mip level. See [ENG-ASSET](engine/assets.md).
 - **ECS**: Entity–component–system, the engine's world data model. Entities are IDs, components are plain data attached to them, and systems are functions that run over all entities with a given set of components. See [ENG-ARCH](engine/architecture.md).
 - **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
@@ -35,11 +41,17 @@ Every project term is defined here exactly once; other docs use the term without
 - **Hitch**: A single frame that takes noticeably longer than the frame budget; the threshold is set in [ENG-GOAL](engine/goals.md).
 - **Hold**: The application state in which the player waits behind a fade until the surroundings they need are loaded; game time does not pass. See [ENG-ARCH](engine/architecture.md).
 - **Hot reload**: Applying changed content to a running development build without restarting it.
+- **Import rules file**: An optional file in a content directory that sets import settings, by name pattern, for the files below it. See [ENG-ASSET](engine/assets.md).
 - **Load failure**: A failed load that the surroundings the player needs depend on, or of the world the editor needs; it ends in Main menu with an error. See [ENG-LOOP](engine/main-loop.md).
+- **Load group**: A set of assets requested together, such as everything an area needs, that reports its progress as a whole. See [ENG-ASSET](engine/assets.md).
 - **Load order**: The order in which active mods are applied; when two mods change the same entry, the later one wins.
-- **Mod**: A package of content that replaces or adds data and assets in a game, made by players rather than the game's author.
+- **Logical path**: An asset's path under the content root, without the file extension, by which content refers to it. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
+- **Mip level**: A copy of a texture at a reduced resolution; each level has a quarter of the pixels of the one above it. See [ADR-0007](decisions/ADR-0007-texture-mip-streaming.md).
+- **Mod**: A set of content that replaces or adds data and assets in a game, made by players rather than the game's author.
 - **Mudgrave**: The first game built on Mudwright; a Gothic-style 3D fantasy RPG whose first part ships as the demo. See [GAME-VIS](game/vision.md).
 - **Mudwright**: The project and its engine, a reusable engine for 3D RPGs.
+- **Owning handle**: A reference-counted handle to an asset; the asset unloads when the last one is dropped. See [ENG-ASSET](engine/assets.md).
+- **Package**: An archive file of cooked assets with a table of contents, from which any one asset can be read on its own. See [ENG-ASSET](engine/assets.md).
 - **Pending save**: A save that has been requested but not yet serialized or dropped. See [ENG-LOOP](engine/main-loop.md).
 - **Persistent entity**: An entity that can be saved or referenced across areas, and so has a persistent ID. See [ENG-ARCH](engine/architecture.md).
 - **Persistent ID**: A stable identity for an entity that survives saves and streaming, unlike its runtime entity ID. See [ENG-ARCH](engine/architecture.md).
@@ -57,6 +69,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Simulation tick**: One fixed-length step of gameplay, physics, and AI. Rendering interpolates between ticks. See [ENG-ARCH](engine/architecture.md).
 - **Spec**: A doc in `engine/` or `game/` that explains a subsystem or feature (design) and states its requirements.
 - **Structural change**: An ECS operation that changes which entities, components, or resources exist, or the hierarchy: spawn, despawn, insert, removal, or re-parenting. It needs exclusive access to the world. See [ENG-CORE](engine/core.md).
+- **Sub-asset**: A named thing inside a source file, such as one animation in a glTF file, that content refers to by logical path, `#`, and name. See [ENG-ASSET](engine/assets.md).
 - **Teleported mark**: A flag on an entity that moved discontinuously, or was spawned or re-parented, so rendering draws it and its descendants without interpolation. See [ENG-ARCH](engine/architecture.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
 - **Transient component**: A component registered without serialization functions; saves and edit-mode snapshots skip it, and content can't set it. See [ENG-CORE](engine/core.md).

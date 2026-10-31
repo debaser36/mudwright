@@ -174,7 +174,7 @@ Loading ends with a transition to Play when both hold:
 
 Without registered gates, Loading ends as soon as the surroundings are loaded.
 
-A **load failure** is a failed load that the surroundings the player needs depend on, in any state, for example a corrupt area package, or a failed load of the world Edit needs. The facade requests Main menu with the error as its payload. This request is valid in every state except Exit, and outranks all others except Exit (see Transitions).
+A **load failure** is a failed load that the surroundings the player needs depend on, in any state, for example corrupt area data, or a failed load of the world Edit needs. The facade requests Main menu with the error as its payload. This request is valid in every state except Exit, and outranks all others except Exit (see Transitions).
 
 A load that nothing depends on yet is not a load failure. If a prefetch of an area the player doesn't need yet fails, the failure is logged and play continues. If the player later needs that area, it is loaded again, and a failure then is a load failure.
 
@@ -186,7 +186,7 @@ Hold is entered when the surroundings the player needs are not loaded (ENG-ARCH,
 
 If the loading that Hold waits for fails, it is a load failure, whether the state is Hold or Paused entered from Hold. The world is unloaded, Main menu shows the error, and the player loses progress since their last save. Such failures indicate a damaged installation, so no retry path exists.
 
-How the data content spec handles invalid content in an area is separate: content that it accepts, perhaps with errors reported, is not a loading failure.
+How the data content spec handles invalid content in an area is separate: content that it accepts, perhaps with errors reported, is not a loading failure. The same holds for a failed asset, which the assets and streaming spec replaces with a placeholder.
 
 #### Edit
 
@@ -252,7 +252,7 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
 - **ENG-LOOP-008** (MUST): Release builds offer no way to freeze or step the simulation.
   - Accept: In a release build, the test hook offers no freeze or step call, and no freeze or step action is registered.
 - **ENG-LOOP-009** (MUST): A load failure during Hold, or during Paused entered from Hold, shows an error, unloads the world, and enters Main menu.
-  - Accept: With an area package corrupted on disk, teleporting the player into that area ends in Main menu with an error naming the package, and the process keeps running. The same holds when the player pauses during that Hold.
+  - Accept: With an area's data corrupted on disk, teleporting the player into that area ends in Main menu with an error naming the package, and the process keeps running. The same holds when the player pauses during that Hold.
 - **ENG-LOOP-010** (MUST): A save requested while the surroundings the player needs are not loaded is serialized at the first save point after they are loaded.
   - Accept: A save requested during Hold produces a save file whose world state matches the world in the first frame after Hold ends, and no save file is written during Hold.
 - **ENG-LOOP-011** (MUST): In Exit, frames keep running until no save is pending, no job is running, and no urgent job is queued; the process then exits, with code 0 unless a write failed.
@@ -284,7 +284,7 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
   - Accept: Choosing a corrupt save from Paused shows an error, keeps Paused, and leaves the world unchanged. A compile-fail test that constructs a checked save outside the engine doesn't compile.
   - Refs: ENG-ARCH-034
 - **ENG-LOOP-025** (MUST): A load failure in Loading shows an error and enters Main menu.
-  - Accept: A save that passes its check but refers to a corrupted area package ends in Main menu with an error naming the package.
+  - Accept: A save that passes its check but refers to an area whose data is corrupted ends in Main menu with an error naming the package.
 - **ENG-LOOP-026** (MUST): Invalid timing settings panic at registration, naming the values.
   - Accept: A snapping tolerance of half a tick, a maximum of 0, and a tick rate of 90 with a maximum of 4 each panic before the window opens.
 - **ENG-LOOP-027** (MUST): A ready gate that has passed stays passed for the rest of that Loading.
@@ -311,7 +311,7 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
 - **ENG-LOOP-037** (MUST): Entering Exit cancels queued loading jobs, and no loading job starts afterward.
   - Accept: Quitting during Loading with 100 area jobs queued exits within 2 s, and no queued job starts after Exit is entered.
 - **ENG-LOOP-038** (MUST): A failed load that nothing depends on yet is logged and leaves the state unchanged.
-  - Accept: With the package of an area the player doesn't need corrupted, its failed prefetch logs one error and Play continues; walking into that area then ends in Main menu with an error.
+  - Accept: With the data of an area the player doesn't need corrupted, its failed prefetch logs one error and Play continues; walking into that area then ends in Main menu with an error.
 - **ENG-LOOP-039** (MUST): A failed save write in Exit shows the failure and waits for the player before the process exits with a non-zero code.
   - Accept: With a write made to fail by a test hook, the failure stays on screen for 10 s without input, and confirming it ends the process with a non-zero code.
 - **ENG-LOOP-040** (MUST): Stopping a play test from Play, Paused, or Hold enters Edit and restores the snapshot.
@@ -321,7 +321,7 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
 - **ENG-LOOP-042** (MUST): During a play test, a request for Main menu enters Edit, keeping its error payload.
   - Accept: Quitting to the main menu from Paused during a play test enters Edit; a load failure in Hold during a play test enters Edit and shows the error.
 - **ENG-LOOP-043** (MUST): A failed load of the world Edit needs shows an error and enters Main menu.
-  - Accept: With the edited world's area package corrupted, opening the editor ends in Main menu with an error naming the package.
+  - Accept: With the data of the edited world's area corrupted, opening the editor ends in Main menu with an error naming the package.
 
 ## Open questions
 

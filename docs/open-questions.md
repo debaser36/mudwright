@@ -19,15 +19,10 @@ Next free number: 015
 - Context: GAME-VIS defines the demo as the opening part of Mudgrave, but not the full game: its world size and number of regions, whether it needs world streaming, which languages it ships and how much dialogue is voiced, whether it is free or sold, and whether demo saves carry over to it (which constrains save-format stability). A larger world would make streaming an eventual engine requirement, which shapes the world and asset architecture even if the demo does not use it.
 - Blocks: Phase 2 game design (world size, number of regions); save-format stability. The engine side is settled: ENG-GOAL makes world streaming an engine goal.
 
-## Q-007: What happens to running state when hot-reloaded content changes its definition?
+## Q-008: How fine-grained are mod conflicts?
 
-- Context: ENG-GOAL makes data content hot-reloadable, including logic such as quest steps and routine rules. If a quest is active at step 3 and the reload removes step 3, or an NPC is mid-routine when its routine changes, the engine needs a rule: keep the old definition until the state ends, migrate the state, or reset it.
-- Blocks: the content and hot-reload spec.
-
-## Q-008: How fine-grained are mod conflicts, and what happens to invalid content?
-
-- Context: ENG-GOAL requires conflict reports when two mods change the same entry, and clear errors for invalid content. Open: whether two mods changing different fields of one entry conflict (whole-entry override is simpler; per-field merging spares modders patch mods), and whether an invalid entry, its file, or its whole mod is dropped.
-- Blocks: the mods spec; the content validation spec.
+- Context: ENG-GOAL requires conflict reports when two mods change the same entry. Open: whether two mods changing different fields of one entry conflict (whole-entry override is simpler; per-field merging spares modders patch mods). ENG-DATA settles what happens to invalid content.
+- Blocks: the mods spec.
 
 ## Q-009: How do daily routines react when world state gets in the way?
 

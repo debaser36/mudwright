@@ -251,7 +251,7 @@ How it fits the rest of the architecture:
 - **Effects**: effects are queued and applied in first-in, first-out order at the end of the phase that queued them. Effects chosen in the UI, such as a dialogue choice, arrive as UI commands: in states that run ticks they are applied in the pre-tick phase of the next tick, otherwise at the end of the UI update.
 - **No cascades within a tick**: effects queued while effects are being applied are deferred to the pre-tick phase of the next tick. A loop between effects therefore advances one step per tick and can never hang a tick, with no run-time limit; termination holds by construction, as ADR-0003 requires.
 - **State**: content logic keeps all persistent state in world-state variables and the deferred-effect queue, which saves capture with the rest of the world.
-- **Hot reload**: a reloaded entry replaces its compiled conditions and effects. Running state that refers to the entry follows Q-007.
+- **Hot reload**: a reloaded entry replaces its compiled conditions and effects. Running state that refers to the entry follows ENG-DATA (Hot reload).
 
 Assumption: conditions and effects are compiled to a small tree form when content is cooked or loaded, not interpreted from text on every evaluation.
 
@@ -319,7 +319,7 @@ Edit mode lives in the editor crate (layer 4, excluded from release builds; see 
 
 - Entering play takes an in-memory snapshot of the world through the save system's serialization. Leaving play restores that snapshot, so play never changes the world being edited.
 - The snapshot holds what a save holds: world state (see the glossary). Transient state, such as event queues, change epochs, physics caches, and audio playback, is cleared or rebuilt on restore.
-- Content edits made during play are kept: they live in source files and reach the world through hot reload, not through world state. On restore, the snapshot is resolved against the current content. With unchanged content, the restored world equals the snapshot exactly. A snapshot that refers to an entry changed or removed during play follows Q-007.
+- Content edits made during play are kept: they live in source files and reach the world through hot reload, not through world state. On restore, the snapshot is resolved against the current content. With unchanged content, the restored world equals the snapshot exactly. A snapshot that refers to an entry changed or removed during play follows ENG-DATA (Hot reload).
 - Restoring the snapshot exercises the save path on every play test, which also serves robustness.
 
 ### Kept-possible checklist
@@ -361,7 +361,7 @@ Each spec depends only on specs before it. Within that rule, the goals hardest t
 | 18 | Mods | Load order, conflict granularity, cooking mods in release builds. |
 | 19 | Diagnostics | Logging, the full profiler, crash reports, crashes that are not panics. |
 
-Q-008 is split across two specs: the data content spec answers what happens to invalid content, and the mods spec answers how fine-grained conflicts are.
+The data content spec answers what happens to invalid content, and the mods spec answers how fine-grained conflicts are (Q-008).
 
 Assumption: the placement of time and simulation, and of the four specs added in review (main loop and application states, world and areas, entities and inventories, dialogue and quests). Each spec gets its ID when it is created. Logging, crash reports, and per-phase timers exist from the first spec onward, as part of the core crate.
 
@@ -408,7 +408,7 @@ Assumption: the placement of time and simulation, and of the four specs added in
   - Accept: Scripted key presses during frames that run 0, 1, and 4 ticks are each seen by exactly one tick, with none dropped or duplicated. A key press consumed by an open screen reaches no tick. A key pressed and released while paused reaches no tick after resuming; a key pressed while paused and still held is seen as held by the first tick after resuming (ENG-ARCH-029).
 - **ENG-ARCH-019** (MUST): Content edits made during play mode stay in effect after leaving play mode.
   - Accept: Editing a dialogue entry during play, then leaving play, shows the edited dialogue in edit mode and in the next play session.
-  - Refs: Q-007
+  - Refs: ENG-DATA-016
 - **ENG-ARCH-020** (MUST): Entity names are unique within a place entry.
   - Accept: A test place entry with two entities of the same name is reported as invalid content, naming both locations, at cook time and at load time.
 - **ENG-ARCH-021** (MUST): Rendering interpolates world transforms between simulation ticks, except for entities marked as teleported and their descendants.
@@ -442,8 +442,7 @@ Assumption: the placement of time and simulation, and of the four specs added in
 
 ## Open questions
 
-- Q-007: running state when hot-reloaded content changes its definition. Affects how a reloaded entry replaces its compiled conditions and effects (Logic in content), and restoring a play snapshot that refers to a changed or removed entry (Edit mode).
-- Q-008: mod conflict granularity and handling of invalid content. Split between the data content spec and the mods spec (Subsystem spec order).
+- Q-008: mod conflict granularity. Goes to the mods spec (Subsystem spec order).
 - Q-010: how long saving may take, and whether it may hitch. Affects the frame budget and the save point in the frame sequence.
 
 ## References

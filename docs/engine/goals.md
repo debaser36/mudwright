@@ -184,10 +184,10 @@ Assumption: data content text is keyed by its entry and field, not by hand-writt
 
 - **Data content as text**: data content lives in human-readable text files that diff cleanly in git and can be edited by hand or in the editor. Assets stay in their binary source formats, such as glTF, PNG, or Ogg.
 - **Cooking**: a build step turns content sources into packages optimized for loading and streaming. Release builds load cooked packages only; development builds run straight from sources. Release builds include the cooker for mods (see Mods).
-- **Hot reload**: development builds pick up changed data content while running, within the hot-reload budget. This includes logic that lives in content, such as dialogue conditions, quest steps, and the daily routines inside character definitions. Assets should hot-reload too, without a budget. An invalid edit keeps the previous version active and reports the error. What happens to running state, such as an active quest, when its definition changes is open (Q-007). Changes to engine or game code need a restart.
+- **Hot reload**: development builds pick up changed data content while running, within the hot-reload budget. This includes logic that lives in content, such as dialogue conditions, quest steps, and the daily routines inside character definitions. Assets should hot-reload too, without a budget. An invalid edit keeps the previous version active and reports the error. ENG-DATA defines what happens to running state, such as an active quest, when its definition changes. Changes to engine or game code need a restart.
 - **Editor as edit mode**: the editor is a mode of the engine executable that switches between editing and playing in place. Dedicated views, such as for characters (backstory, daily routine, clothing) or for equipment (stats, descriptions), are panels in edit mode.
 - **Editor is separable**: editor code can be excluded from release builds at compile time. If Q-003 gives players edit mode, this goal is revisited.
-- **Validation**: content is validated when it is cooked and when it is loaded. Errors name the file, the location within it (line and column in a text file, or a key path in structured data), the entry, and, for mod content, the mod. Corrupt assets are reported the same way, naming the asset file. What happens to the invalid unit (the entry, the file, or the whole mod) is open (Q-008).
+- **Validation**: content is validated when it is cooked and when it is loaded. Errors name the file, the location within it (line and column in a text file, or a key path in structured data), the entry, and, for mod content, the mod. Corrupt assets are reported the same way, naming the asset file. ENG-DATA defines what happens to the invalid unit (the entry, the file, or the whole mod).
 
 ### Non-goals
 
@@ -284,8 +284,7 @@ Thresholds in `Accept:` lines that are not stated in the Design section are assu
 ## Open questions
 
 - Q-003: which mod capabilities a game exposes, and whether players get edit mode. Affects whether edit mode must work on release-like builds.
-- Q-007: running state when hot-reloaded content changes its definition.
-- Q-008: mod conflict granularity and handling of invalid content.
+- Q-008: mod conflict granularity.
 - Q-009: how daily routines react when world state gets in the way.
 - Q-010: how long saving may take, and whether it may hitch.
 - Q-011: tie-breaking and switching stability when selecting NPCs for full simulation.

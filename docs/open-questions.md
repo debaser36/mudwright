@@ -6,7 +6,7 @@ Next free number: 015
 
 ## Q-003: What does modding support cover?
 
-- Context: GAME-VIS makes player modding a goal. The engine side is settled in ENG-GOAL: mods replace and add content in a load order, with no mod scripting. Still open on the game side: which content kinds Mudcrown lets mods add, whether players get the editor (edit mode), and whether content formats stay stable across game updates.
+- Context: GAME-VIS makes player modding a goal. The engine side is settled in ENG-GOAL: mods replace and add content in a load order, with no mod scripting. Still open on the game side: which content kinds Mudgrave lets mods add, whether players get the editor (edit mode), and whether content formats stay stable across game updates.
 - Blocks: Phase 2 game design (modding); release build configuration.
 
 ## Q-005: Do the licenses of third-party asset packs allow redistribution in the free demo and in mods?
@@ -14,9 +14,9 @@ Next free number: 015
 - Context: GAME-VIS starts from free or bought asset packs as placeholders. Bought packs often allow use in a shipped game but forbid redistributing the raw assets, which matters if the demo ships with them or if mod tools expose them.
 - Blocks: choice of asset packs for the demo; Q-003 (modding extent).
 
-## Q-006: What is the scope of Mudcrown beyond the demo?
+## Q-006: What is the scope of Mudgrave beyond the demo?
 
-- Context: GAME-VIS defines the demo as the opening part of Mudcrown, but not the full game: its world size and number of regions, whether it needs world streaming, which languages it ships and how much dialogue is voiced, whether it is free or sold, and whether demo saves carry over to it (which constrains save-format stability). A larger world would make streaming an eventual engine requirement, which shapes the world and asset architecture even if the demo does not use it.
+- Context: GAME-VIS defines the demo as the opening part of Mudgrave, but not the full game: its world size and number of regions, whether it needs world streaming, which languages it ships and how much dialogue is voiced, whether it is free or sold, and whether demo saves carry over to it (which constrains save-format stability). A larger world would make streaming an eventual engine requirement, which shapes the world and asset architecture even if the demo does not use it.
 - Blocks: Phase 2 game design (world size, number of regions); save-format stability. The engine side is settled: ENG-GOAL makes world streaming an engine goal.
 
 ## Q-007: What happens to running state when hot-reloaded content changes its definition?
@@ -44,9 +44,9 @@ Next free number: 015
 - Context: ENG-GOAL caps full simulation at the NPC budget, engaged NPCs first, then the nearest. Undecided: the tie-break between NPCs at equal distance, and hysteresis, so that two NPCs at nearly the same distance do not swap between full and plausible simulation every frame.
 - Blocks: the time and simulation spec.
 
-## Q-012: Are the names Mudcrown and Mudwright free to use?
+## Q-012: Are the names Mudgrave and Mudwright free to use?
 
-- Context: GAME-VIS releases the demo publicly under the name Mudcrown, with the engine named Mudwright. Neither name has been checked against trademarks or existing games.
+- Context: GAME-VIS releases the demo publicly under the name Mudgrave, with the engine named Mudwright. The 2026-10-31 check found no game, store listing, or .com registration under either name. Still open: searches of the trademark registers (TMview, USPTO, WIPO) for both names, which need a browser, and how close Mudgrave sits to MudGate, a fantasy RPG on Steam (2025).
 - Blocks: public release of the demo.
 
 ## Q-013: What are the values in the demo's definition of done?

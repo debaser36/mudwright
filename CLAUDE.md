@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Spec-first project: **Mudwright**, a reusable RPG engine, and **Mudcrown**, the first game built on it (GAME-VIS).
+Spec-first project: **Mudwright**, a reusable RPG engine, and **Mudgrave**, the first game built on it (GAME-VIS).
 The repository directory still has the old placeholder name `crunchMunch`; Nico renames it outside a session.
 
 ## Current phase: docs only

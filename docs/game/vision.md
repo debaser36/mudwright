@@ -2,7 +2,7 @@
 id: GAME-VIS
 title: Game vision
 status: accepted
-summary: Pitch, pillars, audience, platforms, scope, and non-goals of Mudcrown, the first game built on the engine.
+summary: Pitch, pillars, audience, platforms, scope, and non-goals of Mudgrave, the first game built on the engine.
 depends: [ENG-GOAL]
 ---
 
@@ -43,9 +43,9 @@ Death: the player sees a death screen and then loads a save. There is no respawn
 
 ### Role of the first game
 
-Mudcrown is the engine testbed. Its job is to force real requirements onto the engine and to show that the engine can carry a game of this kind.
+Mudgrave is the engine testbed. Its job is to force real requirements onto the engine and to show that the engine can carry a game of this kind.
 
-The first deliverable is the demo: the opening part of Mudcrown, released free to the public, not sold. The full game continues past the demo; its scope and release model are open (Q-006). World size, combat, and audience below describe the demo.
+The first deliverable is the demo: the opening part of Mudgrave, released free to the public, not sold. The full game continues past the demo; its scope and release model are open (Q-006). World size, combat, and audience below describe the demo.
 
 ### Demo definition of done
 
@@ -107,7 +107,7 @@ Players can mod the game. This is an explicit goal. The engine lets mods replace
 
 ### Name
 
-The game is called **Mudcrown**. The name is dark with a wry edge and may hint at the story. The engine and project have their own name, **Mudwright**, so the engine's identity is not tied to its first game. Neither name has been checked against trademarks or existing games yet (Q-012).
+The game is called **Mudgrave**, from mud, grave, and the noble title margrave. The name is dark with a wry edge and may hint at the story. An earlier name, Mudcrown, was dropped because another game already uses it. The engine and project have their own name, **Mudwright**, so the engine's identity is not tied to its first game. Neither name has been cleared against trademarks yet (Q-012).
 
 ### What the game adds on top of the engine
 
@@ -129,7 +129,7 @@ ENG-GOAL covers every engine capability this game needs. The game adds only rule
 
 - Q-003: extent of modding support.
 - Q-005: asset-pack licenses and redistribution.
-- Q-006: scope of Mudcrown beyond the demo.
+- Q-006: scope of Mudgrave beyond the demo.
 - Q-012: trademark check of the names.
 - Q-013: values for the demo's definition of done.
 

@@ -353,13 +353,14 @@ Each spec depends only on specs before it. Within that rule, the goals hardest t
 | 10 | Dialogue and quests | Runtime of conversations and quest state. |
 | 11 | Rendering | 3D rendering, cameras, interpolation, the GPU budget split. |
 | 12 | Physics and movement | Collision and character movement. |
-| 13 | Animation and combat | Character animation, hit detection, projectiles, visual effects, combat AI. |
-| 14 | Audio | Sound effects, music, and voice-over. |
-| 15 | UI | The toolkit and the screens: menus, settings, dialogue and inventory; focus among screens. |
-| 16 | Localization | Keys, fallback, text shaping, the translation exchange format. |
-| 17 | Editor | Edit mode and its panels. |
-| 18 | Mods | Load order, conflict granularity, cooking mods in release builds. |
-| 19 | Diagnostics | Logging, the full profiler, crash reports, crashes that are not panics. |
+| 13 | Terrain | The height grid of ADR-0010: source format, cooking, material layers, level of detail, hole authoring. |
+| 14 | Animation and combat | Character animation, hit detection, projectiles, visual effects, combat AI. |
+| 15 | Audio | Sound effects, music, and voice-over. |
+| 16 | UI | The toolkit and the screens: menus, settings, dialogue and inventory; focus among screens. |
+| 17 | Localization | Keys, fallback, text shaping, the translation exchange format. |
+| 18 | Editor | Edit mode and its panels. |
+| 19 | Mods | Load order, conflict granularity, cooking mods in release builds. |
+| 20 | Diagnostics | Logging, the full profiler, crash reports, crashes that are not panics. |
 
 The data content spec answers what happens to invalid content, and the mods spec answers how fine-grained conflicts are (Q-008).
 

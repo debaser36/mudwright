@@ -27,6 +27,7 @@ Generated from front matter by `just index`; do not edit by hand.
 | ENG-GOAL | [Engine goals](engine/goals.md) | accepted | What reusable means for Mudwright, target platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, and non-goals. |
 | ENG-LOOP | [Main loop and application states](engine/main-loop.md) | accepted | Refines the main loop and application-state contract in ENG-ARCH: tick timing, the state model and its registration, transition requests and conflicts, the lifecycles of the built-in states, the pre-tick queue, and the save point. |
 | ENG-PLAT | [Platform](engine/platform.md) | accepted | The platform crate: windowing and OS events, input devices and bindings, timing sources, file system paths, supported OS versions, and how the Windows build is produced. |
+| ENG-WORLD | [World and areas](engine/world.md) | accepted | The world's structure: regions and areas, terrain's place in them, in-place interiors, the place content kind, spawning from place entries, which areas load around the player, the surroundings the player needs, persistent-ID derivation, the area record, and hot reload of places. |
 
 ### Game
 
@@ -46,5 +47,7 @@ Generated from front matter by `just index`; do not edit by hand.
 | ADR-0006 | [Identify assets by logical path, hashed to a 64-bit ID when cooked](decisions/ADR-0006-asset-identity.md) | accepted | Content refers to an asset by its path under the content root; the cooker hashes that path to a 64-bit asset ID; no GUID sidecar files and no name registry. |
 | ADR-0007 | [Stream texture mip levels from the start](decisions/ADR-0007-texture-mip-streaming.md) | accepted | Textures load their low-resolution mip levels first and their higher mip levels on demand, up to a VRAM budget, from the first version of the engine; all other assets load whole unless their kind opts in. |
 | ADR-0008 | [Write data content in TOML, with a dedicated syntax for dialogue](decisions/ADR-0008-data-content-format.md) | accepted | Every content kind except dialogue is written in TOML; dialogue has a screenplay-like syntax with an engine-owned parser; no RON, YAML, KDL, or custom general format. |
+| ADR-0009 | [Divide regions into authored areas, one per place entry](decisions/ADR-0009-authored-areas.md) | accepted | Each place entry is one area, with bounds the cooker computes from its contents and its own load distance; areas may overlap; no automatic grid and no separate mechanism for interiors. |
+| ADR-0010 | [Use one height grid per region for terrain](decisions/ADR-0010-terrain-height-grid.md) | accepted | A region's terrain is one height grid with a per-cell hole mask, loaded whole with the region and not divided into tiles; a new terrain spec owns it. |
 
 <!-- index:end -->

@@ -5,10 +5,14 @@ Every project term is defined here exactly once; other docs use the term without
 - **Acceptance criterion**: An observable, measurable check that shows a requirement is met; written as `Accept:` under the requirement.
 - **Action**: A named game input, such as jump or move, that bindings map device inputs to; the simulation reads actions, never devices. See [ENG-PLAT](engine/platform.md).
 - **Action set**: A named group of actions for one situation, such as on foot or dialogue, enabled by application states and screens. See [ENG-PLAT](engine/platform.md).
+- **Active area**: An area whose condition held at the last check, or that has none; only active areas can load. See [ENG-WORLD](engine/world.md).
+- **Active region**: The one region that is loaded at any moment. See [ENG-WORLD](engine/world.md).
 - **ADR**: Architecture decision record. A short doc in `decisions/` that records one decision, the options considered, and its consequences.
+- **Always-loaded area**: An area that loads with its region and stays until the region unloads, such as distant scenery. See [ENG-WORLD](engine/world.md).
 - **Application point**: One of the two moments at which transition requests take effect: step 0 of a frame, and right after a tick. See [ENG-LOOP](engine/main-loop.md).
 - **Application state**: The engine's current mode, such as main menu, loading, play, or paused; it decides whether simulation ticks run and where input goes. Games can register more. See [ENG-ARCH](engine/architecture.md).
-- **Area**: The unit of the world that streaming loads and unloads as a whole; a region consists of one or more areas. See [ENG-ARCH](engine/architecture.md).
+- **Area**: The unit of the world that streaming loads and unloads as a whole, defined by one place entry; a region consists of one or more areas, which may overlap. See [ADR-0009](decisions/ADR-0009-authored-areas.md).
+- **Area table**: The cooked per-region list of each area's bounds, load distance, condition, and asset list, which lets the engine pick areas without reading place entries. See [ENG-WORLD](engine/world.md).
 - **Asset**: A media file in a binary source format, such as a mesh, texture, animation, or sound; contrast with data content.
 - **Asset ID**: The 64-bit hash of a logical path or sub-asset reference, used by cooked data and the runtime. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
 - **Asset kind**: A type of asset with its own cooked format, such as a texture, mesh, or sound. See [ENG-ASSET](engine/assets.md).
@@ -41,11 +45,15 @@ Every project term is defined here exactly once; other docs use the term without
 - **Held state**: The current state of input devices, such as which keys are down and where sticks point, read once per frame. See [ENG-ARCH](engine/architecture.md).
 - **Hitch**: A single frame that takes noticeably longer than the frame budget; the threshold is set in [ENG-GOAL](engine/goals.md).
 - **Hold**: The application state in which the player waits behind a fade until the surroundings they need are loaded; game time does not pass. See [ENG-ARCH](engine/architecture.md).
+- **Holder area**: The area that world state records as holding a persistent entity; the entity unloads and loads with it. See [ENG-WORLD](engine/world.md).
 - **Hot reload**: Applying changed content to a running development build without restarting it.
 - **Import rules file**: An optional file in a content directory that sets import settings, by name pattern, for the files below it. See [ENG-ASSET](engine/assets.md).
+- **Lead**: The margin by which an area must load before the player needs it: an area is required within its load distance minus the lead. See [ENG-WORLD](engine/world.md).
+- **Load distance**: The distance from an area's bounds within which the player makes that area wanted. Each area has its own. See [ENG-WORLD](engine/world.md).
 - **Load failure**: A failed load that the surroundings the player needs depend on, or of the world the editor needs; it ends in Main menu with an error. See [ENG-LOOP](engine/main-loop.md).
 - **Load group**: A set of assets requested together, such as everything an area needs, that reports its progress as a whole. See [ENG-ASSET](engine/assets.md).
 - **Load order**: The order in which active mods are applied; when two mods change the same entry, the later one wins.
+- **Load set**: The set of areas that are loaded or loading. See [ENG-WORLD](engine/world.md).
 - **Logical path**: An asset's path under the content root, without the file extension, by which content refers to it. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
 - **Mip level**: A copy of a texture at a reduced resolution; each level has a quarter of the pixels of the one above it. See [ADR-0007](decisions/ADR-0007-texture-mip-streaming.md).
 - **Mod**: A set of content that replaces or adds data and assets in a game, made by players rather than the game's author.
@@ -59,19 +67,24 @@ Every project term is defined here exactly once; other docs use the term without
 - **Persistent ID**: A stable identity for an entity that survives saves and streaming, unlike its runtime entity ID. See [ENG-ARCH](engine/architecture.md).
 - **Phase**: A named, ordered group of systems in the frame sequence, such as pre-tick or render-extract. See [ENG-ARCH](engine/architecture.md).
 - **Pillar**: One of the ranked core principles in a game vision; when two pillars conflict, the higher-ranked one wins.
-- **Place entry**: An entry of the place content kind; it defines a part of the world and the named entities placed in it. See [ENG-ARCH](engine/architecture.md).
+- **Place entry**: An entry of the place content kind; it defines one area and the named entities placed in it. See [ADR-0009](decisions/ADR-0009-authored-areas.md).
 - **Play test**: A run of the game started from Edit; it ends when Edit is entered again, which restores the snapshot. See [ENG-LOOP](engine/main-loop.md).
 - **Query function**: A function registered by the engine or a game that conditions call to read world state, such as whether the player has an item. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Ready gate**: A check a game registers that must pass before Loading ends and Play begins, such as shader warm-up or a key press on the loading screen. See [ENG-LOOP](engine/main-loop.md).
 - **Reference machine**: The one concrete computer on which performance budgets are verified. See [ENG-GOAL](engine/goals.md).
+- **Refresh effect**: The effect that re-checks area conditions at a moment a game chooses, instead of waiting for the next load or region entry. See [ENG-WORLD](engine/world.md).
 - **Region**: A contiguous, bounded part of a game world that forms one continuous play space, with its own coordinate origin. See [ADR-0004](decisions/ADR-0004-world-coordinates.md).
+- **Region entry**: An entry of the region content kind; it holds a region's terrain and view distance. See [ENG-WORLD](engine/world.md).
 - **Replace marker**: The `replace = true` line that a mod entry needs to replace an earlier entry of the same kind and ID. See [ENG-DATA](engine/data-content.md).
+- **Required area**: A wanted area within its load distance minus the lead; the player is held if it is not loaded. See [ENG-WORLD](engine/world.md).
 - **Requirement**: One testable behavior a spec demands, with a stable ID (format in [conventions](conventions.md)) and a keyword: MUST, SHOULD, or MAY.
 - **Resource**: A typed singleton stored in the ECS world, at most one per Rust type, for state that belongs to the world as a whole, such as the in-game clock. Not a synonym for asset. See [ENG-CORE](engine/core.md).
 - **Resume target**: The application state a state was entered from; a resume transition returns to it, so Paused returns to Play or Hold. See [ENG-LOOP](engine/main-loop.md).
+- **Scenery**: Static, unnamed objects in a place entry, baked into one block per area and handed to render and physics directly; they are not entities. See [ENG-WORLD](engine/world.md).
 - **Simulation tick**: One fixed-length step of gameplay, physics, and AI. Rendering interpolates between ticks. See [ENG-ARCH](engine/architecture.md).
 - **Source format**: A text format that data content is written in: the general format or the dialogue syntax. See [ENG-DATA](engine/data-content.md).
 - **Spec**: A doc in `engine/` or `game/` that explains a subsystem or feature (design) and states its requirements.
+- **Streaming focus**: The position that area distances are measured from: the player, unless a game moves it. See [ENG-WORLD](engine/world.md).
 - **Structural change**: An ECS operation that changes which entities, components, or resources exist, or the hierarchy: spawn, despawn, insert, removal, or re-parenting. It needs exclusive access to the world. See [ENG-CORE](engine/core.md).
 - **Sub-asset**: A named thing inside a source file, such as one animation in a glTF file, that content refers to by logical path, `#`, and name. See [ENG-ASSET](engine/assets.md).
 - **Sub-entry**: An identified part of an entry that running state can point at, such as a quest step or dialogue node; content refers to it by entry ID, `#`, and its own ID. See [ENG-DATA](engine/data-content.md).
@@ -79,6 +92,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
 - **Transient component**: A component registered without serialization functions; saves and edit-mode snapshots skip it, and content can't set it. See [ENG-CORE](engine/core.md).
 - **UI command**: A player action from a screen, such as equipping an item or choosing a dialogue line, queued for the simulation instead of changing the world directly. See [ENG-ARCH](engine/architecture.md).
+- **Wanted area**: An active area whose load distance contains the streaming focus; it enters the load set. See [ENG-WORLD](engine/world.md).
 - **World state**: All persistent state of a running game, which a save holds: the saveable components of persistent entities, world-state variables, the in-game clock, the simulation's random state, the deferred-effect queue, the persistent-ID counter, the record of which area holds each persistent entity, the record of destroyed entities, and the stored state of unloaded areas. See [ENG-ARCH](engine/architecture.md).
 - **World streaming**: Loading and unloading parts of the world in the background while the player moves, so the whole world never needs to be in memory at once.
 - **World-state variable**: A named, typed value in world state, declared by content or game code, that conditions read and effects change. See [ENG-ARCH](engine/architecture.md).

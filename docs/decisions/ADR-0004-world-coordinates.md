@@ -62,7 +62,7 @@ Assumption: the bound applies to the vertical axis too.
 
 - Easier: one vector type for positions in every subsystem. Physics stays open between rapier3d and Jolt without their double-precision modes. GPU data needs no camera-relative conversion.
 - Required: content validation rejects any placed position outside the bound, at cook and load time, as invalid content (ENG-GOAL-010, ENG-GOAL-031).
-- Required: the world and areas spec defines what happens to an entity that leaves the bound at run time, for example by falling, and how the player moves between regions (Q-014).
+- Required: the world and areas spec defines what happens to an entity that leaves the bound at run time, for example by falling, and how the player moves between regions (ENG-WORLD, Regions and region travel).
 - Required: the test game includes a region that reaches the bound, so movement, animation, and physics are tested at its edge.
 - Harder: a single continuous play space larger than 8 × 8 km. Supporting one later needs a new ADR that supersedes this one.
 - Q-006 keeps its game-side scope question, but a larger full game no longer changes the coordinate scheme; it changes the number of regions.

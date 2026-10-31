@@ -6,12 +6,14 @@ Every project term is defined here exactly once; other docs use the term without
 - **Action**: A named game input, such as jump or move, that bindings map device inputs to; the simulation reads actions, never devices. See [ENG-PLAT](engine/platform.md).
 - **Action set**: A named group of actions for one situation, such as on foot or dialogue, enabled by application states and screens. See [ENG-PLAT](engine/platform.md).
 - **ADR**: Architecture decision record. A short doc in `decisions/` that records one decision, the options considered, and its consequences.
+- **Application point**: One of the two moments at which transition requests take effect: step 0 of a frame, and right after a tick. See [ENG-LOOP](engine/main-loop.md).
 - **Application state**: The engine's current mode, such as main menu, loading, play, or paused; it decides whether simulation ticks run and where input goes. Games can register more. See [ENG-ARCH](engine/architecture.md).
 - **Area**: The unit of the world that streaming loads and unloads as a whole; a region consists of one or more areas. See [ENG-ARCH](engine/architecture.md).
 - **Asset**: A media file in a binary source format, such as a mesh, texture, animation, or sound; contrast with data content.
 - **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
 - **Change epoch**: The counter that ECS change detection compares against; it advances separately from simulation ticks. See [ENG-ARCH](engine/architecture.md).
+- **Checked save**: A value that only the engine's save check creates; a Loading request for a save must carry one. See [ENG-LOOP](engine/main-loop.md).
 - **Command buffer**: A queue of spawns, despawns, and component changes recorded during iteration and applied afterward. See [ENG-ARCH](engine/architecture.md).
 - **Condition**: A read-only expression in the engine's condition language that content uses to test world state, such as whether a dialogue line is available. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Content kind**: A category of data content with its own format, such as dialogue, quest, character, item, or place.
@@ -25,6 +27,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
 - **Effect**: A change to world state triggered by content, such as giving an item or starting a quest, drawn from a set of registered effect types. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Entry**: One identified definition within data content, such as a single item or quest; the unit that mods replace and conflicts are reported on.
+- **Entry frame**: A frame in which a state that runs ticks is entered, or a freeze ends; it discards its frame time and runs no further tick. See [ENG-LOOP](engine/main-loop.md).
 - **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
 - **Glibc floor**: The oldest glibc version that Linux release builds link against, and so the oldest one a player's system may have. See [ENG-PLAT](engine/platform.md).
 - **Handle**: A generational index that refers to a pooled engine object, such as an entity or asset, instead of a Rust reference; a handle to a removed object is detected as stale. See [ENG-CORE](engine/core.md).
@@ -32,15 +35,18 @@ Every project term is defined here exactly once; other docs use the term without
 - **Hitch**: A single frame that takes noticeably longer than the frame budget; the threshold is set in [ENG-GOAL](engine/goals.md).
 - **Hold**: The application state in which the player waits behind a fade until the surroundings they need are loaded; game time does not pass. See [ENG-ARCH](engine/architecture.md).
 - **Hot reload**: Applying changed content to a running development build without restarting it.
+- **Load failure**: A failed load that the surroundings the player needs depend on, or of the world the editor needs; it ends in Main menu with an error. See [ENG-LOOP](engine/main-loop.md).
 - **Load order**: The order in which active mods are applied; when two mods change the same entry, the later one wins.
 - **Mod**: A package of content that replaces or adds data and assets in a game, made by players rather than the game's author.
 - **Mudcrown**: The first game built on Mudwright; a Gothic-style 3D fantasy RPG whose first part ships as the demo. See [GAME-VIS](game/vision.md).
 - **Mudwright**: The project and its engine, a reusable engine for 3D RPGs.
+- **Pending save**: A save that has been requested but not yet serialized or dropped. See [ENG-LOOP](engine/main-loop.md).
 - **Persistent entity**: An entity that can be saved or referenced across areas, and so has a persistent ID. See [ENG-ARCH](engine/architecture.md).
 - **Persistent ID**: A stable identity for an entity that survives saves and streaming, unlike its runtime entity ID. See [ENG-ARCH](engine/architecture.md).
 - **Phase**: A named, ordered group of systems in the frame sequence, such as pre-tick or render-extract. See [ENG-ARCH](engine/architecture.md).
 - **Pillar**: One of the ranked core principles in a game vision; when two pillars conflict, the higher-ranked one wins.
 - **Place entry**: An entry of the place content kind; it defines a part of the world and the named entities placed in it. See [ENG-ARCH](engine/architecture.md).
+- **Play test**: A run of the game started from Edit; it ends when Edit is entered again, which restores the snapshot. See [ENG-LOOP](engine/main-loop.md).
 - **Query function**: A function registered by the engine or a game that conditions call to read world state, such as whether the player has an item. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Ready gate**: A check a game registers that must pass before Loading ends and Play begins, such as shader warm-up or a key press on the loading screen. See [ENG-LOOP](engine/main-loop.md).
 - **Reference machine**: The one concrete computer on which performance budgets are verified. See [ENG-GOAL](engine/goals.md).

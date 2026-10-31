@@ -221,7 +221,9 @@ Engine code, game code, effects, screens, and the editor request transitions thr
 | Play | Hold, and back | The surroundings the player needs are missing, then loaded. |
 | Hold | Paused, and back | The player pauses during a hold. |
 | Paused, Hold | Main menu | Quit to the main menu; the world is unloaded. |
-| Edit | Play, and back | Starting or stopping a play test (see Edit mode). |
+| Edit | Play | Starting a play test (see Edit mode). |
+| Play, Paused, Hold | Edit | Stopping a play test (see Edit mode). |
+| Edit | Main menu | Loading the edited world fails. An error is shown. |
 | Any | Exit | Quit. A save that is being written finishes first, unless a close request ends the process during Exit (ENG-LOOP, Exit). |
 
 Assumption: transitions to and from game-registered states are defined by the game; the engine enforces only that a state requiring a world is entered with one loaded.

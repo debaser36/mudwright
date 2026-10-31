@@ -176,7 +176,7 @@ flowchart TB
 6. **Audio**: playback commands go to the audio thread.
 7. **Submit rendering**.
 
-**Saves**: a requested save, or an edit-mode snapshot, is serialized on the main thread between step 3 and step 4, at a tick boundary, so it captures a consistent state. A worker job then writes the bytes to disk with an atomic replace (ENG-GOAL-013). A save requested while a write is in progress waits for that write to finish. How long serializing and writing may take is Q-010.
+**Saves**: a requested save, or an edit-mode snapshot, is serialized on the main thread between step 3 and step 4, at a tick boundary, so it captures a consistent state. The one exception is a transition that unloads the world, which serializes a pending save first, also at a tick boundary (ENG-LOOP, Save point). A worker job then writes the bytes to disk with an atomic replace (ENG-GOAL-013). A save requested while a write is in progress waits for that write to finish. How long serializing and writing may take is Q-010.
 
 #### Input routing
 
@@ -222,7 +222,7 @@ Engine code, game code, effects, screens, and the editor request transitions thr
 | Hold | Paused, and back | The player pauses during a hold. |
 | Paused, Hold | Main menu | Quit to the main menu; the world is unloaded. |
 | Edit | Play, and back | Starting or stopping a play test (see Edit mode). |
-| Any | Exit | Quit. A save that is being written finishes first. |
+| Any | Exit | Quit. A save that is being written finishes first, unless a close request ends the process during Exit (ENG-LOOP, Exit). |
 
 Assumption: transitions to and from game-registered states are defined by the game; the engine enforces only that a state requiring a world is entered with one loaded.
 
@@ -248,7 +248,7 @@ How it fits the rest of the architecture:
 - **Evaluation**: conditions are evaluated on the main thread, by systems in the tick phase or by screens during the UI update. They only read the world.
 - **Effects**: effects are queued and applied in first-in, first-out order at the end of the phase that queued them. Effects chosen in the UI, such as a dialogue choice, arrive as UI commands: in states that run ticks they are applied in the pre-tick phase of the next tick, otherwise at the end of the UI update.
 - **No cascades within a tick**: effects queued while effects are being applied are deferred to the pre-tick phase of the next tick. A loop between effects therefore advances one step per tick and can never hang a tick, with no run-time limit; termination holds by construction, as ADR-0003 requires.
-- **State**: content logic keeps all persistent state in world-state variables, which saves capture with the rest of the world.
+- **State**: content logic keeps all persistent state in world-state variables and the deferred-effect queue, which saves capture with the rest of the world.
 - **Hot reload**: a reloaded entry replaces its compiled conditions and effects. Running state that refers to the entry follows Q-007.
 
 Assumption: conditions and effects are compiled to a small tree form when content is cooked or loaded, not interpreted from text on every evaluation.

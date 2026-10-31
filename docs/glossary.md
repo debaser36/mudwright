@@ -42,10 +42,12 @@ Every project term is defined here exactly once; other docs use the term without
 - **Pillar**: One of the ranked core principles in a game vision; when two pillars conflict, the higher-ranked one wins.
 - **Place entry**: An entry of the place content kind; it defines a part of the world and the named entities placed in it. See [ENG-ARCH](engine/architecture.md).
 - **Query function**: A function registered by the engine or a game that conditions call to read world state, such as whether the player has an item. See [ADR-0003](decisions/ADR-0003-content-logic.md).
+- **Ready gate**: A check a game registers that must pass before Loading ends and Play begins, such as shader warm-up or a key press on the loading screen. See [ENG-LOOP](engine/main-loop.md).
 - **Reference machine**: The one concrete computer on which performance budgets are verified. See [ENG-GOAL](engine/goals.md).
 - **Region**: A contiguous, bounded part of a game world that forms one continuous play space, with its own coordinate origin. See [ADR-0004](decisions/ADR-0004-world-coordinates.md).
 - **Requirement**: One testable behavior a spec demands, with a stable ID (format in [conventions](conventions.md)) and a keyword: MUST, SHOULD, or MAY.
 - **Resource**: A typed singleton stored in the ECS world, at most one per Rust type, for state that belongs to the world as a whole, such as the in-game clock. Not a synonym for asset. See [ENG-CORE](engine/core.md).
+- **Resume target**: The application state a state was entered from; a resume transition returns to it, so Paused returns to Play or Hold. See [ENG-LOOP](engine/main-loop.md).
 - **Simulation tick**: One fixed-length step of gameplay, physics, and AI. Rendering interpolates between ticks. See [ENG-ARCH](engine/architecture.md).
 - **Spec**: A doc in `engine/` or `game/` that explains a subsystem or feature (design) and states its requirements.
 - **Structural change**: An ECS operation that changes which entities, components, or resources exist, or the hierarchy: spawn, despawn, insert, removal, or re-parenting. It needs exclusive access to the world. See [ENG-CORE](engine/core.md).

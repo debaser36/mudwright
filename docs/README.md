@@ -23,6 +23,7 @@ Generated from front matter by `just index`; do not edit by hand.
 | ENG-ARCH | [Engine architecture](engine/architecture.md) | accepted | How Mudwright is structured: engine/game boundary, crate layering, ECS data model, fixed-tick main loop, application states, threading, content logic, error handling, frame budget split, edit/play modes, and the order of subsystem specs. |
 | ENG-CORE | [Core and ECS](engine/core.md) | accepted | The core crate's services (math, handles, errors, logging, timers, worker pool, transition requests) and the ECS in implementable detail, refining the contract in ENG-ARCH. |
 | ENG-GOAL | [Engine goals](engine/goals.md) | accepted | What reusable means for Mudwright, target platforms and hardware baseline, performance budgets, ranked quality attributes, capability goals, and non-goals. |
+| ENG-LOOP | [Main loop and application states](engine/main-loop.md) | review | Refines the main loop and application-state contract in ENG-ARCH: tick timing, the state model and its registration, transition requests and conflicts, the lifecycles of the built-in states, the pre-tick queue, and the save point. |
 | ENG-PLAT | [Platform](engine/platform.md) | accepted | The platform crate: windowing and OS events, input devices and bindings, timing sources, file system paths, supported OS versions, and how the Windows build is produced. |
 
 ### Game

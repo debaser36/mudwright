@@ -204,6 +204,7 @@ Built-in states:
 | Paused | Loaded | No | Rendering and UI keep running. Each game decides which screens pause, for example the inventory but not dialogue. |
 | Hold | Partly loaded | No | Entered whenever the surroundings the player needs are not loaded, for example after a teleport or above the streaming traversal speed (ENG-GOAL-030). Shows a fade or indicator instead of the world. Game time does not pass. |
 | Edit | Loaded | No | Development builds only (see Edit mode). |
+| Exit | Unchanged until shutdown | No | Waits for a save being written, with frames still running, then shuts down. |
 
 Games register more states, such as a cutscene or character creation. Each registered state declares whether ticks run, whether a world is required, and which screens are active.
 

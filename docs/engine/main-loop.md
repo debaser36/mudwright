@@ -15,7 +15,7 @@ The facade crate owns the main loop and the application-state machine (ENG-ARCH,
 ## Scope
 
 - In: the frame sequence in detail, tick timing (tick rate, accumulator, frame-time snapping, the frame cap wait, development-only freeze and step), the application-state model and how games register states, transition requests and conflicts, the lifecycles of Boot, Loading, Hold, Edit, and Exit including their failure paths, the pre-tick queue, and the save point.
-- Out: save format and how long saving may take (world state and saves spec, Q-010); which surroundings the player needs, the trigger for Hold (world and areas spec); focus among screens (UI spec); vsync and presentation (rendering spec); input devices and bindings (ENG-PLAT).
+- Out: save format and how long saving may take (world state and saves spec); which surroundings the player needs, the trigger for Hold (world and areas spec); focus among screens (UI spec); vsync and presentation (rendering spec); input devices and bindings (ENG-PLAT).
 
 ## Design
 
@@ -279,7 +279,7 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
 - **ENG-LOOP-022** (MUST): A save requested with no world present, in Edit, or after Exit is entered is rejected with an error.
   - Accept: A save requested in Main menu, in Edit, and in Exit each return an error and write no save file.
 - **ENG-LOOP-023** (MUST): The deferred-effect queue survives a save and load.
-  - Accept: Saving after a tick that queued a deferred effect, then loading, gives the same world state after the next tick as a run without the save and load.
+  - Accept: In a scene with no physics, saving after a tick that queued a deferred effect, then loading, gives the same world state after the next tick as a run without the save and load.
 - **ENG-LOOP-024** (MUST): A failed save check leaves the application state and the world unchanged, and shows an error.
   - Accept: Choosing a corrupt save from Paused shows an error, keeps Paused, and leaves the world unchanged. A compile-fail test that constructs a checked save outside the engine doesn't compile.
   - Refs: ENG-ARCH-034

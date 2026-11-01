@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 015
+Next free number: 016
 
 ## Q-003: What does modding support cover?
 
@@ -28,11 +28,6 @@ Next free number: 015
 
 - Context: ENG-GOAL-019 requires NPCs outside full simulation to be where their routine places them. A dead NPC, a door the player locked, or a quest that moved an NPC can make the routine impossible or wrong. The rule decides whether ENG-GOAL-019 needs exceptions.
 - Blocks: the time and simulation spec.
-
-## Q-010: How long may saving take, and may it hitch?
-
-- Context: ENG-GOAL requires saving at almost any moment, including autosave. A synchronous save of the full world state can stall a frame noticeably; a background save is smoother but must capture a consistent state. Needs a time budget and a hitch rule.
-- Blocks: the saves spec.
 
 ## Q-011: How does the engine pick NPCs for full simulation at the cap's edge?
 

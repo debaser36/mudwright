@@ -176,7 +176,7 @@ flowchart TB
 6. **Audio**: playback commands go to the audio thread.
 7. **Submit rendering**.
 
-**Saves**: a requested save, or an edit-mode snapshot, is serialized on the main thread between step 3 and step 4, at a tick boundary, so it captures a consistent state. The one exception is a transition that unloads the world, which serializes a pending save first, also at a tick boundary (ENG-LOOP, Save point). A worker job then writes the bytes to disk with an atomic replace (ENG-GOAL-013). A save requested while a write is in progress waits for that write to finish. How long serializing and writing may take is Q-010.
+**Saves**: a requested save, or an edit-mode snapshot, is serialized on the main thread between step 3 and step 4, at a tick boundary, so it captures a consistent state. The one exception is a transition that unloads the world, which serializes a pending save first, also at a tick boundary (ENG-LOOP, Save point). A worker job then writes the bytes to disk with an atomic replace (ENG-GOAL-013). A save requested while a write is in progress waits for that write to finish. The world state and saves spec sets how long serializing and writing may take.
 
 #### Input routing
 
@@ -444,7 +444,6 @@ Assumption: the placement of time and simulation, and of the four specs added in
 ## Open questions
 
 - Q-008: mod conflict granularity. Goes to the mods spec (Subsystem spec order).
-- Q-010: how long saving may take, and whether it may hitch. Affects the frame budget and the save point in the frame sequence.
 
 ## References
 

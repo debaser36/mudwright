@@ -12,6 +12,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Application point**: One of the two moments at which transition requests take effect: step 0 of a frame, and right after a tick. See [ENG-LOOP](engine/main-loop.md).
 - **Application state**: The engine's current mode, such as main menu, loading, play, or paused; it decides whether simulation ticks run and where input goes. Games can register more. See [ENG-ARCH](engine/architecture.md).
 - **Area**: The unit of the world that streaming loads and unloads as a whole, defined by one place entry; a region consists of one or more areas, which may overlap. See [ADR-0009](decisions/ADR-0009-authored-areas.md).
+- **Area record**: The world-state record of exceptions to where content says an entity belongs: spawned entities, carried entities, the player, and placed entities held elsewhere. See [ENG-SAVE](engine/saves.md).
 - **Area table**: The cooked per-region list of each area's bounds, load distance, condition, and asset list, which lets the engine pick areas without reading place entries. See [ENG-WORLD](engine/world.md).
 - **Asset**: A media file in a binary source format, such as a mesh, texture, animation, or sound; contrast with data content.
 - **Asset ID**: The 64-bit hash of a logical path or sub-asset reference, used by cooked data and the runtime. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
@@ -19,7 +20,9 @@ Every project term is defined here exactly once; other docs use the term without
 - **Base part**: The part of a cooked asset that loads with it and stays until it unloads; the asset is usable with this part alone. See [ENG-ASSET](engine/assets.md).
 - **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
+- **Capture**: The main-thread work at the save point that serializes live entities and resources for a save or snapshot. See [ENG-SAVE](engine/saves.md).
 - **Change epoch**: The counter that ECS change detection compares against; it advances separately from simulation ticks. See [ENG-ARCH](engine/architecture.md).
+- **Changed component**: A component whose serialized bytes differ from what content defines for its entity; a save holds only these. See [ENG-SAVE](engine/saves.md).
 - **Checked save**: A value that only the engine's save check creates; a Loading request for a save must carry one. See [ENG-LOOP](engine/main-loop.md).
 - **Command buffer**: A queue of spawns, despawns, and component changes recorded during iteration and applied afterward. See [ENG-ARCH](engine/architecture.md).
 - **Condition**: A read-only expression in the engine's condition language that content uses to test world state, such as whether a dialogue line is available. See [ADR-0003](decisions/ADR-0003-content-logic.md).
@@ -31,15 +34,19 @@ Every project term is defined here exactly once; other docs use the term without
 - **Daily routine**: The schedule an NPC follows over one in-game day: where it is and what it does at each time.
 - **Data content**: Content authored as human-readable text, such as dialogue, quests, characters, items, and places; contrast with asset.
 - **Demo**: The opening part of Mudgrave, released free to the public before the full game. See [GAME-VIS](game/vision.md).
+- **Destroyed record**: The world-state record of destroyed placed entities; a destroyed spawned entity is implied by its ID, not recorded. See [ENG-SAVE](engine/saves.md).
 - **Detail part**: A part of a cooked asset that the owning subsystem loads and releases on its own, such as a higher mip level. See [ENG-ASSET](engine/assets.md).
 - **ECS**: Entity–component–system, the engine's world data model. Entities are IDs, components are plain data attached to them, and systems are functions that run over all entities with a given set of components. See [ENG-ARCH](engine/architecture.md).
 - **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
 - **Effect**: A change to world state triggered by content, such as giving an item or starting a quest, drawn from a set of registered effect types. See [ADR-0003](decisions/ADR-0003-content-logic.md).
+- **Entity section**: The part of a save's body that holds one holder's entities in a fixed order. See [ENG-SAVE](engine/saves.md).
 - **Entry**: One identified definition within data content, such as a single item or quest; the unit that mods replace.
 - **Entry frame**: A frame in which a state that runs ticks is entered, or a freeze ends; it discards its frame time and runs no further tick. See [ENG-LOOP](engine/main-loop.md).
 - **Entry ID**: The name an entry declares for itself, unique within its content kind and content root; content refers to the entry by it, never by file. See [ENG-DATA](engine/data-content.md).
+- **File block**: A compressed, checksummed unit of at most 1 MiB in a save's body. See [ENG-SAVE](engine/saves.md).
 - **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
+- **Generic record**: A saved component or resource as named fields with typed values, which migration steps edit without any Rust type from an older build. See [ADR-0011](decisions/ADR-0011-save-format.md).
 - **Glibc floor**: The oldest glibc version that Linux release builds link against, and so the oldest one a player's system may have. See [ENG-PLAT](engine/platform.md).
 - **Handle**: A generational index that refers to a pooled engine object, such as an entity or asset, instead of a Rust reference; a handle to a removed object is detected as stale. See [ENG-CORE](engine/core.md).
 - **Held state**: The current state of input devices, such as which keys are down and where sticks point, read once per frame. See [ENG-ARCH](engine/architecture.md).
@@ -68,7 +75,10 @@ Every project term is defined here exactly once; other docs use the term without
 - **Phase**: A named, ordered group of systems in the frame sequence, such as pre-tick or render-extract. See [ENG-ARCH](engine/architecture.md).
 - **Pillar**: One of the ranked core principles in a game vision; when two pillars conflict, the higher-ranked one wins.
 - **Place entry**: An entry of the place content kind; it defines one area and the named entities placed in it. See [ADR-0009](decisions/ADR-0009-authored-areas.md).
+- **Placed-ID index**: A cooked list of every placed persistent ID with its area, which tells "not loaded" from "unknown" without reading place entries. See [ENG-SAVE](engine/saves.md).
 - **Play test**: A run of the game started from Edit; it ends when Edit is entered again, which restores the snapshot. See [ENG-LOOP](engine/main-loop.md).
+- **Playthrough**: One new game and every save made from it; quicksaves and autosaves rotate within it. See [ENG-SAVE](engine/saves.md).
+- **Pristine**: The state of a persistent entity defined only by content, with no state of its own; it adds nothing to a save. See [ENG-WORLD](engine/world.md).
 - **Query function**: A function registered by the engine or a game that conditions call to read world state, such as whether the player has an item. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Ready gate**: A check a game registers that must pass before Loading ends and Play begins, such as shader warm-up or a key press on the loading screen. See [ENG-LOOP](engine/main-loop.md).
 - **Reference machine**: The one concrete computer on which performance budgets are verified. See [ENG-GOAL](engine/goals.md).
@@ -81,9 +91,12 @@ Every project term is defined here exactly once; other docs use the term without
 - **Resource**: A typed singleton stored in the ECS world, at most one per Rust type, for state that belongs to the world as a whole, such as the in-game clock. Not a synonym for asset. See [ENG-CORE](engine/core.md).
 - **Resume target**: The application state a state was entered from; a resume transition returns to it, so Paused returns to Play or Hold. See [ENG-LOOP](engine/main-loop.md).
 - **Scenery**: Static, unnamed objects in a place entry, baked into one block per area and handed to render and physics directly; they are not entities. See [ENG-WORLD](engine/world.md).
+- **Schema table**: The part of a save that lists each saved component's and resource's fields by name and type. See [ADR-0011](decisions/ADR-0011-save-format.md).
 - **Simulation tick**: One fixed-length step of gameplay, physics, and AI. Rendering interpolates between ticks. See [ENG-ARCH](engine/architecture.md).
 - **Source format**: A text format that data content is written in: the general format or the dialogue syntax. See [ENG-DATA](engine/data-content.md).
 - **Spec**: A doc in `engine/` or `game/` that explains a subsystem or feature (design) and states its requirements.
+- **Stored block**: An immutable piece of memory holding the serialized state of stored entities. See [ENG-SAVE](engine/saves.md).
+- **Stored table**: The table that says, for each stored entity, its holder and which stored block holds its state. See [ENG-SAVE](engine/saves.md).
 - **Streaming focus**: The position that area distances are measured from: the player, unless a game moves it. See [ENG-WORLD](engine/world.md).
 - **Structural change**: An ECS operation that changes which entities, components, or resources exist, or the hierarchy: spawn, despawn, insert, removal, or re-parenting. It needs exclusive access to the world. See [ENG-CORE](engine/core.md).
 - **Sub-asset**: A named thing inside a source file, such as one animation in a glTF file, that content refers to by logical path, `#`, and name. See [ENG-ASSET](engine/assets.md).
@@ -93,6 +106,6 @@ Every project term is defined here exactly once; other docs use the term without
 - **Transient component**: A component registered without serialization functions; saves and edit-mode snapshots skip it, and content can't set it. See [ENG-CORE](engine/core.md).
 - **UI command**: A player action from a screen, such as equipping an item or choosing a dialogue line, queued for the simulation instead of changing the world directly. See [ENG-ARCH](engine/architecture.md).
 - **Wanted area**: An active area whose load distance contains the streaming focus; it enters the load set. See [ENG-WORLD](engine/world.md).
-- **World state**: All persistent state of a running game, which a save holds: the saveable components of persistent entities, world-state variables, the in-game clock, the simulation's random state, the deferred-effect queue, the persistent-ID counter, the record of which area holds each persistent entity, the record of destroyed entities, and the stored state of unloaded areas. See [ENG-ARCH](engine/architecture.md).
+- **World state**: All persistent state of a running game, which a save holds: the saveable components of persistent entities, world-state variables, the active region, the in-game clock, the simulation's random state, the deferred-effect queue, the persistent-ID counter, the record of which area holds each persistent entity, the record of destroyed entities, and the stored state of unloaded areas. See [ENG-ARCH](engine/architecture.md).
 - **World streaming**: Loading and unloading parts of the world in the background while the player moves, so the whole world never needs to be in memory at once.
 - **World-state variable**: A named, typed value in world state, declared by content or game code, that conditions read and effects change. See [ENG-ARCH](engine/architecture.md).

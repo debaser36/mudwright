@@ -96,7 +96,7 @@ Assumption: a place entry and its fields are:
 | Scenery | A list of an asset and a transform each. |
 | Entities | A sub-entry list (ENG-DATA), so the name is the sub-entry ID and other content refers to `village_square#smith_door`. Each has a transform, an optional parent named in the same entry, and either a reference to an entry that defines it, such as a character or item, or components by registered name (ENG-ARCH-015). |
 
-All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain and view distance. Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it.
+All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain and view distance. Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. The world state and saves spec adds a placed-ID index to these tables.
 
 Assumption: the new-game start position and teleport targets are placed entities, used as markers. Naming a marker in a dropped place entry is a load failure (ENG-DATA, Validation and invalid content).
 
@@ -214,6 +214,7 @@ World state records the **holder area** of each persistent entity (ENG-ARCH, Ent
 | Entity spawned during play | Set by the same rules at spawn. |
 | Stored entity moved by plausible simulation | The area the time and simulation spec sets, through an engine operation that moves a stored entity. If that area is loaded, the entity spawns there. |
 | Entity carried by another | None. The record names the carrier, and the entity follows it. The entities and inventories spec defines carrying. |
+| Child of a persistent entity | Its parent's holder, so a family stores and spawns as one unit. An entity with both a parent and a carrier follows its carrier. |
 | Player | None. The player never unloads while a world is present. |
 
 The check runs for moving entities about once per second, and for all of an area's live entities just before it unloads, so nothing is stored merely because the periodic check hadn't reached it. Only loaded areas count, so an NPC isn't held by an unloaded cottage it walks past.

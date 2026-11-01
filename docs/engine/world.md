@@ -94,7 +94,7 @@ Assumption: a place entry and its fields are:
 | Load distance | In meters, default 300, or a marker that the area is always loaded. |
 | Condition | Optional (see Conditional areas). |
 | Scenery | A list of an asset and a transform each. |
-| Entities | A sub-entry list (ENG-DATA), so the name is the sub-entry ID and other content refers to `village_square#smith_door`. Each has a transform, an optional parent named in the same entry, and either a reference to an entry that defines it, such as a character or item, or components by registered name (ENG-ARCH-015). |
+| Entities | A sub-entry list (ENG-DATA), so the name is the sub-entry ID and other content refers to `village_square#smith_door`. Each has a transform, an optional parent named in the same entry, either a reference to an entry that defines it, such as a character or item, or components by registered name (ENG-ARCH-015), and optionally the items it starts with, which the entities and inventories spec defines. |
 
 All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain and view distance. Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. The world state and saves spec adds a placed-ID index to these tables.
 

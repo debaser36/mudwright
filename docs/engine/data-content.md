@@ -33,11 +33,11 @@ In TOML, an entry is a table in an array named after its content kind, and its `
 ```toml
 [[item]]
 id = "iron_sword"
-damage = 12
+components = { game_weapon = { damage = 12 } }
 
 [[item]]
 id = "steel_sword"
-damage = 18
+components = { game_weapon = { damage = 18 } }
 ```
 
 Every kind's TOML has three reserved keys that no schema can redefine: `id`, `replace` (see Files and entries), and `vars` (see World-state variables).
@@ -184,7 +184,7 @@ quantifier = ( "any" | "all" | "count" ) "(" ident "in" call ":" expr ")"
 
 The keywords are `and`, `or`, `not`, `any`, `all`, `count`, `in`, `true`, and `false`. Comparisons don't chain: `a < b < c` is a syntax error. A float has digits on both sides of its point. There is no multiplication, division, or modulo: offsets such as `hour() >= start + 2` read naturally, and anything more goes through a query function, which keeps the language from growing (ADR-0003).
 
-Value types are boolean, 64-bit integer, float, reference to an entry of a given kind, and collection of these. There is no string type.
+Value types are boolean, 64-bit integer, float, reference to an entry of a given kind, entity (ADR-0013), and collection of these. There is no string type.
 
 | Operator | Operands | Result |
 | --- | --- | --- |
@@ -204,7 +204,8 @@ An integer literal converts to float where a float is expected. No other convers
 **Names** resolve by where they stand:
 
 - In a call argument for a reference parameter, a bare name is an entry of that kind, with an optional `#` sub-entry, or a name that holds such a reference.
-- Elsewhere, a bare name is a quantifier's bound name, a variable of the current entry, or a named condition.
+- In a call argument for an entity parameter, a bare name is a unique entry, a placed entity as `<place entry>#<name>`, or a name that holds an entity (ADR-0013).
+- Elsewhere, a bare name is a quantifier's bound name, a name the entry's kind binds for its logic (ADR-0013), a variable of the current entry, or a named condition.
 - A name with dots is a variable's full name (see World-state variables).
 
 A bare name that could mean two things is invalid content, so nothing shadows anything and an author renames rather than memorizes an order. An unknown name is reported with its position.
@@ -249,7 +250,7 @@ Variables that belong to no single entry are declared in an entry of the engine'
 
 When hot reload removes a variable that nothing uses, its value is dropped, with a warning. A new variable starts at its default. A variable whose type changed resets to its default, with a warning. A removal or type change that breaks a use is an invalid edit, as for an entry that is still referred to (see Hot reload).
 
-Assumption: a variable has any value type except collection, so a reference variable always holds a valid entry; there is no null. Per-entity state belongs to the entities and inventories spec, not to variables.
+Assumption: a variable has any value type except collection and entity (ADR-0013), so a reference variable always holds a valid entry; there is no null. Per-entity state belongs to the entities and inventories spec, not to variables.
 
 ## Requirements
 

@@ -60,7 +60,7 @@ Assumption: a component is compared in the bytes its serialization functions pro
 
 ### Area and destroyed records
 
-The **area record** holds exceptions only. An entry exists for a spawned entity, a carried entity, and a placed entity whose holder differs from its place entry's area (ENG-WORLD, Area record). A placed entity held by its own place entry's area needs none, however far it has walked within it, because content already says where it belongs. The player has an entry that names no holder. So the record grows with what the player changed, not with the size of the world.
+The **area record** holds exceptions only. An entry exists for a spawned entity, a carried entity other than a starting item still with the carrier content gave it (ADR-0012), and a placed entity whose holder differs from its place entry's area (ENG-WORLD, Area record). A placed entity held by its own place entry's area needs none, however far it has walked within it, because content already says where it belongs. The player has an entry that names no holder. So the record grows with what the player changed, not with the size of the world.
 
 The cooker adds a **placed-ID index** to the area tables (ENG-WORLD, Place content kind): every placed ID with its area. It tells a placed entity with no entry from an ID that matches nothing, so resolving can report "not loaded" or "unknown" (ENG-ARCH, Entity identity), and a load can find saved state whose placed entity is gone without reading any place entry. The mod cooker rebuilds it, and it grows with content, not with play.
 

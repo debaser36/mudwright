@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 017
+Next free number: 018
 
 ## Q-003: What does modding support cover?
 
@@ -38,3 +38,8 @@ Next free number: 017
 
 - Context: ENG-WORLD's load group requests an area's cooked asset list, but an area can also hold entities the list doesn't know: an NPC stored after following the player, a dropped item, or anything from `spawn_at` (ENG-ENT). ENG-SIM covers routine visitors by adding them to the list, but no spec covers the general case. Either the spawn waits for a per-entity request, or the entity spawns on placeholders.
 - Blocks: implementation of area spawning; touches ENG-WORLD and ENG-ASSET.
+
+## Q-017: Can render bound its wait for a surface image under wgpu?
+
+- Context: ENG-REN waits for a surface image only until 50 ms after the frame started, so a Wayland compositor that withholds presentation without reporting the window as hidden (ENG-PLAT, OS events) can't stall the frame sequence. wgpu's surface acquire may use a fixed internal timeout that the caller can't set (ADR-0016). If so, render needs another mechanism, such as acquiring before the frame's CPU work or presenting with a mode that never blocks, or ENG-REN-025 changes.
+- Blocks: implementation of presentation in the render crate; ENG-REN-025.

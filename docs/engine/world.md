@@ -81,7 +81,7 @@ A place entry holds two lists:
 
 | List | Holds | At run time |
 | --- | --- | --- |
-| Scenery | Static objects such as rocks, trees, and walls. Unnamed. | Baked by the cooker into one block per area, which the world layer hands to render and physics directly. No entities, no state, and nothing in saves. |
+| Scenery | Static objects such as rocks, trees, and walls, and static lights, decals, and interior volumes (ADR-0018). Unnamed. | Baked by the cooker into one block per area, which the world layer hands to render and physics directly. No entities, no state, and nothing in saves. |
 | Entities | Named objects that can change, such as a door, an NPC, or a chest. | Spawned as persistent entities (see Persistent entities). |
 
 Spawning an area therefore stays cheap, whatever its object count, and nobody names 3,000 rocks. The cost is two concepts, and anything that must change, such as a breakable door, has to be an entity. Scenery can't be queried by conditions or changed by effects.
@@ -93,10 +93,10 @@ Assumption: a place entry and its fields are:
 | Region | The region entry it belongs to. |
 | Load distance | In meters, default 300, or a marker that the area is always loaded. |
 | Condition | Optional (see Conditional areas). |
-| Scenery | A list of an asset and a transform each. |
+| Scenery | A list of items, each a transform and one of: an asset with an optional maximum draw distance, a light, a decal, or an interior volume (ADR-0018). |
 | Entities | A sub-entry list (ENG-DATA), so the name is the sub-entry ID and other content refers to `village_square#smith_door`. Each has a transform, an optional parent named in the same entry, either a reference to an entry that defines it, such as a character or item, or components by registered name (ENG-ARCH-015), and optionally the items it starts with, which the entities and inventories spec defines. |
 
-All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain and view distance. Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. The world state and saves spec adds a placed-ID index to these tables.
+All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain, view distance, and sky and weather defaults (ADR-0018). Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. The world state and saves spec adds a placed-ID index to these tables.
 
 Assumption: the new-game start position and teleport targets are placed entities, used as markers. Naming a marker in a dropped place entry is a load failure (ENG-DATA, Validation and invalid content).
 
@@ -238,7 +238,7 @@ Moving a chest in the file therefore shows at once and keeps the chest's content
 
 Bounds and load distance take effect at the next load-set update. A changed condition takes effect at the next check, since an edit is not a safe moment. A changed place entry that isn't loaded updates the area table and its stored entities by the same rules.
 
-A changed region entry applies its view distance at once. A changed terrain follows ENG-ASSET (Asset hot reload).
+A changed region entry applies its view distance, and its sky and weather defaults, at once. A changed terrain follows ENG-ASSET (Asset hot reload).
 
 Assumption: components are compared by their cooked bytes. An entity that takes its definition from another entry, such as a character, follows that kind's reload rules for changes to that entry.
 

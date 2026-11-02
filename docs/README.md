@@ -29,6 +29,7 @@ Generated from front matter by `just index`; do not edit by hand.
 | ENG-LOOP | [Main loop and application states](engine/main-loop.md) | accepted | Refines the main loop and application-state contract in ENG-ARCH: tick timing, the state model and its registration, transition requests and conflicts, the lifecycles of the built-in states, the pre-tick queue, and the save point. |
 | ENG-PLAT | [Platform](engine/platform.md) | accepted | The platform crate: windowing and OS events, input devices and bindings, timing sources, file system paths, supported OS versions, and how the Windows build is produced. |
 | ENG-SAVE | [World state and saves](engine/saves.md) | accepted | How world state is stored in memory and in saves: changed state, the state of unloaded areas, the area and destroyed records, save files and slots, the save format, capture and write budgets, loading against changed content, versioning and migration, and edit-mode snapshots. |
+| ENG-SIM | [Time and simulation](engine/simulation.md) | accepted | The in-game clock, daily routines, how NPCs are selected for full simulation, how all other NPCs stay plausible while live and while unloaded, routine suspension, time skips, and how routines yield to world state. |
 | ENG-WORLD | [World and areas](engine/world.md) | accepted | The world's structure: regions and areas, terrain's place in them, in-place interiors, the place content kind, spawning from place entries, which areas load around the player, the surroundings the player needs, persistent-ID derivation, the area record, and hot reload of places. |
 
 ### Game
@@ -54,5 +55,6 @@ Generated from front matter by `just index`; do not edit by hand.
 | ADR-0011 | [Store saves as a schema table with packed records, and migrate on generic records](decisions/ADR-0011-save-format.md) | accepted | A save lists each component's fields once and holds packed binary records; fields match by name when schemas differ, and migration steps edit generic records, not old Rust types. |
 | ADR-0012 | [Represent every item stack as a persistent entity, carried or not](decisions/ADR-0012-items-as-entities.md) | accepted | An item stack is one persistent entity wherever it is, an inventory is the set of entities a carrier carries, and there are no inventory rows. |
 | ADR-0013 | [Add a transient entity value type to the condition language](decisions/ADR-0013-entity-value.md) | accepted | Conditions and effects can hold a specific entity through a new entity value type that holds a persistent ID and can't be stored in a variable. |
+| ADR-0014 | [Derive where unloaded NPCs are from their routines](decisions/ADR-0014-derive-unloaded-npc-placement.md) | accepted | Nothing simulates an unloaded NPC; its position is derived from routine, clock, and world state when an area spawns or its route nears the player, with no scheduled moves and no offline simulation. |
 
 <!-- index:end -->

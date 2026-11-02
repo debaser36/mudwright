@@ -165,7 +165,7 @@ Each capability gets its own subsystem spec; the architecture doc sets the order
 - **Entities**: entities with per-entity state and inventories.
 - **Data-driven content**: dialogue trees, quests, characters, and item definitions are authored as content, outside engine and game code.
 - **World state**: persistent state that records player choices, which content can query and react to.
-- **Time and simulation**: an in-game clock with a day–night cycle, and NPCs following daily routines. Full simulation goes to NPCs within a radius around the player; the radius is a per-game setting. The engine caps full simulation at the NPC budget. NPCs engaged with the player (in dialogue or combat) get it first, wherever they are; the nearest other NPCs in the radius fill the rest. All other NPCs are simulated plausibly: whenever the player meets one, it is where its routine says it should be at that time. How routines react when world state gets in the way is open (Q-009); tie-breaking and switching stability are open (Q-011).
+- **Time and simulation**: an in-game clock with a day–night cycle, and NPCs following daily routines. Full simulation goes to NPCs within a radius around the player; the radius is a per-game setting. The engine caps full simulation at the NPC budget. NPCs engaged with the player (in dialogue or combat) get it first, wherever they are; the nearest other NPCs in the radius fill the rest. All other NPCs are simulated plausibly: whenever the player meets one, it is where its routine says it should be at that time. ENG-SIM defines how routines react when world state gets in the way, and tie-breaking and switching stability.
 - **Saves**: saving and loading the full world state at almost any moment, with quicksave and autosave. Saves are files. Every save records its format version, and the engine supports migration steps from older versions. Each game decides which older versions it supports; nothing is promised during development. Saves from a newer format version, and corrupt saves, are rejected with a clear error. Writing a save replaces the previous file atomically, so neither a killed process nor a power loss leaves a damaged save behind. The world state and saves spec sets how long saving may take.
 - **Input**: keyboard and mouse, gamepads, and generic joysticks such as flight sticks and steering wheels.
 - **UI**: in-game menus, a settings mechanism, and screens for dialogue and inventory.
@@ -239,7 +239,7 @@ Thresholds in `Accept:` lines that are not stated in the Design section are assu
 - **ENG-GOAL-017** (MUST): Editor code can be excluded from release builds at compile time.
   - Accept: A release build links no editor module, and the input that enters edit mode in a development build has no effect.
 - **ENG-GOAL-018** (RETIRED): Merged into the benchmark scene definition and ENG-GOAL-003; replaced by ENG-GOAL-028.
-- **ENG-GOAL-019** (MUST): An NPC that is not fully simulated is, when the player meets it, where its daily routine places it at that in-game time, except where the routine's world-state rules (Q-009) direct otherwise.
+- **ENG-GOAL-019** (MUST): An NPC that is not fully simulated is, when the player meets it, where its daily routine places it at that in-game time, except where the routine's world-state rules (ENG-SIM) direct otherwise.
   - Accept: For 20 NPCs left unobserved over a full in-game day, run with the clock accelerated, each one, when the player first comes within 20 m of it with line of sight, is within 2 m of the position its routine gives for that time and is doing the routine's activity.
   - Why: Assumption: 20 NPCs, the 20 m meeting distance, and the 2 m tolerance.
 - **ENG-GOAL-020** (MUST): Release builds load only cooked content.
@@ -285,8 +285,6 @@ Thresholds in `Accept:` lines that are not stated in the Design section are assu
 
 - Q-003: which mod capabilities a game exposes, and whether players get edit mode. Affects whether edit mode must work on release-like builds.
 - Q-008: mod conflict granularity.
-- Q-009: how daily routines react when world state gets in the way.
-- Q-011: tie-breaking and switching stability when selecting NPCs for full simulation.
 
 ## References
 

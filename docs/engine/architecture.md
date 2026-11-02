@@ -352,7 +352,7 @@ Each spec depends only on specs before it. Within that rule, the goals hardest t
 | 9 | Time and simulation | In-game clock, daily routines, full and plausible simulation. |
 | 10 | Dialogue and quests | Runtime of conversations and quest state. |
 | 11 | Rendering | 3D rendering, cameras, interpolation, the GPU budget split. |
-| 12 | Physics and movement | Collision and character movement. |
+| 12 | Physics and movement | Collision, character movement, and pathfinding with its cooked data. |
 | 13 | Terrain | The height grid of ADR-0010: source format, cooking, material layers, level of detail, hole authoring. |
 | 14 | Animation and combat | Character animation, hit detection, projectiles, visual effects, combat AI. |
 | 15 | Audio | Sound effects, music, and voice-over. |

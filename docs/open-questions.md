@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 016
+Next free number: 017
 
 ## Q-003: What does modding support cover?
 
@@ -24,16 +24,6 @@ Next free number: 016
 - Context: ENG-GOAL requires conflict reports when two mods change the same entry. Open: whether two mods changing different fields of one entry conflict (whole-entry override is simpler; per-field merging spares modders patch mods). ENG-DATA settles what happens to invalid content.
 - Blocks: the mods spec.
 
-## Q-009: How do daily routines react when world state gets in the way?
-
-- Context: ENG-GOAL-019 requires NPCs outside full simulation to be where their routine places them. A dead NPC, a door the player locked, or a quest that moved an NPC can make the routine impossible or wrong. The rule decides whether ENG-GOAL-019 needs exceptions.
-- Blocks: the time and simulation spec.
-
-## Q-011: How does the engine pick NPCs for full simulation at the cap's edge?
-
-- Context: ENG-GOAL caps full simulation at the NPC budget, engaged NPCs first, then the nearest. Undecided: the tie-break between NPCs at equal distance, and hysteresis, so that two NPCs at nearly the same distance do not swap between full and plausible simulation every frame.
-- Blocks: the time and simulation spec.
-
 ## Q-012: Are the names Mudgrave and Mudwright free to use?
 
 - Context: GAME-VIS releases the demo publicly under the name Mudgrave, with the engine named Mudwright. The 2026-10-31 check found no game, store listing, or .com registration under either name. Still open: searches of the trademark registers (TMview, USPTO, WIPO) for both names, which need a browser, and how close Mudgrave sits to MudGate, a fantasy RPG on Steam (2025).
@@ -43,3 +33,8 @@ Next free number: 016
 
 - Context: GAME-VIS fixes what the demo's definition of done consists of: the story end point, target playtime for a first playthrough, and which placeholder pack assets may remain at release. The values need Phase 2 game design first.
 - Blocks: Phase 3 milestones; public release of the demo.
+
+## Q-016: How do the assets of an entity that isn't in an area's cooked asset list get loaded?
+
+- Context: ENG-WORLD's load group requests an area's cooked asset list, but an area can also hold entities the list doesn't know: an NPC stored after following the player, a dropped item, or anything from `spawn_at` (ENG-ENT). ENG-SIM covers routine visitors by adding them to the list, but no spec covers the general case. Either the spawn waits for a per-entity request, or the entity spawns on placeholders.
+- Blocks: implementation of area spawning; touches ENG-WORLD and ENG-ASSET.

@@ -48,7 +48,7 @@ So one kind covers the smith and ten bandits, at the cost of one more rule to le
 
 Assumption: `unique` is available on every defining kind. A unique entry must be placed exactly once, so effects can't spawn it, and no table of unique entities is needed at run time. A character who arrives late is placed in a conditional area (ENG-WORLD, Conditional areas).
 
-Assumption: the `character` kind's own fields are name, body (the bare appearance), `items`, and notes, a text for the editor's character view that the cooker leaves out. The time and simulation spec adds the daily routine, and the dialogue and quests spec adds a character's dialogue. Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
+Assumption: the `character` kind's own fields are name, body (the bare appearance), `items`, and notes, a text for the editor's character view that the cooker leaves out. The time and simulation spec adds the daily routine. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
 
 Assumption: defining kinds load at Boot (ENG-DATA, Cooked form).
 

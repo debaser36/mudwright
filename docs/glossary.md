@@ -18,6 +18,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Asset**: A media file in a binary source format, such as a mesh, texture, animation, or sound; contrast with data content.
 - **Asset ID**: The 64-bit hash of a logical path or sub-asset reference, used by cooked data and the runtime. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
 - **Asset kind**: A type of asset with its own cooked format, such as a texture, mesh, or sound. See [ENG-ASSET](engine/assets.md).
+- **Bark**: A line an NPC speaks outside a conversation, played by the `say` effect with no menu, engagement, or detention. See [ENG-DLG](engine/dialogue-quests.md).
 - **Base part**: The part of a cooked asset that loads with it and stays until it unloads; the asset is usable with this part alone. See [ENG-ASSET](engine/assets.md).
 - **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
@@ -27,6 +28,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Change epoch**: The counter that ECS change detection compares against; it advances separately from simulation ticks. See [ENG-ARCH](engine/architecture.md).
 - **Changed component**: A component whose serialized bytes differ from what content defines for its entity; a save holds only these. See [ENG-SAVE](engine/saves.md).
 - **Checked save**: A value that only the engine's save check creates; a Loading request for a save must carry one. See [ENG-LOOP](engine/main-loop.md).
+- **Choice group**: Consecutive `choice` elements at one indentation in the dialogue syntax, shown as one menu; flow continues after the group. See [ENG-DLG](engine/dialogue-quests.md).
 - **Clock rate**: In-game clock time per real time, set by the game at registration. See [ENG-SIM](engine/simulation.md).
 - **Command buffer**: A queue of spawns, despawns, and component changes recorded during iteration and applied afterward. See [ENG-ARCH](engine/architecture.md).
 - **Condition**: A read-only expression in the engine's condition language that content uses to test world state, such as whether a dialogue line is available. See [ADR-0003](decisions/ADR-0003-content-logic.md).
@@ -34,20 +36,25 @@ Every project term is defined here exactly once; other docs use the term without
 - **Content kind**: A category of data content with its own format, such as dialogue, quest, character, item, or place.
 - **Content location**: Where a content or asset error comes from: the file, the position within it (line and column, or key path), the entry, and the mod, if any. See [ENG-CORE](engine/core.md).
 - **Content root**: The directory that holds a game's or a mod's content sources; logical paths are relative to it.
+- **Conversation**: The running state of one dialogue between the player and one or more NPCs, from its start to its end; saved with the world. See [ENG-DLG](engine/dialogue-quests.md).
+- **Conversation owner**: The one NPC a conversation belongs to, whose topics form its topic menu. See [ENG-DLG](engine/dialogue-quests.md).
 - **Cook cache**: A disposable store of cooked assets, keyed by a hash of their inputs, so unchanged assets are never cooked twice. See [ENG-ASSET](engine/assets.md).
 - **Cooking**: The build step that converts human-readable content sources into packages optimized for loading and streaming.
+- **Current step**: The one step a started quest is at; a finished quest keeps its end step. See [ENG-DLG](engine/dialogue-quests.md).
 - **Daily routine**: The schedule an NPC follows over one in-game day: where it is and what it does at each time.
 - **Data content**: Content authored as human-readable text, such as dialogue, quests, characters, items, and places; contrast with asset.
 - **Day plan**: One version of an NPC's day inside its routine, with an optional condition; the first that holds is used. See [ENG-SIM](engine/simulation.md).
 - **Defining entry**: An entry that defines an entity, such as a character or item, and can be placed or spawned many times. See [ENG-ENT](engine/entities.md).
 - **Demo**: The opening part of Mudgrave, released free to the public before the full game. See [GAME-VIS](game/vision.md).
 - **Derived position**: Where an unloaded NPC is, worked out from its routine, the clock, and world state instead of being simulated. See [ADR-0014](decisions/ADR-0014-derive-unloaded-npc-placement.md).
+- **Detention**: The transient state of a conversation's participant whose routine doesn't move it until it leaves the conversation, if the game enables it; separate from routine suspension. See [ENG-DLG](engine/dialogue-quests.md).
 - **Destroyed record**: The world-state record of destroyed placed entities; a destroyed spawned entity is implied by its ID, not recorded. See [ENG-SAVE](engine/saves.md).
 - **Detail part**: A part of a cooked asset that the owning subsystem loads and releases on its own, such as a higher mip level. See [ENG-ASSET](engine/assets.md).
 - **ECS**: Entity–component–system, the engine's world data model. Entities are IDs, components are plain data attached to them, and systems are functions that run over all entities with a given set of components. See [ENG-ARCH](engine/architecture.md).
 - **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
 - **Effect**: A change to world state triggered by content, such as giving an item or starting a quest, drawn from a set of registered effect types. See [ADR-0003](decisions/ADR-0003-content-logic.md).
+- **End step**: A quest step whose entry finishes the quest; the finished quest keeps it as its outcome. See [ENG-DLG](engine/dialogue-quests.md).
 - **Engaged**: Said of an NPC in dialogue or combat with the player, which takes full simulation first. See [ENG-SIM](engine/simulation.md).
 - **Entity access**: The world-layer operation that reads or changes a component of a persistent entity, whether it is live, stored, or pristine. See [ENG-ENT](engine/entities.md).
 - **Entity section**: The part of a save's body that holds one holder's entities in a fixed order. See [ENG-SAVE](engine/saves.md).
@@ -57,6 +64,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Entry ID**: The name an entry declares for itself, unique within its content kind and content root; content refers to the entry by it, never by file. See [ENG-DATA](engine/data-content.md).
 - **Equip check**: A function a game registers that can refuse equipping an item and gives a reason to show. See [ENG-ENT](engine/entities.md).
 - **Equipped mark**: The component on an item entity that names the slot it is equipped in. See [ENG-ENT](engine/entities.md).
+- **Extra speaker**: A character that a topic names to speak lines in a conversation it doesn't own; it adds no topics. See [ENG-DLG](engine/dialogue-quests.md).
 - **File block**: A compressed, checksummed unit of at most 1 MiB in a save's body. See [ENG-SAVE](engine/saves.md).
 - **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
 - **Generic record**: A saved component or resource as named fields with typed values, which migration steps edit without any Rust type from an older build. See [ADR-0011](decisions/ADR-0011-save-format.md).
@@ -70,7 +78,9 @@ Every project term is defined here exactly once; other docs use the term without
 - **Import rules file**: An optional file in a content directory that sets import settings, by name pattern, for the files below it. See [ENG-ASSET](engine/assets.md).
 - **Inert**: Said of an NPC a game has marked as needing no simulation, such as a corpse: no routine, no derivation, no selection. See [ENG-SIM](engine/simulation.md).
 - **Inventory**: The set of entities carried by one carrier; it has no rows of its own. See [ADR-0012](decisions/ADR-0012-items-as-entities.md).
+- **Journal entry**: A saved record that a quest entered a step with journal text, holding the quest, step, and in-game time but not the text. See [ENG-DLG](engine/dialogue-quests.md).
 - **Lead**: The margin by which an area must load before the player needs it: an area is required within its load distance minus the lead. See [ENG-WORLD](engine/world.md).
+- **Line tag**: The stable ID of a taggable element, appended to the source by the tagging command; translations and voice clips are found by it. See [ENG-DLG](engine/dialogue-quests.md).
 - **Load distance**: The distance from an area's bounds within which the player makes that area wanted. Each area has its own. See [ENG-WORLD](engine/world.md).
 - **Load failure**: A failed load that the surroundings the player needs depend on, or of the world the editor needs; it ends in Main menu with an error. See [ENG-LOOP](engine/main-loop.md).
 - **Load group**: A set of assets requested together, such as everything an area needs, that reports its progress as a whole. See [ENG-ASSET](engine/assets.md).
@@ -83,7 +93,9 @@ Every project term is defined here exactly once; other docs use the term without
 - **Mudwright**: The project and its engine, a reusable engine for 3D RPGs.
 - **Named condition**: A condition defined as a content entry, used by its ID wherever a condition is expected. See [ENG-DATA](engine/data-content.md).
 - **Named-entity table**: A cooked table, loaded at Boot, with the definition of every placed entity that a condition or effect names. See [ENG-ENT](engine/entities.md).
+- **Node**: A named jump target inside a dialogue entry; a sub-entry, and what a bark plays. See [ENG-DLG](engine/dialogue-quests.md).
 - **NPC budget**: The most NPCs the engine fully simulates at once, set in ENG-GOAL's performance budgets. See [ENG-GOAL](engine/goals.md).
+- **Opening topic**: A topic that runs at once when a conversation starts and its condition holds, before the topic menu, so the NPC speaks first. See [ENG-DLG](engine/dialogue-quests.md).
 - **Owning handle**: A reference-counted handle to an asset; the asset unloads when the last one is dropped. See [ENG-ASSET](engine/assets.md).
 - **Package**: An archive file of cooked assets with a table of contents, from which any one asset can be read on its own. See [ENG-ASSET](engine/assets.md).
 - **Pending save**: A save that has been requested but not yet serialized or dropped. See [ENG-LOOP](engine/main-loop.md).
@@ -107,6 +119,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Region entry**: An entry of the region content kind; it holds a region's terrain and view distance. See [ENG-WORLD](engine/world.md).
 - **Replace marker**: The `replace = true` line that a mod entry needs to replace an earlier entry of the same kind and ID. See [ENG-DATA](engine/data-content.md).
 - **Required area**: A wanted area within its load distance minus the lead; the player is held if it is not loaded. See [ENG-WORLD](engine/world.md).
+- **Repeatable**: Said of a topic that stays offered after it is told, or of a quest that starts again when a step of it is set after it finished. See [ENG-DLG](engine/dialogue-quests.md).
 - **Requirement**: One testable behavior a spec demands, with a stable ID (format in [conventions](conventions.md)) and a keyword: MUST, SHOULD, or MAY.
 - **Resource**: A typed singleton stored in the ECS world, at most one per Rust type, for state that belongs to the world as a whole, such as the in-game clock. Not a synonym for asset. See [ENG-CORE](engine/core.md).
 - **Resume target**: The application state a state was entered from; a resume transition returns to it, so Paused returns to Play or Hold. See [ENG-LOOP](engine/main-loop.md).
@@ -127,11 +140,17 @@ Every project term is defined here exactly once; other docs use the term without
 - **Structural change**: An ECS operation that changes which entities, components, or resources exist, or the hierarchy: spawn, despawn, insert, removal, or re-parenting. It needs exclusive access to the world. See [ENG-CORE](engine/core.md).
 - **Stack**: One item entity with a count, such as 50 arrows; a moved stack merges into a matching one. See [ENG-ENT](engine/entities.md).
 - **Starting item**: An item that content gives a carrier; it is pristine until it changes. See [ENG-ENT](engine/entities.md).
+- **Step transition**: A condition and a target step listed on a quest step; the engine checks them every tick for each started quest's current step. See [ENG-DLG](engine/dialogue-quests.md).
 - **Sub-asset**: A named thing inside a source file, such as one animation in a glTF file, that content refers to by logical path, `#`, and name. See [ENG-ASSET](engine/assets.md).
 - **Sub-entry**: An identified part of an entry that running state can point at, such as a quest step or dialogue node; content refers to it by entry ID, `#`, and its own ID. See [ENG-DATA](engine/data-content.md).
+- **Taggable element**: A line, `choice`, or `menu` in the dialogue syntax; each carries a line tag. See [ENG-DLG](engine/dialogue-quests.md).
+- **Tagging command**: The game binary's command that appends a line tag to every untagged taggable element in the dialogue sources, changing nothing else. See [ENG-DLG](engine/dialogue-quests.md).
 - **Teleported mark**: A flag on an entity that moved discontinuously, or was spawned or re-parented, so rendering draws it and its descendants without interpolation. See [ENG-ARCH](engine/architecture.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
 - **Time skip**: The effect that jumps the in-game clock forward, for sleeping, waiting, or travel that costs time. See [ENG-SIM](engine/simulation.md).
+- **Told**: Said of a topic that has queued its first effect or reached its end; a told topic is no longer offered unless it is repeatable. Shared across a character entry's entities, or per NPC for a per-entity topic. See [ENG-DLG](engine/dialogue-quests.md).
+- **Topic**: A part of a dialogue entry offered for one character entry under a condition, which the player picks from the topic menu; any dialogue entry can add topics to any NPC. See [ENG-DLG](engine/dialogue-quests.md).
+- **Topic menu**: The player's choices at the top level of a conversation: every topic offered for the NPC whose condition holds, then the leave choice. See [ENG-DLG](engine/dialogue-quests.md).
 - **Transfer**: The one operation that moves an item: pickup, drop, or moving between carriers. See [ENG-ENT](engine/entities.md).
 - **Transfer check**: A function a game registers that can refuse a player's item transfer and gives a reason to show. See [ENG-ENT](engine/entities.md).
 - **Transient component**: A component registered without serialization functions; saves and edit-mode snapshots skip it, and content can't set it. See [ENG-CORE](engine/core.md).
@@ -139,6 +158,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Unique entry**: A defining entry whose entity exists once, so content can name that entity by the entry ID. See [ENG-ENT](engine/entities.md).
 - **Use block**: The part of an item entry that says what using the item does: a condition, effects, and how many it consumes. See [ENG-ENT](engine/entities.md).
 - **Visitor list**: A cooked list on an area of the routine NPCs that can stand in it or whose routes pass within its load distance. See [ENG-SIM](engine/simulation.md).
+- **Wait point**: Where a conversation's runtime stops in a step: a line being shown, a choice group or topic menu, or effects just queued by `do`. See [ENG-DLG](engine/dialogue-quests.md).
 - **Wanted area**: An active area whose load distance contains the streaming focus; it enters the load set. See [ENG-WORLD](engine/world.md).
 - **World presence**: The transient components that draw an entity and give it collision; a carried item has none. See [ENG-ENT](engine/entities.md).
 - **World state**: All persistent state of a running game, which a save holds: the saveable components of persistent entities, world-state variables, the active region, the in-game clock, the simulation's random state, the deferred-effect queue, the persistent-ID counter, the record of which area holds each persistent entity, the record of destroyed entities, and the stored state of unloaded areas. See [ENG-ARCH](engine/architecture.md).

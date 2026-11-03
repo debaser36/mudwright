@@ -14,8 +14,8 @@ Specifies the render crate (layer 2, ENG-ARCH Crate layering): how the engine tu
 
 ## Scope
 
-- In: the graphics API and shader language; the render API that the world layer extracts into; frame structure and passes; cameras as render sees them; the mesh, texture, and material asset kinds, their cooked formats and placeholders; GPU skinning and the combination of worn meshes per character (ENG-ENT); the GPU side of particles and visual effects; drawing 2D draw lists for UI, debug overlays, and the editor; lighting, including the day–night cycle (ENG-SIM) and indoor and outdoor lighting together (ENG-WORLD); decals; vegetation wind; shadows; culling; sky, fog, and post-processing; the texture residency policy and the VRAM split (ADR-0007); GPU memory and uploads (ENG-ASSET); presentation, vsync, render scale, and the Wayland case in ENG-PLAT; shaders, the shader cache, and warm-up; graphics settings; the GPU budget split across passes (ENG-ARCH, Frame budget); rendering failures.
-- Out: terrain format and drawing, and grass scattered across the ground (terrain spec); animation and poses (animation and combat spec, which hands render bone matrices); effect definitions, emitters, and particle simulation (animation and combat spec, which extracts particles into render's API); UI layout, the toolkit's draw list, and text shaping (UI spec, localization spec); camera control, which is game code; how assets of entities outside an area's asset list load (Q-016).
+- In: the graphics API and shader language; the render API that the world layer extracts into; frame structure and passes; cameras as render sees them; the mesh, texture, and material asset kinds, their cooked formats and placeholders; GPU skinning and the combination of worn meshes per character (ENG-ENT); the GPU side of particles, ribbons, and visual effects; drawing 2D draw lists for UI, debug overlays, and the editor; lighting, including the day–night cycle (ENG-SIM) and indoor and outdoor lighting together (ENG-WORLD); decals; vegetation wind; shadows; culling; sky, fog, and post-processing; the texture residency policy and the VRAM split (ADR-0007); GPU memory and uploads (ENG-ASSET); presentation, vsync, render scale, and the Wayland case in ENG-PLAT; shaders, the shader cache, and warm-up; graphics settings; the GPU budget split across passes (ENG-ARCH, Frame budget); rendering failures.
+- Out: terrain format and drawing, and grass scattered across the ground (terrain spec); animation and poses (animation and effects spec, which hands render bone matrices); effect definitions, emitters, and particle simulation (animation and effects spec, which extracts particles into render's API); UI layout, the toolkit's draw list, and text shaping (UI spec, localization spec); camera control, which is game code; how assets of entities outside an area's asset list load (Q-016).
 
 ## Design
 
@@ -23,8 +23,8 @@ Specifies the render crate (layer 2, ENG-ARCH Crate layering): how the engine tu
 
 Render depends on core, platform, assets, and the terrain crate, whose plain-data types it builds terrain's GPU data from (ENG-TER, Overview), and not on the ECS (ENG-ARCH, Crate layering). Everything it draws arrives through its API as plain data, during render-extract and submission (ENG-ARCH, Frame sequence, steps 5 and 7):
 
-- **Skinning**: render takes bone matrices per skinned instance and deforms meshes on the GPU. The animation and combat spec produces the poses. Render also combines the worn meshes of one character (ENG-ENT, Equipment).
-- **Particles**: render draws particle batches. Effects, emitters, and particle simulation belong to the animation and combat spec, which extracts particles into render's API like any other drawable.
+- **Skinning**: render takes bone matrices per skinned instance and deforms meshes on the GPU. The animation and effects spec produces the poses. Render also combines the worn meshes of one character (ENG-ENT, Equipment).
+- **Particles**: render draws particle batches and ribbon batches (ADR-0022). Effects, emitters, trails, and particle simulation belong to the animation and effects spec, which extracts particles and ribbons into render's API like any other drawable.
 - **2D drawing**: render draws plain 2D draw lists over the 3D image. The UI toolkit sits in the same layer, so it can't call render; it produces its own draw list, and a higher layer converts it. Debug overlays and the editor use the same path.
 
 ### Graphics API
@@ -46,6 +46,7 @@ Render keeps a retained scene: objects that persist between frames behind render
 | Interior volume | Retained | Box, ambient color and intensity, exposure bias, and whether the directional light is off inside. |
 | Camera, sky, weather, color grading | Retained | The main view's camera with a **cut** flag that the game sets for a frame in which the camera jumps, such as switching to a cutscene camera, and the parameters in Sky and weather and Post-processing. |
 | Particle batch | Per frame | Particles to draw this frame, with positions, sizes, colors, and a material. |
+| Ribbon batch | Per frame | Connected strips to draw this frame, such as trails, each a list of points with a width and a color per point, and a material (ADR-0022). |
 | Preview view | Per frame | A camera, a light setup, and up to 32 instances it shows. A request beyond the fourth in a frame is refused and logged as a warning. |
 | 2D draw list | Per frame | Textured quads, clip rectangles, and the textures they use. |
 | Debug drawing | Per frame | Lines, boxes, spheres, and text in world space, for development tools. |
@@ -67,6 +68,7 @@ Render limits its per-frame inputs, and drops the excess with a warning in devel
 | Input | Limit per frame | Overflow |
 | --- | --- | --- |
 | Particles | 65,536 | Batches submitted last are dropped. |
+| Ribbon points | 8,192 | Batches submitted last are dropped (ADR-0022). |
 | Skinned instances in view | 256 | The farthest are drawn in their bind pose without skinning. |
 | Interior volumes in view | 64 | The farthest are left out. |
 
@@ -94,7 +96,7 @@ Surfaces are shaded by clustered forward rendering with a depth-and-normal prepa
 | 8 | SSAO | From the prepass's depth and normals. |
 | 9 | Opaque shading | Each material's shader, lit through the engine's lighting function. |
 | 10 | Sky | Drawn where the prepass left no geometry. |
-| 11 | Transparent | Transparent surfaces and particles, sorted back to front. |
+| 11 | Transparent | Transparent surfaces, particles, and ribbons, sorted back to front. |
 | 12 | Volumetric fog | When enabled (see Post-processing). |
 | 13 | Post-processing | Anti-aliasing resolve, bloom, tone mapping, color grading, at render scale, then upscaled to the output size. |
 | 14 | 2D | Draw lists for UI, debug overlays, and the editor, at the output size. |
@@ -246,7 +248,7 @@ The directional light is the sun while the sun is above the horizon, otherwise t
 
 Assumption: the parameter names and defaults above, and expressing times as fractions of a day for games whose day has other than 24 clock hours.
 
-Render has no weather system. It exposes the parameters a weather system needs: cloud cover, fog density, sky haze, wind direction and strength, a **wetness** factor that darkens surfaces and makes them glossier, and the color grading table. Rain and snow are particle effects (animation and combat spec). A system that changes the weather over time belongs to the game, or to a later engine feature.
+Render has no weather system. It exposes the parameters a weather system needs: cloud cover, fog density, sky haze, wind direction and strength, a **wetness** factor that darkens surfaces and makes them glossier, and the color grading table. Rain and snow are particle effects (animation and effects spec). A system that changes the weather over time belongs to the game, or to a later engine feature.
 
 The region entry holds the sky parameters and defaults for the weather parameters (ADR-0018), which the world layer passes to render; a game changes them at run time. Surfaces inside an interior volume stay dry whatever the wetness, fading at the volume's edge like its ambient.
 
@@ -349,7 +351,7 @@ ENG-ARCH gives rendering 13.5 ms of GPU time per frame, plus a 3.1 ms reserve, a
 | SSAO | 0.8 ms |
 | Opaque shading | 4.5 ms |
 | Sky | 0.2 ms |
-| Transparent and particles | 1.7 ms |
+| Transparent, particles, and ribbons | 1.7 ms |
 | Post-processing, including TAA and exposure | 1.2 ms |
 | Reflections | 0.3 ms |
 | 2D | 0.3 ms |
@@ -532,6 +534,12 @@ Assumption: the message uses SDL's native message box (ENG-PLAT), since render c
   - Accept: Submitting 70,000 test particles in 7 batches of 10,000 draws the first 6 batches, drops the 7th, and logs one warning in a development build.
 - **ENG-REN-078** (MUST): Of more than 256 skinned instances in view, the farthest are drawn in their bind pose without skinning.
   - Accept: With 260 skinned test characters in view, the 4 farthest are drawn in their bind pose, and one warning is logged in a development build.
+- **ENG-REN-079** (MUST): Of more than 8,192 ribbon points in a frame, the batches submitted last are dropped whole until the rest fit.
+  - Accept: Submitting 9,000 test ribbon points in 9 batches of 1,000 draws the first 8 batches, drops the 9th, and logs one warning in a development build.
+  - Refs: ADR-0022
+- **ENG-REN-080** (MUST): Ribbons are drawn in the transparent pass, sorted with transparent surfaces and particles, and write the reactive mask.
+  - Accept: With TAA, a test ribbon trailing a socket moving at 3 m/s crosses a high-contrast background. In each of the 10 frames after it passes, the pixels it covered 3 frames earlier and no longer covers differ from a render of the background alone, with anti-aliasing Off, by under 2 % in mean luminance.
+  - Refs: ADR-0022
 - **ENG-REN-076** (MUST): A mesh instance's hidden parts aren't drawn.
   - Accept: A test character instance with its forearm primitive in the hidden parts list draws no forearm in any pass, shadows included.
 - **ENG-REN-077** (MUST): Surfaces inside an interior volume stay dry whatever the wetness.

@@ -15,7 +15,7 @@ Assets are too large to keep in memory all at once and too slow to prepare durin
 ## Scope
 
 - In: asset kinds and their registration, asset identity, packages, the cooker framework and cook cache, running from sources in development builds, asset lifetime and memory, asset parts, background loading and job length, streaming throughput, asset load failures, and asset hot reload.
-- Out: the cooked format of each asset kind (the specs that own the kind: rendering, audio, physics and movement, animation and combat, UI); which areas load around the player (world and areas spec); data content formats, its validation, and its hot reload (data content spec); the mod list and conflict granularity (mods spec); GPU memory, uploads, and the policy for which mip levels are wanted (rendering spec).
+- Out: the cooked format of each asset kind (the specs that own the kind: rendering, audio, physics and movement, animation and effects, UI); which areas load around the player (world and areas spec); data content formats, its validation, and its hot reload (data content spec); the mod list and conflict granularity (mods spec); GPU memory, uploads, and the policy for which mip levels are wanted (rendering spec).
 
 ## Design
 

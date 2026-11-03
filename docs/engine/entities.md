@@ -15,7 +15,7 @@ An RPG's world is full of things with their own state: a character's health, a l
 ## Scope
 
 - In: the content kinds that define entities (character, item), per-entity state, reaching entities that aren't loaded, stacks, item use, inventories, carrying, pickup and drop, equipment, and the query functions and effect types these need.
-- Out: daily routines and simulation (time and simulation spec); dropped items' physics (physics and movement spec); how worn items look on a skeleton (animation and combat spec); dialogue fields of a character (dialogue and quests spec); the inventory screen (UI spec); stats, damage, trading, crafting, and choosing what the player interacts with (each game).
+- Out: daily routines and simulation (time and simulation spec); dropped items' physics (physics and movement spec); how worn items look on a skeleton (animation and effects spec); dialogue fields of a character (dialogue and quests spec); the inventory screen (UI spec); stats, damage, trading, crafting, and choosing what the player interacts with (each game).
 
 ## Design
 
@@ -189,7 +189,7 @@ A character's clothing is starting items with `equipped` set (see Entity definit
 
 The cooker checks `equipped`: the item must list that slot, the row must give one stack, and two rows of a carrier can't fill one slot. The equip check doesn't run at spawn, because content has already said so.
 
-An equipped item's world presence comes back in worn form. The animation and combat spec defines how it attaches, and a slot entry names what that spec needs.
+An equipped item's world presence comes back in worn form. The animation and effects spec defines how it attaches, and a slot entry names what that spec needs.
 
 Assumption: a slot entry holds a name for the screens and the attachment fields that spec adds. The carrier of an equipped item is a character or anything else with the carrier component.
 

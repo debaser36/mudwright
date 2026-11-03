@@ -173,7 +173,7 @@ flowchart TB
    - At the end of each phase, queued effects are applied, then command buffers are flushed (see Logic in content).
    - A state transition requested during a tick takes effect right after that tick. If the new state runs no ticks, the frame's remaining ticks are skipped. So a teleport into unloaded surroundings enters Hold before anything else runs, and the same frame draws the fade, not the world.
 4. **UI update**: screens lay out and draw, reading the world. Player actions become UI commands. In states that run ticks, they are queued for the next tick. In states that don't, such as Paused, they are applied at the end of this step, so equipping an item in a paused inventory shows at once. Screens never change the world except through UI commands.
-5. **Render-extract**: systems extract what render needs, interpolating world transforms between the previous and current tick, except for entities marked as teleported. In Hold, the world is not drawn.
+5. **Render-extract**: visual effects advance by the frame's time step, and systems extract what render needs, interpolating world transforms between the previous and current tick, except for entities marked as teleported. In Hold, the world is not drawn.
 6. **Audio**: playback commands go to the audio thread.
 7. **Submit rendering**.
 
@@ -276,12 +276,12 @@ The 16.6 ms frame budget from ENG-GOAL is split per subsystem, with headroom. CP
 
 Budgets are measured with per-phase timers that the core crate provides from the first spec onward; the diagnostics spec adds a full profiler later. A frame's **main-thread time** is the time from the start of step 0 to the end of step 7, excluding time spent waiting for the GPU or for presentation. CPU and GPU overlap because up to two frames are in flight: the CPU prepares one frame while the GPU renders the previous one.
 
-The simulation budget is set so that a catch-up frame with two ticks still has headroom against 20 ms, the frame time that keeps the 1% low at or above 50 fps (ENG-GOAL-003). With 5.5 ms of simulation per tick and 6.6 ms of per-frame work:
+The simulation budget is set so that a catch-up frame with two ticks still has headroom against 20 ms, the frame time that keeps the 1% low at or above 50 fps (ENG-GOAL-003). With 5.5 ms of simulation per tick and 7.1 ms of per-frame work:
 
 | Frame | Budgeted main-thread time | Headroom |
 | --- | --- | --- |
-| One tick | 12.1 ms | 4.5 ms against 16.6 ms |
-| Two ticks | 17.6 ms | 2.4 ms against 20 ms |
+| One tick | 12.6 ms | 4.0 ms against 16.6 ms |
+| Two ticks | 18.1 ms | 1.9 ms against 20 ms |
 
 Frames with three or four ticks only follow a stall, and are not budgeted.
 
@@ -307,8 +307,9 @@ Main thread (CPU), per frame:
 | Applying worker results (time-sliced in states that run ticks) | 1.0 ms |
 | UI update | 1.0 ms |
 | Audio commands | 0.3 ms |
+| Visual effects simulation (in render-extract) | 0.5 ms |
 | Render extraction and submission | 4.0 ms |
-| **Total per frame, excluding simulation** | **6.6 ms** |
+| **Total per frame, excluding simulation** | **7.1 ms** |
 
 - **GPU**: 13.5 ms per frame, plus 3.1 ms reserve. The rendering spec splits it across passes.
 - **Worker pool**: no per-frame budget. Its throughput target is that streaming keeps up at the streaming traversal speed (ENG-GOAL-007), which the assets and streaming spec designs for.
@@ -355,13 +356,14 @@ Each spec depends only on specs before it. Within that rule, the goals hardest t
 | 11 | Rendering | 3D rendering, cameras, interpolation, the GPU budget split. |
 | 12 | Physics and movement | Collision, character movement, and pathfinding with its cooked data. |
 | 13 | Terrain | The height grid of ADR-0010: source format, cooking, material layers, level of detail, hole authoring. |
-| 14 | Animation and combat | Character animation, hit detection, projectiles, visual effects, combat AI. |
-| 15 | Audio | Sound effects, music, and voice-over. |
-| 16 | UI | The toolkit and the screens: menus, settings, dialogue and inventory; focus among screens. |
-| 17 | Localization | Keys, fallback, text shaping, the translation exchange format. |
-| 18 | Editor | Edit mode and its panels. |
-| 19 | Mods | Load order, conflict granularity, cooking mods in release builds. |
-| 20 | Diagnostics | Logging, the full profiler, crash reports, crashes that are not panics. |
+| 14 | Animation and effects | Skeletons and animation clips, blending, root motion, worn items on a skeleton, activity animation, ragdolls, visual effects and particle simulation. |
+| 15 | Combat | Hit detection, projectiles, combat AI, and when combat engages an NPC. |
+| 16 | Audio | Sound effects, music, and voice-over. |
+| 17 | UI | The toolkit and the screens: menus, settings, dialogue and inventory; focus among screens. |
+| 18 | Localization | Keys, fallback, text shaping, the translation exchange format. |
+| 19 | Editor | Edit mode and its panels. |
+| 20 | Mods | Load order, conflict granularity, cooking mods in release builds. |
+| 21 | Diagnostics | Logging, the full profiler, crash reports, crashes that are not panics. |
 
 The data content spec answers what happens to invalid content, and the mods spec answers how fine-grained conflicts are (Q-008).
 

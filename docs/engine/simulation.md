@@ -15,7 +15,7 @@ A living world needs time that passes and NPCs whose days follow it, without sim
 ## Scope
 
 - In: the in-game clock, time skips, daily routines and their content form, selection for full simulation (ENG-GOAL-028, ENG-GOAL-035), plausible simulation of live and unloaded NPCs, the switch between them, how routines react to world state, what this spec needs from routes, and the query functions and effect types these need.
-- Out: lighting and drawing the day-night cycle, which reads the clock's time of day (rendering spec); collision, character movement, and pathfinding (physics and movement spec); combat AI and activity animation (animation and combat spec); conversations (dialogue and quests spec); calendars and the rules of any one game.
+- Out: lighting and drawing the day-night cycle, which reads the clock's time of day (rendering spec); collision, character movement, and pathfinding (physics and movement spec); activity animation (animation and effects spec); combat AI (combat spec); conversations (dialogue and quests spec); calendars and the rules of any one game.
 
 ## Design
 
@@ -84,7 +84,7 @@ An NPC on its way walks. At its marker it does its period's activity, and one th
 
 An NPC sets off at its period's start time and arrives when the walk is done. No travel-time estimate is needed, and an NPC on its way counts as following its routine, so the position ENG-GOAL-019 compares with includes the route. The cost is that a shop opens a little after its period starts, and more than a little at a high clock rate: at the default rate, a 300 m walk takes about two clock hours. Authors allow for that, and the cooker warns when a walk doesn't fit in its period.
 
-Assumption: `at` is a string `HH:MM` inside the game's day, and no two periods of a plan start at the same time. A plan without a condition must come last, so an NPC always has a plan, and a routine that doesn't end with one is invalid content. A plan holds at least one period. A role's marker lies in the region of the NPC's placement, so a routine never crosses regions. An NPC an effect moved to another region stays where it is, with one warning, until an effect moves it back or suspends its routine. An activity is an entry of an engine content kind, whose fields the animation and combat spec defines.
+Assumption: `at` is a string `HH:MM` inside the game's day, and no two periods of a plan start at the same time. A plan without a condition must come last, so an NPC always has a plan, and a routine that doesn't end with one is invalid content. A plan holds at least one period. A role's marker lies in the region of the NPC's placement, so a routine never crosses regions. An NPC an effect moved to another region stays where it is, with one warning, until an effect moves it back or suspends its routine. An activity is an entry of an engine content kind, whose fields the animation and effects spec defines.
 
 ### When world state gets in the way
 
@@ -109,7 +109,7 @@ Selection follows ENG-GOAL-028 and ENG-GOAL-035. It reruns a few times per secon
 
 An exact tie anywhere goes to the lower persistent ID. Inert NPCs never qualify.
 
-An NPC is **engaged** while the transient `Engaged` component is on it, which whatever engages it sets and clears: the dialogue and quests spec and the animation and combat spec define when, and game code can too.
+An NPC is **engaged** while the transient `Engaged` component is on it, which whatever engages it sets and clears: the dialogue and quests spec and the combat spec define when, and game code can too.
 
 Assumption: the margin is 5 m, and selection reruns every 15 ticks. The radius is a game setting, by default 40 m.
 

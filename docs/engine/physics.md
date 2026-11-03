@@ -15,7 +15,7 @@ Specifies collision, character movement, and navigation: how the world's static 
 ## Scope
 
 - In: the physics crate and its boundary with the world layer; the physics library; colliders for scenery, terrain, and entities; the collision asset kind; collision layers and the query API that other subsystems use; the character controller and its movement modes; water bodies; loose objects; triggers; the navmesh, authored navigation links, doors, local avoidance, and the route graph; determinism and what saves hold; streaming and hot reload of physics and navigation data; the split of the physics and movement budget.
-- Out: the terrain format and its cooking (terrain spec, ADR-0010); hit detection, projectiles, ragdolls, and combat AI (animation and combat spec), which build on the query API; daily routines and selection for full simulation (ENG-SIM); ladders, climbing, mantling, and any other movement mode a game adds.
+- Out: the terrain format and its cooking (terrain spec, ADR-0010); ragdolls (animation and effects spec); hit detection, projectiles, and combat AI (combat spec), which build on the query API; daily routines and selection for full simulation (ENG-SIM); ladders, climbing, mantling, and any other movement mode a game adds.
 
 ## Design
 
@@ -64,7 +64,7 @@ Game systems that decide movement run before P1: AI sets an NPC's navigation tar
 
 Each character has a **movement intent** component: a desired horizontal velocity, a vertical axis for swimming up and down, and jump and crouch requests. The controller never reads input itself, so the player and NPCs move through the same code. An NPC with a navigation target gets its intent from the crowd in P2; AI that sets the intent itself clears the target. The player's intent comes from the engine's **player-movement system**, which turns bindings into intent relative to the camera: two move axes, jump, crouch, and a run toggle (ENG-PLAT, Bindings). It is an ordinary engine system, so a game can remove it and register its own, for example for a first-person camera.
 
-The intent's form keeps root motion and knockback possible: a displacement in place of a velocity, or an external velocity added to it. The animation and combat spec decides whether to use them.
+The intent's form keeps root motion and knockback possible: a displacement in place of a velocity, or an external velocity added to it. The animation and effects spec and the combat spec decide whether to use them.
 
 Frame step 2 has one shared budget of 1.0 ms in 99 % of frames (ENG-ASSET-028), which physics work shares with spawning and asset results. Assumption: physics designs against a target of 0.5 ms of it: up to 0.3 ms inserting or removing scenery colliders, and up to 0.2 ms gathering tile input and adding finished tiles. ENG-ASSET-028 stays the binding limit. A large area's colliders therefore arrive over several frames, at least 50 per frame, so an area of 3,000 colliders is in within 60 frames. The area counts as loaded only once all of them are in.
 
@@ -78,7 +78,7 @@ The engine simulates three kinds of body:
 | Kinematic | Code, through the character controller or by setting its transform | Characters, doors, moving platforms. |
 | Dynamic | The solver: gravity, contacts, impulses | Loose objects: dropped items, knockable props. |
 
-Ragdolls are not specified here. The design keeps them possible: the library choice supports jointed dynamic bodies, and the animation and combat spec owns them if they are added.
+Ragdolls are not specified here. The design keeps them possible: the library choice supports jointed dynamic bodies, and the animation and effects spec owns them if they are added.
 
 ### Collision shapes
 

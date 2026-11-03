@@ -7,8 +7,13 @@ Every project term is defined here exactly once; other docs use the term without
 - **Action set**: A named group of actions for one situation, such as on foot or dialogue, enabled by application states and screens. See [ENG-PLAT](engine/platform.md).
 - **Active area**: An area whose condition held at the last check, or that has none; only active areas can load. See [ENG-WORLD](engine/world.md).
 - **Active region**: The one region that is loaded at any moment. See [ENG-WORLD](engine/world.md).
+- **Activity**: An entry of the engine's `activity` content kind that a routine's period names: the cues an NPC plays on entering, during, and leaving it, its variations, and its props. See [ENG-ANIM](engine/animation.md).
+- **Adjustment distance**: The distance from the camera within which look-at and foot placement correct a character's pose. See [ENG-ANIM](engine/animation.md).
 - **ADR**: Architecture decision record. A short doc in `decisions/` that records one decision, the options considered, and its consequences.
 - **Always-loaded area**: An area that loads with its region and stays until the region unloads, such as distant scenery. See [ENG-WORLD](engine/world.md).
+- **Animation clip**: The asset kind of one glTF animation, with a track per bone it animates; it plays on any skeleton that has those bones, matched by name. See [ENG-ANIM](engine/animation.md).
+- **Animation layer**: One level of an animator's blend stack: the base layer for the whole body, or a layer above it that overrides the bones of its bone mask. See [ENG-ANIM](engine/animation.md).
+- **Animator**: The component of a skinned entity that names its clip set and holds its playback state: the cues on each layer, their times, and their weights. See [ENG-ANIM](engine/animation.md).
 - **Application point**: One of the two moments at which transition requests take effect: step 0 of a frame, and right after a tick. See [ENG-LOOP](engine/main-loop.md).
 - **Application state**: The engine's current mode, such as main menu, loading, play, or paused; it decides whether simulation ticks run and where input goes. Games can register more. See [ENG-ARCH](engine/architecture.md).
 - **Area**: The unit of the world that streaming loads and unloads as a whole, defined by one place entry; a region consists of one or more areas, which may overlap. See [ADR-0009](decisions/ADR-0009-authored-areas.md).
@@ -31,6 +36,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Character controller**: The engine code that moves a character's capsule through the world in its movement modes, such as walking, swimming, or crouching. See [ENG-PHYS](engine/physics.md).
 - **Checked save**: A value that only the engine's save check creates; a Loading request for a save must carry one. See [ENG-LOOP](engine/main-loop.md).
 - **Choice group**: Consecutive `choice` elements at one indentation in the dialogue syntax, shown as one menu; flow continues after the group. See [ENG-DLG](engine/dialogue-quests.md).
+- **Clip event**: A named moment in a cue, such as `foot_left` or `hit_start`, listed in the clip set; playback sends an event when it passes it. See [ENG-ANIM](engine/animation.md).
+- **Clip set**: An entry of the engine's `clip_set` content kind that maps cues to animation clips for one skeleton, with per-clip settings such as looping and root motion. See [ADR-0021](decisions/ADR-0021-animation-logic.md).
 - **Clock rate**: In-game clock time per real time, set by the game at registration. See [ENG-SIM](engine/simulation.md).
 - **Cluster**: A cell of the 3D grid that divides the main view, to which render assigns the local lights and decals that reach it. See [ENG-REN](engine/rendering.md).
 - **Collision asset**: The asset kind that physics registers: the collision shapes the cooker takes from a glTF file's authored collision meshes, or generates from its render mesh. See [ENG-PHYS](engine/physics.md).
@@ -45,6 +52,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Conversation owner**: The one NPC a conversation belongs to, whose topics form its topic menu. See [ENG-DLG](engine/dialogue-quests.md).
 - **Cook cache**: A disposable store of cooked assets, keyed by a hash of their inputs, so unchanged assets are never cooked twice. See [ENG-ASSET](engine/assets.md).
 - **Cooking**: The build step that converts human-readable content sources into packages optimized for loading and streaming.
+- **Crossfade**: The linear blend from a layer's previous cue to a newly requested one over a set duration. See [ENG-ANIM](engine/animation.md).
+- **Cue**: A name, such as `walk` or `attack_heavy`, that a system requests on an animator; the animator's clip set says which clips play it. See [ADR-0021](decisions/ADR-0021-animation-logic.md).
 - **Current step**: The one step a started quest is at; a finished quest keeps its end step. See [ENG-DLG](engine/dialogue-quests.md).
 - **Custom material**: A material shader a game registers in WGSL, which plugs into the engine's passes and is lit through the engine's lighting function. See [ENG-REN](engine/rendering.md).
 - **Daily routine**: The schedule an NPC follows over one in-game day: where it is and what it does at each time.
@@ -61,7 +70,9 @@ Every project term is defined here exactly once; other docs use the term without
 - **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
 - **Effect**: A change to world state triggered by content, such as giving an item or starting a quest, drawn from a set of registered effect types. See [ADR-0003](decisions/ADR-0003-content-logic.md).
+- **Effect instance**: One playing visual effect, at a point or attached to an entity or socket; one-shot or looping, never saved. See [ENG-ANIM](engine/animation.md).
 - **Effectively locked**: Said of a door whose locked flag is set and which is Closed; only then does it block NPC paths. See [ENG-PHYS](engine/physics.md).
+- **Emitter**: The part of a visual effect that spawns and moves particles. See [ENG-ANIM](engine/animation.md).
 - **End step**: A quest step whose entry finishes the quest; the finished quest keeps it as its outcome. See [ENG-DLG](engine/dialogue-quests.md).
 - **Engaged**: Said of an NPC in dialogue or combat with the player, which takes full simulation first. See [ENG-SIM](engine/simulation.md).
 - **Entity access**: The world-layer operation that reads or changes a component of a persistent entity, whether it is live, stored, or pristine. See [ENG-ENT](engine/entities.md).
@@ -158,7 +169,9 @@ Every project term is defined here exactly once; other docs use the term without
 - **Residency policy**: The rules by which render decides which mip levels of each texture are loaded, within the texture pool. See [ENG-REN](engine/rendering.md).
 - **Resource**: A typed singleton stored in the ECS world, at most one per Rust type, for state that belongs to the world as a whole, such as the in-game clock. Not a synonym for asset. See [ENG-CORE](engine/core.md).
 - **Resume target**: The application state a state was entered from; a resume transition returns to it, so Paused returns to Play or Hold. See [ENG-LOOP](engine/main-loop.md).
+- **Ribbon batch**: A per-frame render API object of connected strips, such as trails, each a list of points with widths and colors. See [ADR-0022](decisions/ADR-0022-ribbon-batches.md).
 - **Role**: A name for a place in an NPC's day, such as `post`, which each placement binds to a marker. See [ENG-SIM](engine/simulation.md).
+- **Root motion**: Movement of a character driven by its clip's root bone, written into the movement intent as a displacement, instead of by code. See [ENG-ANIM](engine/animation.md).
 - **Route graph**: Region-wide route data, in memory whichever areas are loaded, that reduced simulation and derived positions follow. See [ENG-SIM](engine/simulation.md).
 - **Routine suspension**: A persistent state in which an NPC's routine no longer moves it, set and released by an effect or game code. See [ENG-SIM](engine/simulation.md).
 - **Routine table**: A cooked table of each placed routine NPC's role bindings and marker positions, so derivation reads no place entry. See [ENG-SIM](engine/simulation.md).
@@ -168,8 +181,10 @@ Every project term is defined here exactly once; other docs use the term without
 - **Simulation tick**: One fixed-length step of gameplay, physics, and AI. Rendering interpolates between ticks. See [ENG-ARCH](engine/architecture.md).
 - **Sky parameters**: A region's settings for the sun's and moon's paths and the night sky, such as sunrise time and moon cycle, with engine defaults. See [ENG-REN](engine/rendering.md).
 - **Slot**: A place on a carrier that holds one equipped item, declared in content. See [ENG-ENT](engine/entities.md).
+- **Socket**: A named point on a bone, with an offset, that a rigid worn item or a prop attaches to. See [ENG-ANIM](engine/animation.md).
 - **Source format**: A text format that data content is written in: the general format or the dialogue syntax. See [ENG-DATA](engine/data-content.md).
 - **Spec**: A doc in `engine/` or `game/` that explains a subsystem or feature (design) and states its requirements.
+- **Steer rate**: How fast a character playing a root-motion clip may still turn toward its intended direction, set per clip in the clip set. See [ENG-ANIM](engine/animation.md).
 - **Stored block**: An immutable piece of memory holding the serialized state of stored entities. See [ENG-SAVE](engine/saves.md).
 - **Stored table**: The table that says, for each stored entity, its holder and which stored block holds its state. See [ENG-SAVE](engine/saves.md).
 - **Streaming focus**: The position that area distances are measured from: the player, unless a game moves it. See [ENG-WORLD](engine/world.md).
@@ -193,6 +208,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Told**: Said of a topic that has queued its first effect or reached its end; a told topic is no longer offered unless it is repeatable. Shared across a character entry's entities, or per NPC for a per-entity topic. See [ENG-DLG](engine/dialogue-quests.md).
 - **Topic**: A part of a dialogue entry offered for one character entry under a condition, which the player picks from the topic menu; any dialogue entry can add topics to any NPC. See [ENG-DLG](engine/dialogue-quests.md).
 - **Topic menu**: The player's choices at the top level of a conversation: every topic offered for the NPC whose condition holds, then the leave choice. See [ENG-DLG](engine/dialogue-quests.md).
+- **Trail**: The part of a visual effect that draws a ribbon behind a moving socket or origin, such as a sword swing. See [ENG-ANIM](engine/animation.md).
 - **Transfer**: The one operation that moves an item: pickup, drop, or moving between carriers. See [ENG-ENT](engine/entities.md).
 - **Transfer check**: A function a game registers that can refuse a player's item transfer and gives a reason to show. See [ENG-ENT](engine/entities.md).
 - **Transient component**: A component registered without serialization functions; saves and edit-mode snapshots skip it, and content can't set it. See [ENG-CORE](engine/core.md).
@@ -201,11 +217,13 @@ Every project term is defined here exactly once; other docs use the term without
 - **Unique entry**: A defining entry whose entity exists once, so content can name that entity by the entry ID. See [ENG-ENT](engine/entities.md).
 - **Use block**: The part of an item entry that says what using the item does: a condition, effects, and how many it consumes. See [ENG-ENT](engine/entities.md).
 - **Visitor list**: A cooked list on an area of the routine NPCs that can stand in it or whose routes pass within its load distance. See [ENG-SIM](engine/simulation.md).
+- **Visual effect**: An entry of the engine's `visual_effect` content kind: particle emitters, a light, a decal, and a trail, combined. Not to be confused with an effect, which changes world state. See [ENG-ANIM](engine/animation.md).
 - **VRAM budget**: The GPU memory render may count: the process's VRAM limit minus a reserve for memory render can't count. See [ENG-REN](engine/rendering.md).
 - **Wait point**: Where a conversation's runtime stops in a step: a line being shown, a choice group or topic menu, or effects just queued by `do`. See [ENG-DLG](engine/dialogue-quests.md).
 - **Wanted area**: An active area whose load distance contains the streaming focus; it enters the load set. See [ENG-WORLD](engine/world.md).
 - **Water body**: An entity with a water component, a shape and a surface height, in which characters swim once deep enough. See [ENG-PHYS](engine/physics.md).
 - **Wetness**: A weather parameter that darkens surfaces and makes them glossier, except inside interior volumes. See [ENG-REN](engine/rendering.md).
+- **Wield mark**: The persistent component that puts an equipped item at its slot's wielded socket, such as a drawn sword in the hand, instead of its stowed socket. See [ENG-ANIM](engine/animation.md).
 - **World presence**: The transient components that draw an entity and give it collision; a carried item has none. See [ENG-ENT](engine/entities.md).
 - **World state**: All persistent state of a running game, which a save holds: the saveable components of persistent entities, world-state variables, the active region, the in-game clock, the simulation's random state, the deferred-effect queue, the persistent-ID counter, the record of which area holds each persistent entity, the record of destroyed entities, and the stored state of unloaded areas. See [ENG-ARCH](engine/architecture.md).
 - **World streaming**: Loading and unloading parts of the world in the background while the player moves, so the whole world never needs to be in memory at once.

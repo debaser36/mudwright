@@ -17,17 +17,21 @@ Every project term is defined here exactly once; other docs use the term without
 - **Application point**: One of the two moments at which transition requests take effect: step 0 of a frame, and right after a tick. See [ENG-LOOP](engine/main-loop.md).
 - **Application state**: The engine's current mode, such as main menu, loading, play, or paused; it decides whether simulation ticks run and where input goes. Games can register more. See [ENG-ARCH](engine/architecture.md).
 - **Area**: The unit of the world that streaming loads and unloads as a whole, defined by one place entry; a region consists of one or more areas, which may overlap. See [ADR-0009](decisions/ADR-0009-authored-areas.md).
+- **Area hit**: A hit on every character and loose object within a sphere with a clear line from its center, made by a projectile's impact or an attack's clip event. See [ENG-CMB](engine/combat.md).
 - **Area record**: The world-state record of exceptions to where content says an entity belongs: spawned entities, carried entities, the player, and placed entities held elsewhere. See [ENG-SAVE](engine/saves.md).
 - **Area table**: The cooked per-region list of each area's bounds, load distance, condition, and asset list, which lets the engine pick areas without reading place entries. See [ENG-WORLD](engine/world.md).
 - **Arrival distance**: How near the streaming focus an unloaded NPC's derived position must come for it to spawn; just past the region's view distance. See [ENG-SIM](engine/simulation.md).
 - **Asset**: A media file in a binary source format, such as a mesh, texture, animation, or sound; contrast with data content.
 - **Asset ID**: The 64-bit hash of a logical path or sub-asset reference, used by cooked data and the runtime. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
 - **Asset kind**: A type of asset with its own cooked format, such as a texture, mesh, or sound. See [ENG-ASSET](engine/assets.md).
+- **Attack**: An entry of the engine's `attack` content kind: a cue, a hit mode, and hints for combat AI, shared by player code, AI, and mods. See [ENG-CMB](engine/combat.md).
+- **Attack slot**: One of the limited places for NPCs making melee attacks on one target at a time; NPCs without one wait at their preferred distance. See [ENG-CMB](engine/combat.md).
 - **Bark**: A line an NPC speaks outside a conversation, played by the `say` effect with no menu, engagement, or detention. See [ENG-DLG](engine/dialogue-quests.md).
 - **Base part**: The part of a cooked asset that loads with it and stays until it unloads; the asset is usable with this part alone. See [ENG-ASSET](engine/assets.md).
 - **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
 - **Blocked mode**: What a moving platform does when something it doesn't carry is in its way: stop, or crush, which sends a crushed event for the game to handle. See [ENG-PHYS](engine/physics.md).
+- **Body part**: A named height band on a character's capsule, such as `head`, which a hit event names. See [ENG-CMB](engine/combat.md).
 - **Capture**: The main-thread work at the save point that serializes live entities and resources for a save or snapshot. See [ENG-SAVE](engine/saves.md).
 - **Carried index**: A transient map from a carrier to the entities the area record says it carries, so a not-loaded inventory is found without a scan. See [ENG-ENT](engine/entities.md).
 - **Carrier**: The entity that carries another; a carried entity follows its carrier and has no holder area. See [ENG-ENT](engine/entities.md).
@@ -42,6 +46,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Cluster**: A cell of the 3D grid that divides the main view, to which render assigns the local lights and decals that reach it. See [ENG-REN](engine/rendering.md).
 - **Collision asset**: The asset kind that physics registers: the collision shapes the cooker takes from a glTF file's authored collision meshes, or generates from its render mesh. See [ENG-PHYS](engine/physics.md).
 - **Collision layer**: The group a collider belongs to, which decides what it collides with and which queries see it; the engine defines some, and a game registers more. See [ENG-PHYS](engine/physics.md).
+- **Combat state**: Where an NPC's combat AI is: Calm, Alerted, Fighting, or Searching. See [ENG-CMB](engine/combat.md).
+- **Combat style**: An entry of the engine's `combat_style` content kind that tunes combat AI for one kind of fighter. See [ADR-0024](decisions/ADR-0024-combat-ai.md).
 - **Command buffer**: A queue of spawns, despawns, and component changes recorded during iteration and applied afterward. See [ENG-ARCH](engine/architecture.md).
 - **Condition**: A read-only expression in the engine's condition language that content uses to test world state, such as whether a dialogue line is available. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Container item**: An item that carries other items whose tags its `accepts` list names, such as a keyring that holds keys. See [ENG-ENT](engine/entities.md).
@@ -74,7 +80,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Effectively locked**: Said of a door whose locked flag is set and which is Closed; only then does it block NPC paths. See [ENG-PHYS](engine/physics.md).
 - **Emitter**: The part of a visual effect that spawns and moves particles. See [ENG-ANIM](engine/animation.md).
 - **End step**: A quest step whose entry finishes the quest; the finished quest keeps it as its outcome. See [ENG-DLG](engine/dialogue-quests.md).
-- **Engaged**: Said of an NPC in dialogue or combat with the player, which takes full simulation first. See [ENG-SIM](engine/simulation.md).
+- **Engaged**: Said of an NPC whose `Engaged` component holds at least one engagement reason, such as being in a conversation or a fight; it takes full simulation first. See [ENG-SIM](engine/simulation.md).
+- **Engagement reason**: A name in an NPC's `Engaged` component, such as `conversation` or `combat`, that one engager adds and removes without touching the others. See [ADR-0025](decisions/ADR-0025-engagement-reasons.md).
 - **Entity access**: The world-layer operation that reads or changes a component of a persistent entity, whether it is live, stored, or pristine. See [ENG-ENT](engine/entities.md).
 - **Entity section**: The part of a save's body that holds one holder's entities in a fixed order. See [ENG-SAVE](engine/saves.md).
 - **Entity value**: A value in a condition or effect that holds a persistent ID; no variable can hold one. See [ADR-0013](decisions/ADR-0013-entity-value.md).
@@ -86,6 +93,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Exposure bias**: An offset in stops added to the exposure that automatic adaptation aims for, set by an interior volume or a game. See [ENG-REN](engine/rendering.md).
 - **Extra speaker**: A character that a topic names to speak lines in a conversation it doesn't own; it adds no topics. See [ENG-DLG](engine/dialogue-quests.md).
 - **File block**: A compressed, checksummed unit of at most 1 MiB in a save's body. See [ENG-SAVE](engine/saves.md).
+- **Flee check**: A function a game may register that makes a fighting NPC move away from its opponent while it returns true. See [ENG-CMB](engine/combat.md).
 - **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
 - **Generic record**: A saved component or resource as named fields with typed values, which migration steps edit without any Rust type from an older build. See [ADR-0011](decisions/ADR-0011-save-format.md).
 - **Glibc floor**: The oldest glibc version that Linux release builds link against, and so the oldest one a player's system may have. See [ENG-PLAT](engine/platform.md).
@@ -93,9 +101,14 @@ Every project term is defined here exactly once; other docs use the term without
 - **Handle**: A generational index that refers to a pooled engine object, such as an entity or asset, instead of a Rust reference; a handle to a removed object is detected as stale. See [ENG-CORE](engine/core.md).
 - **Held**: Said of a loose object frozen in place and not simulated while an area containing its position isn't fully loaded, so it never falls through a missing floor. See [ENG-PHYS](engine/physics.md).
 - **Held state**: The current state of input devices, such as which keys are down and where sticks point, read once per frame. See [ENG-ARCH](engine/architecture.md).
+- **Hit event**: The ECS event the engine sends when an attack or projectile connects, naming attacker, target, and where it hit; games apply its consequences. See [ENG-CMB](engine/combat.md).
+- **Hit mode**: How a melee attack finds what it hits: an attack volume relative to the attacker, or a swept weapon shape along its socket's path. See [ADR-0023](decisions/ADR-0023-melee-hit-detection.md).
+- **Hit shape**: A weapon item's collision shape in its wielded socket's space, which a swept attack casts. See [ENG-CMB](engine/combat.md).
+- **Hit window**: The ticks of a melee attack between its `hit_start` and `hit_end` clip events, in which it can hit. See [ENG-CMB](engine/combat.md).
 - **Hitch**: A single frame that takes noticeably longer than the frame budget; the threshold is set in [ENG-GOAL](engine/goals.md).
 - **Hold**: The application state in which the player waits behind a fade until the surroundings they need are loaded; game time does not pass. See [ENG-ARCH](engine/architecture.md).
 - **Holder area**: The area that world state records as holding a persistent entity; the entity unloads and loads with it. See [ENG-WORLD](engine/world.md).
+- **Hostility check**: A function a game registers that says whether one entity is hostile to another; perception and combat AI ask it. See [ENG-CMB](engine/combat.md).
 - **Hot reload**: Applying changed content to a running development build without restarting it.
 - **Impact speed**: A character's downward speed at the start of the tick in which it lands, reported in the landing event. See [ENG-PHYS](engine/physics.md).
 - **Import rules file**: An optional file in a content directory that sets import settings, by name pattern, for the files below it. See [ENG-ASSET](engine/assets.md).
@@ -104,6 +117,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Interior volume**: An authored box inside which sky ambient light fades out and the box's own ambient light applies, so in-place interiors and dungeons aren't lit by the sky. See [ENG-REN](engine/rendering.md).
 - **Inventory**: The set of entities carried by one carrier; it has no rows of its own. See [ADR-0012](decisions/ADR-0012-items-as-entities.md).
 - **Journal entry**: A saved record that a quest entered a step with journal text, holding the quest, step, and in-game time but not the text. See [ENG-DLG](engine/dialogue-quests.md).
+- **Known opponent**: An entity an NPC has perceived as hostile and not yet lost or dropped, with its last known position; combat AI chooses its opponent among them. See [ENG-CMB](engine/combat.md).
 - **Lead**: The margin by which an area must load before the player needs it: an area is required within its load distance minus the lead. See [ENG-WORLD](engine/world.md).
 - **Level of detail**: A simpler version of a mesh, drawn when the object is small on screen; generated by the cooker unless the source has its own. See [ENG-REN](engine/rendering.md).
 - **Line tag**: The stable ID of a taggable element, appended to the source by the tagging command; translations and voice clips are found by it. See [ENG-DLG](engine/dialogue-quests.md).
@@ -132,11 +146,14 @@ Every project term is defined here exactly once; other docs use the term without
 - **Navmesh**: Convex polygons that cover where a character can stand; fully simulated NPCs find paths on it. It is built at run time in navmesh tiles. See [ENG-PHYS](engine/physics.md).
 - **Navmesh tile**: A square piece of the navmesh, built by a worker job from the loaded static collision around navigation invokers. See [ADR-0020](decisions/ADR-0020-runtime-navmesh.md).
 - **Node**: A named jump target inside a dialogue entry; a sub-entry, and what a bark plays. See [ENG-DLG](engine/dialogue-quests.md).
+- **Noise event**: An event with a point, a radius, and a cause, which every perceiving NPC within the radius hears. See [ENG-CMB](engine/combat.md).
 - **NPC budget**: The most NPCs the engine fully simulates at once, set in ENG-GOAL's performance budgets. See [ENG-GOAL](engine/goals.md).
 - **Opening topic**: A topic that runs at once when a conversation starts and its condition holds, before the topic menu, so the NPC speaks first. See [ENG-DLG](engine/dialogue-quests.md).
+- **Opponent score**: A function a game may register that replaces distance when combat AI chooses among its known opponents. See [ENG-CMB](engine/combat.md).
 - **Owning handle**: A reference-counted handle to an asset; the asset unloads when the last one is dropped. See [ENG-ASSET](engine/assets.md).
 - **Package**: An archive file of cooked assets with a table of contents, from which any one asset can be read on its own. See [ENG-ASSET](engine/assets.md).
 - **Pending save**: A save that has been requested but not yet serialized or dropped. See [ENG-LOOP](engine/main-loop.md).
+- **Perception**: How a fully simulated NPC notices entities, by sight and by noise events. See [ENG-CMB](engine/combat.md).
 - **Period**: One part of a day plan: a start time, a role, and an activity. See [ENG-SIM](engine/simulation.md).
 - **Persistent entity**: An entity that can be saved or referenced across areas, and so has a persistent ID. See [ENG-ARCH](engine/architecture.md).
 - **Persistent ID**: A stable identity for an entity that survives saves and streaming, unlike its runtime entity ID. See [ENG-ARCH](engine/architecture.md).
@@ -150,6 +167,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Playthrough**: One new game and every save made from it; quicksaves and autosaves rotate within it. See [ENG-SAVE](engine/saves.md).
 - **Preview view**: A small offscreen 3D view of a few objects with its own lights, such as an item in the inventory, shown by a 2D draw list. See [ENG-REN](engine/rendering.md).
 - **Pristine**: The state of a persistent entity defined only by content, with no state of its own; it adds nothing to a save. See [ENG-WORLD](engine/world.md).
+- **Projectile**: A transient entity, such as an arrow or a spell missile, that combat moves by its own ballistic step and that ends its flight with a hit event. See [ENG-CMB](engine/combat.md).
 - **Push limit**: The mass at or above which a loose object blocks a character instead of being pushed. See [ENG-PHYS](engine/physics.md).
 - **Query function**: A function registered by the engine or a game that conditions call to read world state, such as whether the player has an item. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Reach**: How strongly a local light reaches a point: its intensity in candela divided by the squared distance; render ranks lights by it when limits are hit. See [ENG-REN](engine/rendering.md).
@@ -177,7 +195,9 @@ Every project term is defined here exactly once; other docs use the term without
 - **Routine table**: A cooked table of each placed routine NPC's role bindings and marker positions, so derivation reads no place entry. See [ENG-SIM](engine/simulation.md).
 - **Scenery**: Static, unnamed objects in a place entry, baked into one block per area and handed to render and physics directly; they are not entities. See [ENG-WORLD](engine/world.md).
 - **Schema table**: The part of a save that lists each saved component's and resource's fields by name and type. See [ADR-0011](decisions/ADR-0011-save-format.md).
+- **Search point**: Where an Alerted NPC goes to look around: the latest hostile noise it heard. See [ENG-CMB](engine/combat.md).
 - **Selection margin**: How much closer a rival must be before a fully simulated NPC loses its place. See [ENG-SIM](engine/simulation.md).
+- **Sight check**: The function that decides whether an NPC sees an entity; the engine's tests distance, view cone, and line of sight, and a game may replace it. See [ENG-CMB](engine/combat.md).
 - **Simulation tick**: One fixed-length step of gameplay, physics, and AI. Rendering interpolates between ticks. See [ENG-ARCH](engine/architecture.md).
 - **Sky parameters**: A region's settings for the sun's and moon's paths and the night sky, such as sunrise time and moon cycle, with engine defaults. See [ENG-REN](engine/rendering.md).
 - **Slot**: A place on a carrier that holds one equipped item, declared in content. See [ENG-ENT](engine/entities.md).
@@ -222,6 +242,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Wait point**: Where a conversation's runtime stops in a step: a line being shown, a choice group or topic menu, or effects just queued by `do`. See [ENG-DLG](engine/dialogue-quests.md).
 - **Wanted area**: An active area whose load distance contains the streaming focus; it enters the load set. See [ENG-WORLD](engine/world.md).
 - **Water body**: An entity with a water component, a shape and a surface height, in which characters swim once deep enough. See [ENG-PHYS](engine/physics.md).
+- **Weapon reach**: A weapon item's factor that scales the volumes of its attacks. See [ENG-CMB](engine/combat.md).
 - **Wetness**: A weather parameter that darkens surfaces and makes them glossier, except inside interior volumes. See [ENG-REN](engine/rendering.md).
 - **Wield mark**: The persistent component that puts an equipped item at its slot's wielded socket, such as a drawn sword in the hand, instead of its stowed socket. See [ENG-ANIM](engine/animation.md).
 - **World presence**: The transient components that draw an entity and give it collision; a carried item has none. See [ENG-ENT](engine/entities.md).

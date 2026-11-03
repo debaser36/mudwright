@@ -188,7 +188,7 @@ A conversation ends:
 - When a participant is more than the conversation distance plus 1 m from the player, so an NPC standing at the edge doesn't end it repeatedly.
 - When the world is unloaded, or a reload removes its position (see Saves and hot reload).
 
-Ending doesn't undo or drop effects already queued: they are applied as usual. Elements not yet reached never run, so a topic cut off before its second `do` never queues it. At the end, `Engaged` and detention are removed from every participant.
+Ending doesn't undo or drop effects already queued: they are applied as usual. Elements not yet reached never run, so a topic cut off before its second `do` never queues it. At the end, the conversation removes its engagement reason (ADR-0025) and detention from every participant.
 
 Combat, damage, and similar events end a conversation only through game code or effects, because the engine has no combat rules of its own.
 
@@ -298,7 +298,7 @@ On load, or after a reload, the position resolves in this order:
 3. Otherwise, if the topic or node still exists, the conversation returns to the topic menu, with a warning. No element runs twice.
 4. Otherwise, it ends, with a warning, by ENG-DATA's rule for running state.
 
-Loading sets `Engaged`, and detention if the setting is on, again on the participants of a restored conversation, since both are transient (ENG-SIM, Selection for full simulation).
+Loading adds the conversation's engagement reason, and detention if the setting is on, again to the participants of a restored conversation, since both are transient (ENG-SIM, Selection for full simulation).
 
 When a quest's current step no longer exists, on load or reload:
 
@@ -363,7 +363,7 @@ Game code reaches the same operations, and the journal query, through the world 
 - **ENG-DLG-012** (MUST): `start_conversation` does nothing while a conversation runs, or when the NPC is not live, inert, or farther than the conversation distance from the player.
   - Accept: Running the effect for a second test NPC during a conversation leaves the conversation and its participants unchanged. With none running, running it for a stored NPC, an inert NPC, and an NPC 6 m away with a 5 m distance starts nothing, and each logs one debug entry.
 - **ENG-DLG-013** (MUST): Every participant is engaged while it takes part in the conversation, and stops being engaged when the conversation ends.
-  - Accept: In a test with the NPC budget full, starting a conversation with an NPC outside full simulation gives it full simulation by the next tick; one tick after the leave choice, it no longer has `Engaged`.
+  - Accept: In a test with the NPC budget full, starting a conversation with an NPC outside full simulation gives it full simulation by the next tick; one tick after the leave choice, its `Engaged` no longer holds the conversation reason.
   - Refs: ENG-SIM
 - **ENG-DLG-014** (MUST): A topic whose extra speakers aren't all present is not offered.
   - Accept: A test topic with one extra speaker is offered while the speaker stands 3 m from the player, and not offered after it is moved 20 m away.

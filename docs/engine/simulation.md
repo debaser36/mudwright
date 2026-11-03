@@ -109,7 +109,7 @@ Selection follows ENG-GOAL-028 and ENG-GOAL-035. It reruns a few times per secon
 
 An exact tie anywhere goes to the lower persistent ID. Inert NPCs never qualify.
 
-An NPC is **engaged** while the transient `Engaged` component is on it, which whatever engages it sets and clears: the dialogue and quests spec and the combat spec define when, and game code can too.
+An NPC is **engaged** while the transient `Engaged` component on it holds at least one **engagement reason**, such as `conversation` or `combat`. Whatever engages an NPC adds its own reason and removes only that reason, so one engager never ends another's engagement: the dialogue and quests spec and the combat spec define when, and game code can add reasons of its own (ADR-0025).
 
 Assumption: the margin is 5 m, and selection reruns every 15 ticks. The radius is a game setting, by default 40 m.
 
@@ -181,7 +181,7 @@ The engine has no health or death (ENG-ENT, Engine and game), and a dead charact
 
 Inertness is a separate state from suspension because a suspended NPC still needs simulation, and an inert one needs none.
 
-Assumption: inertness is a persistent component, so it is saved. It wins over suspension, and marking an NPC inert also removes `Engaged`.
+Assumption: inertness is a persistent component, so it is saved. It wins over suspension, and marking an NPC inert also removes `Engaged` with all its reasons.
 
 ### Time skip
 

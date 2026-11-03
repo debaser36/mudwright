@@ -161,7 +161,7 @@ Evaluating every pose in view every tick would cost too much, so pose evaluation
 
 | Animator | Pose evaluated | Layers | Adjustments |
 | --- | --- | --- | --- |
-| Player, and engaged NPCs | Every tick, in view or not | All | Within the adjustment distance |
+| Player, and engaged NPCs | Every tick, in view or not | All | At any distance (ADR-0023) |
 | Out of view | Not at all | — | No |
 | Other fully simulated NPCs, near | Every tick | All | Within the adjustment distance |
 | Other fully simulated NPCs, far | Every 2nd or 4th tick, by distance | All | No |
@@ -179,7 +179,7 @@ Assumption: the near distance is 20 m, every 2nd tick to 40 m, and every 4th tic
 
 ### Procedural adjustments
 
-Two adjustments correct the pose after the clips are blended, for the player and fully simulated NPCs within the adjustment distance (see Update rate):
+Two adjustments correct the pose after the clips are blended, for the player and engaged NPCs at any distance, so that their pose doesn't depend on the camera (ADR-0023), and for other fully simulated NPCs within the adjustment distance (see Update rate):
 
 - **Look-at** turns the head, neck, and eyes toward a target entity or point, within angle limits per bone, and eases toward a new target instead of snapping. The engine's **conversation look-at** system sets each participant of a running conversation (ENG-DLG) as the other's target, and clears it when the conversation ends; the combat spec's AI and game code set others, and a target set by them takes precedence.
 - **Foot placement** casts one ray per foot against the ground through the physics query API (ENG-PHYS, Collision layers and queries), bends each leg with two-bone IK so the foot rests on the hit point and tilts with the surface normal, and lowers the pelvis so the lower foot reaches its ground. Sloped terrain and stairs are the cases it exists for.

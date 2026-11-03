@@ -68,6 +68,7 @@ flowchart TB
         platform[platform: window, input, timing]
         assets[assets: file system, packages, streaming I/O]
         ecs[ecs]
+        terrain[terrain: source format, cooked layout]
     end
     subgraph L0[Layer 0]
         core[core: math, handles, logging, errors, timers, worker pool]

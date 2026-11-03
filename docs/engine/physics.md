@@ -109,7 +109,7 @@ So a door or platform moving through a trigger or water body never enters it.
 
 Other subsystems, such as combat, interaction, and AI, ask questions through **queries**: a ray cast, a shape cast with a sphere, capsule, or box, and an overlap test. Each takes a layer filter and entities to exclude, such as the asker. A hit names what was hit: an entity, a scenery item of an area, or the terrain, with the point and the surface normal. Queries read the state after the last step and run on the main thread, like everything that reads the world (ENG-ARCH, Threading).
 
-Assumption: at most 32 layers in all, which fits rapier's 32-bit collision groups. A hit on scenery carries the item's collision asset ID, so a game can, for example, choose a footstep sound by asset. A per-surface material tag on collision assets is left to the audio spec.
+Assumption: at most 32 layers in all, which fits rapier's 32-bit collision groups. A hit on scenery carries the item's collision asset ID, so a game can, for example, choose a footstep sound by asset; a hit on the terrain carries the strongest terrain layer at the hit point (ENG-TER, Collision). A per-surface material tag on collision assets is left to the audio spec.
 
 ### Character movement
 

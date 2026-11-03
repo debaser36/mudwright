@@ -21,7 +21,7 @@ Specifies the render crate (layer 2, ENG-ARCH Crate layering): how the engine tu
 
 ### Boundaries
 
-Render depends on core, platform, and assets, and not on the ECS (ENG-ARCH, Crate layering). Everything it draws arrives through its API as plain data, during render-extract and submission (ENG-ARCH, Frame sequence, steps 5 and 7):
+Render depends on core, platform, assets, and the terrain crate, whose plain-data types it builds terrain's GPU data from (ENG-TER, Overview), and not on the ECS (ENG-ARCH, Crate layering). Everything it draws arrives through its API as plain data, during render-extract and submission (ENG-ARCH, Frame sequence, steps 5 and 7):
 
 - **Skinning**: render takes bone matrices per skinned instance and deforms meshes on the GPU. The animation and combat spec produces the poses. Render also combines the worn meshes of one character (ENG-ENT, Equipment).
 - **Particles**: render draws particle batches. Effects, emitters, and particle simulation belong to the animation and combat spec, which extracts particles into render's API like any other drawable.
@@ -86,18 +86,19 @@ Surfaces are shaded by clustered forward rendering with a depth-and-normal prepa
 | --- | --- | --- |
 | 1 | Uploads | Staged data for this frame: instance data, tick poses, mip levels (see Texture residency and VRAM). |
 | 2 | Skinning | Compute: blends tick poses and deforms skinned meshes once per frame, for every pass that draws them. |
-| 3 | Reflections | Updates the sky cubemap and captures pending reflection probes, spread over frames (see Lighting). |
-| 4 | Shadows | Cascades of the directional light, then shadowed local lights (see Shadows). |
-| 5 | Prepass | Opaque and alpha-masked geometry: depth, normals, and motion vectors. |
-| 6 | Clusters | Compute: assigns local lights and decals to clusters (ADR-0017). |
-| 7 | SSAO | From the prepass's depth and normals. |
-| 8 | Opaque shading | Each material's shader, lit through the engine's lighting function. |
-| 9 | Sky | Drawn where the prepass left no geometry. |
-| 10 | Transparent | Transparent surfaces and particles, sorted back to front. |
-| 11 | Volumetric fog | When enabled (see Post-processing). |
-| 12 | Post-processing | Anti-aliasing resolve, bloom, tone mapping, color grading, at render scale, then upscaled to the output size. |
-| 13 | 2D | Draw lists for UI, debug overlays, and the editor, at the output size. |
-| 14 | Present | |
+| 3 | Ground cover | Compute: scatters ground cover around the camera from the terrain's layer weights (ENG-TER, Ground cover). |
+| 4 | Reflections | Updates the sky cubemap and captures pending reflection probes, spread over frames (see Lighting). |
+| 5 | Shadows | Cascades of the directional light, then shadowed local lights (see Shadows). |
+| 6 | Prepass | Opaque and alpha-masked geometry: depth, normals, and motion vectors. |
+| 7 | Clusters | Compute: assigns local lights and decals to clusters (ADR-0017). |
+| 8 | SSAO | From the prepass's depth and normals. |
+| 9 | Opaque shading | Each material's shader, lit through the engine's lighting function. |
+| 10 | Sky | Drawn where the prepass left no geometry. |
+| 11 | Transparent | Transparent surfaces and particles, sorted back to front. |
+| 12 | Volumetric fog | When enabled (see Post-processing). |
+| 13 | Post-processing | Anti-aliasing resolve, bloom, tone mapping, color grading, at render scale, then upscaled to the output size. |
+| 14 | 2D | Draw lists for UI, debug overlays, and the editor, at the output size. |
+| 15 | Present | |
 
 Assumption: skinning runs as a compute pass into a vertex buffer, rather than in every vertex shader that draws a skinned mesh, because a skinned mesh is drawn in the prepass, the shading pass, and several shadow maps per frame. The skinned positions of the previous frame are kept for motion vectors.
 
@@ -355,7 +356,7 @@ ENG-ARCH gives rendering 13.5 ms of GPU time per frame, plus a 3.1 ms reserve, a
 | Preview views | 0.3 ms |
 | **Total** | **13.5 ms** |
 
-Terrain is drawn within the shadow, prepass, and opaque shading budgets; the terrain spec designs against a share of them.
+Terrain is drawn within the shadow, prepass, and opaque shading budgets, and ground cover's scatter pass counts against opaque shading; ENG-TER (Budget) sets their shares.
 
 | Main-thread work | Budget per frame |
 | --- | --- |

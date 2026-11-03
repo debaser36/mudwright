@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 018
+Next free number: 019
 
 ## Q-003: What does modding support cover?
 
@@ -43,3 +43,8 @@ Next free number: 018
 
 - Context: ENG-REN waits for a surface image only until 50 ms after the frame started, so a Wayland compositor that withholds presentation without reporting the window as hidden (ENG-PLAT, OS events) can't stall the frame sequence. wgpu's surface acquire may use a fixed internal timeout that the caller can't set (ADR-0016). If so, render needs another mechanism, such as acquiring before the frame's CPU work or presenting with a mode that never blocks, or ENG-REN-025 changes.
 - Blocks: implementation of presentation in the render crate; ENG-REN-025.
+
+## Q-018: Can rapier's height field for a maximum-size grid be built within ENG-ASSET's job length?
+
+- Context: ENG-TER builds the physics height field on workers, and ENG-ASSET limits a load job to 5 ms. An 8,001 × 8,001 grid has 64 million samples. Parry's height field constructor takes the whole matrix at once and scans it to compute its bounds, which may take tens of milliseconds and can't be split from outside the library (ADR-0019). If it can't be split, the construction is either exempt from the job length, like cook jobs, or physics builds the field from prepared parts some other way.
+- Blocks: implementation of terrain loading in the physics crate; ENG-TER (Cooked form and memory).

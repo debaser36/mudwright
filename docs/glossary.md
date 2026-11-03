@@ -78,6 +78,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
 - **Generic record**: A saved component or resource as named fields with typed values, which migration steps edit without any Rust type from an older build. See [ADR-0011](decisions/ADR-0011-save-format.md).
 - **Glibc floor**: The oldest glibc version that Linux release builds link against, and so the oldest one a player's system may have. See [ENG-PLAT](engine/platform.md).
+- **Ground cover**: Small meshes such as grass tufts or pebbles that a terrain layer names, scattered on the GPU around the camera from the layer weights, with nothing stored. See [ENG-TER](engine/terrain.md).
 - **Handle**: A generational index that refers to a pooled engine object, such as an entity or asset, instead of a Rust reference; a handle to a removed object is detected as stale. See [ENG-CORE](engine/core.md).
 - **Held**: Said of a loose object frozen in place and not simulated while an area containing its position isn't fully loaded, so it never falls through a missing floor. See [ENG-PHYS](engine/physics.md).
 - **Held state**: The current state of input devices, such as which keys are down and where sticks point, read once per frame. See [ENG-ARCH](engine/architecture.md).
@@ -183,6 +184,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Taggable element**: A line, `choice`, or `menu` in the dialogue syntax; each carries a line tag. See [ENG-DLG](engine/dialogue-quests.md).
 - **Tagging command**: The game binary's command that appends a line tag to every untagged taggable element in the dialogue sources, changing nothing else. See [ENG-DLG](engine/dialogue-quests.md).
 - **Teleported mark**: A flag on an entity that moved discontinuously, or was spawned or re-parented, so rendering draws it and its descendants without interpolation. See [ENG-ARCH](engine/architecture.md).
+- **Terrain layer**: One of up to 16 ground materials, such as grass or rock, that tile across a region's terrain and blend by painted weights; a layer may name ground cover. See [ENG-TER](engine/terrain.md).
+- **Terrain source**: The text file that a region entry names for its terrain, which sets the grid spacing and height range and names the heightmap, hole mask, weight images, and terrain layers. See [ENG-TER](engine/terrain.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
 - **Texture pool**: The VRAM left for texture detail parts: the VRAM budget minus every other GPU resource render has allocated. See [ENG-REN](engine/rendering.md).
 - **Tick pose**: A skinned instance's pose at one simulation tick, as translation, rotation, and scale per bone; render blends the last two per frame. See [ENG-REN](engine/rendering.md).

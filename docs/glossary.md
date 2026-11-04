@@ -27,7 +27,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Asset kind**: A type of asset with its own cooked format, such as a texture, mesh, or sound. See [ENG-ASSET](engine/assets.md).
 - **Attack**: An entry of the engine's `attack` content kind: a cue, a hit mode, and hints for combat AI, shared by player code, AI, and mods. See [ENG-CMB](engine/combat.md).
 - **Attack slot**: One of the limited places for NPCs making melee attacks on one target at a time; NPCs without one wait at their preferred distance. See [ENG-CMB](engine/combat.md).
-- **Background job**: A worker-pool job that no one waits on now, such as streaming prefetch; workers start it only when no urgent job is queued, and Exit drops it if it hasn't started. See [ENG-CORE](engine/core.md).
+- **Background job**: A worker-pool job that no one waits on now, such as streaming prefetch; workers start it only when no urgent job is queued, and Exit drops it if it hasn't started, as it does every queued job but save writes. See [ENG-CORE](engine/core.md).
 - **Bark**: A line an NPC speaks outside a conversation, played by the `say` effect with no menu, engagement, or detention. See [ENG-DLG](engine/dialogue-quests.md).
 - **Base part**: The part of a cooked asset that loads with it and stays until it unloads; the asset is usable with this part alone. See [ENG-ASSET](engine/assets.md).
 - **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
@@ -270,7 +270,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Taggable element**: A line, `choice`, or `menu` in the dialogue syntax; each carries a line tag. See [ENG-DLG](engine/dialogue-quests.md).
 - **Tagging command**: The game binary's command that appends a line tag to every untagged taggable element in the dialogue sources, changing nothing else. See [ENG-DLG](engine/dialogue-quests.md).
 - **Target root**: The one content root an editor session writes to; other active roots are read-only, and editing one of their entries writes a patch entry in the target root. See [ENG-EDIT](engine/editor.md).
-- **Teleported mark**: A flag on an entity that moved discontinuously, or was spawned or re-parented, so rendering draws it and its descendants without interpolation. See [ENG-ARCH](engine/architecture.md).
+- **Teleported mark**: A flag on an entity that moved discontinuously, or was spawned with a transform or re-parented, so rendering draws it and its descendants without interpolation. See [ENG-ARCH](engine/architecture.md).
 - **Terrain layer**: One of up to 16 ground materials, such as grass or rock, that tile across a region's terrain and blend by painted weights; a layer may name ground cover. See [ENG-TER](engine/terrain.md).
 - **Terrain source**: The text file that a region entry names for its terrain, which sets the grid spacing and height range and names the heightmap, hole mask, weight images, and terrain layers. See [ENG-TER](engine/terrain.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.

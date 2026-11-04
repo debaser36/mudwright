@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 024
+Next free number: 025
 
 ## Q-003: Does the full game publish a modding build with the editor?
 
@@ -18,3 +18,8 @@ Next free number: 024
 
 - Context: GAME-VIS has the full game voice every dialogue line and bark in German, with English as a text translation. Voicing English too is decided once German voice-over shows what it costs in money and time.
 - Blocks: full-game voice-over production plans.
+
+## Q-024: Does the 6 GB RAM budget leave enough room on Windows?
+
+- Context: ENG-GOAL budgets the process at 6 GB peak RAM on an 8 GB reference machine, and a budget run that uses swap fails. A Windows 11 desktop alone often uses 3 to 4 GB, so a 6 GB process may push Windows into the page file. Once the benchmark scene runs, measure the reference machine's idle desktop use under Windows and Linux, then either keep 6 GB with the page-file rule on Windows, lower the budget, or allow paging on Windows.
+- Blocks: ENG-GOAL's RAM budget and its page-file rule on Windows; ENG-GOAL-004.

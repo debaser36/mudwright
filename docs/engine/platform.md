@@ -36,7 +36,7 @@ Window modes:
 | Mode | Behavior |
 | --- | --- |
 | Windowed | A framed, resizable window. |
-| Borderless fullscreen | A frameless window covering one display at that display's current resolution. |
+| Borderless fullscreen | A frameless window covering one display at that display's current resolution: the display the window is on when the player switches. |
 
 There is no exclusive fullscreen: Wayland has no equivalent, and borderless fullscreen avoids display mode changes and slow switching between applications. Rendering below the display's resolution is the renderer's job (render scaling), not a display mode change.
 
@@ -44,7 +44,7 @@ The engine is DPI-aware on both OSes: the window reports its size in physical pi
 
 The window mode, the display used for borderless fullscreen, and the windowed size and position are part of the settings and restored on the next start. Wayland lets applications neither read nor set a window's position, nor reliably choose the display, so there only the size and mode are restored, and the compositor places the window. A saved position or display that is no longer connected falls back to the primary display. A restored window that would lie partly off-screen, or be larger than its display, is moved and shrunk to fit it.
 
-A minimized window that reports a size of 0×0 counts as hidden (see OS events), and no resize to 0×0 reaches render.
+A minimized window that reports a size of 0×0 counts as hidden (see OS events), and no resize to 0×0 reaches render. Switching back from borderless fullscreen to windowed restores the last windowed size and position. On Windows, dragging or resizing the window stalls the frame sequence; the long frame that follows is handled like any stall (ENG-ARCH-003).
 
 If the display used for borderless fullscreen is disconnected, the window moves to the primary display and stays in borderless fullscreen at that display's resolution. A window that moves to a display with another scale factor gets a scale-factor event, and the rendering spec renders at the new physical size.
 
@@ -77,7 +77,7 @@ Keyboard, mouse, every connected gamepad, and every connected generic joystick a
 
 **Text input** is a separate stream from key events. It is on only while a text field has focus, and delivers composed text, so an IME can be added later without changing the API (ENG-ARCH, Kept-possible checklist). While it is on, the UI receives the composed text and the key events it needs for editing.
 
-While text input is on, keys that produce text drive no action; only keys that produce none still reach the actions of enabled sets. Because the text event can arrive after the key event, the set of keys that produce none is fixed: Esc, Enter, Tab, the arrow keys, Page Up and Page Down, Home, End, F1 to F12, and the modifier keys. Gamepad and joystick actions are unaffected by text input.
+While text input is on, keys that produce text drive no action; only keys that produce none still reach the actions of enabled sets. Because the text event can arrive after the key event, the set of keys that produce none is fixed: Esc, Enter and keypad Enter, Tab, the arrow keys, Page Up and Page Down, Home, End, Insert, F1 to F12, Print Screen, Pause, and the modifier keys. Backspace and Delete count as editing keys, which only the field receives. A key pressed with Ctrl or Alt held, such as Ctrl+V, goes only to the field, for its editing shortcuts, and drives no action. Gamepad and joystick actions are unaffected by text input.
 
 The platform crate also wraps SDL's clipboard for text fields, reading and writing plain UTF-8 text.
 
@@ -99,13 +99,13 @@ Touchpads, light bars, and trigger rumble are not supported. SDL offers them, so
 
 SDL's built-in gamepad mapping database is used, extended by a mapping file the game ships and by an optional file in the user data directory, so players can add mappings for unknown pads without an engine update. A later source's mapping for a device GUID replaces an earlier one, in the order built-in database, game's file, player's file.
 
-**Generic joysticks** (ENG-GOAL, Input) are devices SDL doesn't recognize as gamepads, such as flight sticks and steering wheels. The crate reports their axes, buttons, and hats by index, identified by the device's GUID, so bindings to them survive reconnecting and restarting. The GUID identifies a model, not a unit: a binding drives the action from every connected joystick with that GUID, combined like several gamepads.
+**Generic joysticks** (ENG-GOAL, Input) are devices SDL doesn't recognize as gamepads, such as flight sticks and steering wheels. The crate reports their axes, buttons, and hats by index, identified by the device's GUID, so bindings to them survive reconnecting and restarting. The GUID identifies a model, not a unit: a binding drives the action from every connected joystick with that GUID, combined like several gamepads. Joystick axes read −1 to 1, with SDL's rest position at 0, and each hat counts as four buttons, one per direction.
 
-**Last-used device type**: the crate tracks whether the player last used keyboard and mouse, a gamepad, or a joystick, and emits an event when it changes, so screens can switch their prompts. Gyroscope readings don't count as use, and neither does stick or joystick axis movement inside the dead zone: the binding's dead zone, or 0.15 for an axis no binding tunes. A drifting stick or a moved pad therefore doesn't switch the prompts. Mouse motion and clicks count as keyboard and mouse use.
+**Last-used device type**: the crate tracks whether the player last used keyboard and mouse, a gamepad, or a joystick, and emits an event when it changes, so screens can switch their prompts. Gyroscope readings don't count as use, and neither does stick or joystick axis movement inside the dead zone: the binding's dead zone, or 0.15 for an axis no binding tunes. A drifting stick or a moved pad therefore doesn't switch the prompts. Mouse motion and clicks count as keyboard and mouse use. At start, the last-used type is keyboard and mouse.
 
 ### Bindings
 
-Neither the simulation nor the screens read devices for their controls. They read **actions**: named game inputs, such as jump, move, or confirm, to which bindings map device inputs. The per-tick input snapshot (ENG-ARCH, Input routing) holds the value of every simulation action. Screens read the actions of their own sets, so menu and dialogue controls are rebindable and work on gamepads like everything else. Rebinding, several devices at once, and scripted test input therefore all work on one level: ENG-ARCH's test hook scripts actions per tick, not keys.
+Neither the simulation nor the screens read devices for their controls. They read **actions**: named game inputs, such as jump, move, or confirm, to which bindings map device inputs. The per-tick input snapshot (ENG-ARCH, Input routing) holds the value of every simulation action. Screens read the actions of their own sets, so menu and dialogue controls are rebindable and work on gamepads like everything else. Rebinding, several devices at once, and scripted test input therefore all work on one level: ENG-ARCH's test hook scripts actions per tick, not keys. A screen reads its actions once per frame, in step 1: button edges since its previous read, with repeats counted as presses without releases, and no held count, which counts ticks.
 
 Raw device input reaches only these readers: the UI toolkit's pointer input, text fields, which read the text stream and the editing keys they need, the rebinding screen, which listens for the next pressed input, the editor, and debug views.
 
@@ -120,7 +120,7 @@ Raw device input reaches only these readers: the UI toolkit's pointer input, tex
 | 2D axis | A vector of length at most 1 | A stick, or four keys |
 | 2D delta | The sum of motion since the previous tick, zero on a tick without motion | Mouse motion, the wheel, or a gamepad's gyroscope |
 
-Mouse motion is in raw device counts, independent of the display's scale factor and of OS pointer acceleration, and wheel motion in steps. Outside mouse capture, mouse 2D deltas read zero, since the cursor then belongs to the UI. Each action has exactly one value type. Looking with the mouse and with a stick are therefore two actions, a 2D delta and a 2D axis, which the game combines into camera motion.
+Mouse motion is in raw device counts, independent of the display's scale factor and of OS pointer acceleration, and wheel motion in steps. Outside mouse capture, mouse 2D deltas read zero, since the cursor then belongs to the UI. Wheel deltas are exempt, since the UI consumes the wheel events it handles. Each action has exactly one value type. Looking with the mouse and with a stick are therefore two actions, a 2D delta and a 2D axis, which the game combines into camera motion.
 
 #### Action sets
 
@@ -153,7 +153,7 @@ Patterns such as tap versus hold or double taps are game code built on the held 
 
 #### Default bindings and overrides
 
-**Default bindings** are data content, so they can be tuned and hot-reloaded without rebuilding. Each keyboard binding states whether it matches the key's position (scancode) or its label (keycode): movement keys typically match by position, so they work on any layout, and mnemonic keys, such as I for inventory, by label. A label binding also names a position; when the active layout has no key with that label, as with a Latin letter on a Russian or Greek layout, the binding falls back to that position. A binding to a generic joystick names the device's GUID and the axis, button, or hat index.
+**Default bindings** are data content, so they can be tuned and hot-reloaded without rebuilding. Each keyboard binding states whether it matches the key's position (scancode) or its label (keycode): movement keys typically match by position, so they work on any layout, and mnemonic keys, such as I for inventory, by label. A label binding also names a position; when the active layout has no key with that label, as with a Latin letter on a Russian or Greek layout, the binding falls back to that position. A binding to a generic joystick names the device's GUID and the axis, button, or hat index. Default bindings are an engine content kind whose format ENG-DATA defines; an entry binds the actions of one action set, and mods change it like any other content.
 
 **Player overrides** are stored in the user data directory and replace the default binding of an action without changing the content. A rebound key keeps the match kind of the binding it replaces, and a label binding takes the rebound key's position as its fallback. An override replaces one slot, the primary or the secondary binding of one device type, and can set it to unbound, which differs from having no override. On load, an override that names an action no longer registered is dropped with a warning. An override that conflicts within a set with a default binding added later, by a game update or a mod, keeps the player's binding and unbinds the conflicting default, with a warning.
 
@@ -170,7 +170,7 @@ A **binding** is one source: a single input, or a group of keys that drives an a
 
 Player settings for tuning are stored with the binding overrides.
 
-When inputs combined by largest magnitude tie, the one listed first wins: the primary binding before the secondary, keyboard and mouse before gamepads before joysticks, and among devices of one type, the one connected first.
+When inputs combined by largest magnitude tie, the one that sorts first wins. The sort key is the slot first, primary before secondary, then the device type, keyboard and mouse before gamepads before joysticks, then the order of connection.
 
 The platform crate defines the binding types and the mapping from device input to actions; the content crate (ENG-ARCH, Crate layering) parses the default bindings into those types, since the platform crate is in a lower layer.
 
@@ -182,7 +182,7 @@ The precise sleep is `SDL_DelayPrecise`, which sleeps coarsely and then spins.
 
 **Frame cap**: the player can cap the frame rate in settings, with presets of 30, 60, 120, and 144 frames per second, unlimited, and a custom value from 20 to 500. The cap is independent of vsync, which belongs to rendering. At the end of a frame, the engine waits until the frame's target end time, using the precise sleep. Each target is the previous target plus the frame period, not the end of the previous frame plus the period, so wake-up delays don't add up. If a frame ends after its target, the next target is computed from that frame's end instead. The time spent waiting counts as waiting, not as main-thread time (ENG-ARCH, Frame budget).
 
-The default is unlimited, with vsync on; the hidden frame cap (see OS events) overrides the player's cap. Tests set the cap through a command-line option as well.
+The default is unlimited, with vsync on; the hidden frame cap (see OS events) overrides the player's cap. Tests set the cap through a command-line option as well; rendering defines the matching option for vsync (ENG-REN, Presentation).
 
 ### File system paths
 
@@ -197,7 +197,7 @@ The engine distinguishes four locations:
 
 `<Game>` stands for the one directory name each game registers, used verbatim on both OSes. The name consists of ASCII letters, digits, hyphens, and underscores, so it is valid on both file systems; registering another name is a bug and panics. A relative or empty `XDG_DATA_HOME` or `XDG_CACHE_HOME` is ignored, as the XDG Base Directory specification requires. Deleting the cache directory is always safe: the engine regenerates its content, at the cost of a slower next start.
 
-**Startup order**: before Boot does anything else, the facade resolves the directories in this order, and nothing is written to the user data directory before step 3:
+**Startup order**: before Boot does anything else, a game start resolves the directories in this order (cook mode skips the lock, and ENG-DIAG defines the crash helper's start), and nothing is written to the user data directory before step 3:
 
 1. Find the user data directory: the command-line option if given, otherwise the portable folder or the OS default. Find the cache directory: a `cache` folder inside the user data directory if the option is given, otherwise the portable folder or the OS default.
 2. Create either directory if it is absent; this is the only write before the lock. Whether the user data directory can be written is tested by taking the lock in step 3, so a second instance writes nothing. A directory that can't be created is a fatal environment error naming the folder (ENG-ARCH, Error handling and panics).
@@ -255,7 +255,7 @@ The floor is glibc 2.31 (the Ubuntu 20.04 generation). The release build is made
 How the Windows build is produced:
 
 - Day to day, the Windows build is cross-compiled from the Linux dev shell (for example with cargo-xwin, which fetches the MSVC runtime and Windows SDK) and tested by booting Windows on the reference machine.
-- A Windows CI runner builds natively and runs the test suite. Its build is the authoritative one: a cross-compiled build that works while the CI build fails counts as broken.
+- A Windows CI runner builds natively and runs the test suite. Its build is the authoritative one: a cross-compiled build that works while the CI build fails counts as broken. The Windows release ships the CI runner's build.
 
 ### Failures
 
@@ -275,14 +275,14 @@ The platform crate has a test double below the mapping layer, a test hook like t
 
 CI runs tests that need a real window under a virtual display: Xvfb for X11 and a headless Wayland compositor on Linux, the runner's desktop session on Windows.
 
-Accepts that name devices or setups need this test hardware: an Xbox, a PlayStation, and a Nintendo Switch Pro controller, a flight stick, a second display, and installs of GNOME 45 or later, the current Fedora release, Ubuntu 20.04, and Windows 11.
+Accepts that name devices or setups need this test hardware: an Xbox, a PlayStation, and a Nintendo Switch Pro controller, a flight stick, a second display, and a 3840×2160 display, and installs of GNOME 45 or later, the current Fedora release, Ubuntu 20.04, and Windows 11. The Linux installs have a working Vulkan driver, Mesa's software driver in a virtual machine.
 
 ## Requirements
 
 - **ENG-PLAT-001** (MUST): On Linux, the engine runs natively on Wayland and on X11.
   - Accept: The test game reaches the main menu and accepts input in a Wayland session with `DISPLAY` unset, and in an X11 session. The log names the display server in use each time.
 - **ENG-PLAT-002** (MUST): The Linux release build runs on distributions whose glibc is at least the glibc floor, without installing extra packages.
-  - Accept: The release binary's highest required `GLIBC_` symbol version is at most the floor. The `DT_NEEDED` entries of the executable and of every bundled library list only bundled libraries and linked libraries on the system-library allowlist. A run to the main menu with `LD_DEBUG=libs` shows that the executable and the bundled libraries load no system library directly that isn't on the allowlist; libraries that an allowlisted library loads in turn are exempt. The test game reaches the main menu in windowed mode on fresh default desktop installs of Ubuntu 20.04, whose glibc equals the floor, and of the current Fedora release.
+  - Accept: The highest required `GLIBC_` symbol version of the release binary and of every bundled library is at most the floor. The `DT_NEEDED` entries of the executable and of every bundled library list only bundled libraries and linked libraries on the system-library allowlist. A run to the main menu with `LD_DEBUG=libs` shows that the executable and the bundled libraries load no system library directly that isn't on the allowlist; libraries that an allowlisted library loads in turn are exempt. The test game reaches the main menu in windowed mode on fresh default desktop installs of Ubuntu 20.04, whose glibc equals the floor, and of the current Fedora release.
 - **ENG-PLAT-003** (MUST): The Windows build can be produced from the Linux dev shell.
   - Accept: One `just` command in the Nix dev shell produces a Windows executable with a PDB, which reaches the main menu on the reference machine under Windows.
 - **ENG-PLAT-004** (MUST): A Windows CI runner builds the engine and the test game natively and runs the test suite.
@@ -325,7 +325,7 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-022** (MUST): Each action accepts up to two bindings per device type.
   - Accept: In the test game, jump bound to Space and J, and to the gamepad's south and west buttons, fires from each of the four inputs. Move bound to W, A, S, D as one binding and to the arrow keys as a second fills both keyboard slots.
 - **ENG-PLAT-023** (MUST): A button action reports, on each tick, its press and release edges and its held count, as defined in this spec.
-  - Accept: In a scripted test run, holding a bound key for exactly 30 ticks reports held counts 1 to 30 on consecutive ticks, at frame caps of 30 fps and 144 fps. A press and release within one frame, at 30 fps, gives the next tick both edges and a held count of 1.
+  - Accept: Through the test double, with device events keyed to frames, holding a bound key for exactly 30 ticks reports held counts 1 to 30 on consecutive ticks, at frame caps of 30 fps and 144 fps. A press and release within one frame, at 30 fps, gives the next tick both edges and a held count of 1.
 - **ENG-PLAT-024** (MUST): Axis bindings apply a radial dead zone and a response curve from the default bindings, and sensitivity and invert from the player settings.
   - Accept: With a dead zone of 0.15 and a linear curve, stick input at magnitude 0.10 reads 0, at 0.575 reads 0.50 ± 0.01, and at 45° reads equal x and y within 0.01. A stick at (0.6, 0.6) with sensitivity 2.0 reads length 1.0 ± 0.01 at 45°. Setting invert on vertical look and sensitivity 2.0 turns a vertical stick input of 0.25 into −0.235 ± 0.01, and one of 0.75 into −1.0, clamped. Two sticks at equal magnitude give the first-connected one's direction.
 - **ENG-PLAT-025** (MUST): The player can cap the frame rate in settings, independently of vsync.

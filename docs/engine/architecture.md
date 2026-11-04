@@ -108,9 +108,9 @@ The ECS is written for Mudwright (ADR-0002) and lives in its own crate. This sec
 
 #### Entity identity
 
-Runtime entity IDs are reused after a despawn, and world streaming despawns whole areas. So some entities are **persistent entities**: besides its runtime ID, each has a **persistent ID**, and only persistent entities can be saved as entities or referenced across areas. A starting item that hasn't changed is saved as part of its carrier's definition instead, and gets a persistent ID only once it changes (ENG-ENT, ADR-0012). The spec that spawns an entity decides whether it is persistent, and makes persistent every entity it allows to be saved or referenced across areas: ENG-WORLD for placed entities, ENG-ENT for entities spawned from defining entries. An entity spawned without a persistent ID, such as a projectile, is transient: it isn't saved as an entity and can't be referenced across areas.
+Runtime entity IDs are reused after a despawn, and world streaming despawns whole areas. So some entities are **persistent entities**: besides its runtime ID, each has a **persistent ID**, and only persistent entities can be saved as entities or referenced across areas. A starting item has a persistent ID derived from its carrier from the start, but while it hasn't changed it has no runtime entity of its own or area-record entry, and is saved as part of its carrier's definition (ENG-ENT, ADR-0012). The spec that spawns an entity decides whether it is persistent, and makes persistent every entity it allows to be saved or referenced across areas: ENG-WORLD for placed entities, ENG-ENT for entities spawned from defining entries. An entity spawned without a persistent ID, such as a projectile, is transient: it isn't saved as an entity and can't be referenced across areas.
 
-- Entities placed by content get a persistent ID derived from their place entry and their name within it, so content and mods can name them. Names are unique within a place entry. The ID stays the same across loads and builds as long as the place entry and the name do.
+- Entities placed by content get a persistent ID derived from their place entry and their name within it, and their starting items one derived from the carrier's (ENG-ENT, Starting items), so content and mods can name them. Names are unique within a place entry. The ID stays the same across loads and builds as long as the place entry and the name do.
 - Persistent entities spawned during play, including repeated spawns from one content definition, get a fresh persistent ID from a counter kept in world state.
 - The two kinds never collide: persistent IDs are 64-bit, and one bit marks which kind an ID is; ENG-WORLD derives the other 63 bits of placed IDs. Placed IDs are checked for collisions at cook and load time; a collision is reported as invalid content naming both entities.
 
@@ -136,7 +136,7 @@ Simulation runs on a fixed timestep, and rendering interpolates between the last
 - To avoid a spiral of death (ticks taking longer than real time, so more and more ticks pile up), a frame runs at most a maximum number of ticks, a setting the game chooses at registration (ENG-LOOP, Tick timing), drops the whole ticks beyond the maximum, and keeps the fraction of a tick. The game then runs slower than real time instead of freezing. The **dropped-tick count** is the number of whole ticks dropped this way; the timing capture records it per frame (ENG-CORE, Per-phase timers).
 - The accumulator only fills in states that run ticks, and is cleared on entering one, including from another state that runs ticks. The frame that enters one is an entry frame: it discards its frame time and runs no further tick (ENG-LOOP, Accumulator), so the first frame after a pause, a load, or a hold never fast-forwards.
 - At a tick rate equal to the display's refresh rate, timing jitter would alternate frames between zero and two ticks. Frame-time snapping prevents most of this: a measured frame time within a small tolerance of a whole number of ticks counts as exactly that many ticks. The differences add up in a carry, which moves into the accumulator once it reaches half a tick, so game time doesn't drift from real time (ENG-LOOP, Accumulator).
-- **Interpolation** works on world transforms, after propagation through the hierarchy. An entity that moved discontinuously is drawn at its current transform, not interpolated. A system that teleports an entity, or re-parents it, marks it as teleported, and the mark covers all of its descendants. A newly spawned entity is marked the same way. The mark is cleared by the next previous-transform copy, right after it copies the entity, so every frame until the next tick draws the entity at its current transform, and the tick after interpolates from there.
+- **Interpolation** works on world transforms, after propagation through the hierarchy. An entity that moved discontinuously is drawn at its current transform, not interpolated. A system that teleports an entity, or re-parents it, marks it as teleported, and the mark covers all of its descendants. A newly spawned entity with a transform is marked the same way (ENG-CORE, Hierarchy). The mark is cleared by the next previous-transform copy, right after it copies the entity, so every frame until the next tick draws the entity at its current transform, and the tick after interpolates from there.
 
 ENG-LOOP (Tick timing) sets the defaults for the tick rate, the maximum ticks per frame, and the snapping tolerance, and a game can change all three at registration. The frame budget assumes 60 ticks per second.
 
@@ -147,7 +147,7 @@ Without worker results whose arrival depends on worker timing, the simulation is
 - The simulation owns its random number generator. Its state is part of world state. Visual-only randomness, such as particle jitter, uses a separate generator outside world state.
 - Input reaches ticks as a snapshot per tick (see Input routing). A test hook replaces the platform input and the UI commands with input and UI commands scripted by tick number. Test hooks follow three rules:
   - Hooks that tests of release behavior need, such as scripted input, failure injection, timing captures, and the debug commands that panic on purpose, are in every build, since the budgets are measured on release builds (ENG-GOAL). So the crash path that ships is the one ENG-ARCH-004 tests.
-  - In every build, hooks are inactive unless a command-line option turns them on (ENG-ARCH-040).
+  - In every build, hooks are inactive unless a command-line option turns them on (ENG-ARCH-040). Their inputs, such as a script of input per tick, come through further command-line options, which do nothing without the activating one.
   - Calls that stop or alter the simulation outside normal play, such as freezing it, exist only in development builds.
 - In states that run ticks, steps that run once per frame change simulation state only through queues that the next tick drains. Applying worker results (step 2) is the one exception, which is why results that depend on worker timing are excluded: streamed areas, loaded assets, navmesh tiles, and hot-reloaded content. A reproducibility test pins them through a test hook: every such result the test scene needs is applied before the first tick, and none arrives during the run.
 
@@ -253,7 +253,7 @@ The engine owns three thread roles: the main thread, the worker pool, and render
 - Registries (components, query functions, effect types, content kinds, states) are complete after startup and never change afterward, so jobs, such as the cooker, may read them from any thread.
 - Libraries create their own threads too: the audio output callback, graphics drivers, and the windowing layer. The audio thread exchanges data with the main thread only through message queues, and never reads the world.
 
-Worker count is the number of logical cores minus one, at least two. No async runtime; jobs are plain closures.
+Worker count is the number of logical cores minus one, at least two (ENG-ARCH-042). No async runtime; jobs are plain closures.
 
 ### Logic in content
 
@@ -275,7 +275,7 @@ Conditions and effects are compiled to a small tree form when content is cooked 
 The engine tells three kinds of failure apart:
 
 - **Errors** come from outside the code and can be recovered from: invalid content, corrupt assets, failed I/O, a missing translation. They are ordinary `Result` values and are reported as ENG-GOAL defines. Invalid content never ends the process (ENG-GOAL-032).
-- **Fatal environment errors** come from outside the code and leave the engine unable to run: no suitable GPU, a window that can't be created, a missing file the engine itself needs. They are `Result` values too. The engine shows a message naming the problem, logs it, and exits cleanly with a non-zero exit code. They produce no crash report, because they are not bugs.
+- **Fatal environment errors** come from outside the code and leave the engine unable to run: no suitable GPU, a window that can't be created, a missing file the engine itself needs. They are `Result` values too. The engine shows a message naming the problem, in a native message box when no window exists (ENG-PLAT, File system paths), logs it, and exits cleanly with a non-zero exit code. They produce no crash report, because they are not bugs.
 - **Panics** are bugs in engine or game code. The dev and release profiles, and any other profile that builds a runnable game, use `panic = "abort"`. A panic hook writes a crash report and then the process ends. A panic on any thread, including worker threads and the audio callback, ends the whole process the same way. Test profiles unwind, as Cargo requires; tests are not shipped.
 
 Abort removes the risk of unwinding across a foreign-function boundary (ADR-0001), so FFI wrappers need no unwind guards. No emergency save is written on a panic: the state of a process that hit a bug can't be trusted, and saving it could damage the save chain. The previous save stays intact (ENG-GOAL-013).
@@ -380,7 +380,7 @@ Each spec depends only on specs before it. What each spec covers is in its summa
 
 The data content spec answers what happens to invalid content, and ADR-0031 answers how fine-grained conflicts are.
 
-This rule places time and simulation, and the four specs added in review (main loop and application states, world and areas, entities and inventories, dialogue and quests). Each spec gets its ID when it is created. Logging, crash reports, and per-phase timers exist from the first spec onward, as part of the core crate.
+This rule also places time and simulation, and main loop and application states, world and areas, entities and inventories, and dialogue and quests. Each spec gets its ID when it is created. Logging, crash reports, and per-phase timers exist from the first spec onward, as part of the core crate.
 
 ## Requirements
 
@@ -389,7 +389,7 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-002** (MUST): With every timing-dependent worker result applied before the first tick and none arriving during the run, given the same starting state and the same input per tick, the simulation produces the same world state at any frame rate at which no tick is dropped.
   - Accept: With the dropped-tick count 0 in every run, a test scene with the benchmark scene's NPCs and combat but no streaming, with the test hook that applies every worker result the scene needs before tick 1, and with input and UI commands scripted by tick number through the test hook, is run with frame caps of 30 fps, 60 fps, and none. After 3600 ticks, the serialized world state, including the simulation's random state and the in-game clock, is identical in all three runs.
 - **ENG-ARCH-003** (MUST): A frame runs at most the maximum number of ticks, and whole ticks beyond the maximum are dropped, while the fraction of a tick is kept.
-  - Accept: With the default maximum of 4, the frame that measures an injected stall of 60.5 ticks runs exactly 4 ticks and leaves half a tick, ± 0.02 tick, in the accumulator. The next frame, at an injected 16.7 ms, runs exactly 1 tick and again leaves half a tick ± 0.02 tick.
+  - Accept: With the maximum ticks per frame set to 4, the frame that measures an injected stall of 60.5 ticks runs exactly 4 ticks and leaves half a tick, ± 0.02 tick, in the accumulator. The next frame, at an injected 16.7 ms, runs exactly 1 tick and again leaves half a tick ± 0.02 tick.
 - **ENG-ARCH-004** (MUST): A Rust panic on any thread writes a crash report before the process exits.
   - Accept: In a release build, debug commands that panic on the main thread, on a worker thread, on render's present thread, and in the audio callback each produce a crash report that contains the panic message, a backtrace, the last 200 log lines, the build version, and the active mods with their load order. With the user data directory read-only, the report appears in the temporary directory instead.
 - **ENG-ARCH-005** (MUST): A stale entity ID never resolves to another entity.
@@ -440,7 +440,7 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-026** (MUST): A frame time within the snapping tolerance of a whole number of ticks runs exactly that many ticks, except in a frame that moves the carry into the accumulator, and game time never drifts from real time by two ticks or more.
   - Accept: With an injected frame time of one tick ±0.1 ms, uniformly random per frame from a fixed seed, over 10,000 frames, every frame that runs other than one tick is one that moves the carry into the accumulator, and game time differs from real time by less than two ticks throughout. With an injected frame time of one tick + 0.1 ms, 60 ± 1 of 10,000 frames run two ticks, none runs zero, and the difference stays under two ticks. The jitter and frame counts are test sizes.
 - **ENG-ARCH-027** (MUST): A fatal environment error shows a message naming the problem and exits cleanly.
-  - Accept: Starting the test game with GPU adapter selection forced to fail, and with an engine file it requires removed, each shows a message naming the problem, exits with a non-zero code, and writes no crash report.
+  - Accept: Starting the test game with GPU adapter selection forced to fail, with an engine file it requires removed, and with window creation forced to fail, each shows a message naming the problem, exits with a non-zero code, and writes no crash report.
 - **ENG-ARCH-028** (MUST): Games can register application states, each declaring whether simulation ticks run.
   - Accept: The test game registers a cutscene state that runs ticks and routes input to a cutscene screen. While it is active, NPCs keep moving and no player input reaches a tick, including a movement key held from before the cutscene began.
 - **ENG-ARCH-029** (MUST): Every simulation tick in a frame sees the held input state read at the start of that frame.
@@ -453,8 +453,7 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-032** (MUST): A collision between placed persistent IDs is reported as invalid content.
   - Accept: Two placed entities whose IDs are forced to collide through a test hook on the derivation are reported as invalid content naming both, at cook time and at load time.
 - **ENG-ARCH-033** (RETIRED): Duplicated ENG-LOOP-018, which owns the entry-frame rule.
-- **ENG-ARCH-034** (MUST): Loading a save that fails its check leaves the current application state and world unchanged.
-  - Accept: In Play, loading a save with corrupted bytes shows an error, the state stays Play, and the serialized world state equals the one from before the attempt.
+- **ENG-ARCH-034** (RETIRED): Duplicated ENG-LOOP-024, which owns the failed save check.
 - **ENG-ARCH-035** (SHOULD): When more than 1,000 deferred effects are applied in one tick, a warning names the entry that queued the most of them, once per entry per process run.
   - Accept: A test entry whose effect queues two copies of itself logs one warning naming the entry within 11 ticks of the chain's first effect, and no further warning for it during that process run.
   - Why: A growing chain is a content bug that would otherwise show only as a slow game.
@@ -469,7 +468,11 @@ This rule places time and simulation, and the four specs added in review (main l
   - Accept: Three tick-phase test systems each queue one effect that appends its system's name to a world-state list. After the tick phase, and before any post-tick system runs, the list holds the three names in system order.
   - Why: Determinism (ENG-ARCH-002). The other ordering contracts are covered elsewhere: system insertion by ENG-CORE-014, pre-tick order by ENG-LOOP-013, flushes by ENG-CORE-015, and fixed registries by ENG-CORE-022.
 - **ENG-ARCH-040** (MUST): A build started without the test-hook command-line option ignores every test hook.
-  - Accept: A release build of the test game started without the option, given a scripted-input file and a debug command that panics, moves no character, writes no crash report, and logs each ignored hook call.
+  - Accept: A release build of the test game started with the options for a scripted-input file and for a debug command that panics, but without the activating option, moves no character, writes no crash report, and logs once per hook per process run that it ignored the hook.
+- **ENG-ARCH-041** (MUST): Outside Boot, Loading, Hold, and Edit's world load, step 2 spends at most its 1.0 ms slice per frame, plus the time of the one result that overran it.
+  - Accept: In a timing capture of the benchmark scene with a test hook that times each applied result, no frame's step-2 time exceeds 1.0 ms plus the longest single result applied in that frame.
+- **ENG-ARCH-042** (MUST): The worker pool has one thread fewer than the machine's logical cores, and at least two.
+  - Accept: With the logical core count reported as 12, 3, and 2 through a test hook, the pool starts 11, 2, and 2 workers.
 
 ## Open questions
 

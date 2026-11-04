@@ -157,7 +157,7 @@ The save check is a worker job that the load screen starts, and only it creates 
 3. **Resolve**: check the result against current content (see Changed content and mods).
 4. **Compare mods**: the result carries any difference from the active mods, so the load screen can warn before the world is unloaded (ENG-GOAL-022).
 
-A failure at any step fails the check, and the world stays as it was (ENG-ARCH-034). Everything that can fail on the save's own data therefore runs before the world is unloaded, so a save that passed can't lose the player's game by failing later. A checked save holds the prepared state rather than a path, so a write that replaces the file after the check changes nothing about what loads. The cost is that the work runs while the old world is still in memory, and it counts toward the load budget (ENG-GOAL-006). A checked save is freed when Loading has installed it, or when the load screen closes without requesting Loading.
+A failure at any step fails the check, and the world stays as it was (ENG-LOOP-024). Everything that can fail on the save's own data therefore runs before the world is unloaded, so a save that passed can't lose the player's game by failing later. A checked save holds the prepared state rather than a path, so a write that replaces the file after the check changes nothing about what loads. The cost is that the work runs while the old world is still in memory, and it counts toward the load budget (ENG-GOAL-006). A checked save is freed when Loading has installed it, or when the load screen closes without requesting Loading.
 
 Loading then runs on enter:
 
@@ -319,7 +319,7 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
   - Accept: Saving after loading a test save of an older version writes the build's container and game save versions.
 - **ENG-SAVE-034** (MUST): A failed migration step fails the save check and leaves the world unchanged.
   - Accept: In Play, loading a save whose test step returns an error shows an error naming the step, the state stays Play, and the serialized world state equals the one from before the attempt.
-  - Refs: ENG-ARCH-034
+  - Refs: ENG-LOOP-024
 - **ENG-SAVE-035** (MUST): A checked save loads the state that was checked, whatever happens to its file afterward.
   - Accept: Replacing a test save's file after its check, and deleting it in a second run, each load the state as checked.
 - **ENG-SAVE-036** (MUST): A save whose active region's entry is gone fails the save check.

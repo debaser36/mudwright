@@ -96,7 +96,7 @@ The helper is built on Embark's crash-handling crates (ADR-0032). It is the game
 
 Assumption: the crash helper starts at step 4 of ENG-PLAT's startup order (ENG-PLAT, File system paths), when core receives the user data directory, so a crash during the rest of Boot is caught. The helper mode skips the startup order entirely, including the single-instance lock, and receives the report directory from the game. A crash in steps 1 to 3 gets only the panic hook's report.
 
-**Hangs**: a deadlock or an endless loop freezes the game without crashing it. The crash helper also watches for these: if the main thread finishes no frame for 10 s outside Loading, the helper writes a minidump and a report marked as a hang, and leaves the game running. A stall that recovers leaves only the report behind. Assumption: hang detection is off while a debugger is attached, so a breakpoint doesn't produce hang reports.
+**Hangs**: a deadlock or an endless loop freezes the game without crashing it. The crash helper also watches for these: if the main thread finishes no frame for 10 s outside Loading, the helper writes a minidump and a report marked as a hang, and leaves the game running. A native message box blocks the main thread on purpose, during startup (ENG-PLAT, File system paths) and in Exit (ENG-LOOP, Exit), so time while one is open doesn't count. The game tells the helper when it opens and closes one, through the same channel as the frame signal. A stall that recovers leaves only the report behind. Assumption: hang detection is off while a debugger is attached, so a breakpoint doesn't produce hang reports.
 
 **Minidump size**: a minidump holds thread stacks, registers, the module list, and small regions of memory around the pointers they reference, not the process's whole memory. That keeps it to a few MB, small enough to attach to a bug report, and keeps most of what was in memory out of it. It can't show heap state.
 
@@ -148,8 +148,8 @@ Assumption: the performance overlay takes at most 0.1 ms of main-thread time per
 
 - **ENG-DIAG-001** (MUST): A crash that is not a Rust panic writes a minidump and a text report.
   - Accept: On Linux and on Windows, debug commands in the test game that dereference a null pointer inside a C library call, overflow the main thread's stack, and abort on a failed allocation each leave a minidump and a report naming the signal or exception. Each minidump, opened with the build's debug symbols, shows the faulting thread's backtrace down to the debug command.
-- **ENG-DIAG-002** (MUST): A main thread that finishes no frame for 10 s outside Loading produces a minidump and a report marked as a hang, and the game keeps running.
-  - Accept: A debug command that blocks the main thread for 15 s in Play produces one hang report within 12 s of the block starting, and the game accepts input again after the block ends.
+- **ENG-DIAG-002** (MUST): A main thread that finishes no frame for 10 s outside Loading and outside a native message box produces a minidump and a report marked as a hang, and the game keeps running.
+  - Accept: A debug command that blocks the main thread for 15 s in Play produces one hang report within 12 s of the block starting, and the game accepts input again after the block ends. A native message box held open for 15 s in Exit, after a test hook forces a fatal error, produces no hang report.
 - **ENG-DIAG-003** (MUST): A minidump holds thread stacks, registers, modules, and memory near referenced pointers, not the whole process memory.
   - Accept: The minidumps from the ENG-DIAG-001 tests, taken with the benchmark scene loaded, are each at most 16 MB.
   - Why: Assumption: the 16 MB ceiling.

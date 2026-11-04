@@ -3,7 +3,7 @@ id: ENG-DATA
 title: Data content
 status: review
 summary: The data content framework: the text format, files and entries, content kinds and their registration, references, validation and the fate of invalid content, cooked form, hot reload, the condition language, and world-state variables.
-depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-LOOP, ENG-ASSET, ADR-0003, ADR-0006, ADR-0008]
+depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-PLAT, ENG-LOOP, ENG-ASSET, ADR-0003, ADR-0006, ADR-0008]
 ---
 
 # Data content
@@ -14,8 +14,8 @@ Data content holds what a game is made of besides code and media: dialogue, ques
 
 ## Scope
 
-- In: the text format, files and entries, content kinds and their registration, references between entries and to assets, validation and the fate of invalid content, the cooked form of entries, hot reload of data content and what happens to running state, the condition language, how content names effects, and world-state variables (declaration, types, namespaces).
-- Out: the fields of each content kind (the specs that own the kind, such as world and areas, or dialogue and quests); storing variables and the state of unloaded areas in saves (world state and saves spec); mod conflicts and patches (ENG-MOD); localization keys, fallback, and the exchange format (localization spec); asset kinds and packages (ENG-ASSET).
+- In: the text format, files and entries, content kinds and their registration, references between entries and to assets, validation and the fate of invalid content, the cooked form of entries, hot reload of data content and what happens to running state, the condition language, how content names effects, world-state variables (declaration, types, namespaces), and the default-bindings content kind.
+- Out: the fields of each content kind (the specs that own the kind, such as world and areas, or dialogue and quests), except default bindings; storing variables and the state of unloaded areas in saves (world state and saves spec); mod conflicts and patches (ENG-MOD); localization keys, fallback, and the exchange format (localization spec); asset kinds and packages (ENG-ASSET).
 
 ## Design
 
@@ -80,6 +80,46 @@ The kind registry is complete after startup and never changes afterward (ENG-ARC
 A **sub-entry** is an identified part of an entry that running state can point at, such as a quest step or a dialogue node. Its ID is unique within the entry, and a duplicate is invalid content. Other content refers to it by the entry ID, a `#`, and the sub-entry ID, as with sub-assets: `missing_smith#ask_around`. An owning spec defines any order among its sub-entries by ID, not by position in the file, so inserting a step never changes what a reference means.
 
 Assumption: player-visible text is a schema field type. An entry holds the default language inline, and its key derives from the kind, entry ID, sub-entry ID, and field (ENG-GOAL, Other capabilities); the localization spec defines the rest.
+
+### Default bindings
+
+The `bindings` content kind holds a game's default bindings (ENG-PLAT, Default bindings and overrides). This spec defines its fields because ENG-PLAT comes earlier in the spec order and can't build on this spec. The platform crate defines the binding types and the mapping to actions; the content crate parses entries into those types and checks them.
+
+Each entry binds the actions of one action set, and its entry ID is the set's registered name. Under `actions`, each action of the set lists its bindings per device type in the fields `keyboard_mouse`, `gamepad`, and `joystick`, at most two each: the first is the primary binding, the second the secondary.
+
+```toml
+[[bindings]]
+id = "on_foot"
+
+[bindings.actions.jump]
+keyboard_mouse = [{ key = "Space", match = "position" }]
+gamepad = [{ button = "south" }]
+
+[bindings.actions.move]
+keyboard_mouse = [{ keys = { up = "W", down = "S", left = "A", right = "D" }, match = "position" }]
+gamepad = [{ stick = "left", dead_zone = 0.15, curve = "linear" }]
+
+[bindings.actions.inventory]
+keyboard_mouse = [{ key = "I", match = "label", position = "I" }]
+```
+
+A binding names one source:
+
+| Source | Fields |
+| --- | --- |
+| A key | `key`, `match` (`position` or `label`), and for `label` a fallback `position` |
+| A key group | `keys`, with `negative` and `positive` for a 1D axis, or `up`, `down`, `left`, and `right` for a 2D axis, and `match` as for a key |
+| Mouse | `mouse_button`, `wheel` (`up` or `down` as a button, or the wheel's axes), or `mouse_motion` |
+| Gamepad | `button`, `trigger`, `stick`, or one stick's `axis`, named after SDL's standard gamepad layout |
+| Joystick | `guid`, and one of `axis`, `button`, or `hat` with its direction, by index |
+
+Analog sources add the tuning fields `dead_zone`, `curve` (`linear` or `squared`), and, when bound to a button action, `press` and `release`. Missing tuning fields take ENG-PLAT's defaults. Keys are named as SDL names them.
+
+The check function reports invalid content, naming the file, line, entry, and action, when an entry ID names no registered action set, an action isn't in that set, a source doesn't fit the action's value type (such as a key group on a button action), a device type has more than two bindings, one input is bound twice within the set or in both slots of one action (ENG-PLAT-021), or a source is a key combination (ENG-PLAT-039).
+
+Mods replace or patch `bindings` entries like any other kind (ENG-MOD; ADR-0031): a patch to `actions.jump.gamepad` replaces that one list. Player overrides apply on top of the active content (ENG-PLAT-054).
+
+On hot reload, the reload function hands the new bindings to the platform crate, which applies them at the next step 1. An input that is no longer bound reads as released, without a release edge, as when its set is disabled (ENG-PLAT, Action sets).
 
 ### References
 
@@ -368,6 +408,10 @@ Assumption: a variable has any value type except collection and entity (ADR-0013
   - Accept: In a release build with no game sources, a test mod that replaces a quest and changes the type of a variable used by a shipped dialogue is disabled, with an error naming the dialogue entry.
 - **ENG-DATA-055** (MUST): Every variable declared in a `vars` table gets its type from its default, or from `ref` for a reference.
   - Accept: A test entry declaring a boolean, an integer, a float, and a reference to an item, with defaults, gives each its type, and a reference default that names no item fails the cook.
+- **ENG-DATA-056** (MUST): A `bindings` entry that names an unregistered action set or action, binds a source that doesn't fit the action's value type, or holds more than two bindings for one device type is reported as invalid content.
+  - Accept: Three test bindings files, each with one of these faults, fail the cook with an error naming the file, the line, the entry, and the action; the same files loaded from sources in a development build report the same errors.
+- **ENG-DATA-057** (MUST): A mod can change one action's bindings for one device type without replacing its set's entry.
+  - Accept: A test mod that patches `actions.jump.gamepad` of the test game's `on_foot` entry changes jump's gamepad binding, and every other binding of the set stays as the base content has it.
 
 ## Open questions
 

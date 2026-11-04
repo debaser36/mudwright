@@ -97,7 +97,7 @@ Gyroscope readings can be bound to a 2D delta action, as the rotation about the 
 
 Touchpads, light bars, and trigger rumble are not supported. SDL offers them, so adding one later changes no existing API.
 
-SDL's built-in gamepad mapping database is used, extended by a mapping file the game ships and by an optional file in the user data directory, so players can add mappings for unknown pads without an engine update. A later source's mapping for a device GUID replaces an earlier one, in the order built-in database, game's file, player's file.
+SDL's built-in gamepad mapping database is used, extended by a mapping file the game ships (`input/gamecontrollerdb.txt` in its content root, in SDL's mapping format, not a content kind) and by an optional file in the user data directory, so players can add mappings for unknown pads without an engine update. A later source's mapping for a device GUID replaces an earlier one, in the order built-in database, game's file, player's file.
 
 **Generic joysticks** (ENG-GOAL, Input) are devices SDL doesn't recognize as gamepads, such as flight sticks and steering wheels. The crate reports their axes, buttons, and hats by index, identified by the device's GUID, so bindings to them survive reconnecting and restarting. The GUID identifies a model, not a unit: a binding drives the action from every connected joystick with that GUID, combined like several gamepads. Joystick axes read −1 to 1, with SDL's rest position at 0, and each hat counts as four buttons, one per direction.
 
@@ -124,7 +124,7 @@ Mouse motion is in raw device counts, independent of the display's scale factor 
 
 #### Action sets
 
-**Action sets** group actions by situation, such as on foot, dialogue, or menu. Each application state and each screen declares which sets it enables. An input may be bound in several sets, but only once within a set; the rebinding screen reports a conflict within a set.
+**Action sets** group actions by situation, such as on foot, dialogue, or menu. Sets are registered in code with their name and their actions, as actions are, and each action belongs to exactly one set; content only binds them. Each application state and each screen declares which sets it enables. An input may be bound in several sets, but only once within a set; the rebinding screen reports a conflict within a set.
 
 Enabled sets are ordered: sets enabled by screens come before sets enabled by the application state, and among screens the one on top comes first. A state or screen that enables several sets lists them in priority order, and that order decides among them. An input bound in several enabled sets drives only the action in the first of them. This is ENG-ARCH's rule that the UI handles input first, applied to actions: in step 1, screens handle the edges of their actions, and an edge consumed by a screen never reaches the simulation (ENG-ARCH-018).
 
@@ -153,7 +153,7 @@ Patterns such as tap versus hold or double taps are game code built on the held 
 
 #### Default bindings and overrides
 
-**Default bindings** are data content, so they can be tuned and hot-reloaded without rebuilding. Each keyboard binding states whether it matches the key's position (scancode) or its label (keycode): movement keys typically match by position, so they work on any layout, and mnemonic keys, such as I for inventory, by label. A label binding also names a position; when the active layout has no key with that label, as with a Latin letter on a Russian or Greek layout, the binding falls back to that position. A binding to a generic joystick names the device's GUID and the axis, button, or hat index. Default bindings are an engine content kind whose format ENG-DATA defines; an entry binds the actions of one action set, and mods change it like any other content.
+**Default bindings** are data content, so they can be tuned and hot-reloaded without rebuilding. Each keyboard binding states whether it matches the key's position (scancode) or its label (keycode): movement keys typically match by position, so they work on any layout, and mnemonic keys, such as I for inventory, by label. A label binding also names a position; when the active layout has no key with that label, as with a Latin letter on a Russian or Greek layout, the binding falls back to that position. A binding to a generic joystick names the device's GUID and the axis, button, or hat index. Default bindings are an engine content kind, `bindings`, defined in ENG-DATA (Default bindings); an entry binds the actions of one action set, and mods change it like any other content.
 
 **Player overrides** are stored in the user data directory and replace the default binding of an action without changing the content. A rebound key keeps the match kind of the binding it replaces, and a label binding takes the rebound key's position as its fallback. An override replaces one slot, the primary or the secondary binding of one device type, and can set it to unbound, which differs from having no override. On load, an override that names an action no longer registered is dropped with a warning. An override that conflicts within a set with a default binding added later, by a game update or a mod, keeps the player's binding and unbinds the conflicting default, with a warning.
 

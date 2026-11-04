@@ -88,7 +88,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Diagnostics view**: The development-build display of frame step and subsystem times against their budgets, current and peak memory per asset kind, and VRAM use. See [ENG-DIAG](engine/diagnostics.md).
 - **Dropped-tick count**: The number of whole ticks a frame discarded because it reached the maximum ticks per frame; timing captures record it. See [ENG-ARCH](engine/architecture.md).
 - **ECS**: Entity–component–system, the engine's world data model. Entities are IDs, components are plain data attached to them, and systems are functions that run over all entities with a given set of components. See [ENG-ARCH](engine/architecture.md).
-- **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
+- **Edge event**: An input change at one moment, such as a key press or release, delivered to at most one consumer, or discarded as ENG-ARCH's input routing says; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
 - **Effect**: A change to world state triggered by content, such as giving an item or starting a quest, drawn from a set of registered effect types. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Effect instance**: One playing visual effect, at a point or attached to an entity or socket; one-shot or looping, never saved. See [ENG-ANIM](engine/animation.md).
@@ -129,6 +129,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Hit window**: The ticks of a melee attack between its `hit_start` and `hit_end` clip events, in which it can hit. See [ENG-CMB](engine/combat.md).
 - **Hitch**: A single frame that takes noticeably longer than the frame budget; the threshold is set in [ENG-GOAL](engine/goals.md).
 - **Hold**: The application state in which the player waits behind a fade until the surroundings they need are loaded; game time does not pass. See [ENG-ARCH](engine/architecture.md).
+- **Hold check**: The world layer's check of whether the surroundings the player needs are loaded; it runs in the post-tick phase and at the start of render-extract. See [ENG-LOOP](engine/main-loop.md).
 - **Holder area**: The area that world state records as holding a persistent entity; the entity unloads and loads with it. See [ENG-WORLD](engine/world.md).
 - **Hostility check**: A function a game registers that says whether one entity is hostile to another; perception and combat AI ask it. See [ENG-CMB](engine/combat.md).
 - **Hot reload**: Applying changed content to a running development build without restarting it.
@@ -150,6 +151,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Load group**: A set of assets requested together, such as everything an area needs, that reports its progress as a whole. See [ENG-ASSET](engine/assets.md).
 - **Load order**: The order in which active mods are applied; when two mods change the same entry, the later one wins.
 - **Load set**: The set of areas that are loaded or loading. See [ENG-WORLD](engine/world.md).
+- **Loading status**: What the world layer reports after step 2 about the surroundings the player needs: loading, loaded, or failed, with the error on failure. See [ENG-LOOP](engine/main-loop.md).
 - **Logical path**: An asset's path under the content root, without the file extension, by which content refers to it. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
 - **Loose object**: An entity with a dynamic rigid body, moved by the physics solver, such as a dropped item or a knockable barrel. See [ENG-PHYS](engine/physics.md).
 - **Main view**: The one camera view per frame that render draws with every pass; contrast with preview view. See [ENG-REN](engine/rendering.md).
@@ -262,6 +264,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Sub-entry**: An identified part of an entry that running state can point at, such as a quest step or dialogue node; content refers to it by entry ID, `#`, and its own ID. See [ENG-DATA](engine/data-content.md).
 - **Surface sound**: An entry of the engine's `surface_sound` content kind mapping surface tags to sound events, such as one footstep sound per surface. See [ENG-AUD](engine/audio.md).
 - **Surface tag**: A name for what a surface is made of, such as `wood`, carried by collision assets and terrain layers. See [ENG-AUD](engine/audio.md).
+- **Surroundings reading**: Whether the surroundings the player needs are loaded, as the latest of the loading status and the Hold checks says; the hold conversion and the save point use it. See [ENG-LOOP](engine/main-loop.md).
 - **Swim depth**: The water depth, measured from the bottom of a character's standing capsule, at which it starts to swim. See [ENG-PHYS](engine/physics.md).
 - **System-library allowlist**: The list of libraries a Linux release build may take from the system instead of bundling. See [ENG-PLAT](engine/platform.md).
 - **Taggable element**: A line, `choice`, or `menu` in the dialogue syntax; each carries a line tag. See [ENG-DLG](engine/dialogue-quests.md).
@@ -271,7 +274,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Terrain layer**: One of up to 16 ground materials, such as grass or rock, that tile across a region's terrain and blend by painted weights; a layer may name ground cover. See [ENG-TER](engine/terrain.md).
 - **Terrain source**: The text file that a region entry names for its terrain, which sets the grid spacing and height range and names the heightmap, hole mask, weight images, and terrain layers. See [ENG-TER](engine/terrain.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
-- **Test hook**: An engine call that scripts input, injects failures, or triggers captures for automated tests; present in every build, inactive unless a command-line option turns it on. See [ENG-ARCH](engine/architecture.md).
+- **Test hook**: An engine call that scripts input, injects failures, or triggers captures for automated tests; hooks that release-behavior tests need are in every build, inactive unless a command-line option turns them on, and hooks that stop or alter the simulation exist only in development builds. See [ENG-ARCH](engine/architecture.md).
 - **Text key**: The name of one message across all languages, scoped by the content root that holds the text: a derived key for a TOML text field, a line tag for dialogue, or a `text` entry ID for code strings. See [ENG-LOC](engine/localization.md).
 - **Texture pool**: The VRAM left for texture detail parts: the VRAM budget minus every other GPU resource render has allocated. See [ENG-REN](engine/rendering.md).
 - **Theme**: A data content entry that sets how screens look: fonts, colors, textures, spacing, and UI sounds. Games and mods restyle screens through it without code. See [ENG-UI](engine/ui.md).
@@ -290,7 +293,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **UI scale**: The factor from UI units to physical pixels: the window's height divided by 1080, times the player's UI scale setting. See [ENG-UI](engine/ui.md).
 - **UI unit**: The length unit screens are laid out in, one pixel of a 1080-pixel-high reference window. See [ENG-UI](engine/ui.md).
 - **Unique entry**: A defining entry whose entity exists once, so content can name that entity by the entry ID. See [ENG-ENT](engine/entities.md).
-- **Urgent job**: A worker-pool job that play or a safe save waits on, such as a save write or an area needed in Hold; workers start every queued urgent job before any background job. See [ENG-CORE](engine/core.md).
+- **Urgent job**: A worker-pool job that play or a safe save waits on, such as a save write or an area needed in Hold, and the log writer; workers start every queued urgent job before any background job. See [ENG-CORE](engine/core.md).
 - **Use block**: The part of an item entry that says what using the item does: a condition, effects, and how many it consumes. See [ENG-ENT](engine/entities.md).
 - **User data directory**: The per-user folder for saves, settings, binding overrides, mods, logs, and crash reports. See [ENG-PLAT](engine/platform.md).
 - **Visitor list**: A cooked list on an area of the routine NPCs that can stand in it or whose routes pass within its load distance. See [ENG-SIM](engine/simulation.md).

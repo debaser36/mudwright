@@ -112,9 +112,9 @@ Runtime entity IDs are reused after a despawn, and world streaming despawns whol
 
 - Entities placed by content get a persistent ID derived from their place entry and their name within it, so content and mods can name them. Names are unique within a place entry. The ID stays the same across loads and builds as long as the place entry and the name do.
 - Persistent entities spawned during play, including repeated spawns from one content definition, get a fresh persistent ID from a counter kept in world state.
-- The two kinds never collide: one bit of the persistent ID marks which kind it is. Placed IDs are checked for collisions at cook and load time; a collision is reported as invalid content naming both entities.
+- The two kinds never collide: persistent IDs are 64-bit, and one bit marks which kind an ID is; ENG-WORLD derives the other 63 bits of placed IDs. Placed IDs are checked for collisions at cook and load time; a collision is reported as invalid content naming both entities.
 
-Saves, and references that may point into another area, store persistent IDs. Loading a save or an area maps persistent IDs to runtime IDs. Resolving a persistent ID has exactly four outcomes:
+Saves, and references that may point into another area, store persistent IDs; a reference component stores the persistent ID and caches the runtime ID. Loading a save or an area maps persistent IDs to runtime IDs. Resolving a persistent ID has exactly four outcomes:
 
 | Outcome | Meaning |
 | --- | --- |
@@ -127,8 +127,6 @@ None of them ever yields another entity. To tell "not loaded" from "gone", world
 
 Handed to later specs: the world and areas spec defines how placed IDs are derived, that loading an area skips placed entities in the destroyed record, which surroundings the player needs (the trigger for Hold), and when the area record is updated (an NPC crossing an area boundary, an NPC moving in an unloaded area under plausible simulation, an item carried by the player). The world state and saves spec defines how both records and other state of unloaded areas are stored, and bounds the growth of the destroyed-ID record.
 
-Persistent IDs are 64-bit, and a reference component stores the persistent ID and caches the runtime ID.
-
 ### Main loop and timing
 
 Simulation runs on a fixed timestep, and rendering interpolates between the last two simulation states. This section, with Application states, is the main loop's contract; the main loop and application states spec refines it.
@@ -138,16 +136,19 @@ Simulation runs on a fixed timestep, and rendering interpolates between the last
 - To avoid a spiral of death (ticks taking longer than real time, so more and more ticks pile up), a frame runs at most a maximum number of ticks, a setting the game chooses at registration (ENG-LOOP, Tick timing), drops the whole ticks beyond the maximum, and keeps the fraction of a tick. The game then runs slower than real time instead of freezing. The **dropped-tick count** is the number of whole ticks dropped this way; the timing capture records it per frame (ENG-CORE, Per-phase timers).
 - The accumulator only fills in states that run ticks, and is cleared on entering one, including from another state that runs ticks. The frame that enters one is an entry frame: it discards its frame time and runs no further tick (ENG-LOOP, Accumulator), so the first frame after a pause, a load, or a hold never fast-forwards.
 - At a tick rate equal to the display's refresh rate, timing jitter would alternate frames between zero and two ticks. Frame-time snapping prevents most of this: a measured frame time within a small tolerance of a whole number of ticks counts as exactly that many ticks. The differences add up in a carry, which moves into the accumulator once it reaches half a tick, so game time doesn't drift from real time (ENG-LOOP, Accumulator).
-- **Interpolation** works on world transforms, after propagation through the hierarchy. An entity that moved discontinuously is drawn at its current transform, not interpolated. A system that teleports an entity, or re-parents it, marks it as teleported, and the mark covers all of its descendants. A newly spawned entity is marked the same way. The mark is cleared after the next render-extract phase, so a frame without a tick doesn't lose it.
+- **Interpolation** works on world transforms, after propagation through the hierarchy. An entity that moved discontinuously is drawn at its current transform, not interpolated. A system that teleports an entity, or re-parents it, marks it as teleported, and the mark covers all of its descendants. A newly spawned entity is marked the same way. The mark is cleared by the next previous-transform copy, right after it copies the entity, so every frame until the next tick draws the entity at its current transform, and the tick after interpolates from there.
 
-The defaults are 60 ticks per second, at most 4 ticks per frame, and a snapping tolerance of 0.2 ms; a game can change all three at registration (ENG-LOOP, Tick timing). The frame budget assumes 60 ticks per second.
+ENG-LOOP (Tick timing) sets the defaults for the tick rate, the maximum ticks per frame, and the snapping tolerance, and a game can change all three at registration. The frame budget assumes 60 ticks per second.
 
 #### Reproducibility
 
 Without worker results whose arrival depends on worker timing, the simulation is reproducible across frame rates, given the same starting state and the same input per tick (ENG-ARCH-002):
 
 - The simulation owns its random number generator. Its state is part of world state. Visual-only randomness, such as particle jitter, uses a separate generator outside world state.
-- Input reaches ticks as a snapshot per tick (see Input routing). A test hook replaces the platform input and the UI commands with input and UI commands scripted by tick number. Test hooks, the debug commands that panic on purpose included, are in every build, since the budgets are measured on release builds (ENG-GOAL), and are inactive unless a command-line option turns them on, so the crash path that ships is the one ENG-ARCH-004 tests; the rule for what else ships is that hooks tests of release behavior need are in every build, and calls that stop or alter the simulation outside normal play, such as freezing it, exist only in development builds.
+- Input reaches ticks as a snapshot per tick (see Input routing). A test hook replaces the platform input and the UI commands with input and UI commands scripted by tick number. Test hooks follow three rules:
+  - Hooks that tests of release behavior need, such as scripted input, failure injection, timing captures, and the debug commands that panic on purpose, are in every build, since the budgets are measured on release builds (ENG-GOAL). So the crash path that ships is the one ENG-ARCH-004 tests.
+  - In every build, hooks are inactive unless a command-line option turns them on (ENG-ARCH-040).
+  - Calls that stop or alter the simulation outside normal play, such as freezing it, exist only in development builds.
 - In states that run ticks, steps that run once per frame change simulation state only through queues that the next tick drains. Applying worker results (step 2) is the one exception, which is why results that depend on worker timing are excluded: streamed areas, loaded assets, navmesh tiles, and hot-reloaded content. A reproducibility test pins them through a test hook: every such result the test scene needs is applied before the first tick, and none arrives during the run.
 
 #### Frame sequence
@@ -195,7 +196,7 @@ flowchart TB
 
 Input is either **held state** (keys down, buttons down, stick positions) or **edge events** (a key press or release). Mouse motion and scroll wheel movement are accumulated as deltas and handled like edge events.
 
-- Each edge event goes to exactly one consumer: the UI or the simulation, never both. The UI handles events first, in step 1; if an active screen consumes one (for example Esc closing the inventory), the simulation doesn't see it. The current application state decides which screens are active.
+- Each edge event goes to at most one consumer, the UI or the simulation, never both; the rules below say when one is discarded instead. The UI handles events first, in step 1; if an active screen consumes one (for example Esc closing the inventory), the simulation doesn't see it. The current application state decides which screens are active.
 - Held state is read once per frame, in step 1. Every tick in the frame sees that snapshot. Held state reaches the simulation only through the actions of enabled action sets (ENG-PLAT, Action sets), so a state or screen that doesn't enable a set masks its held inputs as well as its edges.
 - Edge events for the simulation are queued and go to the next tick as part of its input snapshot. If a frame runs several ticks, the first tick takes them. If a frame runs no tick in a state that runs ticks, they wait.
 - When a state that runs ticks is left, edge events still queued for the simulation are discarded. In states that don't run ticks, edge events for the simulation are discarded, not queued. When ticks resume, the first tick reads held state fresh, so a key pressed during a pause doesn't fire on resume, and a key still held is seen as held.
@@ -235,6 +236,7 @@ Engine code, game code, effects, screens, and the editor request transitions thr
 | Paused, Hold | Main menu | Quit to the main menu; the world is unloaded. |
 | Any state except Exit | Main menu | A load failure (ENG-LOOP, Loading), such as Loading or Edit failing to load the world. An error is shown. |
 | Edit | Play | Starting a play test (see Edit mode). |
+| Edit | Main menu | Closing the editor; the world is unloaded. |
 | Any state during a play test, except Exit | Edit | Stopping a play test (see Edit mode). During a play test, a request for Main menu becomes one for Edit (ENG-LOOP, Edit). |
 | Any | Exit | Quit. A save that is being written finishes first, unless a close request ends the process during Exit (ENG-LOOP, Exit). |
 
@@ -387,7 +389,7 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-002** (MUST): With every timing-dependent worker result applied before the first tick and none arriving during the run, given the same starting state and the same input per tick, the simulation produces the same world state at any frame rate at which no tick is dropped.
   - Accept: With the dropped-tick count 0 in every run, a test scene with the benchmark scene's NPCs and combat but no streaming, with the test hook that applies every worker result the scene needs before tick 1, and with input and UI commands scripted by tick number through the test hook, is run with frame caps of 30 fps, 60 fps, and none. After 3600 ticks, the serialized world state, including the simulation's random state and the in-game clock, is identical in all three runs.
 - **ENG-ARCH-003** (MUST): A frame runs at most the maximum number of ticks, and whole ticks beyond the maximum are dropped, while the fraction of a tick is kept.
-  - Accept: With the default maximum of 4, the frame that measures an injected 1 s stall runs exactly 4 ticks, and the next frame, at an injected 16.7 ms, runs exactly 1 tick with less than one tick left in the accumulator.
+  - Accept: With the default maximum of 4, the frame that measures an injected stall of 60.5 ticks runs exactly 4 ticks and leaves half a tick, ± 0.02 tick, in the accumulator. The next frame, at an injected 16.7 ms, runs exactly 1 tick and again leaves half a tick ± 0.02 tick.
 - **ENG-ARCH-004** (MUST): A Rust panic on any thread writes a crash report before the process exits.
   - Accept: In a release build, debug commands that panic on the main thread, on a worker thread, on render's present thread, and in the audio callback each produce a crash report that contains the panic message, a backtrace, the last 200 log lines, the build version, and the active mods with their load order. With the user data directory read-only, the report appears in the temporary directory instead.
 - **ENG-ARCH-005** (MUST): A stale entity ID never resolves to another entity.
@@ -419,7 +421,7 @@ This rule places time and simulation, and the four specs added in review (main l
   - Accept: In a test scene, a sword parented to an NPC's hand and an NPC whose target is another NPC are saved and loaded. After loading, the sword's parent and the target reference point at the same entities as before.
 - **ENG-ARCH-017** (MUST): A reference to an entity in an unloaded area resolves to "not loaded", and a reference to a destroyed entity resolves to "gone"; no outcome ever resolves to another entity.
   - Accept: An NPC references entities A and B in another area. A is destroyed, then the area is unloaded and new entities reuse its runtime slots. Resolving reports A as "gone" and B as "not loaded". After the area loads again, B resolves to the original entity and A is still "gone".
-- **ENG-ARCH-018** (MUST): In states that run ticks, every input edge event goes to exactly one consumer: the UI or one simulation tick. In other states, edge events not consumed by the UI are discarded.
+- **ENG-ARCH-018** (MUST): In states that run ticks, every input edge event goes to at most one consumer, the UI or one simulation tick, and is discarded only as Input routing says. In other states, edge events not consumed by the UI are discarded.
   - Accept: Scripted key presses during frames that run 0, 1, and 4 ticks are each seen by exactly one tick, with none dropped or duplicated. A key press consumed by an open screen reaches no tick. A key press queued in a frame that runs no tick, followed by a pause in the next frame, reaches no tick after resuming. A key pressed and released while paused reaches no tick after resuming; a key pressed while paused and still held is seen as held by the first tick after resuming.
 - **ENG-ARCH-019** (MUST): Content edits made during play mode stay in effect after leaving play mode.
   - Accept: Editing a dialogue entry during play, then leaving play, shows the edited dialogue in edit mode and in the next play session.
@@ -427,9 +429,9 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-020** (MUST): Entity names are unique within a place entry.
   - Accept: A test place entry with two entities of the same name is reported as invalid content, naming both locations, at cook time and at load time.
 - **ENG-ARCH-021** (MUST): Rendering interpolates world transforms between simulation ticks, except for entities marked as teleported and their descendants.
-  - Accept: With an injected fixed frame time of 1/144 s, an entity moving at a constant 5 m/s moves the same distance every frame, within 1%. When its parent is teleported 50 m, neither the parent nor a child entity is ever drawn at an intermediate position. The frame time, speed, and tolerance are test sizes.
-- **ENG-ARCH-022** (MUST): In the Paused and Hold states, simulation state changes only through applied worker results and UI commands.
-  - Accept: In the Paused state, with no streaming or hot reload in progress, 600 frames of menu navigation that issue no UI commands leave the serialized world state unchanged. Equipping one item in the paused inventory then changes only that item and the character's equipment.
+  - Accept: With an injected fixed frame time of 1/144 s, an entity moving at a constant 5 m/s moves the same distance every frame, within 1%. When its parent is teleported 50 m, neither the parent nor a child entity is ever drawn at an intermediate position, including when the teleport happens in a frame with a tick and the next two frames run none. The frame time, speed, and tolerance are test sizes.
+- **ENG-ARCH-022** (MUST): In the Paused and Hold states, world state changes only through applied worker results and UI commands.
+  - Accept: In the Paused state, with no streaming or hot reload in progress, 600 frames of menu navigation that issue no UI commands leave the serialized world state unchanged. Equipping one item in the paused inventory then changes only that item and the character's equipment. In Hold, 600 frames of the fade while an area streams in, with no UI commands, change the world state only by that area's spawned entities.
 - **ENG-ARCH-023** (RETIRED): Replaced by ENG-ARCH-024; effects no longer cascade within a tick, so there is no depth limit.
 - **ENG-ARCH-024** (MUST): Effects queued while effects are being applied take effect in the next tick, not the current one.
   - Accept: A test entry whose effect re-queues itself is applied exactly once per tick over 600 ticks.
@@ -466,6 +468,8 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-039** (MUST): Effects queued by systems are applied in the order they were queued, at the end of the phase that queued them.
   - Accept: Three tick-phase test systems each queue one effect that appends its system's name to a world-state list. After the tick phase, and before any post-tick system runs, the list holds the three names in system order.
   - Why: Determinism (ENG-ARCH-002). The other ordering contracts are covered elsewhere: system insertion by ENG-CORE-014, pre-tick order by ENG-LOOP-013, flushes by ENG-CORE-015, and fixed registries by ENG-CORE-022.
+- **ENG-ARCH-040** (MUST): A build started without the test-hook command-line option ignores every test hook.
+  - Accept: A release build of the test game started without the option, given a scripted-input file and a debug command that panics, moves no character, writes no crash report, and logs each ignored hook call.
 
 ## Open questions
 

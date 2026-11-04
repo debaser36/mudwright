@@ -2,7 +2,7 @@
 id: ENG-PLAT
 title: Platform
 status: review
-summary: The platform crate: windowing and OS events, input devices and bindings, timing sources, file system paths, supported OS versions, and how the Windows build is produced.
+summary: The platform crate: windowing and OS events, input devices and bindings, timing and frame pacing, file system paths, supported OS versions, and how release builds are produced on both OSes.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ADR-0001, ADR-0005]
 ---
 
@@ -14,7 +14,7 @@ The platform crate is the engine's only contact with the operating system's wind
 
 ## Scope
 
-- In: the windowing and input library, the window and its modes, OS events, input devices (keyboard, mouse, gamepads, generic joysticks, text input), input bindings and rebinding, timing sources and frame pacing on the CPU side, file system paths and the user data directory, supported OS versions, and producing the Windows build.
+- In: the windowing and input library, the window and its modes, OS events, input devices (keyboard, mouse, gamepads, generic joysticks, text input), input bindings and rebinding, timing sources and frame pacing on the CPU side, file system paths and the user data directory, supported OS versions, and producing release builds on both OSes: the glibc floor, bundled and system libraries, and the Windows runtime.
 - Out: the GPU surface and present modes (rendering spec); routing input between UI and simulation (ENG-ARCH, refined by the main loop and application states spec); focus among screens and the settings screens (UI spec); audio devices and mixing (audio spec; the platform crate only wraps SDL's audio subsystem for it, ADR-0028); text shaping (UI spec).
 
 ## Design
@@ -29,7 +29,7 @@ SDL is linked dynamically and its shared library ships next to the executable on
 
 ### Window and display
 
-The engine has one window. On Linux it runs natively on both display servers: Wayland where a Wayland session is available, X11 otherwise. It doesn't depend on XWayland, which blurs fractional scaling and has quirks with mouse capture.
+The engine has one window. On Linux it runs natively on both display servers: Wayland where a Wayland session is available, X11 otherwise. If the Wayland connection fails, the engine tries X11 before reporting that no display server is reachable. It doesn't depend on XWayland, which blurs fractional scaling and has quirks with mouse capture.
 
 Window modes:
 
@@ -42,7 +42,7 @@ There is no exclusive fullscreen: Wayland has no equivalent, and borderless full
 
 The engine is DPI-aware on both OSes: the window reports its size in physical pixels and the display's scale factor, including fractional factors on Wayland; on X11 the factor is the one SDL derives from `Xft.dpi`, divided by 96. The rendering spec renders at that physical size, so the OS upscales nothing. The UI scales with the window's height and a player setting for UI scale (ENG-UI, Scaling).
 
-The window mode, the display used for borderless fullscreen, and the windowed size and position are part of the settings and restored on the next start. Wayland lets applications neither read nor set a window's position, nor reliably choose the display, so there only the size and mode are restored, and the compositor places the window. A saved position or display that is no longer connected falls back to the primary display.
+The window mode, the display used for borderless fullscreen, and the windowed size and position are part of the settings and restored on the next start. Wayland lets applications neither read nor set a window's position, nor reliably choose the display, so there only the size and mode are restored, and the compositor places the window. A saved position or display that is no longer connected falls back to the primary display. A restored window that would lie partly off-screen, or be larger than its display, is moved and shrunk to fit it.
 
 A minimized window that reports a size of 0×0 counts as hidden (see OS events), and no resize to 0×0 reaches render.
 
@@ -54,7 +54,7 @@ On GNOME's Wayland session, the frame of a window in windowed mode comes from li
 
 The platform crate reads all pending OS events in step 1 of the frame sequence (ENG-ARCH) and turns them into engine events. Besides input, these are window events: close requested, resized, moved to another display, scale factor changed, focus gained or lost, minimized, and restored.
 
-**Close requests**, from the window's close button or the OS shortcut such as Alt+F4, emit a close-request event. A game may handle it, for example by asking whether to quit without saving. Without a handler, the engine requests the Exit transition (ENG-ARCH, Application states), which finishes a save in progress first. The handler answers each close request by requesting Exit or by dismissing it; until it does, the request counts as being handled. A second close request while a game's handler is still handling the first requests Exit regardless of the handler, so a broken confirmation never traps the player. The handler is called in every state except Exit; a close request received in Exit is handled as ENG-LOOP defines: ignored in Exit's first 2 s, so a double-click never abandons a save, and ending the process at once after that (ENG-LOOP, Exit). The OS's own quit requests, SIGTERM and SIGINT on Linux and logoff or shutdown on Windows, are not close requests: they skip the game's handler and request Exit at once, so a confirmation never stalls an OS shutdown. Exit then waits for a save in progress without a time limit (ENG-LOOP, Exit); an OS that kills the process during that wait leaves the previous save intact (ENG-GOAL-013).
+**Close requests**, from the window's close button or the OS shortcut such as Alt+F4, emit a close-request event. A game may handle it, for example by asking whether to quit without saving. Without a handler, the engine requests the Exit transition (ENG-ARCH, Application states), which finishes a save in progress first. The handler answers each close request by requesting Exit or by dismissing it; until it does, the request counts as being handled. A second close request while a game's handler is still handling the first, that is, read in a later or the same frame's events before the handler answered, requests Exit regardless of the handler, so a broken confirmation never traps the player. The handler is called in every state except Boot and Exit. In Boot, a close request requests Exit at once, since no game screen can confirm yet; a close request received in Exit is handled as ENG-LOOP defines: ignored in Exit's first 2 s, so a double-click never abandons a save, and ending the process at once after that (ENG-LOOP, Exit). The OS's own quit requests, SIGTERM and SIGINT on Linux and logoff or shutdown on Windows, are not close requests: they skip the game's handler and request Exit at once, so a confirmation never stalls an OS shutdown. Exit then waits for a save in progress without a time limit (ENG-LOOP, Exit); an OS that kills the process during that wait leaves the previous save intact (ENG-GOAL-013).
 
 **Focus loss** is handled the same way in every application state:
 
@@ -77,7 +77,9 @@ Keyboard, mouse, every connected gamepad, and every connected generic joystick a
 
 **Text input** is a separate stream from key events. It is on only while a text field has focus, and delivers composed text, so an IME can be added later without changing the API (ENG-ARCH, Kept-possible checklist). While it is on, the UI receives the composed text and the key events it needs for editing.
 
-While text input is on, keys that produce text drive no action; only keys that produce none, such as Esc, Enter, Tab, and the arrow keys, still reach the actions of enabled sets.
+While text input is on, keys that produce text drive no action; only keys that produce none still reach the actions of enabled sets. Because the text event can arrive after the key event, the set of keys that produce none is fixed: Esc, Enter, Tab, the arrow keys, Page Up and Page Down, Home, End, F1 to F12, and the modifier keys. Gamepad and joystick actions are unaffected by text input.
+
+The platform crate also wraps SDL's clipboard for text fields, reading and writing plain UTF-8 text.
 
 **Mouse**: buttons, wheel, and cursor position. The wheel reports motion on two axes, with vertical steps also usable as two buttons, wheel up and wheel down. Fractional steps add up, and each whole step gives one press and one release. During mouse capture, used for mouse-look, the cursor is hidden and locked to the window, and the crate reports relative motion. Focus loss releases capture (see OS events).
 
@@ -89,7 +91,7 @@ Captured motion is raw, without the OS's pointer acceleration, and fractional wh
 - Rumble on the two main motors, low-frequency and high-frequency, each with a strength from 0 to 1 and a duration.
 - Gyroscope readings, on pads that have one, as angular velocity in degrees per second, calibrated by SDL, on SDL's sensor axes.
 
-Devices connected before start emit a connect event each in the first frame, like devices connected later. A new rumble request replaces the pad's active rumble, and rumble stops on focus loss, on disconnect, and when Exit is entered.
+Devices connected before start emit a connect event each in the first frame, like devices connected later. A new rumble request replaces the pad's active rumble, a request at strength 0 on both motors stops it, and rumble stops on focus loss, on disconnect, and when Exit is entered.
 
 Gyroscope readings can be bound to a 2D delta action, as the rotation about the pad's yaw and pitch axes since the last tick, in degrees, tuned by sensitivity and invert like mouse motion. Like every input, they reach the simulation only as action values (ENG-PLAT-016).
 
@@ -116,7 +118,7 @@ Raw device input reaches only these readers: the UI toolkit's pointer input, tex
 | Button | Down or not, the number of presses and of releases since the previous tick, and the held count | A key, mouse button, or gamepad button |
 | 1D axis | −1 to 1, or 0 to 1, as the action declares at registration | A trigger, one stick axis, or two opposing keys |
 | 2D axis | A vector of length at most 1 | A stick, or four keys |
-| 2D delta | Motion since the last tick that received input, and zero on a tick without motion | Mouse motion, the wheel, or a gamepad's gyroscope |
+| 2D delta | The sum of motion since the previous tick, zero on a tick without motion | Mouse motion, the wheel, or a gamepad's gyroscope |
 
 Mouse motion is in raw device counts, independent of the display's scale factor and of OS pointer acceleration, and wheel motion in steps. Outside mouse capture, mouse 2D deltas read zero, since the cursor then belongs to the UI. Each action has exactly one value type. Looking with the mouse and with a stick are therefore two actions, a 2D delta and a 2D axis, which the game combines into camera motion.
 
@@ -140,10 +142,10 @@ Device input is turned into action values in step 1 of the frame sequence:
 - **Ticks**: following ENG-ARCH's routing rules, held values come from the held state read once per frame, and press and release edges and deltas go to the first tick that runs after them.
   - A button action is **down on a tick** if any of its inputs is held in the frame's held state, or was pressed since the previous tick. The **held count** is the number of consecutive ticks, up to and including the current one, in which the action was down. Every tick of a frame increments it; a frame without ticks leaves it unchanged.
   - A press and release within one frame give the next tick both the press and the release edge, and a held count of 1. Several presses of one input within a frame give the next tick that many presses and releases, so 5 wheel steps in one frame are 5 presses.
-  - A trigger, stick direction, or other analog input bound to a button action is down from when its value reaches the binding's press threshold until it falls below its release threshold. Both are per-binding settings of the default bindings. The thresholds are checked on every axis event SDL delivers, not only on the frame's held state, so a tap shorter than a frame still gives a press and a release, and code that tests for a held count of at least 1 sees it.
+  - A trigger, stick direction, or other analog input bound to a button action is down from when its value, for a stick direction the component along that direction after the radial dead zone and curve, reaches the binding's press threshold until it falls below its release threshold. Both are per-binding settings of the default bindings. The thresholds are checked on every axis event SDL delivers, not only on the frame's held state, so a tap shorter than a frame still gives a press and a release, and code that tests for a held count of at least 1 sees it.
 - **Key repeat**: keys bound to actions in sets enabled by screens pass on the OS's key repeat. A key's repeats count only after its press was seen while the set was enabled; a key held when the set is enabled gives no repeats until it is released and pressed again, so opening a screen never fires an action by itself. A button action receives each repeat as a press edge, and an axis bound to keys as a repeat of that key's direction, so holding a direction scrolls a menu (ENG-UI, Menu actions). An axis action that repeats reports, besides its value, a step count: the presses and repeats of its directions since its previous read, so a screen tells a repeat from a direction that is merely held. Sticks and gamepad buttons, the d-pad included, have no OS repeat; the UI toolkit repeats their navigation itself (ENG-UI, Menu actions). Simulation actions never receive repeat.
 
-An action receives repeats only if it is registered as repeating, as navigation and scrolling are; confirm and cancel aren't, so holding Enter never confirms a screen that the first press opened.
+An action receives repeats only if it is registered as repeating, as navigation and scrolling are; confirm and cancel aren't, so holding Enter never confirms a screen that the first press opened. One rule decides: a repeat reaches a repeating action only through a set that a screen enables, and only on the screen's reads of it, never in a tick's input snapshot, even when an application state enables the same set.
 
 The default press threshold is 0.5 and the release threshold 0.4, so a stick resting near the threshold doesn't chatter. The thresholds compare the value after the dead zone and response curve, before sensitivity.
 
@@ -155,7 +157,7 @@ Patterns such as tap versus hold or double taps are game code built on the held 
 
 **Player overrides** are stored in the user data directory and replace the default binding of an action without changing the content. A rebound key keeps the match kind of the binding it replaces, and a label binding takes the rebound key's position as its fallback. An override replaces one slot, the primary or the secondary binding of one device type, and can set it to unbound, which differs from having no override. On load, an override that names an action no longer registered is dropped with a warning. An override that conflicts within a set with a default binding added later, by a game update or a mod, keeps the player's binding and unbinds the conflicting default, with a warning.
 
-A **binding** is one source: a single input, or a group of keys that drives an axis, two for a 1D axis and four for a 2D axis. Each action can have up to two bindings, a primary and a secondary, per device type: keyboard and mouse, gamepad, and joystick. Key combinations such as Ctrl+S are not supported, so a modifier key, such as Shift for sprinting, is never ambiguous.
+A **binding** is one source: a single input, or a group of keys that drives an axis, two for a 1D axis and four for a 2D axis. Each action can have up to two bindings, a primary and a secondary, per device type: keyboard and mouse, gamepad, and joystick. Binding one input to both slots of one action is reported as a conflict, like a duplicate within a set. Key combinations such as Ctrl+S are not supported, so a modifier key, such as Shift for sprinting, is never ambiguous.
 
 **Analog tuning** applies, in the order of the table, to 1D and 2D axis bindings of analog inputs; 2D deltas get only sensitivity and invert, and keys bound to an axis only invert:
 
@@ -227,7 +229,7 @@ The reference machine runs Windows 11. Windows 10, past its end of support, is b
 
 Development happens on Linux in the Nix dev shell. Builds made there link against the Nix store's glibc and dynamic loader, so they run only where those Nix store paths exist. Release builds therefore have their own build path on both OSes.
 
-**Linux release builds** target a glibc floor: they link against an old glibc version and bundle every other native library they need, so one binary runs on nearly every current distribution. Libraries that belong to the system and must match it, such as the GPU driver's Vulkan or GL loader and the display-server client libraries, are loaded from the system, not bundled.
+**Linux release builds** target a glibc floor: they link against an old glibc version and bundle every other native library they need, so one binary runs on nearly every current distribution. Libraries that belong to the system and must match it, such as the GPU driver's Vulkan loader and the display-server client libraries, are loaded from the system, not bundled.
 
 The **system-library allowlist** lists every library a Linux release build may take from the system instead of bundling. Anything else that the executable or a bundled library needs is bundled. The bundled SDL is found next to the executable, not on the system. Libraries that an allowlisted library loads in turn, such as the GPU driver behind the Vulkan loader, belong to the system and are outside the allowlist's scope.
 
@@ -235,7 +237,7 @@ The **system-library allowlist** lists every library a Linux release build may t
 | --- | --- | --- | --- |
 | glibc (`libc`, `libm`, `libpthread`, `libdl`, `librt`) and its dynamic loader (`ld-linux-x86-64.so.2`) | Linked | Yes | The glibc floor defines its version. |
 | `libgcc_s` | Linked | Yes | Rust's unwinding runtime; present on every distribution. |
-| Vulkan and GL loaders (`libvulkan`, `libEGL`, `libGL`) | At run time | One of them, as the rendering spec decides | Must match the installed GPU driver. |
+| Vulkan loader (`libvulkan`) | At run time | Yes; without it, starting is a fatal environment error (ADR-0016) | Must match the installed GPU driver. |
 | Wayland client libraries and `libxkbcommon` | At run time | On Wayland | Must match the compositor's protocol versions. |
 | X11 client libraries (`libX11`, `libXext`, `libXcursor`, `libXi`, `libXrandr`, and similar) | At run time | On X11 | Must match the X server. |
 | `libdecor` | At run time | No | Frames windowed-mode windows on GNOME's Wayland session; its plugins come from the system anyway. |
@@ -288,7 +290,7 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
   - Why: Cross-compiled builds can hide toolchain differences; the native build is authoritative.
 - **ENG-PLAT-005** (MUST): The engine offers a windowed mode and a borderless fullscreen mode, switchable at run time without restarting.
   - Accept: In the test game, switching between the two modes in settings takes effect within 1 s, with no restart and no change to the display's resolution, on Windows, Wayland, and X11.
-- **ENG-PLAT-006** (MUST): When the window loses focus, all held input is released without generating edge events, mouse capture is released, and a focus-lost event is emitted.
+- **ENG-PLAT-006** (MUST): When the window loses focus, all held input is released without generating edge events, mouse capture is released, a focus-lost event is emitted, and gamepads and joysticks drive no action until focus returns.
   - Accept: In the test game, holding W and the right mouse button, then switching to another application, stops the movement and the aiming within one frame, no release action fires, the cursor is free, and the test game's pause screen opens. A gamepad button pressed while the window is unfocused drives no action.
 - **ENG-PLAT-007** (MUST): While the window is hidden, the engine renders nothing and runs at most at the hidden frame cap; in a game that doesn't pause on focus loss, the simulation keeps real-time speed.
   - Accept: With a build of the test game that doesn't pause on focus loss, minimizing it in Play for 60 s, on Windows, X11, and GNOME 45 or later on Wayland, where the window counts as hidden through occlusion, gives at most 20 frames per second in a timing capture, no presented frames, and no GPU work submitted by render. The in-game clock advances 60 s ± 0.5 s, and a save started before minimizing completes.
@@ -307,7 +309,7 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-014** (MUST): The platform crate emits an event when the device type the player last used changes; stick movement inside the dead zone and gyroscope readings don't count as use.
   - Accept: In the test game, pressing a key after a gamepad button switches the prompts to key glyphs within one frame. A gamepad lying on a table with its stick pushed to 50 % of the dead zone, and its gyroscope moving, leaves keyboard prompts in place for 60 s.
 - **ENG-PLAT-015** (MUST): OS key repeat never reaches the simulation.
-  - Accept: Holding a key bound to a press action for 3 s in Play triggers the action once, while holding Backspace in a text field deletes repeatedly.
+  - Accept: Holding a key bound to a press action for 3 s in Play triggers the action once, while holding Backspace in a text field deletes repeatedly. A repeating action in a set that both Play and an open non-pausing screen enable gets repeats on the screen's reads and none in any tick.
 - **ENG-PLAT-016** (MUST): The per-tick input snapshot contains action values only and exposes no device state.
   - Accept: The simulation's input API exposes no device, key, or button type, which a compile-fail test checks. A test run driven only by scripted actions through ENG-ARCH's test hook moves, attacks, and talks in the test game.
 - **ENG-PLAT-017** (MUST): Default bindings are data content and can be hot-reloaded in a development build.
@@ -325,7 +327,7 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-023** (MUST): A button action reports, on each tick, its press and release edges and its held count, as defined in this spec.
   - Accept: In a scripted test run, holding a bound key for exactly 30 ticks reports held counts 1 to 30 on consecutive ticks, at frame caps of 30 fps and 144 fps. A press and release within one frame, at 30 fps, gives the next tick both edges and a held count of 1.
 - **ENG-PLAT-024** (MUST): Axis bindings apply a radial dead zone and a response curve from the default bindings, and sensitivity and invert from the player settings.
-  - Accept: With a dead zone of 0.15 and a linear curve, stick input at magnitude 0.10 reads 0, at 0.575 reads 0.50 ± 0.01, and at 45° reads equal x and y within 0.01. A stick at (0.6, 0.6) with sensitivity 2.0 reads length 1.0 ± 0.01 at 45°. Setting invert on vertical look and sensitivity 2.0 turns a vertical input of 0.25 into −0.50 ± 0.01, and an input of 0.75 into −1.0, clamped. Two sticks at equal magnitude give the first-connected one's direction.
+  - Accept: With a dead zone of 0.15 and a linear curve, stick input at magnitude 0.10 reads 0, at 0.575 reads 0.50 ± 0.01, and at 45° reads equal x and y within 0.01. A stick at (0.6, 0.6) with sensitivity 2.0 reads length 1.0 ± 0.01 at 45°. Setting invert on vertical look and sensitivity 2.0 turns a vertical stick input of 0.25 into −0.235 ± 0.01, and one of 0.75 into −1.0, clamped. Two sticks at equal magnitude give the first-connected one's direction.
 - **ENG-PLAT-025** (MUST): The player can cap the frame rate in settings, independently of vsync.
   - Accept: With vsync off, a cap of 60 in the test game's main menu gives a mean frame time of 16.67 ms ± 0.1 ms over 600 frames, and every frame that did not end after its target lasts 16.67 ms ± 1 ms, on both OSes. A cap of 30 gives a mean of 33.33 ms ± 0.2 ms, with vsync off and with vsync on at a 60 Hz refresh.
 - **ENG-PLAT-026** (MUST): By default, the user data directory and the cache directory are the OS folders defined in this spec.
@@ -339,8 +341,8 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-030** (RETIRED): Players can no longer choose the directories' locations; the command-line option and portable mode remain.
 - **ENG-PLAT-031** (RETIRED): Moving the user data directory was removed with chosen locations.
 - **ENG-PLAT-032** (RETIRED): Chosen locations were removed; a default directory that can't be created or written is a fatal environment error.
-- **ENG-PLAT-033** (MUST): A close request emits an event that a game may handle; without a handler, or on a second close request while the first is handled, the engine requests Exit, which finishes a save in progress first.
-  - Accept: In a build of the test game without a close handler, Alt+F4 during a save exits after the save completes, and the save loads. With the test game's confirmation handler, Alt+F4 shows the confirmation, and a second Alt+F4 exits.
+- **ENG-PLAT-033** (MUST): A close request emits an event that a game may handle; without a handler, the engine requests Exit, which finishes a save in progress first.
+  - Accept: In a build of the test game without a close handler, Alt+F4 during a save exits after the save completes, and the save loads. With the test game's confirmation handler, Alt+F4 shows the confirmation.
   - Refs: ENG-LOOP-020
 - **ENG-PLAT-034** (MUST): A second instance using the same user data directory shows a message and exits without writing any file.
   - Accept: Starting the test game while it already runs shows the already-running message in the second instance, which exits. Comparing the user data directory just before and just after the second instance runs, no file is created, deleted, or changed, other than the first instance's own log file. After killing the first instance, the next start succeeds.
@@ -383,10 +385,13 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
   - Refs: ENG-ARCH-027
 - **ENG-PLAT-052** (MUST): During mouse capture, the cursor is hidden and locked to the window, and mouse motion arrives as raw counts without OS pointer acceleration.
   - Accept: On Windows, X11, and Wayland, with OS pointer acceleration on, 1,000 counts of captured motion injected at the device level sum to a delta of 1,000 ± 1, the cursor stays hidden inside the window, and after focus is lost and regained, capture stays off until the test game requests it.
-- **ENG-PLAT-053** (MUST): Startup messages use the language saved in the settings, otherwise the OS's UI language, otherwise the game's default language.
+- **ENG-PLAT-053** (MUST): Startup messages use the language saved in the settings, otherwise the OS's UI language, otherwise the game's default language, with translations from the game's PO files (ENG-LOC).
   - Accept: With the test game's second language saved in the settings, the already-running message shows in that language. With the settings file unreadable and the OS's UI language set to the second language, it shows in that language too, and with neither, in the default language.
 - **ENG-PLAT-054** (MUST): A player override that names an unregistered action, or that conflicts with a default binding added later, is resolved on load with a warning.
   - Accept: An override file with an override for a removed action, and one for a key that a later default bindings file binds to another action in the same set, loads with two warnings: the first override is dropped, and the second keeps the player's key while the conflicting default is unbound.
+- **ENG-PLAT-055** (MUST): A second close request while the game's handler is still handling the first requests Exit regardless of the handler.
+  - Accept: With the test game's confirmation handler, a second Alt+F4 while the confirmation shows exits, and two Alt+F4 presses read in one frame's events exit too.
+  - Refs: ENG-LOOP-020
 
 ## Open questions
 

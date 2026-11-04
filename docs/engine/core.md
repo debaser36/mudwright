@@ -25,19 +25,19 @@ The core crate is layer 0 (ENG-ARCH, Crate layering). It holds the services ever
 
 #### Math
 
-World positions follow ADR-0004: a root entity's `Transform` is relative to its region's origin. The core crate re-exports glam's f32 vector, quaternion, and matrix types, which all engine and game crates use, so no subsystem defines its own. Only core depends on glam, at a pinned version (ADR-0034).
+World positions follow ADR-0004: a root entity's `Transform` is relative to its region's origin. The core crate re-exports glam's f32 vector, quaternion, matrix, and affine types, which all engine and game crates use, so no subsystem defines its own. Only core depends on glam, at a pinned version (ADR-0034).
 
 #### Handles
 
 Long-lived references between engine objects are handles, not Rust references (ADR-0001). The core crate provides one generic generational handle, an index plus a generation, with the stale-handle detection that ENG-ARCH requires of entity IDs. Entity IDs, and later asset handles and other pooled objects, are built on it.
 
-A handle is 64-bit, a 32-bit index plus the 32-bit generation from ENG-ARCH, and handles of different kinds are distinct types, so an asset handle can't be passed where an entity ID is expected.
+A handle is 64-bit, a 32-bit index plus the 32-bit generation from ENG-ARCH, and handles of different kinds are distinct types, so an asset handle can't be passed where an entity ID is expected. Handles compare, order, and hash by index, then generation, and there is no null handle; absence is an `Option`.
 
 #### Errors
 
 Errors and fatal environment errors are `Result` values (ENG-ARCH, Error handling and panics). The core crate defines what they share:
 
-- A content location type. Every content and asset error carries one, so the reporting rules of ENG-GOAL-010 and ENG-GOAL-031 are met in one place.
+- A content location type (see glossary): the file, the position within it, the entry, and the mod for mod content. Every content and asset error carries one, so the reporting rules of ENG-GOAL-010 and ENG-GOAL-031 are met in one place.
 - A marker that distinguishes a fatal environment error from a recoverable one, which the facade uses to decide between reporting and a clean exit.
 
 Each crate defines its own error enum for its API, and the core crate provides only the shared location type and the fatal marker; no catch-all dynamic error type crosses crate boundaries.
@@ -58,9 +58,9 @@ Crates above core register report sections at startup and update their text when
 
 Profiling spans are not part of logging. The core crate holds the span macros and the profiler backend, and forwards render's GPU timestamps to the profiler (ADR-0033); ENG-DIAG specifies the full profiler and its requirements.
 
-A per-crate override of the level is set by the `MUDWRIGHT_LOG` environment variable, in the form `info,render=trace`.
+There are five levels (error, warn, info, debug, trace), with info as the default in release builds and debug in development builds; no level is compiled out of any build. The platform spec defines the user data directory.
 
-Five levels (error, warn, info, debug, trace), with info as the default in release builds and debug in development builds. The platform spec defines the user data directory.
+A per-crate override of the level is set by the `MUDWRIGHT_LOG` environment variable, in the form `info,render=trace`, where each name is a log target's crate prefix. The filter applies to every sink. A malformed value is ignored with one warning, and the defaults apply.
 
 A log call formats its line on the calling thread and appends it to an in-memory buffer; a worker job writes the buffer to the file, so the main thread never waits for file I/O. The time a log call takes counts toward the step that makes it.
 
@@ -95,13 +95,13 @@ Every step and every piece of engine work that isn't a system counts toward one 
 - A **timing capture** writes the times of a chosen number of frames to a file. Core provides the call that starts one and a test hook that triggers it; how a player starts one, for a bug report, belongs to the diagnostics spec. Each row is one frame: the frame index, the number of ticks the frame ran, the dropped-tick count (ENG-ARCH, Main loop and timing), the time of each step, the time of the save point, the frame's main-thread time, and the time of each subsystem row, the simulation subsystems summed over the frame's ticks. A subsystem's mean per tick is the sum of its times divided by the sum of the tick counts. Statistics such as the mean and the 99th percentile are computed from timing captures, which is how ENG-ARCH-008 and ENG-ARCH-014 are checked.
 - The core crate exposes the current times to other crates. Displaying them, for example in an overlay, belongs to the diagnostics spec.
 
-Timing captures are CSV files, written to the user data directory.
+Timing captures are CSV files, written to the user data directory. The first line is a header; the columns are `frame`, `ticks`, `dropped_ticks`, `step_0` to `step_7`, `save_point`, `main_thread`, and one column per row of ENG-ARCH's frame budget tables, named after the row in snake case; times are in milliseconds with three decimals. A capture covers 1 to 100,000 frames, and one whose file can't be written is dropped with a warning.
 
 #### Worker pool
 
-The worker pool runs jobs on a fixed set of threads (ENG-ARCH, Threading). It has two priority levels:
+The worker pool runs jobs on a fixed set of threads, sized as ENG-ARCH (Threading) sets. Jobs are submitted and cancelled on the main thread only, and a job can't submit another, so a long task is split into jobs by its submitter. It has two priority levels:
 
-- **Urgent**: work without which play can't go on or a save isn't safe, such as a save write, or an area or asset needed now (in Loading or Hold, for example).
+- **Urgent**: work without which play can't go on or a save isn't safe, such as a save write, or an area or asset needed now (in Loading or Hold, for example), and the log writer, which must never starve (see Logging).
 - **Background**: everything else, such as streaming prefetch and cooking mods during Boot. The player waits for a mod cook too, but can skip it (ENG-MOD, Cooking mods), and Exit doesn't wait for it.
 
 Workers always take the oldest urgent job before any background job; within a level, jobs run in submission order. Background jobs therefore wait as long as urgent jobs are queued; this is intended, because urgent work is what the player is waiting for. The submitter chooses the level. A running job is never interrupted, so submitters keep individual jobs short, and a long task, such as cooking a mod, is split into many jobs. Short jobs are also what bounds how long a new urgent job waits for a free worker.
@@ -112,7 +112,7 @@ At Exit, running jobs and queued urgent jobs finish, and queued background jobs 
 
 The assets and streaming spec decides how short a job must be.
 
-Step 2 applies results in the order the jobs finished. Streaming and hot reload are outside reproducibility (ENG-ARCH, Reproducibility), so completion order is enough; a submitter whose results must apply in a fixed order orders them itself.
+Step 2 applies results in the order the jobs finished, and results that the step's time slice leaves for the next frame keep that order. Streaming and hot reload are outside reproducibility (ENG-ARCH, Reproducibility), so completion order is enough; a submitter whose results must apply in a fixed order orders them itself.
 
 #### Transition requests
 
@@ -152,9 +152,9 @@ The engine registers these components of its own:
 | `Transform` | Yes | Local transform relative to the parent. |
 | `WorldTransform` | No | Computed by propagation. |
 | `PreviousTransform` | No | Copied before each tick for interpolation (ENG-ARCH, Frame sequence). |
-| `Teleported` | No | The teleported mark. Set on spawning, inserting `Transform`, attaching, re-parenting, and teleporting, on the entity and all its descendants; cleared after the next render-extract phase (ENG-ARCH, Main loop and timing). |
+| `Teleported` | No | The teleported mark. Set on spawning, inserting `Transform`, attaching, re-parenting, and teleporting, on the entity and all its descendants; cleared by the next previous-transform copy (ENG-ARCH, Main loop and timing). |
 | `Parent` | No | Runtime ID of the parent. How the hierarchy of persistent entities is saved belongs to the world state and saves spec. |
-| `Children` | No | Derived from `Parent`; loading rebuilds it. |
+| `Children` | No | Derived from `Parent`; loading rebuilds it in the order the save holds the children (ENG-SAVE). |
 
 The registered name is a string chosen by the registering code, unique across engine and game. A duplicate name at startup is a bug and panics, naming both registrations. The game prefixes its names, for example with the game's name, so they can't collide with engine names.
 
@@ -237,7 +237,7 @@ An entity can have one parent (ENG-ARCH, Data model). The engine keeps both dire
 | Attach | Gives an entity without a parent a parent. The child goes to the end of the parent's `Children`. Attaching an entity that has a parent re-parents it. | Local: the child's `Transform` is now relative to the parent, so it jumps, and it is marked as teleported. |
 | Re-parent | Moves a child to another parent, at the end of that parent's `Children`. Re-parenting to the current parent does nothing. | Local, as for attach. |
 | Detach | Removes the parent. The child leaves its parent's `Children`. Detaching an entity without a parent does nothing and is logged at debug level. | World: its `Transform` is set to its world transform, computed at that moment from its ancestors' `Transform`s, so it stays where it is even if they changed earlier in the tick, and it isn't marked. An entity without a `Transform` gets none. |
-| Teleport | Sets the entity's `Transform` and marks it as teleported. Systems that move an entity discontinuously, such as a teleport or a respawn, use it instead of writing `Transform`; writing `Transform` directly doesn't mark the entity. | Neither: the new `Transform` is given. |
+| Teleport | Sets the entity's `Transform` and marks it as teleported. Systems that move an entity discontinuously, such as a teleport or a respawn, use it instead of writing `Transform`; writing `Transform` directly doesn't mark the entity. Teleporting an entity without a `Transform` is a bug and panics, naming it. | Neither: the new `Transform` is given. |
 
 Despawning a child removes it from its parent's `Children` too.
 
@@ -245,9 +245,9 @@ Despawning a child removes it from its parent's `Children` too.
 - Despawning an entity despawns all of its descendants. To keep a child, such as a sword dropped by a dying NPC, it is detached first.
 - An entity that is placed in space has a `Transform`, its local transform relative to its parent, and a `WorldTransform`. Inserting `Transform` inserts `WorldTransform` and `PreviousTransform` with it, both set to the transform composed from its ancestors at that moment, and marks the entity as teleported; removing it removes them. Transform propagation computes world transforms from parents to children: an entity's world transform is its parent's world transform composed with its own `Transform`, and an ancestor without a `Transform` contributes the identity and passes its own parent's world transform through. Inserts, detaches, and propagation all compose from the ancestors' current `Transform`s. Inserting `Transform` on an entity that already has one replaces the value like any insert and marks nothing; only a first insert creates `WorldTransform` and `PreviousTransform` and marks the entity. A `WorldTransform` is current only after propagation: between a change and the next pass it holds the value from the last pass.
 
-Propagation is incremental. It recomputes the world transforms of entities whose `Transform` or `Parent` changed, was inserted, or was removed since propagation last ran, together with all their descendants, and no others. A detach changes the `Transform`, so a detached entity is recomputed too. Propagation runs as two engine systems: `transform_propagation`, the last engine system of the post-tick phase (ENG-ARCH, Frame sequence), and `transform_propagation_late`, the first system of the render-extract phase. Games can insert systems after either, not before them: inserting a system before either is a bug and panics at startup, naming both systems. The two are one consumer of change detection and share one last-run epoch, the one exception to every system keeping its own, so the second pass sees only changes made after the last post-tick: changes outside ticks, such as an item equipped in a paused inventory or an area spawned in step 2 of a frame without ticks. Render-extract therefore never reads a stale world transform, and in a frame whose last tick was followed by no changes, the second pass recomputes nothing.
+Propagation is incremental. It recomputes the world transforms of entities whose `Transform` or `Parent` changed, was inserted, or was removed since propagation last ran, together with all their descendants, and no others. A detach changes the `Transform`, so a detached entity is recomputed too. Propagation runs as two engine systems: `transform_propagation`, the last engine system of the post-tick phase (ENG-ARCH, Frame sequence), and `transform_propagation_late`, the first system of the render-extract phase. Games can insert systems after either, not before them: inserting a system before either is a bug and panics at startup, naming both systems. A change that a system after `transform_propagation` makes reaches world transforms only at the next pass, which in a frame with more ticks is the next tick's, after its previous-transform copy, so systems that move entities run before `transform_propagation`. The two are one consumer of change detection and share one last-run epoch, the one exception to every system keeping its own, so the second pass sees only changes made after the last post-tick: changes outside ticks, such as an item equipped in a paused inventory or an area spawned in step 2 of a frame without ticks. Render-extract therefore never reads a stale world transform, and in a frame whose last tick was followed by no changes, the second pass recomputes nothing.
 
-A transform is a translation, a rotation, and a uniform scale. Non-uniform scale is baked into meshes when assets are imported, which avoids the shear that non-uniform scale causes under rotated children.
+A transform is a translation, a rotation, and a uniform scale. Non-uniform scale is baked into meshes when assets are imported (ENG-ASSET-056), which avoids the shear that non-uniform scale causes under rotated children.
 
 #### Change detection
 
@@ -273,9 +273,9 @@ Resources that aren't world state, such as the input snapshot, survive the repla
 Removed components can't be queried as changed, because they no longer exist. Storages keep a log of removals instead: the entity and the epoch of the removal. Despawning an entity counts as removing each of its components. A system can query the entities whose component of a given type was removed since it last ran, which works for per-tick and per-frame systems alike. Render-extract uses it to drop the render objects of despawned entities; physics uses it to drop the bodies of removed colliders.
 
 - A system declares, when it is registered, the component types whose removals it reads. Querying removals of an undeclared type is a bug and panics, naming the system and the type. A type that no system declares keeps no log.
-- A log entry is kept until every declaring system has run since the removal, then dropped.
+- Each declaring system reads the shared log through its own cursor. A log entry is kept until every declaring system's cursor has passed it, then dropped.
 - A system that doesn't run, for example a tick system in Hold, holds the log until it runs again. The log then grows by the removals made in the meantime, such as an area unloaded while the player waits in Hold, and drains on the consumer's next run. This is accepted: at 16 bytes per entry, removing a loaded world of 5,000 entities takes 80 KB per declared component type (ADR-0002).
-- States that run no ticks for long, such as Edit with areas streaming as the camera moves, could grow a tick system's log without bound. Once the entries a consumer hasn't yet read in one component type's log reach 65,536, that number included, whether it skipped runs or one tick removed that many, the log is cleared for it, and its next removal query reports an overflow instead of entities; the consumer then rebuilds its own state from the world, as on its first run.
+- States that run no ticks for long, such as Edit with areas streaming as the camera moves, could grow a tick system's log without bound. Once the entries a consumer hasn't yet read in one component type's log reach 65,536, that number included, whether it skipped runs or one tick removed that many, its cursor skips to the end of the log, and its next removal query reports an overflow instead of entities; the consumer then rebuilds its own state from the world, as on its first run.
 
 Removal queries are available to systems only.
 
@@ -297,6 +297,8 @@ Events are sent with `send_event(e)`, from a system or from code outside one. Se
 
 ## Requirements
 
+Accepts that check debug-level log lines run with `MUDWRIGHT_LOG=debug` and read the lines from the ring buffer.
+
 - **ENG-CORE-001** (MUST): The world holds at most one resource per Rust type, and both engine and game code can insert their own.
   - Accept: The test game inserts a game-defined resource and reads it back from a system. Inserting a second value of the same type replaces the first, and exactly one value is readable.
 - **ENG-CORE-002** (MUST): The registry serializes and deserializes resources registered as part of world state under their registered name.
@@ -304,7 +306,7 @@ Events are sent with `send_event(e)`, from a system or from code outside one. Se
 - **ENG-CORE-003** (MUST): A query or resource access that conflicts with a live borrow panics, and the panic message names both conflicting types.
   - Accept: In unwinding tests, `&mut A` while a query holds `&A`, `&mut A` twice in one query, and `&mut R` on a resource while `&R` is held each panic with a message naming the conflicting types. Any number of simultaneous shared borrows of `A` succeed.
 - **ENG-CORE-004** (MUST): Inserting a component of an unregistered type panics, and the panic message names the type.
-  - Accept: In an unwinding test, inserting a component of an unregistered test type panics with a message naming the type.
+  - Accept: In unwinding tests, inserting a component of an unregistered test type, directly and by recording the insert in a command buffer, panics with a message naming the type.
 - **ENG-CORE-005** (MUST): The registry's serialization of an entity contains its components with serialization functions and leaves out its transient components.
   - Accept: An entity with one serializable and one transient test component is serialized through the registry. The output contains the serializable component under its registered name and nothing of the transient one, and deserializing it gives the serializable component with an equal value.
 - **ENG-CORE-006** (MUST): A change-filtered query returns exactly the components written or inserted after the querying system's previous run.
@@ -335,7 +337,7 @@ Events are sent with `send_event(e)`, from a system or from code outside one. Se
 - **ENG-CORE-018** (MUST): Re-parenting that would create a cycle panics and names both entities.
   - Accept: In an unwinding test, making an entity the parent of its own grandparent panics with a message naming both entities, both directly and through a command buffer at flush time. Making it the parent of an unrelated entity succeeds.
 - **ENG-CORE-019** (MUST): After transform propagation, every entity's world transform is the composition of its ancestors' local transforms and its own.
-  - Accept: In a randomized hierarchy of 1,000 entities, 5 levels deep, with local translations within 10 m and uniform scales between 0.8 and 1.25, and every local transform changed in one tick, each world transform after post-tick matches the composition computed independently in f64, within 1e-4 m, 1e-4 rad, and a relative scale error of 1e-5. The tolerances allow for f32 rounding over 5 levels.
+  - Accept: In a randomized hierarchy of 1,000 entities, 5 levels deep, with local translations within 10 m and uniform scales between 0.8 and 1.25, and every local transform changed in one tick, each world transform after post-tick matches the composition computed independently with hand-written f64 math, within 1e-4 m, 1e-4 rad, and a relative scale error of 1e-5. The tolerances allow for f32 rounding over 5 levels.
 - **ENG-CORE-020** (MUST): Handles of different kinds can't be used in place of each other.
   - Accept: A compile-fail test that passes a handle of a second test kind where an entity ID is expected doesn't compile.
 - **ENG-CORE-021** (MUST): Registering two component types under the same name panics, and the panic message names both.
@@ -381,16 +383,16 @@ Events are sent with `send_event(e)`, from a system or from code outside one. Se
   - Why: ENG-LOOP's Exit and the world layer's loading rely on it.
 - **ENG-CORE-041** (MUST): Job results reach the world only in step 2 of the frame sequence, on the main thread.
   - Accept: A test job that finishes during step 3 has its result applied in the next frame's step 2, as the per-step log shows, and the world is unchanged until then.
-- **ENG-CORE-042** (MUST): Spawning, inserting `Transform`, attaching, re-parenting, and teleporting mark the entity and all its descendants as teleported, and the mark is cleared after the next render-extract phase.
-  - Accept: A spawned entity, an existing entity given a `Transform`, and, for each of attaching, re-parenting, and teleporting, the root of a three-level hierarchy, with every entity in it, carry the mark in the next render-extract phase and none after it, including when the operation happens in a frame without ticks. Writing `Transform` directly marks nothing.
+- **ENG-CORE-042** (MUST): Spawning, inserting `Transform`, attaching, re-parenting, and teleporting mark the entity and all its descendants as teleported, and the mark is cleared by the next previous-transform copy.
+  - Accept: A spawned entity, an existing entity given a `Transform`, and, for each of attaching, re-parenting, and teleporting, the root of a three-level hierarchy, with every entity in it, carry the mark in every render-extract phase until the next tick's previous-transform copy and in none after it, including when the operation happens in a frame without ticks and two more frames without ticks follow. Writing `Transform` directly marks nothing.
 - **ENG-CORE-043** (MUST): A structural change can't be made while a query or resource borrow is live.
   - Accept: A compile-fail test that spawns an entity, and one that inserts a resource, while a query's iterator is in scope don't compile.
 - **ENG-CORE-044** (MUST): Detaching an entity keeps its world transform; attaching and re-parenting keep its local transform.
   - Accept: A child 2 m from a parent that is 10 m from the origin, detached, has a world transform equal to its previous one within 1e-4 m after the next propagation, and its `Transform` equals that world transform. Attached to a parent 5 m away, its world transform is the composition with the new parent's. A child whose parent moves 3 m in a tick and that is detached later in the same tick, before propagation, keeps the world transform that includes the parent's move.
 - **ENG-CORE-045** (MUST): Accessing a resource the world doesn't hold panics, naming the type; the checked access returns nothing.
   - Accept: In an unwinding test, reading a test resource that was never inserted panics with a message naming its type, and the checked access returns nothing without panicking.
-- **ENG-CORE-046** (MUST): If the log file can't be opened, logging continues to standard error and the ring buffer, with one warning, and the game keeps running.
-  - Accept: Starting the test game with the log file made unwritable by a test hook logs one warning, writes log lines to standard error, reaches the main menu, and a panic through a test hook still puts the lines in the crash report.
+- **ENG-CORE-046** (MUST): If the log file can't be opened or written, logging continues to standard error and the ring buffer, with one warning, and the game keeps running.
+  - Accept: Starting the test game with the log file made unwritable by a test hook logs one warning, writes log lines to standard error, reaches the main menu, and a panic through a test hook still puts the lines in the crash report. Making the file unwritable after start behaves the same.
 - **ENG-CORE-047** (MUST): No workspace crate other than core depends on glam.
   - Accept: A CI check over `cargo metadata` finds glam among the direct dependencies of the core crate only, of every dependency kind.
   - Refs: ADR-0034
@@ -398,8 +400,8 @@ Events are sent with `send_event(e)`, from a system or from code outside one. Se
   - Accept: In an unwinding test, a test game system inserted before each of the two panics at startup with a message naming both systems; one inserted after each runs after it.
 - **ENG-CORE-049** (MUST): After the world is replaced, every consumer of change and removal detection sees the new world as on its first run.
   - Accept: In a core test, a world with 100 entities, after 50 of them were despawned and a test event sent, is replaced through the world replacement operation with a world of 30 entities. A render-extract test system's next changed-`A` query returns all 30 entities' components, its next removal query reports an overflow, and every event queue is empty. A test consumer that isn't a system gets all 30 from its next changed-`A` query with its saved epoch. In the test game, stopping a play test leaves render objects equal to those of the snapshot's world.
-- **ENG-CORE-050** (MUST): Once a consumer's unread removal entries reach 65,536, its log is cleared, and its next removal query reports an overflow.
-  - Accept: With a tick system that declares `A` removals not running in Edit, removing `A` from 70,000 entities makes its next removal query report an overflow, not entities, and the log is empty after it. The same holds when one tick removes `A` from 70,000 entities while the system runs every tick.
+- **ENG-CORE-050** (MUST): Once a consumer's unread removal entries reach 65,536, its unread entries are skipped, and its next removal query reports an overflow.
+  - Accept: With a tick system that declares `A` removals not running in Edit, removing `A` from 70,000 entities makes its next removal query report an overflow, not entities, and the log is empty after it. The same holds when one tick removes `A` from 70,000 entities while the system runs every tick. With a second declaring system that runs every tick, only the first sees the overflow, and the second receives every removal.
 - **ENG-CORE-051** (MUST): A timing capture's main-thread time equals the sum of the frame's step and save-point times.
   - Accept: In a 600-frame timing capture of the benchmark scene with one save, each row's main-thread time equals the sum of its step and save-point times within 1%, and the save frame's save-point time is above zero.
   - Why: ENG-ARCH-014 checks the 99th percentile of main-thread time, which only the full sum gives.
@@ -424,6 +426,8 @@ Events are sent with `send_event(e)`, from a system or from code outside one. Se
   - Refs: ENG-ARCH-004
 - **ENG-CORE-061** (MUST): A query returns exactly the entities its terms and filters select.
   - Accept: In a world of 100 entities that all have `A`, the even ones `B`, and every third one `C`, `(Entity, &A, With<B>, Without<C>)` returns exactly the even entities whose index isn't divisible by 3, with their IDs; `(&A, Option<&C>)` returns all 100, with `C` present on exactly every third. `get::<A>` through a stale ID returns nothing, and `get_mut::<A>` changes one entity's `A` and stamps only it.
+- **ENG-CORE-062** (MUST): With the log writer stalled, the log buffer stays within 4 MiB, and the lines dropped are counted and reported once there is room again.
+  - Accept: With the log-writer job blocked by a test hook, 1,000,000 log lines of 100 bytes leave the buffer at most 4 MiB and the game running; once the writer resumes, one line reports the number dropped.
 
 ## Open questions
 

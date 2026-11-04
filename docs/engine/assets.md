@@ -67,6 +67,8 @@ The cooker normalizes names from source files: letters become lower case, and ev
 
 Assumption: the cook function decides what the file-level asset holds, and loading it loads only what its dependency list names, so it can be empty.
 
+Transforms carry only uniform scale (ENG-CORE, Hierarchy). So when a cook function imports a glTF node whose scale isn't uniform, it bakes that scale into the vertices of the node's meshes, sets the node's scale to 1, and warns, naming the file and the node.
+
 ### Import settings
 
 Import settings control how a source file is cooked, such as marking a texture as a normal map or capping its resolution. Each asset kind defines which settings exist and their defaults, so a file with no settings at all still cooks.
@@ -334,6 +336,8 @@ Assumption: a deleted source file leaves the loaded version active and reports a
   - Accept: A test glTF with an animation named `Armature|Idle` cooks without errors, and content loads it as `models/orc#armature_idle`.
 - **ENG-ASSET-055** (MUST): Import rules apply only within their content root.
   - Accept: In a development build, a shipped rule doesn't change the cook of a test mod's matching file, and a rule in the mod doesn't change the cook of a shipped file.
+- **ENG-ASSET-056** (MUST): A glTF node scale that isn't uniform is baked into the node's mesh vertices at cook time, with a warning naming the file and the node.
+  - Accept: A test glTF whose node is scaled (1, 2, 1) cooks with one warning naming the file and the node; the cooked mesh's bounds are twice as tall as the source mesh's, and the node's imported transform has scale 1.
 
 ## Open questions
 

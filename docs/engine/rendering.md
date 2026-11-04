@@ -384,7 +384,7 @@ Assumption: all numbers in both tables. They are tuned once the benchmark scene 
 | No Vulkan device with render's minimum features | Fatal environment error (ENG-ARCH, Error handling and panics; ADR-0016). |
 | An asset that fails to load | Its kind's placeholder (ENG-ASSET, Failure handling). |
 | A GPU allocation for a texture detail part fails | The VRAM budget is lowered (see Texture residency and VRAM). Not a failure. |
-| Device lost, or any other GPU allocation fails | Render stops drawing. In Play, and in Paused entered from Play, an autosave of the current state is written. In every other state, including Loading and Hold, where ENG-LOOP (Save point) would hold a save back until surroundings load that may never load, no save is written and the last save stands. The engine then shows a message naming the problem and exits with a non-zero code, without a crash report. |
+| Device lost, or any other GPU allocation fails | Render stops drawing. In Play, and in Paused entered from Play, an autosave of the current state is written. In every other state, including Loading and Hold, where ENG-LOOP (Save point) would hold a save back until surroundings load that may never load, no save is written and the last save stands. The engine then requests Exit with a fatal error (ENG-LOOP, Exit), which shows a message naming the problem and exits with a non-zero code, without a crash report. |
 
 The world is intact when the GPU fails, since the failure isn't a bug in engine code, so saving it is safe, unlike after a panic (ENG-ARCH, Error handling and panics).
 

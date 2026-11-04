@@ -3,7 +3,7 @@ id: ENG-CORE
 title: Core and ECS
 status: review
 summary: The core crate's services (math, handles, errors, logging, timers, worker pool, transition requests) and the ECS in implementable detail, refining the contract in ENG-ARCH.
-depends: [ENG-ARCH, ADR-0001, ADR-0002, ADR-0004]
+depends: [ENG-ARCH, ADR-0001, ADR-0002, ADR-0004, ADR-0034]
 ---
 
 # Core and ECS
@@ -25,9 +25,7 @@ The core crate is layer 0 (ENG-ARCH, Crate layering). It holds the services ever
 
 #### Math
 
-World positions follow ADR-0004. The core crate re-exports one set of f32 vector, quaternion, and matrix types that all engine and game crates use, so no subsystem defines its own.
-
-Assumption: the types come from glam, which the research for ADR-0004 found to be the common choice of bevy_math, the wgpu examples, and rapier since 2026. The core crate re-exports them rather than wrapping them.
+World positions follow ADR-0004. The core crate re-exports glam's f32 vector, quaternion, and matrix types, which all engine and game crates use, so no subsystem defines its own. Only core depends on glam, at a pinned version (ADR-0034).
 
 #### Handles
 
@@ -50,20 +48,41 @@ Engine and game code log through the macros of the `log` crate. Third-party libr
 
 - A log file in the user data directory, replaced on each start, with the previous run's file kept as one backup.
 - Standard error, where one is attached.
-- A ring buffer holding the log lines the crash report contains (ENG-ARCH, Error handling and panics).
+- A ring buffer holding the log lines the crash report contains, as many as ENG-ARCH's crash report assumes (ENG-ARCH, Error handling and panics).
+
+Any thread may log, except the audio callback, which must never wait: it sends its messages to the main thread, which logs them. If the log file can't be opened or written, for example in a read-only user data directory, logging continues to standard error and the ring buffer, and one warning says so; the game keeps running.
 
 The panic hook flushes the log file before it writes the crash report, so the lines logged before a panic are on disk even though the process aborts.
 
 Profiling spans are not part of logging; the diagnostics spec chooses the full profiler.
 
-Assumption: five levels (error, warn, info, debug, trace), with info as the default in release builds and debug in development builds, and a per-crate override set by an environment variable. The platform spec defines the user data directory.
+A per-crate override of the level is set by the `MUDWRIGHT_LOG` environment variable, in the form `info,render=trace`.
+
+Assumption: five levels (error, warn, info, debug, trace), with info as the default in release builds and debug in development builds. The platform spec defines the user data directory.
 
 #### Per-phase timers
 
 The core crate times each step of the frame sequence and each simulation subsystem in ENG-ARCH's frame budget tables. Timers are compiled into every build, release included, so the benchmark runs on the build that ships and players can capture timings for a bug report.
 
-- Step timers don't overlap. Subsystem timers nest inside the step that runs them: the simulation subsystems inside step 3.
-- Every system in the pre-tick, tick, and post-tick phases is registered with the simulation subsystem it counts toward, one row of ENG-ARCH's per-tick budget table. Engine systems name theirs; a game system that names none counts as other gameplay. A subsystem's time is the sum of its systems' times.
+- Step timers don't overlap. Subsystem timers nest inside the step that runs them: the simulation subsystems inside step 3, and visual effects simulation inside step 5.
+- Every system in the pre-tick, tick, and post-tick phases is registered with the simulation subsystem it counts toward, one row of ENG-ARCH's per-tick budget table. Engine systems name theirs; a game system that names none counts as other gameplay. A subsystem's time is the sum of its systems' times and of the engine work the table below assigns to it.
+
+Every step and every piece of engine work that isn't a system counts toward one row of ENG-ARCH's frame budget tables:
+
+| Work | Row |
+| --- | --- |
+| Step 0: applying a transition and its hooks | None: outside the per-frame budget (ENG-ARCH, Frame budget) |
+| Step 1: OS events, input, and the UI's edge events | Platform: input and OS events |
+| Step 2: applying worker results, and its flush | Applying worker results |
+| Previous-transform copy, command buffer flushes, transform propagation in post-tick, event queue upkeep | Engine upkeep |
+| Applying queued and deferred effects at phase ends and in pre-tick | Content logic |
+| Applying UI commands in pre-tick | Other gameplay |
+| Save point | None: bounded by the capture budget (ENG-SAVE) |
+| Step 4: UI update, and UI commands applied in states that run no ticks | UI update |
+| Step 5: visual effects simulation | Visual effects simulation |
+| Step 5: the rest, transform propagation's second pass included, and step 7 | Render extraction and submission |
+| Step 6 | Audio commands |
+
 - Time spent waiting for the GPU or for presentation is timed separately and excluded from the step it occurs in, matching ENG-ARCH's definition of main-thread time.
 - A capture writes the times of a chosen number of frames to a file. Core provides the call that starts a capture and a test hook that triggers it; how a player starts one, for a bug report, belongs to the diagnostics spec. Each row is one frame: the frame index, the number of ticks the frame ran, the time of each step, and the time of each simulation subsystem summed over the frame's ticks. A subsystem's mean per tick is the sum of its times divided by the sum of the tick counts. Statistics such as the mean and the 99th percentile are computed from captures, which is how ENG-ARCH-008 and ENG-ARCH-014 are checked.
 - The core crate exposes the current times to other crates. Displaying them, for example in an overlay, belongs to the diagnostics spec.
@@ -74,16 +93,16 @@ Assumption: captures are CSV files, written to the user data directory.
 
 The worker pool runs jobs on a fixed set of threads (ENG-ARCH, Threading). It has two priority levels:
 
-- **Urgent**: work the player is waiting for, such as a save write, or an area or asset needed now (in Loading or Hold, for example).
-- **Background**: everything else, such as streaming prefetch and mod cooking.
+- **Urgent**: work without which play can't go on or a save isn't safe, such as a save write, or an area or asset needed now (in Loading or Hold, for example).
+- **Background**: everything else, such as streaming prefetch and cooking mods during Boot. The player waits for a mod cook too, but can skip it (ENG-MOD, Cooking mods), and Exit doesn't wait for it.
 
 Workers always take the oldest urgent job before any background job; within a level, jobs run in submission order. Background jobs therefore wait as long as urgent jobs are queued; this is intended, because urgent work is what the player is waiting for. The submitter chooses the level. A running job is never interrupted, so submitters keep individual jobs short, and a long task, such as cooking a mod, is split into many jobs. Short jobs are also what bounds how long a new urgent job waits for a free worker.
 
-A job's result goes back to the main thread as a message, applied in step 2 of the frame sequence (ENG-ARCH, Frame sequence). Jobs can't be cancelled once running; a result that is no longer needed, such as an area the player has already left, is discarded when it is applied.
+A job's result goes back to the main thread as a message, applied in step 2 of the frame sequence (ENG-ARCH, Frame sequence), never earlier or on another thread. Submitting a job returns a handle, through which a job that is queued but not yet started can be cancelled; it then never runs and delivers no result. Jobs can't be cancelled once running; a result that is no longer needed, such as an area the player has already left, is discarded when it is applied.
 
 At Exit, running jobs and queued urgent jobs finish, and queued background jobs are dropped without running. A save being written therefore finishes first (ENG-ARCH, Application states), and quitting during a mod cook doesn't wait for the whole cook.
 
-Assumption: jobs queued but not yet started can be cancelled through a handle returned on submission. The assets and streaming spec decides how short a job must be.
+Assumption: cancellation through a handle. The assets and streaming spec decides how short a job must be.
 
 #### Transition requests
 
@@ -99,7 +118,7 @@ This section refines the ECS contract in ENG-ARCH (Data model). Where ENG-ARCH a
 
 An entity ID is a core handle (see Handles). Spawning returns a fresh ID; despawning removes all of the entity's components and, through the hierarchy, its descendants (see Hierarchy).
 
-Structural changes (spawn, despawn, component insert and removal, re-parenting, and resource insert and replacement) take exclusive access to the world, `&mut World`. Queries and resource access take shared access, `&World`, and check their borrows at run time (see Queries and borrowing). The compiler therefore rejects a structural change while any query or resource borrow is live; code that iterates records structural changes in a command buffer instead.
+Structural changes (spawn, despawn, component insert and removal, attaching, re-parenting, detaching, and resource insert, replacement, and removal) take exclusive access to the world, `&mut World`. Queries and resource access take shared access, `&World`, and check their borrows at run time (see Queries and borrowing). The compiler therefore rejects a structural change while any query or resource borrow is live; code that iterates records structural changes in a command buffer instead.
 
 Assumption: the world has room for 2³² entity slots. The loaded world holds a few thousand entities (ADR-0002), so slot retirement on generation exhaustion never limits a game in practice.
 
@@ -121,7 +140,7 @@ The engine registers these components of its own:
 | `Transform` | Yes | Local transform relative to the parent. |
 | `WorldTransform` | No | Computed by propagation. |
 | Previous transform | No | Copied before each tick for interpolation (ENG-ARCH, Frame sequence). |
-| Teleported mark | No | Set and cleared as ENG-ARCH (Main loop and timing) defines. |
+| Teleported mark | No | Set on spawning, attaching, re-parenting, and teleporting, on the entity and all its descendants; cleared after the next render-extract phase (ENG-ARCH, Main loop and timing). |
 | `Parent` | No | Runtime ID of the parent. How the hierarchy of persistent entities is saved belongs to the world state and saves spec. |
 | `Children` | No | Derived from `Parent`; loading rebuilds it. |
 
@@ -131,7 +150,8 @@ Assumption: the registered name is a string chosen by the registering code, uniq
 
 State that belongs to the world as a whole rather than to one entity lives in resources (see glossary), stored in the world next to the component storages. Examples are the in-game clock, the simulation's random number generator, world-state variables, and the current tick's input snapshot.
 
-- Engine and game both define resources. Like components, they are inserted at startup or during play and accessed only on the main thread (ENG-ARCH, Threading). Inserting a resource of a type the world already holds replaces the old value. Insertion is a structural change, so it can't happen while the resource is borrowed (see Entities).
+- Engine and game both define resources. Like components, they are inserted at startup or during play and accessed only on the main thread (ENG-ARCH, Threading). Inserting a resource of a type the world already holds replaces the old value. A resource can be removed. Insertion and removal are structural changes, so they can't happen while the resource is borrowed (see Entities).
+- Accessing a resource the world doesn't hold is a bug and panics, naming the type. Code for which the resource may legitimately be absent uses the checked access, which returns nothing instead.
 - A resource that belongs to world state is registered under a stable name with its serialization functions, in the same registry as components (ENG-ARCH, Data model). Saves refer to it by that name.
 - Resources follow the same borrow rules as component storages (see Queries and borrowing).
 
@@ -162,7 +182,7 @@ Assumption: when several systems are inserted at the same position, such as afte
 
 #### Command buffer
 
-A command buffer records spawns, despawns, component inserts and removals, and re-parenting while queries iterate (ENG-ARCH, Data model). The engine flushes it at the end of each phase, after queued effects are applied, and at the end of step 2 of the frame sequence.
+A command buffer records spawns, despawns, component inserts and removals, and hierarchy operations while queries iterate (ENG-ARCH, Data model). The engine flushes it at the end of each phase, after queued effects are applied, and after every other main-thread step that writes the world outside a system: step 2 of the frame sequence, UI commands applied in states that run no ticks, state hooks (ENG-LOOP, Transitions), and edit-mode changes. No writer returns with commands left in the buffer.
 
 - Commands are applied in the order they were recorded.
 - A spawn recorded in a buffer reserves its entity ID at once, so later commands in the same buffer, and the recording system itself, can refer to the new entity. Until the flush, the reserved ID refers to no entity: looking it up in the world reports it as missing.
@@ -177,20 +197,27 @@ Assumption: one command buffer is shared by all systems of a phase, which keeps 
 
 #### Hierarchy
 
-An entity can have one parent (ENG-ARCH, Data model). The engine keeps both directions: a `Parent` component on the child and a `Children` list on the parent, ordered by when each child was attached. Both change only through the world's or the command buffer's re-parenting operations, never by writing the components directly, so they can't disagree. Despawning or detaching a child removes it from its parent's `Children`. The saved status of both is in the engine component table (see Component registry).
+An entity can have one parent (ENG-ARCH, Data model). The engine keeps both directions: a `Parent` component on the child and a `Children` list on the parent, ordered by when each child was attached. Both change only through the world's or the command buffer's hierarchy operations, never by writing the components directly, so they can't disagree. The saved status of both is in the engine component table (see Component registry).
+
+| Operation | Effect | Transform kept |
+| --- | --- | --- |
+| Attach | Gives an entity without a parent a parent. The child goes to the end of the parent's `Children`. | Local: the child's `Transform` is now relative to the parent, so it jumps, and it is marked as teleported. |
+| Re-parent | Moves a child to another parent, at the end of that parent's `Children`. Re-parenting to the current parent does nothing. | Local, as for attach. |
+| Detach | Removes the parent. The child leaves its parent's `Children`. | World: its `Transform` is set to its current world transform, so it stays where it is and isn't marked. |
+
+Despawning a child removes it from its parent's `Children` too.
 
 - Re-parenting that would make an entity its own ancestor is a bug and panics, naming both entities. A cyclic re-parent recorded in a command buffer panics when the buffer is flushed.
 - Despawning an entity despawns all of its descendants. To keep a child, such as a sword dropped by a dying NPC, it is detached first.
-- Re-parenting marks the entity as teleported (ENG-ARCH, Main loop and timing).
-- An entity that is placed in space has a `Transform`, its local transform relative to its parent, and a `WorldTransform`. Transform propagation computes world transforms from parents to children.
+- An entity that is placed in space has a `Transform`, its local transform relative to its parent, and a `WorldTransform`. Inserting `Transform` inserts `WorldTransform` and the previous transform with it, and removing it removes them. Transform propagation computes world transforms from parents to children. An ancestor without a `Transform` counts as the identity.
 
-Propagation is incremental. It recomputes the world transforms of entities whose `Transform` or `Parent` changed, or was inserted, since propagation last ran, together with all their descendants, and no others. It runs in the post-tick phase (ENG-ARCH, Frame sequence), and again at the start of the render-extract phase. Both passes are one consumer of change detection and share one last-run epoch, so the second pass sees only changes made after the last post-tick: changes outside ticks, such as an item equipped in a paused inventory or an area spawned in step 2 of a frame without ticks. Render-extract therefore never reads a stale world transform, and in a frame whose last tick was followed by no changes, the second pass recomputes nothing.
+Propagation is incremental. It recomputes the world transforms of entities whose `Transform` or `Parent` changed, or was inserted, since propagation last ran, together with all their descendants, and no others. A detach changes the `Transform`, so a detached entity is recomputed too. Propagation runs as two engine systems: `transform_propagation`, the last system of the post-tick phase (ENG-ARCH, Frame sequence), and `transform_propagation_late`, the first of the render-extract phase. Games can insert systems after the first and after the second, not before them. The two are one consumer of change detection and share one last-run epoch, the one exception to every system keeping its own, so the second pass sees only changes made after the last post-tick: changes outside ticks, such as an item equipped in a paused inventory or an area spawned in step 2 of a frame without ticks. Render-extract therefore never reads a stale world transform, and in a frame whose last tick was followed by no changes, the second pass recomputes nothing.
 
 Assumption: a transform is a translation, a rotation, and a uniform scale. Non-uniform scale is baked into meshes when assets are imported, which avoids the shear that non-uniform scale causes under rotated children.
 
 #### Change detection
 
-Every component instance carries the change epoch at which it was last changed. The world's current epoch is a 64-bit counter. It advances before every system run, before every command buffer flush, and before every other main-thread step that writes the world outside a system, such as applying worker results in step 2, applying effects, or applying UI commands. At 18,000 epochs per second (60 ticks per second and a few hundred systems), a 64-bit counter never wraps, so the ECS has no wraparound handling.
+Every component instance carries the change epoch at which it was last changed. The world's current epoch is a 64-bit counter. It advances before every system run, before every command buffer flush, and before every other main-thread step that writes the world outside a system, such as applying worker results in step 2, applying effects, or applying UI commands. At 18,000 epochs per second (the default 60 ticks per second and a few hundred systems), a 64-bit counter never wraps, so the ECS has no wraparound handling.
 
 Stamping is automatic: mutable access through a query yields a wrapper instead of a plain `&mut T`, and the wrapper stamps the component with the current epoch when its `DerefMut` is invoked. A component that is borrowed mutably but never dereferenced mutably is therefore not stamped. Inserting a component stamps it too.
 
@@ -208,6 +235,7 @@ Removed components can't be queried as changed, because they no longer exist. St
 - A system declares, when it is registered, the component types whose removals it reads. Querying removals of an undeclared type is a bug and panics, naming the system and the type. A type that no system declares keeps no log.
 - A log entry is kept until every declaring system has run since the removal, then dropped.
 - A system that doesn't run, for example a tick system in Hold, holds the log until it runs again. The log then grows by the removals made in the meantime, such as an area unloaded while the player waits in Hold, and drains on the consumer's next run. This is accepted: at 16 bytes per entry, the removals of a whole loaded world take about 1 MB (ADR-0002).
+- States that run no ticks for long, such as Edit with areas streaming as the camera moves, could grow a tick system's log without bound. A log that reaches 65,536 entries for a consumer that hasn't run is cleared for it, and its next removal query reports an overflow instead of entities; the consumer then rebuilds its own state from the world, as on its first run.
 
 Assumption: removal queries are available to systems only.
 
@@ -218,7 +246,7 @@ Events are typed messages from one system to others, such as "damage dealt" or "
 - Each reader keeps its own cursor and sees each event exactly once, in the order sent. Readers don't affect one another.
 - An event lives for two ticks: it is dropped in the post-tick upkeep of the tick after the one in which it was sent. An event sent in tick N is readable in ticks N and N+1. A reader that runs before the sender in the system list therefore sees the event on the next tick. The order of systems doesn't decide whether an event arrives, only when.
 - A reader that doesn't run in tick N or N+1 misses the events of tick N. This is accepted; a system that must never miss an event runs every tick.
-- Only per-tick systems read events. A frame can run up to four ticks, so a per-frame reader would miss events. A system in a per-frame phase, such as render-extract, that creates an event reader panics on its first run, naming the system and the event type. Per-frame systems learn about the simulation through components, change detection, and removal detection.
+- Only per-tick systems read events. A frame can run several ticks, so a per-frame reader would miss events. A system in a per-frame phase, such as render-extract, that creates an event reader panics on its first run, naming the system and the event type. Per-frame systems learn about the simulation through components, change detection, and removal detection.
 - Event types are registered at startup like components. Events are transient: saves and snapshots don't contain them (ENG-ARCH, Edit mode).
 
 An event sent outside a tick, for example in step 2 of the frame sequence or in a state that runs no ticks, counts as sent in the next tick, so its lifetime starts when ticks resume. Events sent while no ticks run accumulate until then; this is accepted, because outside ticks only UI commands and worker results send events, and they send few.
@@ -248,12 +276,12 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
 - **ENG-CORE-011** (MUST): Log lines from engine, game, and third-party code that uses the `log` crate reach the log file and the crash report's ring buffer.
   - Accept: A test logs one line each from an engine crate, the test game, and a third-party `log` call, then panics through a test hook. All three lines appear in the log file and in the crash report.
 - **ENG-CORE-012** (MUST): Release builds contain the per-phase timers and can write a capture.
-  - Accept: A release build of the test game writes a capture of 600 frames of the benchmark scene. Each row has the frame index, the frame's tick count, and a time for every step and subsystem in ENG-ARCH's frame budget tables.
+  - Accept: A release build of the test game writes a capture of 600 frames of the benchmark scene. Each row has the frame index, the frame's tick count, a time for every step, and a time for every row of ENG-ARCH's frame budget tables, filled as this spec's mapping assigns the work.
 - **ENG-CORE-013** (SHOULD): Per-phase timers add at most 0.05 ms to the mean main-thread time.
-  - Accept: Over 10 captures of 600 frames each of the benchmark scene, the mean main-thread time with timers enabled exceeds that of a build with timers stubbed out by at most 0.05 ms.
-  - Why: The timers ship in release builds and run in every budget measurement. Assumption: the 0.05 ms threshold and the number of captures.
+  - Accept: A microbenchmark measures the median cost of one timer start and stop over 1,000,000 pairs on the reference machine. That cost, times the number of timer pairs per frame in a capture of the benchmark scene, is at most 0.05 ms.
+  - Why: The timers ship in release builds and run in every budget measurement, and they can't measure their own cost. Assumption: the 0.05 ms threshold.
 - **ENG-CORE-014** (MUST): A game system can be inserted before or after a named system.
-  - Accept: A test engine crate registers a named tick-phase system. The test game inserts one system before it and one after it; the logged order of the tick phase shows them in those positions.
+  - Accept: A test engine crate registers a named tick-phase system. The test game inserts one system before it and two after it; the logged order of the tick phase shows them in those positions, the two after it in registration order and directly after it.
 - **ENG-CORE-015** (MUST): Command buffer commands are applied in recording order.
   - Accept: A buffer records an insert of `A` on an existing entity, a removal of `A`, and an insert of `B`. After the flush, the entity has `B` and doesn't have `A`.
 - **ENG-CORE-016** (MUST): A command that targets a despawned entity is skipped without error.
@@ -304,6 +332,24 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
   - Accept: In Hold, an area of 2,000 entities with `A` is unloaded while a tick system that declares `A` removals doesn't run. When ticks resume, its first removal query returns all 2,000 entities, and the `A` removal log is empty after the tick.
 - **ENG-CORE-039** (MUST): A removal query for a component type the system didn't declare panics, naming the system and the type.
   - Accept: In an unwinding test, a system that declared no removal types queries removals of `A` and panics with a message naming the system and `A`.
+- **ENG-CORE-040** (MUST): A job cancelled through its handle before it starts never runs and delivers no result; cancelling a running job has no effect on it.
+  - Accept: With all workers blocked, 10 jobs are queued and 5 of them cancelled; after release, only the other 5 run and deliver results. A job cancelled while running completes and delivers its result.
+  - Why: ENG-LOOP's Exit and the world layer's loading rely on it. Assumption: cancellation through a handle.
+- **ENG-CORE-041** (MUST): Job results reach the world only in step 2 of the frame sequence, on the main thread.
+  - Accept: A test job that finishes during step 3 has its result applied in the next frame's step 2, as the per-step log shows, and the world is unchanged until then.
+- **ENG-CORE-042** (MUST): Spawning, attaching, re-parenting, and teleporting mark the entity and all its descendants as teleported, and the mark is cleared after the next render-extract phase.
+  - Accept: For each of the four operations on the root of a three-level hierarchy, every entity in it carries the mark in the next render-extract phase and none after it, including when the operation happens in a frame without ticks.
+- **ENG-CORE-043** (MUST): A structural change can't be made while a query or resource borrow is live.
+  - Accept: A compile-fail test that spawns an entity, and one that inserts a resource, while a query's iterator is in scope don't compile.
+- **ENG-CORE-044** (MUST): Detaching an entity keeps its world transform; attaching and re-parenting keep its local transform.
+  - Accept: A child 2 m from a parent that is 10 m from the origin, detached, has a world transform equal to its previous one within 1e-4 m after the next propagation, and its `Transform` equals that world transform. Attached to a parent 5 m away, its world transform is the composition with the new parent's.
+- **ENG-CORE-045** (MUST): Accessing a resource the world doesn't hold panics, naming the type; the checked access returns nothing.
+  - Accept: In an unwinding test, reading a test resource that was never inserted panics with a message naming its type, and the checked access returns nothing without panicking.
+- **ENG-CORE-046** (MUST): If the log file can't be opened, logging continues to standard error and the ring buffer, with one warning, and the game keeps running.
+  - Accept: Starting the test game with the log file made unwritable by a test hook logs one warning, writes log lines to standard error, reaches the main menu, and a panic through a test hook still puts the lines in the crash report.
+- **ENG-CORE-047** (MUST): No workspace crate other than core depends on glam.
+  - Accept: A CI check over `cargo metadata` finds glam among the direct dependencies of the core crate only, of every dependency kind.
+  - Refs: ADR-0034
 
 ## Open questions
 

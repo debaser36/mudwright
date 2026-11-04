@@ -177,7 +177,7 @@ Each step, the runtime runs elements until it reaches a **wait point**:
 
 So every condition, whether a menu's, a choice's, or an `if`, is evaluated when the runtime reaches it, after every effect before it has been applied: `do asked = true` followed by `if asked` takes the branch. A run of `do` costs one tick of latency.
 
-**Pacing**: a line with a voice clip for the current language lasts at least as long as the clip (ENG-GOAL-016). A line without one lasts its reading time when it advances on its own (ENG-GOAL-026). After that, the line advance setting decides whether it waits for the player. Reading time is real time, measured by the platform's monotonic clock, so neither the clock rate nor Paused changes it. The skip command ends the current line at once, stopping its clip, and the runtime continues.
+**Pacing**: a line with a voice clip for the current language lasts at least as long as the clip (ENG-GOAL-016). A line without one lasts its reading time when it advances on its own (ENG-GOAL-026). After that, the line advance setting decides whether it waits for the player. A line's time, whether its clip's cooked length or its reading time, is real time, measured by the platform's monotonic clock, so the clock rate doesn't change it. It counts only in frames that run ticks, so Paused and Hold freeze it together with the line's clip (ENG-AUD, Application states). The skip command ends the current line at once, stopping its clip, and the runtime continues.
 
 ### Ending a conversation
 

@@ -221,8 +221,9 @@ The **system-library allowlist** lists every library a Linux release build may t
 | X11 client libraries (`libX11`, `libXext`, `libXcursor`, `libXi`, `libXrandr`, and similar) | At run time | On X11 | Must match the X server. |
 | `libdecor` | At run time | No | Frames windowed-mode windows on GNOME's Wayland session; its plugins come from the system anyway. |
 | `libudev`, `libdbus` | At run time | No | SDL uses them for device hotplug and desktop integration when present, with fallbacks otherwise. |
+| Audio back ends (`libpipewire-0.3`, `libpulse`, `libasound`, `libjack`) | At run time | No | SDL uses the first that works (ADR-0028); with none, the game plays silently (ENG-AUD, Output devices). Each must match the system's sound server. |
 
-The audio spec adds the audio libraries.
+Assumption: SDL is built so that it loads every audio back end at run time, not only PipeWire; ADR-0028 confirmed this for the PipeWire driver.
 
 Assumption: the floor is glibc 2.31 (the Ubuntu 20.04 generation). The release build is made in a pinned container image with that glibc, or with a cross linker that targets that glibc version; which of the two is an implementation choice.
 

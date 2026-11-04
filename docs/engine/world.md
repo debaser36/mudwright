@@ -93,10 +93,10 @@ Assumption: a place entry and its fields are:
 | Region | The region entry it belongs to. |
 | Load distance | In meters, default 300, or a marker that the area is always loaded. |
 | Condition | Optional (see Conditional areas). |
-| Scenery | A list of items, each a transform and one of: an asset with an optional maximum draw distance, a light, a decal, or an interior volume (ADR-0018). |
+| Scenery | A list of items, each a transform and one of: an asset with an optional maximum draw distance, a light, a decal, an interior volume (ADR-0018), or a sound emitter (ADR-0027). |
 | Entities | A sub-entry list (ENG-DATA), so the name is the sub-entry ID and other content refers to `village_square#smith_door`. Each has a transform, an optional parent named in the same entry, either a reference to an entry that defines it, such as a character or item, or components by registered name (ENG-ARCH-015), and optionally the items it starts with, which the entities and inventories spec defines. |
 
-All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain, view distance, and sky and weather defaults (ADR-0018). Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. The world state and saves spec adds a placed-ID index to these tables.
+All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain, view distance, sky and weather defaults (ADR-0018), and default reverb (ADR-0027). Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. The world state and saves spec adds a placed-ID index to these tables.
 
 Assumption: the new-game start position and teleport targets are placed entities, used as markers. Naming a marker in a dropped place entry is a load failure (ENG-DATA, Validation and invalid content).
 

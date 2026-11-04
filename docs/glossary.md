@@ -11,6 +11,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Adjustment distance**: The distance from the camera within which look-at and foot placement correct a character's pose. See [ENG-ANIM](engine/animation.md).
 - **ADR**: Architecture decision record. A short doc in `decisions/` that records one decision, the options considered, and its consequences.
 - **Always-loaded area**: An area that loads with its region and stays until the region unloads, such as distant scenery. See [ENG-WORLD](engine/world.md).
+- **Ambience bed**: An entry of the engine's `ambience_bed` content kind: a looping, non-positional sound with a condition and a priority, chosen like a music track. See [ENG-AUD](engine/audio.md).
 - **Animation clip**: The asset kind of one glTF animation, with a track per bone it animates; it plays on any skeleton that has those bones, matched by name. See [ENG-ANIM](engine/animation.md).
 - **Animation layer**: One level of an animator's blend stack: the base layer for the whole body, or a layer above it that overrides the bones of its bone mask. See [ENG-ANIM](engine/animation.md).
 - **Animator**: The component of a skinned entity that names its clip set and holds its playback state: the cues on each layer, their times, and their weights. See [ENG-ANIM](engine/animation.md).
@@ -32,6 +33,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
 - **Blocked mode**: What a moving platform does when something it doesn't carry is in its way: stop, or crush, which sends a crushed event for the game to handle. See [ENG-PHYS](engine/physics.md).
 - **Body part**: A named height band on a character's capsule, such as `head`, which a hit event names. See [ENG-CMB](engine/combat.md).
+- **Bus**: A mixer channel that groups voices for one volume setting and shared processing, such as music or voice; the engine has a fixed set. See [ENG-AUD](engine/audio.md).
 - **Capture**: The main-thread work at the save point that serializes live entities and resources for a save or snapshot. See [ENG-SAVE](engine/saves.md).
 - **Carried index**: A transient map from a carrier to the entities the area record says it carries, so a not-loaded inventory is found without a scan. See [ENG-ENT](engine/entities.md).
 - **Carrier**: The entity that carries another; a carried entity follows its carrier and has no holder area. See [ENG-ENT](engine/entities.md).
@@ -137,6 +139,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Moving platform**: An entity with a kinematic body that code or an effect moves, such as a lift or a ferry; characters standing on it move with it. See [ENG-PHYS](engine/physics.md).
 - **Mudgrave**: The first game built on Mudwright; a Gothic-style 3D fantasy RPG whose first part ships as the demo. See [GAME-VIS](game/vision.md).
 - **Mudwright**: The project and its engine, a reusable engine for 3D RPGs.
+- **Music track**: An entry of the engine's `music_track` content kind: a sound asset, a condition, and a priority; the highest-priority track whose condition holds plays. See [ENG-AUD](engine/audio.md).
 - **Named condition**: A condition defined as a content entry, used by its ID wherever a condition is expected. See [ENG-DATA](engine/data-content.md).
 - **Named-entity table**: A cooked table, loaded at Boot, with the definition of every placed entity that a condition or effect names. See [ENG-ENT](engine/entities.md).
 - **Navigation agent**: The one character size the navmesh is built for: the game's default capsule, step height, and slope limit. See [ENG-PHYS](engine/physics.md).
@@ -187,6 +190,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Residency policy**: The rules by which render decides which mip levels of each texture are loaded, within the texture pool. See [ENG-REN](engine/rendering.md).
 - **Resource**: A typed singleton stored in the ECS world, at most one per Rust type, for state that belongs to the world as a whole, such as the in-game clock. Not a synonym for asset. See [ENG-CORE](engine/core.md).
 - **Resume target**: The application state a state was entered from; a resume transition returns to it, so Paused returns to Play or Hold. See [ENG-LOOP](engine/main-loop.md).
+- **Reverb preset**: A named reverb setting, such as a hall or a cave, that an interior volume or a region entry names for the listener's surroundings. See [ENG-AUD](engine/audio.md).
 - **Ribbon batch**: A per-frame render API object of connected strips, such as trails, each a list of points with widths and colors. See [ADR-0022](decisions/ADR-0022-ribbon-batches.md).
 - **Role**: A name for a place in an NPC's day, such as `post`, which each placement binds to a marker. See [ENG-SIM](engine/simulation.md).
 - **Root motion**: Movement of a character driven by its clip's root bone, written into the movement intent as a displacement, instead of by code. See [ENG-ANIM](engine/animation.md).
@@ -202,6 +206,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Sky parameters**: A region's settings for the sun's and moon's paths and the night sky, such as sunrise time and moon cycle, with engine defaults. See [ENG-REN](engine/rendering.md).
 - **Slot**: A place on a carrier that holds one equipped item, declared in content. See [ENG-ENT](engine/entities.md).
 - **Socket**: A named point on a bone, with an offset, that a rigid worn item or a prop attaches to. See [ENG-ANIM](engine/animation.md).
+- **Sound emitter**: A scenery item that plays a sound event at a transform, as a loop or at random intervals, with no entity (ADR-0027). See [ENG-AUD](engine/audio.md).
+- **Sound event**: An entry of the engine's `sound_event` content kind that code, clip events, and effects name to play a sound; it picks the sound assets and sets variation, bus, spatial settings, and priority (ADR-0026). See [ENG-AUD](engine/audio.md).
 - **Source format**: A text format that data content is written in: the general format or the dialogue syntax. See [ENG-DATA](engine/data-content.md).
 - **Spec**: A doc in `engine/` or `game/` that explains a subsystem or feature (design) and states its requirements.
 - **Steer rate**: How fast a character playing a root-motion clip may still turn toward its intended direction, set per clip in the clip set. See [ENG-ANIM](engine/animation.md).
@@ -215,6 +221,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Step transition**: A condition and a target step listed on a quest step; the engine checks them every tick for each started quest's current step. See [ENG-DLG](engine/dialogue-quests.md).
 - **Sub-asset**: A named thing inside a source file, such as one animation in a glTF file, that content refers to by logical path, `#`, and name. See [ENG-ASSET](engine/assets.md).
 - **Sub-entry**: An identified part of an entry that running state can point at, such as a quest step or dialogue node; content refers to it by entry ID, `#`, and its own ID. See [ENG-DATA](engine/data-content.md).
+- **Surface sound**: An entry of the engine's `surface_sound` content kind mapping surface tags to sound events, such as one footstep sound per surface. See [ENG-AUD](engine/audio.md).
+- **Surface tag**: A name for what a surface is made of, such as `wood`, carried by collision assets and terrain layers. See [ENG-AUD](engine/audio.md).
 - **Swim depth**: The water depth, measured from the bottom of a character's standing capsule, at which it starts to swim. See [ENG-PHYS](engine/physics.md).
 - **Taggable element**: A line, `choice`, or `menu` in the dialogue syntax; each carries a line tag. See [ENG-DLG](engine/dialogue-quests.md).
 - **Tagging command**: The game binary's command that appends a line tag to every untagged taggable element in the dialogue sources, changing nothing else. See [ENG-DLG](engine/dialogue-quests.md).

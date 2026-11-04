@@ -70,7 +70,7 @@ Images map onto the grid the same way in every file:
 | Far shading distance | Meters | 150 | See Drawing and level of detail. |
 | Cover distance | Meters | 60 | See Ground cover. |
 
-A layer table holds the layer's textures and tiling (see Material layers) and its ground cover list (see Ground cover).
+A layer table holds the layer's textures and tiling (see Material layers), its ground cover list (see Ground cover), and an optional surface tag for sounds (ENG-AUD, Sounds from animation, surfaces, and effects).
 
 Assumption: the terrain source uses the extension `.terrain` and the data content text format, like an import rules file (ENG-ASSET, Import settings). The field names and the defaults for distances.
 

@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 021
+Next free number: 022
 
 ## Q-003: Does the full game publish a modding build with the editor?
 
@@ -13,3 +13,8 @@ Next free number: 021
 
 - Context: GAME-VIS fixes the demo's definition of done and sets its target playtime for a first playthrough at 2 to 4 hours. Still open: the story end point, and which placeholder pack assets may remain at release, within GAME-VIS's asset-license rule. Both need Phase 2 game design first.
 - Blocks: Phase 3 milestones; public release of the demo.
+
+## Q-021: Does the full game voice English?
+
+- Context: GAME-VIS has the full game voice every dialogue line and bark in German, with English as a text translation. Voicing English too is decided once German voice-over shows what it costs in money and time.
+- Blocks: full-game voice-over production plans.

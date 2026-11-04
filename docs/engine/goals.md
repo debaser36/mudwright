@@ -283,7 +283,7 @@ Thresholds in `Accept:` lines that are not stated in the Design section are assu
 
 ## Open questions
 
-- Q-003: which mod capabilities a game exposes, and whether players get edit mode. Affects whether edit mode must work on release-like builds.
+- Q-003: whether players get edit mode. Affects whether edit mode must work on release-like builds.
 
 ## References
 

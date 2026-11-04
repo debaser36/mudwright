@@ -36,7 +36,7 @@ depends: [ENG-ARCH, ADR-0002]
 
 - **Specs**: `draft` → `review` → `accepted` → `superseded`.
   - `review` means the content is complete and ready for `/review`.
-  - `accepted` requires the user's explicit approval. An accepted doc may depend only on accepted docs *(checked)*.
+  - `accepted` requires the user's explicit approval. An accepted doc may depend only on accepted docs, except that an accepted ADR may also depend on specs in `review` *(checked)*.
   - Typo and wording fixes to accepted docs are fine. Substantive changes move the doc back to `review`, or go through a new ADR.
 - **ADRs**: `proposed` → `accepted` | `rejected`; later possibly `superseded`. Accepted ADRs are not rewritten. To change a decision, write a new ADR and mark the old one superseded.
 

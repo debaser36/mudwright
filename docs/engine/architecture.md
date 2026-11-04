@@ -1,7 +1,7 @@
 ---
 id: ENG-ARCH
 title: Engine architecture
-status: accepted
+status: review
 summary: How Mudwright is structured: engine/game boundary, crate layering, ECS data model, fixed-tick main loop, application states, threading, content logic, error handling, frame budget split, edit/play modes, and the order of subsystem specs.
 depends: [ENG-GOAL, ADR-0001, ADR-0002, ADR-0003]
 ---

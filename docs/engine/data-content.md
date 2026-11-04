@@ -1,7 +1,7 @@
 ---
 id: ENG-DATA
 title: Data content
-status: accepted
+status: review
 summary: The data content framework: the text format, files and entries, content kinds and their registration, references, validation and the fate of invalid content, cooked form, hot reload, the condition language, and world-state variables.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-LOOP, ENG-ASSET, ADR-0003, ADR-0006, ADR-0008]
 ---

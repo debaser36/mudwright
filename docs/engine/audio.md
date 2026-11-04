@@ -1,7 +1,7 @@
 ---
 id: ENG-AUD
 title: Audio
-status: accepted
+status: review
 summary: The audio crate: audio library, the sound asset kind, how content names sounds, playback and voice limits, spatial sound, the mixer and its buses, music, voice-over playback, sounds from animation and surfaces, application states, output devices, hot reload, failures, and the audio budget.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-PLAT, ENG-LOOP, ENG-ASSET, ENG-DATA, ENG-WORLD, ENG-SIM, ENG-DLG, ENG-PHYS, ENG-TER, ENG-ANIM, ENG-CMB, ENG-REN, ADR-0003, ADR-0018, ADR-0021, ADR-0025, ADR-0026, ADR-0027, ADR-0028]
 ---

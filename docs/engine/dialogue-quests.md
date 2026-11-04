@@ -1,7 +1,7 @@
 ---
 id: ENG-DLG
 title: Dialogue and quests
-status: accepted
+status: review
 summary: The dialogue and quest content kinds and their runtime: topics and the dialogue syntax, line tags, how conversations start, run, and end, how they engage and detain NPCs, barks, quest state, and the journal.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-LOOP, ENG-DATA, ENG-ENT, ENG-SIM, ENG-SAVE, ADR-0003, ADR-0008, ADR-0013, ADR-0015]
 ---

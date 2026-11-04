@@ -1,7 +1,7 @@
 ---
 id: ENG-CMB
 title: Combat
-status: accepted
+status: review
 summary: Engine support for combat: the engine/game split, attacks and hit windows, hit detection, hits, knockback, projectiles, area hits, player attacks, hostility, perception, combat AI and its Rust API, when combat engages an NPC, determinism and saves, hot reload, and the combat budget.
 depends: [ENG-ARCH, ENG-CORE, ENG-DATA, ENG-ENT, ENG-SIM, ENG-DLG, ENG-PHYS, ENG-ANIM, ADR-0003, ADR-0012, ADR-0013, ADR-0021, ADR-0023, ADR-0024, ADR-0025]
 ---

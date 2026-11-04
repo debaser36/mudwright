@@ -1,7 +1,7 @@
 ---
 id: ENG-SIM
 title: Time and simulation
-status: accepted
+status: review
 summary: The in-game clock, daily routines, how NPCs are selected for full simulation, how all other NPCs stay plausible while live and while unloaded, routine suspension, time skips, and how routines yield to world state.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-LOOP, ENG-DATA, ENG-WORLD, ENG-SAVE, ENG-ENT, ADR-0003, ADR-0014]
 ---

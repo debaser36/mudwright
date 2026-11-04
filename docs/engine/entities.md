@@ -1,7 +1,7 @@
 ---
 id: ENG-ENT
 title: Entities and inventories
-status: accepted
+status: review
 summary: Per-entity state, the content kinds that define entities, reaching entities that aren't loaded, items, stacks, item use, inventories, carrying, and equipment.
 depends: [ENG-ARCH, ENG-CORE, ENG-DATA, ENG-WORLD, ENG-SAVE, ADR-0003, ADR-0012, ADR-0013]
 ---

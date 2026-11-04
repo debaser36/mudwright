@@ -1,7 +1,7 @@
 ---
 id: ENG-MOD
 title: Mods
-status: accepted
+status: review
 summary: What a mod is on disk, its manifest and identity, installing and discovering mods, the mod list and load order, patch entries and conflicts, cooking mods in release builds, mods in development builds, mods across game updates, untrusted mod content, failures, and the mod cook budget.
 depends: [ENG-GOAL, ENG-ARCH, ENG-DATA, ENG-ASSET, ENG-SAVE, ENG-LOC, ENG-UI, ENG-PLAT, ENG-LOOP, ADR-0031]
 ---

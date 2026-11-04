@@ -57,7 +57,7 @@ Assumption: crates add spans inside their systems and jobs only where a profile 
 Two displays read the per-phase timers that the core crate exposes (ENG-CORE, Per-phase timers):
 
 - The **performance overlay** is for players and ships in every build. A player setting turns it on (ENG-UI, Settings mechanism). It shows frames per second, frame time with a short graph, and the CPU and GPU time of a frame. It is drawn with the UI toolkit, because egui is not in release builds (ADR-0029).
-- The **diagnostics view** is for developers and exists only in development builds. It is drawn with egui (ADR-0029) and shows the time of each frame step and simulation subsystem against its budget (ENG-ARCH, Frame budget), memory per asset kind (ENG-ASSET, Lifetime and memory), and VRAM use.
+- The **diagnostics view** is for developers and exists only in development builds. It is drawn with egui (ADR-0029) and shows the time of each frame step and simulation subsystem against its budget (ENG-ARCH, Frame budget), current and peak memory per asset kind (ENG-ASSET, Lifetime and memory), and VRAM use.
 
 ### Debug views and the debug console
 

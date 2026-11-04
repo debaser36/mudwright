@@ -1,7 +1,7 @@
 ---
 id: ENG-REN
 title: Rendering
-status: accepted
+status: review
 summary: The render crate: graphics API, the render API that render-extract feeds, frame structure and passes, cameras, meshes, materials, skinning, lighting with day–night and interiors, shadows, culling, sky and post-processing, texture residency and VRAM, presentation, shaders, and the GPU budget split.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-PLAT, ENG-LOOP, ENG-ASSET, ENG-WORLD, ENG-ENT, ENG-SIM, ADR-0001, ADR-0004, ADR-0005, ADR-0007, ADR-0016, ADR-0017, ADR-0018]
 ---
@@ -59,7 +59,7 @@ The worn meshes of a character (ENG-ENT, Equipment) are mesh instances bound to 
 
 A skeleton has at most 256 bones, and a vertex is influenced by at most 4 of them. The cooker keeps the 4 strongest influences of a vertex that has more, and renormalizes their weights; a skeleton with more bones fails the cook.
 
-A mesh instance's **hidden parts** list names primitives of its mesh that aren't drawn, such as the forearms under gauntlets, so the body doesn't poke through worn meshes. Render only applies the list; which parts an equipped item hides is content, which ENG-ENT's item kind or a later spec adds.
+A mesh instance's **hidden parts** list names primitives of its mesh that aren't drawn, such as the forearms under gauntlets, so the body doesn't poke through worn meshes. Render only applies the list; which parts an equipped item hides is content: the item's `hides` field (ENG-ANIM).
 
 Light intensities use glTF's units: candela for point and spot lights, lux for the directional light, so lights imported with `KHR_lights_punctual` need no conversion.
 

@@ -1,7 +1,7 @@
 ---
 id: ENG-TER
 title: Terrain
-status: accepted
+status: review
 summary: The height grid of ADR-0010: source format, grid spacing, cooking, holes, material layers, drawing and level of detail, ground cover, collision, memory, budgets, hot reload, and failures.
 depends: [ENG-ARCH, ENG-ASSET, ENG-WORLD, ENG-REN, ENG-PHYS, ADR-0004, ADR-0007, ADR-0010]
 ---

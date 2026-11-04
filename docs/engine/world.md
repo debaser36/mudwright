@@ -1,7 +1,7 @@
 ---
 id: ENG-WORLD
 title: World and areas
-status: accepted
+status: review
 summary: The world's structure: regions and areas, terrain's place in them, in-place interiors, the place content kind, spawning from place entries, which areas load around the player, the surroundings the player needs, persistent-ID derivation, the area record, and hot reload of places.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-LOOP, ENG-ASSET, ENG-DATA, ADR-0004, ADR-0007, ADR-0009, ADR-0010]
 ---

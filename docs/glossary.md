@@ -81,7 +81,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Detention**: The transient state of a conversation's participant whose routine doesn't move it until it leaves the conversation, if the game enables it; separate from routine suspension. See [ENG-DLG](engine/dialogue-quests.md).
 - **Destroyed record**: The world-state record of destroyed placed entities; a destroyed spawned entity is implied by its ID, not recorded. See [ENG-SAVE](engine/saves.md).
 - **Detail part**: A part of a cooked asset that the owning subsystem loads and releases on its own, such as a higher mip level. See [ENG-ASSET](engine/assets.md).
-- **Diagnostics view**: The development-build display of frame step and subsystem times against their budgets, memory per asset kind, and VRAM use. See [ENG-DIAG](engine/diagnostics.md).
+- **Diagnostics view**: The development-build display of frame step and subsystem times against their budgets, current and peak memory per asset kind, and VRAM use. See [ENG-DIAG](engine/diagnostics.md).
 - **ECS**: Entity–component–system, the engine's world data model. Entities are IDs, components are plain data attached to them, and systems are functions that run over all entities with a given set of components. See [ENG-ARCH](engine/architecture.md).
 - **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.

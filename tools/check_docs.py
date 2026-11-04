@@ -136,8 +136,12 @@ def check_depends(docs: list[Doc], by_id: dict[str, Doc]) -> None:
                 err(d.path, 1, f"depends on unknown doc {dep}")
             elif target.meta.get("status") == "superseded":
                 err(d.path, 1, f"depends on superseded {dep}; use {target.get('superseded_by')}")
-            elif d.meta.get("status") == "accepted" and target.meta.get("status") != "accepted":
-                err(d.path, 1, f"accepted doc depends on {dep}, which is {target.get('status')}")
+            elif d.meta.get("status") == "accepted":
+                # An accepted ADR may also build on specs in review: its decision stays settled.
+                is_adr = str(d.meta.get("id", "")).startswith("ADR-")
+                allowed = ("accepted", "review") if is_adr else ("accepted",)
+                if target.meta.get("status") not in allowed:
+                    err(d.path, 1, f"accepted doc depends on {dep}, which is {target.get('status')}")
 
 
 def check_requirements(docs: list[Doc]) -> set[str]:

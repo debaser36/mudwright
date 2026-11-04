@@ -1,7 +1,7 @@
 ---
 id: ENG-EDIT
 title: Editor
-status: accepted
+status: review
 summary: Edit mode and its panels: how edits reach source files, undo, the edit-mode world, the viewport and panels, dedicated views, renames that rewrite references, play tests, failures, and budgets.
 depends: [ENG-GOAL, ENG-ARCH, ENG-LOOP, ENG-ASSET, ENG-DATA, ENG-WORLD, ENG-SAVE, ENG-SIM, ENG-DLG, ENG-TER, ENG-LOC, ADR-0006, ADR-0008, ADR-0014, ADR-0015, ADR-0018, ADR-0029]
 ---

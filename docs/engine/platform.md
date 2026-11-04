@@ -1,7 +1,7 @@
 ---
 id: ENG-PLAT
 title: Platform
-status: accepted
+status: review
 summary: The platform crate: windowing and OS events, input devices and bindings, timing sources, file system paths, supported OS versions, and how the Windows build is produced.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ADR-0001, ADR-0005]
 ---

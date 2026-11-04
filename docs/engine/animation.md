@@ -1,7 +1,7 @@
 ---
 id: ENG-ANIM
 title: Animation and effects
-status: accepted
+status: review
 summary: Skeletons and animation clips, poses and the tick update, animation logic and blending, root motion, clip events, worn items on a skeleton, activities, procedural adjustments, ragdolls, visual effects and particle simulation, hot reload, failures, and the animation budget.
 depends: [ENG-ARCH, ENG-CORE, ENG-ASSET, ENG-DATA, ENG-SAVE, ENG-ENT, ENG-SIM, ENG-DLG, ENG-REN, ENG-PHYS, ADR-0021, ADR-0022]
 ---

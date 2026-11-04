@@ -1,7 +1,7 @@
 ---
 id: ENG-LOOP
 title: Main loop and application states
-status: accepted
+status: review
 summary: Refines the main loop and application-state contract in ENG-ARCH: tick timing, the state model and its registration, transition requests and conflicts, the lifecycles of the built-in states, the pre-tick queue, and the save point.
 depends: [ENG-ARCH, ENG-CORE, ENG-PLAT]
 ---

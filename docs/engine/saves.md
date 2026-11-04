@@ -1,7 +1,7 @@
 ---
 id: ENG-SAVE
 title: World state and saves
-status: accepted
+status: review
 summary: How world state is stored in memory and in saves: changed state, the state of unloaded areas, the area and destroyed records, save files and slots, the save format, capture and write budgets, loading against changed content, versioning and migration, and edit-mode snapshots.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-PLAT, ENG-LOOP, ENG-ASSET, ENG-DATA, ENG-WORLD, ADR-0003, ADR-0011]
 ---

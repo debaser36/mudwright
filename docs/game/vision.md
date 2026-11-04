@@ -1,7 +1,7 @@
 ---
 id: GAME-VIS
 title: Game vision
-status: accepted
+status: review
 summary: Pitch, pillars, audience, platforms, scope, and non-goals of Mudgrave, the first game built on the engine.
 depends: [ENG-GOAL]
 ---

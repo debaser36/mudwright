@@ -1,7 +1,7 @@
 ---
 id: ENG-ASSET
 title: Assets and streaming
-status: accepted
+status: review
 summary: The asset pipeline: asset kinds and identity, import settings, packages, cooking, running from sources in development builds, asset lifetime and memory, asset parts for partial loading, background loading and job length, streaming throughput, asset failures, and asset hot reload.
 depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-PLAT, ENG-LOOP, ADR-0006, ADR-0007]
 ---

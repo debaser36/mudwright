@@ -1,7 +1,7 @@
 ---
 id: ENG-CORE
 title: Core and ECS
-status: accepted
+status: review
 summary: The core crate's services (math, handles, errors, logging, timers, worker pool, transition requests) and the ECS in implementable detail, refining the contract in ENG-ARCH.
 depends: [ENG-ARCH, ADR-0001, ADR-0002, ADR-0004]
 ---

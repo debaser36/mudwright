@@ -1,7 +1,7 @@
 ---
 id: ENG-PHYS
 title: Physics and movement
-status: accepted
+status: review
 summary: The physics crate: physics library, colliders and the collision asset kind, collision layers and queries, character movement, loose objects, navigation and the route graph, determinism, streaming and hot reload, and the physics budget split.
 depends: [ENG-ARCH, ENG-CORE, ENG-ASSET, ENG-WORLD, ENG-ENT, ENG-SIM, ENG-LOOP, ENG-PLAT, ENG-REN, ADR-0004, ADR-0010, ADR-0013, ADR-0014, ADR-0018, ADR-0019, ADR-0020]
 ---

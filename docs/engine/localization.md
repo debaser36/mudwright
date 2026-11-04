@@ -1,7 +1,7 @@
 ---
 id: ENG-LOC
 title: Localization
-status: accepted
+status: review
 summary: Languages and the default language, text keys and how they stay apart across content roots, translation files, placeholders and plurals, language switching and fallback, stale translations, the translation exchange format, voice clips per language, translation mods, hot reload, failures, and the localization budget.
 depends: [ENG-GOAL, ENG-ARCH, ENG-ASSET, ENG-DATA, ENG-DLG, ENG-AUD, ENG-UI, ADR-0030]
 ---

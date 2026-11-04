@@ -51,6 +51,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Combat state**: Where an NPC's combat AI is: Calm, Alerted, Fighting, or Searching. See [ENG-CMB](engine/combat.md).
 - **Combat style**: An entry of the engine's `combat_style` content kind that tunes combat AI for one kind of fighter. See [ADR-0024](decisions/ADR-0024-combat-ai.md).
 - **Command buffer**: A queue of spawns, despawns, and component changes recorded during iteration and applied afterward. See [ENG-ARCH](engine/architecture.md).
+- **Commit**: The end of one editing action in edit mode, such as releasing a transform handle or confirming a field; it writes the change to source files at once and is one step in the editor's undo history. See [ENG-EDIT](engine/editor.md).
 - **Condition**: A read-only expression in the engine's condition language that content uses to test world state, such as whether a dialogue line is available. See [ADR-0003](decisions/ADR-0003-content-logic.md).
 - **Container item**: An item that carries other items whose tags its `accepts` list names, such as a keyring that holds keys. See [ENG-ENT](engine/entities.md).
 - **Content kind**: A category of data content with its own format, such as dialogue, quest, character, item, or place.
@@ -96,6 +97,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Export command**: The game binary's command that refreshes every language's PO files and the templates from the current default-language messages, marking changed ones stale. See [ENG-LOC](engine/localization.md).
 - **Exposure bias**: An offset in stops added to the exposure that automatic adaptation aims for, set by an interior volume or a game. See [ENG-REN](engine/rendering.md).
 - **Extra speaker**: A character that a topic names to speak lines in a conversation it doesn't own; it adds no topics. See [ENG-DLG](engine/dialogue-quests.md).
+- **Field widget**: An editor widget, registered by the engine or a game, that draws and edits one schema field type or one component's field in place of the generic widget. See [ENG-EDIT](engine/editor.md).
 - **File block**: A compressed, checksummed unit of at most 1 MiB in a save's body. See [ENG-SAVE](engine/saves.md).
 - **Flee check**: A function a game may register that makes a fighting NPC move away from its opponent while it returns true. See [ENG-CMB](engine/combat.md).
 - **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
@@ -235,6 +237,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Swim depth**: The water depth, measured from the bottom of a character's standing capsule, at which it starts to swim. See [ENG-PHYS](engine/physics.md).
 - **Taggable element**: A line, `choice`, or `menu` in the dialogue syntax; each carries a line tag. See [ENG-DLG](engine/dialogue-quests.md).
 - **Tagging command**: The game binary's command that appends a line tag to every untagged taggable element in the dialogue sources, changing nothing else. See [ENG-DLG](engine/dialogue-quests.md).
+- **Target root**: The one content root an editor session writes to; other active roots are read-only, and editing one of their entries creates a replacing copy in the target root. See [ENG-EDIT](engine/editor.md).
 - **Teleported mark**: A flag on an entity that moved discontinuously, or was spawned or re-parented, so rendering draws it and its descendants without interpolation. See [ENG-ARCH](engine/architecture.md).
 - **Terrain layer**: One of up to 16 ground materials, such as grass or rock, that tile across a region's terrain and blend by painted weights; a layer may name ground cover. See [ENG-TER](engine/terrain.md).
 - **Terrain source**: The text file that a region entry names for its terrain, which sets the grid spacing and height range and names the heightmap, hole mask, weight images, and terrain layers. See [ENG-TER](engine/terrain.md).

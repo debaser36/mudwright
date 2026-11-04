@@ -99,7 +99,7 @@ Conditions and effects go through the same parser as in TOML (ENG-DATA, Conditio
 
 Indentation is significant, so a choice's reply stays next to it and short branches need no labels. The cost is that mixing tabs and spaces in the indentation of one block is a syntax error, reported with its position.
 
-Assumption: the file extension is `.dlg`, and a file can hold several `dialogue` entries. A comment starts with `//`. Line text has no variable interpolation. A choice's text appears only in the menu; a topic that wants the player character to say it writes a `player:` line.
+Assumption: the file extension is `.dlg`, and a file can hold several `dialogue` entries. A comment starts with `//`. Line text is a message that may read message globals but no passed values (ADR-0030). A choice's text appears only in the menu; a topic that wants the player character to say it writes a `player:` line.
 
 ### The dialogue kind
 

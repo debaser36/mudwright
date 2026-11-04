@@ -171,7 +171,7 @@ Each capability gets its own subsystem spec; the architecture doc sets the order
 - **UI**: in-game menus, a settings mechanism, and screens for dialogue and inventory.
 - **Audio**: sound effects and music.
 - **Localization**: multiple languages, built in from the start, not retrofitted. Player-visible text (any text shown in the game window outside edit mode and debug overlays) is referenced by key, never hard-coded, and the language can be switched in settings. A missing translation falls back to the game's default language; a missing key shows the key itself and reports an error. Supported writing systems are Latin, Cyrillic, and Greek. Translators work outside the engine: text is exported to a standard translation exchange format and imported back. A game may ship a single language.
-  - Assumption: the exchange format is gettext PO or XLIFF; the localization spec picks one.
+  - The exchange format is gettext PO (ADR-0030).
 - **Voice-over**: each dialogue line can have one recorded clip per language, played together with its subtitle; when a clip exists, its length paces the line. A line without a clip for the current language shows its subtitle only, which is not an error. Whether a line advances on its own after the clip or waits for input is a per-game setting. Lip sync is out of scope. A game may ship without voice-over.
 - **Combat support**: character animation, hit detection, projectiles, visual effects, and combat AI.
 - **Asset import**: glTF 2.0 is the primary 3D format; other formats are added only when a need comes up.

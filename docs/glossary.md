@@ -68,6 +68,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Data content**: Content authored as human-readable text, such as dialogue, quests, characters, items, and places; contrast with asset.
 - **Day plan**: One version of an NPC's day inside its routine, with an optional condition; the first that holds is used. See [ENG-SIM](engine/simulation.md).
 - **Decal**: A box that projects a texture onto the surfaces it intersects, such as a blood splatter or a poster, changing their material before lighting. See [ENG-REN](engine/rendering.md).
+- **Default language**: The language a game writes its content's inline text and its code strings in; every other language is a translation of it, and missing translations fall back to it. See [ENG-LOC](engine/localization.md).
 - **Defining entry**: An entry that defines an entity, such as a character or item, and can be placed or spawned many times. See [ENG-ENT](engine/entities.md).
 - **Demo**: The opening part of Mudgrave, released free to the public before the full game. See [GAME-VIS](game/vision.md).
 - **Derived position**: Where an unloaded NPC is, worked out from its routine, the clock, and world state instead of being simulated. See [ADR-0014](decisions/ADR-0014-derive-unloaded-npc-placement.md).
@@ -92,6 +93,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Entry ID**: The name an entry declares for itself, unique within its content kind and content root; content refers to the entry by it, never by file. See [ENG-DATA](engine/data-content.md).
 - **Equip check**: A function a game registers that can refuse equipping an item and gives a reason to show. See [ENG-ENT](engine/entities.md).
 - **Equipped mark**: The component on an item entity that names the slot it is equipped in. See [ENG-ENT](engine/entities.md).
+- **Export command**: The game binary's command that refreshes every language's PO files and the templates from the current default-language messages, marking changed ones stale. See [ENG-LOC](engine/localization.md).
 - **Exposure bias**: An offset in stops added to the exposure that automatic adaptation aims for, set by an interior volume or a game. See [ENG-REN](engine/rendering.md).
 - **Extra speaker**: A character that a topic names to speak lines in a conversation it doesn't own; it adds no topics. See [ENG-DLG](engine/dialogue-quests.md).
 - **File block**: A compressed, checksummed unit of at most 1 MiB in a save's body. See [ENG-SAVE](engine/saves.md).
@@ -134,6 +136,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Loose object**: An entity with a dynamic rigid body, moved by the physics solver, such as a dropped item or a knockable barrel. See [ENG-PHYS](engine/physics.md).
 - **Main view**: The one camera view per frame that render draws with every pass; contrast with preview view. See [ENG-REN](engine/rendering.md).
 - **Maximum swing time**: How long a door may stay Opening or Closing before the engine completes the swing itself. See [ENG-PHYS](engine/physics.md).
+- **Message**: A player-visible string in one language, text with optional placeholders, plurals, and selects, in the syntax the localization spec defines. See [ENG-LOC](engine/localization.md).
+- **Message global**: A named value a game registers that every message can read without it being passed, such as the player character's grammatical gender. See [ENG-LOC](engine/localization.md).
 - **Mip level**: A copy of a texture at a reduced resolution; each level has a quarter of the pixels of the one above it. See [ADR-0007](decisions/ADR-0007-texture-mip-streaming.md).
 - **Mod**: A set of content that replaces or adds data and assets in a game, made by players rather than the game's author.
 - **Motion vector**: The screen-space movement of a pixel since the previous frame, written by everything drawn in the 3D image and used by TAA. See [ENG-REN](engine/rendering.md).
@@ -219,6 +223,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Stored table**: The table that says, for each stored entity, its holder and which stored block holds its state. See [ENG-SAVE](engine/saves.md).
 - **Streaming focus**: The position that area distances are measured from: the player, unless a game moves it. See [ENG-WORLD](engine/world.md).
 - **Structural change**: An ECS operation that changes which entities, components, or resources exist, or the hierarchy: spawn, despawn, insert, removal, or re-parenting. It needs exclusive access to the world. See [ENG-CORE](engine/core.md).
+- **Stale translation**: A translation whose default-language message has changed since it was made; it still shows, and an export marks it for review. See [ENG-LOC](engine/localization.md).
 - **Stack**: One item entity with a count, such as 50 arrows; a moved stack merges into a matching one. See [ENG-ENT](engine/entities.md).
 - **Starting item**: An item that content gives a carrier; it is pristine until it changes. See [ENG-ENT](engine/entities.md).
 - **Step aside**: What a standing NPC does when it blocks a navigating NPC's path: it moves to a free spot nearby until the other has passed, unless it is engaged. See [ENG-PHYS](engine/physics.md).
@@ -234,6 +239,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Terrain layer**: One of up to 16 ground materials, such as grass or rock, that tile across a region's terrain and blend by painted weights; a layer may name ground cover. See [ENG-TER](engine/terrain.md).
 - **Terrain source**: The text file that a region entry names for its terrain, which sets the grid spacing and height range and names the heightmap, hole mask, weight images, and terrain layers. See [ENG-TER](engine/terrain.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
+- **Text key**: The name of one message across all languages, scoped by the content root that holds the text: a derived key for a TOML text field, a line tag for dialogue, or a `text` entry ID for code strings. See [ENG-LOC](engine/localization.md).
 - **Texture pool**: The VRAM left for texture detail parts: the VRAM budget minus every other GPU resource render has allocated. See [ENG-REN](engine/rendering.md).
 - **Theme**: A data content entry that sets how screens look: fonts, colors, textures, spacing, and UI sounds. Games and mods restyle screens through it without code. See [ENG-UI](engine/ui.md).
 - **Tick pose**: A skinned instance's pose at one simulation tick, as translation, rotation, and scale per bone; render blends the last two per frame. See [ENG-REN](engine/rendering.md).
@@ -253,6 +259,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Use block**: The part of an item entry that says what using the item does: a condition, effects, and how many it consumes. See [ENG-ENT](engine/entities.md).
 - **Visitor list**: A cooked list on an area of the routine NPCs that can stand in it or whose routes pass within its load distance. See [ENG-SIM](engine/simulation.md).
 - **Visual effect**: An entry of the engine's `visual_effect` content kind: particle emitters, a light, a decal, and a trail, combined. Not to be confused with an effect, which changes world state. See [ENG-ANIM](engine/animation.md).
+- **Voice package**: A package that holds one language's voice clips; it is optional, and without it that language's lines show subtitles only. See [ENG-LOC](engine/localization.md).
 - **VRAM budget**: The GPU memory render may count: the process's VRAM limit minus a reserve for memory render can't count. See [ENG-REN](engine/rendering.md).
 - **Wait point**: Where a conversation's runtime stops in a step: a line being shown, a choice group or topic menu, or effects just queued by `do`. See [ENG-DLG](engine/dialogue-quests.md).
 - **Wanted area**: An active area whose load distance contains the streaming focus; it enters the load set. See [ENG-WORLD](engine/world.md).

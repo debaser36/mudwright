@@ -39,7 +39,7 @@ The frame sequence is ENG-ARCH's steps 0 to 7, with the save point between steps
 
 The game sets the tick rate when it registers with the engine; the default is 60 ticks per second. The rate is constant for the whole run, and every tick has the same length (ENG-ARCH, Main loop and timing). Systems read the tick length from their context, never from a clock. Frame times, the tick length, the accumulator, and the carry are integer nanoseconds; the tick length is one second divided by the tick rate, rounded to the nearest nanosecond. ENG-ARCH's per-tick budgets assume 60 ticks per second, so a game with another rate re-checks them against its own tick length.
 
-Assumption: the maximum ticks per frame (default 4) and the snapping tolerance (default 0.2 ms) are game settings too, set at registration.
+The maximum ticks per frame (default 4) and the snapping tolerance (default 0.2 ms) are game settings too, set at registration.
 
 Invalid timing settings are a bug and panic at registration, naming the values:
 
@@ -58,7 +58,7 @@ In states that run ticks, each frame turns its frame time into ticks. With `t` a
 
 An **entry frame** is a frame in which a state that runs ticks is entered, or in which a freeze ends. Entering a state clears the accumulator and the carry. An entry frame discards its frame time and runs no further tick, so a long loading frame or a low frame cap can't produce a burst of ticks (ENG-ARCH-033). Its own work, such as on-enter hooks or an edit-mode snapshot, can be long too, so it ends by reading the clock again, and the next frame's frame time starts there. Ticking starts in the next frame. A transition right after a tick, into another state that runs ticks, makes that frame an entry frame too, and the frame's remaining ticks are skipped.
 
-Assumption: in states that run no ticks, and in entry frames, the interpolation factor keeps the value of the last frame that ran ticks, so pausing doesn't make moving objects jump to their current tick's position. It starts at 0 and resets to 0 when the world is unloaded.
+In states that run no ticks, and in entry frames, the interpolation factor keeps the value of the last frame that ran ticks, so pausing doesn't make moving objects jump to their current tick's position. It starts at 0 and resets to 0 when the world is unloaded.
 
 #### Tick debugging
 
@@ -104,7 +104,7 @@ The engine fixes the first two declarations of the built-in states. The game sup
 | Edit | No | No | Nothing; the editor supplies its own | See Edit |
 | Exit | No | No | Screen shown while a save finishes | See Exit |
 
-Assumption: a game can add its own on-enter and on-exit hooks to a built-in state. The engine's work runs first on enter and last on exit.
+A game can add its own on-enter and on-exit hooks to a built-in state. The engine's work runs first on enter and last on exit.
 
 Systems don't know about states. A system runs whenever its phase runs, and its phase runs whenever the current state runs ticks (for the three tick phases) or in every frame (render-extract). The system lists stay fixed after startup (ENG-CORE, Systems and phases). Code that must react to a state change does so in the hooks.
 
@@ -157,7 +157,7 @@ Applying a transition runs these steps in order:
 
 Requests made by the hooks form part of the next batch, so no state is entered and left within one application point, and every state that is entered stays current until at least the next application point.
 
-Assumption: hooks run like any other main-thread step that writes the world: the change epoch advances before each hook, and a command buffer is flushed after it (ENG-CORE, Change detection).
+Hooks run like any other main-thread step that writes the world: the change epoch advances before each hook, and a command buffer is flushed after it (ENG-CORE, Change detection).
 
 ### Built-in state lifecycles
 
@@ -176,7 +176,7 @@ Failures during Boot:
 
 No load failure can happen in Boot, since no world is present.
 
-Assumption: the registries are complete before Boot is entered, so a registration bug, such as a duplicate name, panics before the window opens.
+The registries are complete before Boot is entered, so a registration bug, such as a duplicate name, panics before the window opens.
 
 #### Loading
 
@@ -199,7 +199,7 @@ The facade learns of a load failure from the **loading status** the world layer 
 
 A load that nothing depends on yet is not a load failure. If a prefetch of an area the player doesn't need yet fails, the failure is logged and play continues. If the player later needs that area, it is loaded again, and a failure then is a load failure.
 
-Assumption: a gate that blocks Loading for more than 30 s after the surroundings are loaded logs a warning naming the gate, once. Loading has no time limit, because a gate may wait for the player.
+A gate that blocks Loading for more than 30 s after the surroundings are loaded logs a warning naming the gate, once. Loading has no time limit, because a gate may wait for the player.
 
 #### Hold
 
@@ -264,7 +264,7 @@ A save, or an edit-mode snapshot, is serialized at the save point, between step 
 
 **Edit-mode snapshot**: the first frame of Play entered from Edit is an entry frame, so it runs no tick, and the snapshot is serialized at that frame's save point. The surroundings are loaded by then, because a play test can't start without them (see Edit). The snapshot therefore holds the edited world before any tick changes it, including edits made in the UI update of the frame in which the play test was started (ENG-ARCH-007).
 
-Assumption: saves are rejected in Edit because the edited world lives in source files; the snapshot is not a save.
+Saves are rejected in Edit because the edited world lives in source files; the snapshot is not a save.
 
 ## Requirements
 

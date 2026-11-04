@@ -82,7 +82,7 @@ The content crate depends on the ECS only for the component registry. It parses 
 
 Entities and inventories, dialogue and quests, animation, and combat are modules of the world crate, not crates of their own, because they read one another and crates in one layer can't depend on each other.
 
-Assumption: localization (ENG-LOC) is part of the content crate. The cooker framework is part of the assets crate (ENG-ASSET), and the crash helper is a mode of the game binary (ADR-0032), so neither is a crate of its own.
+Localization (ENG-LOC) is part of the content crate. The cooker framework is part of the assets crate (ENG-ASSET), and the crash helper is a mode of the game binary (ADR-0032), so neither is a crate of its own.
 
 ### Data model
 
@@ -127,7 +127,7 @@ None of them ever yields another entity. To tell "not loaded" from "gone", world
 
 Handed to later specs: the world and areas spec defines how placed IDs are derived, that loading an area skips placed entities in the destroyed record, which surroundings the player needs (the trigger for Hold), and when the area record is updated (an NPC crossing an area boundary, an NPC moving in an unloaded area under plausible simulation, an item carried by the player). The world state and saves spec defines how both records and other state of unloaded areas are stored, and bounds the growth of the destroyed-ID record.
 
-Assumption: persistent IDs are 64-bit, and a reference component stores the persistent ID and caches the runtime ID.
+Persistent IDs are 64-bit, and a reference component stores the persistent ID and caches the runtime ID.
 
 ### Main loop and timing
 
@@ -140,7 +140,7 @@ Simulation runs on a fixed timestep, and rendering interpolates between the last
 - At a tick rate equal to the display's refresh rate, timing jitter would alternate frames between zero and two ticks. Frame-time snapping prevents most of this: a measured frame time within a small tolerance of a whole number of ticks counts as exactly that many ticks. The differences add up in a carry, which moves into the accumulator once it reaches half a tick, so game time doesn't drift from real time (ENG-LOOP, Accumulator).
 - **Interpolation** works on world transforms, after propagation through the hierarchy. An entity that moved discontinuously is drawn at its current transform, not interpolated. A system that teleports an entity, or re-parents it, marks it as teleported, and the mark covers all of its descendants. A newly spawned entity is marked the same way. The mark is cleared after the next render-extract phase, so a frame without a tick doesn't lose it.
 
-Assumption: 60 ticks per second, at most 4 ticks per frame, and a snapping tolerance of 0.2 ms.
+60 ticks per second, at most 4 ticks per frame, and a snapping tolerance of 0.2 ms.
 
 #### Reproducibility
 
@@ -239,7 +239,7 @@ Engine code, game code, effects, screens, and the editor request transitions thr
 | Edit | Main menu | Loading the edited world fails. An error is shown. |
 | Any | Exit | Quit. A save that is being written finishes first, unless a close request ends the process during Exit (ENG-LOOP, Exit). |
 
-Assumption: transitions to and from game-registered states are defined by the game; the engine enforces only that a state requiring a world is entered with one loaded.
+Transitions to and from game-registered states are defined by the game; the engine enforces only that a state requiring a world is entered with one loaded.
 
 ### Threading
 
@@ -252,7 +252,7 @@ The engine owns three thread roles: the main thread, the worker pool, and render
 - Registries (components, query functions, effect types, content kinds, states) are complete after startup and never change afterward, so jobs, such as the cooker, may read them from any thread.
 - Libraries create their own threads too: the audio output callback, graphics drivers, and the windowing layer. The audio thread exchanges data with the main thread only through message queues, and never reads the world.
 
-Assumption: worker count is the number of logical cores minus one, at least two. No async runtime; jobs are plain closures.
+Worker count is the number of logical cores minus one, at least two. No async runtime; jobs are plain closures.
 
 ### Logic in content
 
@@ -281,7 +281,7 @@ Abort removes the risk of unwinding across a foreign-function boundary (ADR-0001
 
 Crashes that are not Rust panics, such as a fault inside a C library, a stack overflow, or running out of memory, are left to the diagnostics spec, which also refines the crash report.
 
-Assumption: the crash report contains the panic message, a backtrace, the last 200 log lines, the build version, and the active mods with their load order. It is written to the user data directory; if that fails, to the system's temporary directory, and to standard error where one is attached (Windows GUI builds have none). If a second thread panics while the hook runs, it waits for the first report. Content-handling crates deny `unwrap` and `expect` through Clippy lints. That removes the most common accidental panics, but indexing and arithmetic can still panic, so the malformed-content tests of ENG-GOAL-032 remain the real check.
+The crash report contains the panic message, a backtrace, the last 200 log lines, the build version, and the active mods with their load order. It is written to the user data directory; if that fails, to the system's temporary directory, and to standard error where one is attached (Windows GUI builds have none). If a second thread panics while the hook runs, it waits for the first report. Content-handling crates deny `unwrap` and `expect` through Clippy lints. That removes the most common accidental panics, but indexing and arithmetic can still panic, so the malformed-content tests of ENG-GOAL-032 remain the real check.
 
 ### Frame budget
 
@@ -298,7 +298,7 @@ The simulation budget is set so that a catch-up frame with two ticks still has h
 
 Frames with three or four ticks only follow a stall, and are not budgeted.
 
-Assumption: all numbers below, and two frames in flight. They are tuned once the benchmark scene runs, and changing them changes only these tables.
+All numbers below, and two frames in flight. They are tuned once the benchmark scene runs, and changing them changes only these tables.
 
 Main thread (CPU), per tick:
 
@@ -342,8 +342,6 @@ Edit mode lives in the editor crate (layer 4, excluded from release builds; see 
 
 ENG-GOAL lists capabilities that are not goals but must stay possible. Every subsystem spec review checks its design against this list, and so does every ADR that touches the named areas.
 
-Assumption: all checks below, for confirmation in review.
-
 | Capability | The design keeps it possible if |
 | --- | --- |
 | Mod scripting | All content logic goes through the registered query functions and effect types (ADR-0003). No content behavior is reachable only through a Rust code path outside those registries. |
@@ -381,7 +379,7 @@ Each spec depends only on specs before it. What each spec covers is in its summa
 
 The data content spec answers what happens to invalid content, and ADR-0031 answers how fine-grained conflicts are.
 
-Assumption: the placement of time and simulation, and of the four specs added in review (main loop and application states, world and areas, entities and inventories, dialogue and quests). Each spec gets its ID when it is created. Logging, crash reports, and per-phase timers exist from the first spec onward, as part of the core crate.
+The placement of time and simulation, and of the four specs added in review (main loop and application states, world and areas, entities and inventories, dialogue and quests). Each spec gets its ID when it is created. Logging, crash reports, and per-phase timers exist from the first spec onward, as part of the core crate.
 
 ## Requirements
 
@@ -415,7 +413,7 @@ Assumption: the placement of time and simulation, and of the four specs added in
   - Accept: GPU timer queries over the benchmark scene show a mean GPU frame time of at most 13.5 ms.
 - **ENG-ARCH-014** (SHOULD): A frame that runs two simulation ticks takes at most 20 ms of main-thread time.
   - Accept: The benchmark scene runs with vsync off, a 60 fps frame cap, and an injected timing jitter of ±1 ms per frame, until at least 500 frames with two ticks have occurred. The 99th-percentile main-thread time of those frames is at most 20 ms.
-  - Why: Keeps the 1% low at or above 50 fps (ENG-GOAL-003) when jitter causes catch-up frames. The jitter deliberately exceeds the snapping tolerance, so catch-up frames occur. Assumption: the jitter and the frame count.
+  - Why: Keeps the 1% low at or above 50 fps (ENG-GOAL-003) when jitter causes catch-up frames. The jitter deliberately exceeds the snapping tolerance, so catch-up frames occur. The jitter and the frame count.
 - **ENG-ARCH-015** (MUST): Content refers to components by their registered name.
   - Accept: A test entry that sets a component by its registered name takes effect in game. Renaming the Rust type without changing the registered name leaves the entry valid. A test entry with an unknown component name is reported as invalid content as ENG-GOAL-010 and ENG-GOAL-031 define.
 - **ENG-ARCH-016** (MUST): A save and load round trip preserves references between entities.
@@ -430,7 +428,7 @@ Assumption: the placement of time and simulation, and of the four specs added in
 - **ENG-ARCH-020** (MUST): Entity names are unique within a place entry.
   - Accept: A test place entry with two entities of the same name is reported as invalid content, naming both locations, at cook time and at load time.
 - **ENG-ARCH-021** (MUST): Rendering interpolates world transforms between simulation ticks, except for entities marked as teleported and their descendants.
-  - Accept: With an injected fixed frame time of 1/144 s, an entity moving at a constant 5 m/s moves the same distance every frame, within 1%. When its parent is teleported 50 m, neither the parent nor a child entity is ever drawn at an intermediate position. Assumption: the frame time, speed, and tolerance.
+  - Accept: With an injected fixed frame time of 1/144 s, an entity moving at a constant 5 m/s moves the same distance every frame, within 1%. When its parent is teleported 50 m, neither the parent nor a child entity is ever drawn at an intermediate position. The frame time, speed, and tolerance.
 - **ENG-ARCH-022** (MUST): In the Paused and Hold states, simulation state changes only through applied worker results and UI commands.
   - Accept: In the Paused state, with no streaming or hot reload in progress, 600 frames of menu navigation that issue no UI commands leave the serialized world state unchanged. Equipping one item in the paused inventory then changes only that item and the character's equipment.
 - **ENG-ARCH-023** (RETIRED): Replaced by ENG-ARCH-024; effects no longer cascade within a tick, so there is no depth limit.
@@ -439,7 +437,7 @@ Assumption: the placement of time and simulation, and of the four specs added in
 - **ENG-ARCH-025** (MUST): A placed entity's persistent ID stays the same as long as its place entry and name do.
   - Accept: Cooking the test game twice, and with an unrelated entry added to the same place entry, gives every unchanged placed entity the same persistent ID. A save made with the first cook loads with the second, and references to placed entities still resolve.
 - **ENG-ARCH-026** (MUST): A frame time within the snapping tolerance of a whole number of ticks runs exactly that many ticks, except in a frame that moves the carry into the accumulator, and game time never drifts from real time by two ticks or more.
-  - Accept: With an injected frame time of one tick ±0.1 ms, uniformly random per frame from a fixed seed, at most 2 of 10,000 frames run other than one tick, and game time then differs from real time by less than two ticks. With an injected frame time of one tick + 0.1 ms, 60 ± 1 of 10,000 frames run two ticks, none runs zero, and the difference stays under two ticks. Assumption: the jitter and frame counts.
+  - Accept: With an injected frame time of one tick ±0.1 ms, uniformly random per frame from a fixed seed, at most 2 of 10,000 frames run other than one tick, and game time then differs from real time by less than two ticks. With an injected frame time of one tick + 0.1 ms, 60 ± 1 of 10,000 frames run two ticks, none runs zero, and the difference stays under two ticks. The jitter and frame counts.
 - **ENG-ARCH-027** (MUST): A fatal environment error shows a message naming the problem and exits cleanly.
   - Accept: Starting the test game with GPU adapter selection forced to fail, and with an engine file it requires removed, each shows a message naming the problem, exits with a non-zero code, and writes no crash report.
 - **ENG-ARCH-028** (MUST): Games can register application states, each declaring whether simulation ticks run.

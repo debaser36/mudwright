@@ -25,7 +25,7 @@ The platform crate builds on SDL3, called through the generated sdl3-sys binding
 
 The window exposes its native handles (Win32, X11, or Wayland) so the rendering spec can create a GPU surface without depending on SDL. Only the main thread calls SDL. The handles stay valid until the window is destroyed at shutdown, which happens after render has stopped its present thread.
 
-Assumption: SDL is linked dynamically and its shared library ships next to the executable on both OSes, as SDL recommends. On Linux it is built in the same glibc-floor environment as the release build. On Windows the build first tries building SDL from source with the cross toolchain, and otherwise uses SDL's official prebuilt Windows package.
+SDL is linked dynamically and its shared library ships next to the executable on both OSes, as SDL recommends. On Linux it is built in the same glibc-floor environment as the release build. On Windows the build first tries building SDL from source with the cross toolchain, and otherwise uses SDL's official prebuilt Windows package.
 
 ### Window and display
 
@@ -42,7 +42,7 @@ There is no exclusive fullscreen: Wayland has no equivalent, and borderless full
 
 The engine is DPI-aware on both OSes: the window reports its size in physical pixels and the display's scale factor, including fractional factors on Wayland. The rendering spec renders at that physical size, so the OS upscales nothing. The UI scales with the window's height and a player setting for UI scale (ENG-UI, Scaling).
 
-Assumption: the window mode, the display used for borderless fullscreen, and the windowed size and position are part of the settings and restored on the next start. Wayland lets applications neither read nor set a window's position, nor reliably choose the display, so there only the size and mode are restored, and the compositor places the window. A saved position or display that is no longer connected falls back to the primary display.
+The window mode, the display used for borderless fullscreen, and the windowed size and position are part of the settings and restored on the next start. Wayland lets applications neither read nor set a window's position, nor reliably choose the display, so there only the size and mode are restored, and the compositor places the window. A saved position or display that is no longer connected falls back to the primary display.
 
 A minimized window that reports a size of 0×0 counts as hidden (see OS events), and no resize to 0×0 reaches render.
 
@@ -82,7 +82,7 @@ While text input is on, keys that produce text drive no action; only keys that p
 
 **Mouse**: buttons, wheel, and cursor position. The wheel reports motion on two axes, with vertical steps also usable as two buttons, wheel up and wheel down. Fractional steps add up, and each whole step gives one press and one release. During mouse capture, used for mouse-look, the cursor is hidden and locked to the window, and the crate reports relative motion. Focus loss releases capture (see OS events).
 
-Assumption: captured motion is raw, without the OS's pointer acceleration, and fractional wheel steps from high-resolution wheels and touchpads are kept.
+Captured motion is raw, without the OS's pointer acceleration, and fractional wheel steps from high-resolution wheels and touchpads are kept.
 
 **Gamepads** use SDL's standard gamepad layout: four face buttons named by position (south, east, west, north), shoulders, triggers, two sticks with click, the d-pad, start, back, and guide buttons, and any extra paddles. Gamepads can be connected and disconnected at any time, and each change emits an event. A device that disconnects while one of its inputs is held releases those inputs without edge events, as on focus loss, so a held button never stays down. The crate reports for each gamepad:
 
@@ -94,7 +94,7 @@ Devices connected before start emit a connect event each in the first frame, lik
 
 Touchpads, light bars, and trigger rumble are not supported. SDL offers them, so adding one later changes no existing API.
 
-Assumption: SDL's built-in gamepad mapping database is used, extended by a mapping file the game ships and by an optional file in the user data directory, so players can add mappings for unknown pads without an engine update.
+SDL's built-in gamepad mapping database is used, extended by a mapping file the game ships and by an optional file in the user data directory, so players can add mappings for unknown pads without an engine update.
 
 **Generic joysticks** (ENG-GOAL, Input) are devices SDL doesn't recognize as gamepads, such as flight sticks and steering wheels. The crate reports their axes, buttons, and hats by index, identified by the device's GUID, so bindings to them survive reconnecting and restarting. The GUID identifies a model, not a unit: a binding drives the action from every connected joystick with that GUID, combined like several gamepads.
 
@@ -169,7 +169,7 @@ Player settings for tuning are stored with the binding overrides.
 
 When inputs combined by largest magnitude tie, the one listed first wins: the primary binding before the secondary, keyboard and mouse before gamepads before joysticks, and among devices of one type, the one connected first.
 
-Assumption: the platform crate defines the binding types and the mapping from device input to actions; the content crate (ENG-ARCH, Crate layering) parses the default bindings into those types, since the platform crate is in a lower layer.
+The platform crate defines the binding types and the mapping from device input to actions; the content crate (ENG-ARCH, Crate layering) parses the default bindings into those types, since the platform crate is in a lower layer.
 
 ### Timing
 
@@ -179,7 +179,7 @@ The precise sleep is `SDL_DelayPrecise`, which sleeps coarsely and then spins.
 
 **Frame cap**: the player can cap the frame rate in settings, with presets of 30, 60, 120, and 144 frames per second, unlimited, and a custom value from 20 to 500. The cap is independent of vsync, which belongs to rendering. At the end of a frame, the engine waits until the frame's target end time, using a precise sleep that sleeps coarsely and then spins for the last part. Each target is the previous target plus the frame period, not the end of the previous frame plus the period, so wake-up delays don't add up. If a frame ends after its target, the next target is computed from that frame's end instead. The time spent waiting counts as waiting, not as main-thread time (ENG-ARCH, Frame budget).
 
-Assumption: the default is unlimited, with vsync on; the hidden frame cap (see OS events) overrides the player's cap. Tests set the cap through a command-line option as well.
+The default is unlimited, with vsync on; the hidden frame cap (see OS events) overrides the player's cap. Tests set the cap through a command-line option as well.
 
 ### File system paths
 
@@ -222,7 +222,7 @@ Supported operating systems:
 
 The user data directory uses the roaming `%APPDATA%`, so saves and settings follow a roaming profile; logs and crash reports are small enough to roam with them.
 
-Assumption: the reference machine runs Windows 11. Windows 10, past its end of support, is best effort: its bugs are fixed when reported, but no requirement or budget is verified on it.
+The reference machine runs Windows 11. Windows 10, past its end of support, is best effort: its bugs are fixed when reported, but no requirement or budget is verified on it.
 
 Gamepads and joysticks don't drive actions while the window is unfocused, consistent with focus loss clearing held state; SDL's background input hint stays off.
 
@@ -245,9 +245,9 @@ The **system-library allowlist** lists every library a Linux release build may t
 
 The C++ libraries the engine builds, such as Recast and Detour (ADR-0020) and meshoptimizer (ENG-REN), link the C++ standard library statically, with its symbols hidden, and no `libstdc++` is bundled or taken from the system by the executable. A bundled `libstdc++` older than the system's would break Mesa's Vulkan drivers, which load the system's own.
 
-Assumption: SDL is built so that it loads every audio back end at run time, not only PipeWire; ADR-0028 confirmed this for the PipeWire driver.
+SDL is built so that it loads every audio back end at run time, not only PipeWire; ADR-0028 confirmed this for the PipeWire driver.
 
-Assumption: the floor is glibc 2.31 (the Ubuntu 20.04 generation). The release build is made in a pinned container image with that glibc, or with a cross linker that targets that glibc version; which of the two is an implementation choice.
+The floor is glibc 2.31 (the Ubuntu 20.04 generation). The release build is made in a pinned container image with that glibc, or with a cross linker that targets that glibc version; which of the two is an implementation choice.
 
 **Windows builds** target the MSVC ABI (`x86_64-pc-windows-msvc`), which gives standard PDB debug information. The C runtime is linked statically. The executable imports only DLLs that are part of Windows or ship next to it, such as SDL, and every shipped DLL imports only DLLs that are part of Windows, so the game needs no Visual C++ redistributable. The Vulkan loader comes with the GPU driver; without it, starting is a fatal environment error (ENG-ARCH-027).
 

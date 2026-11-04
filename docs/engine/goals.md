@@ -102,11 +102,9 @@ The budgets are measured on the benchmark scene. It belongs to the test game (EN
 
 The architecture doc may add to the scene but not weaken it.
 
-Assumption: the content volume, NPC count in combat, speed, and duration above.
+The content volume, NPC count in combat, speed, and duration above.
 
 #### Measurement definitions
-
-Assumption: all of the following, for confirmation in review.
 
 | Metric | Definition |
 | --- | --- |
@@ -142,7 +140,7 @@ This deliberately trades against simplicity (rank 1): streaming brings in backgr
 
 Up to the streaming traversal speed, streaming keeps up and the player is never held. Above that speed, or after a teleport within the world, the engine holds the player behind a short fade or indicator whenever the surroundings the player needs (ENG-WORLD) are not loaded, until they are; the player never sees or enters an unloaded area. Loading a save is a normal load with a loading screen.
 
-Assumption: 12 m/s is about twice running speed.
+12 m/s is about twice running speed.
 
 #### Mods
 
@@ -184,7 +182,7 @@ Each capability gets its own subsystem spec; the architecture doc sets the order
 
 Localization and voice-over trade against simplicity (rank 1) like streaming does. Localization is built in from the start because retrofitting keys later touches every piece of content. Voice-over costs the engine little (clip playback and line pacing), and a game can ship without it.
 
-Assumption: data content text is keyed by its entry and field, not by hand-written keys.
+Data content text is keyed by its entry and field, not by hand-written keys.
 
 ### Tooling goals
 
@@ -207,7 +205,7 @@ Assumption: data content text is keyed by its entry and field, not by hand-writt
 
 ## Requirements
 
-Thresholds in `Accept:` lines that are not stated in the Design section are assumptions, marked as such, for confirmation in review. Budgets, the benchmark scene, and measurement definitions are in Performance budgets. "Reference machine" in an Accept means both of its operating systems.
+Budgets, the benchmark scene, and measurement definitions are in Performance budgets. "Reference machine" in an Accept means both of its operating systems.
 
 - **ENG-GOAL-001** (MUST): Engine code contains no code specific to one game.
   - Accept: A test game, separate from any shipped game, builds and runs on the engine without changes to engine source, and ENG-ARCH-001's check finds no engine crate depending on it or on any other game crate. It contains the benchmark scene. A coverage table in the test game maps every capability goal listed under Capability goals to a test-game scene or test that exercises it, with no capability unmapped, and every mapped scene and test runs.
@@ -248,17 +246,14 @@ Thresholds in `Accept:` lines that are not stated in the Design section are assu
 - **ENG-GOAL-018** (RETIRED): Merged into the benchmark scene definition and ENG-GOAL-003; replaced by ENG-GOAL-028.
 - **ENG-GOAL-019** (MUST): An NPC that is not fully simulated is, when the player meets it, where its daily routine places it at that in-game time, except where the routine's world-state rules (ENG-SIM) direct otherwise.
   - Accept: For 20 NPCs left unobserved over a full in-game day, run with the clock accelerated, each one, when the player first comes within 20 m of it with line of sight, with the full-simulation radius set to 10 m for the test so that the NPC isn't fully simulated before, is within 2 m of the position its routine gives for that time and is doing the routine's activity.
-  - Why: Assumption: 20 NPCs, the 20 m meeting distance, and the 2 m tolerance.
 - **ENG-GOAL-020** (MUST): Release builds load only cooked content.
   - Accept: A release build of the test game, started without content sources and with a test mod active, runs the benchmark scene with the mod's content.
 - **ENG-GOAL-021** (MUST): When two active mods change the same part of an entry, the engine reports the conflict, and the later mod in the load order wins (ADR-0031).
   - Accept: Two test mods changing the same field of one item produce a conflict report naming both mods and the item, in the log and in the mod list. The game uses the later mod's value.
-  - Why: Assumption: the report goes to the log and the mod list.
 - **ENG-GOAL-022** (MUST): A save records the active mods and their load order, and loading it with a different set warns the player.
   - Accept: Loading a save with one of its mods disabled shows a warning naming that mod before the load proceeds.
 - **ENG-GOAL-023** (MUST): The player can switch the language in settings.
   - Accept: With a second test language containing Latin, Cyrillic, and Greek text, switching languages changes every player-visible string without a restart.
-  - Why: Assumption: switching does not require a restart.
 - **ENG-GOAL-024** (MUST): A missing translation falls back to the default language, and a missing key shows the key and reports an error.
   - Accept: In a test language missing one translation and one key, the first string shows in the default language, and the second shows its key and logs an error naming it.
 - **ENG-GOAL-025** (MUST): Saves from a newer format version and corrupt saves are rejected with a clear error.

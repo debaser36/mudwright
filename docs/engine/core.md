@@ -31,7 +31,7 @@ World positions follow ADR-0004. The core crate re-exports glam's f32 vector, qu
 
 Long-lived references between engine objects are handles, not Rust references (ADR-0001). The core crate provides one generic generational handle, an index plus a generation, with the stale-handle detection that ENG-ARCH requires of entity IDs. Entity IDs, and later asset handles and other pooled objects, are built on it.
 
-Assumption: a handle is 64-bit, a 32-bit index plus the 32-bit generation from ENG-ARCH, and handles of different kinds are distinct types, so an asset handle can't be passed where an entity ID is expected.
+A handle is 64-bit, a 32-bit index plus the 32-bit generation from ENG-ARCH, and handles of different kinds are distinct types, so an asset handle can't be passed where an entity ID is expected.
 
 #### Errors
 
@@ -40,7 +40,7 @@ Errors and fatal environment errors are `Result` values (ENG-ARCH, Error handlin
 - A content location type. Every content and asset error carries one, so the reporting rules of ENG-GOAL-010 and ENG-GOAL-031 are met in one place.
 - A marker that distinguishes a fatal environment error from a recoverable one, which the facade uses to decide between reporting and a clean exit.
 
-Assumption: each crate defines its own error enum for its API, and the core crate provides only the shared location type and the fatal marker; no catch-all dynamic error type crosses crate boundaries.
+Each crate defines its own error enum for its API, and the core crate provides only the shared location type and the fatal marker; no catch-all dynamic error type crosses crate boundaries.
 
 #### Logging
 
@@ -58,7 +58,7 @@ Profiling spans are not part of logging. The core crate holds the span macros an
 
 A per-crate override of the level is set by the `MUDWRIGHT_LOG` environment variable, in the form `info,render=trace`.
 
-Assumption: five levels (error, warn, info, debug, trace), with info as the default in release builds and debug in development builds. The platform spec defines the user data directory.
+Five levels (error, warn, info, debug, trace), with info as the default in release builds and debug in development builds. The platform spec defines the user data directory.
 
 A log call formats its line on the calling thread and appends it to an in-memory buffer; a worker job writes the buffer to the file, so the main thread never waits for file I/O. The time a log call takes counts toward the step that makes it.
 
@@ -113,7 +113,7 @@ Step 2 applies results in the order the jobs finished. Streaming and hot reload 
 
 The core crate holds the request queue through which engine code, game code, effects, screens, and the editor request application-state transitions (ENG-ARCH, Application states). The queue only collects requests and hands them to the facade in request order; the facade owns the state machine and applies them. It lives in core so that crates below the facade can request transitions without depending on it. Requests are made on the main thread only. What a request contains, and what happens when one request invalidates a later one, belong to the main loop and application states spec.
 
-Assumption: the queue has no fixed capacity and doesn't merge duplicate requests.
+The queue has no fixed capacity and doesn't merge duplicate requests.
 
 ### ECS
 
@@ -127,7 +127,7 @@ Structural changes (spawn, despawn, component insert and removal, attaching, re-
 
 A direct structural change on a despawned or stale entity ID (insert, removal, despawn, attach, re-parent, detach, teleport) follows the command buffer's rule: it is skipped and logged at debug level (see Command buffer). Two systems that kill the same NPC in one tick, one directly and one through a buffer, then behave the same.
 
-Assumption: the world has room for 2³² entity slots. The loaded world holds a few thousand entities (ADR-0002), so slot retirement on generation exhaustion never limits a game in practice.
+The world has room for 2³² entity slots. The loaded world holds a few thousand entities (ADR-0002), so slot retirement on generation exhaustion never limits a game in practice.
 
 #### Component registry
 
@@ -151,7 +151,7 @@ The engine registers these components of its own:
 | `Parent` | No | Runtime ID of the parent. How the hierarchy of persistent entities is saved belongs to the world state and saves spec. |
 | `Children` | No | Derived from `Parent`; loading rebuilds it. |
 
-Assumption: the registered name is a string chosen by the registering code, unique across engine and game. A duplicate name at startup is a bug and panics, naming both registrations. The game prefixes its names, for example with the game's name, so they can't collide with engine names.
+The registered name is a string chosen by the registering code, unique across engine and game. A duplicate name at startup is a bug and panics, naming both registrations. The game prefixes its names, for example with the game's name, so they can't collide with engine names.
 
 #### Global state: resources
 
@@ -185,7 +185,7 @@ The query surface:
 | `removed::<A>()` | The entities whose `A` was removed since the system last ran, or an overflow (see Removal detection). |
 | `send_event(e)` | Sends an event, from a system or from code outside one (see Events). |
 
-Assumption: a query borrows its storages for its own lifetime only, and borrows end when the query or its iterator is dropped.
+A query borrows its storages for its own lifetime only, and borrows end when the query or its iterator is dropped.
 
 #### Systems and phases
 
@@ -197,7 +197,7 @@ Systems are plain functions, `fn(&mut World, &mut Context)`, that run in a fixed
 
 The context gives a system its command buffer, its event readers, and the epoch of its last run (see Change detection).
 
-Assumption: when several systems are inserted at the same position, such as after the same named system, they run in registration order, together and directly at that position.
+When several systems are inserted at the same position, such as after the same named system, they run in registration order, together and directly at that position.
 
 Positions are resolved when startup ends, in registration order, so a game system can name a game system registered after it. Insertions that can't all be satisfied, such as A before B and B before A, are a bug and panic at startup, naming the systems.
 
@@ -214,7 +214,7 @@ A command buffer records spawns, despawns, component inserts and removals, and h
 
 Inserting or removing `Parent` or `Children` directly, through the world or a command buffer, is a bug and panics, naming the component; only the re-parenting operations change them.
 
-Assumption: one command buffer is shared by all systems of a phase, which keeps the recording order across systems equal to the system order.
+One command buffer is shared by all systems of a phase, which keeps the recording order across systems equal to the system order.
 
 #### Hierarchy
 
@@ -235,7 +235,7 @@ Despawning a child removes it from its parent's `Children` too.
 
 Propagation is incremental. It recomputes the world transforms of entities whose `Transform` or `Parent` changed, was inserted, or was removed since propagation last ran, together with all their descendants, and no others. A detach changes the `Transform`, so a detached entity is recomputed too. Propagation runs as two engine systems: `transform_propagation`, the last engine system of the post-tick phase (ENG-ARCH, Frame sequence), and `transform_propagation_late`, the first system of the render-extract phase. Games can insert systems after either, not before them: inserting a system before either is a bug and panics at startup, naming both systems. The two are one consumer of change detection and share one last-run epoch, the one exception to every system keeping its own, so the second pass sees only changes made after the last post-tick: changes outside ticks, such as an item equipped in a paused inventory or an area spawned in step 2 of a frame without ticks. Render-extract therefore never reads a stale world transform, and in a frame whose last tick was followed by no changes, the second pass recomputes nothing.
 
-Assumption: a transform is a translation, a rotation, and a uniform scale. Non-uniform scale is baked into meshes when assets are imported, which avoids the shear that non-uniform scale causes under rotated children.
+A transform is a translation, a rotation, and a uniform scale. Non-uniform scale is baked into meshes when assets are imported, which avoids the shear that non-uniform scale causes under rotated children.
 
 #### Change detection
 
@@ -263,7 +263,7 @@ Removed components can't be queried as changed, because they no longer exist. St
 - A system that doesn't run, for example a tick system in Hold, holds the log until it runs again. The log then grows by the removals made in the meantime, such as an area unloaded while the player waits in Hold, and drains on the consumer's next run. This is accepted: at 16 bytes per entry, the removals of a whole loaded world take about 1 MB (ADR-0002).
 - States that run no ticks for long, such as Edit with areas streaming as the camera moves, could grow a tick system's log without bound. Once the entries a consumer hasn't yet read reach 65,536, whether it skipped runs or one tick removed that many, the log is cleared for it, and its next removal query reports an overflow instead of entities; the consumer then rebuilds its own state from the world, as on its first run.
 
-Assumption: removal queries are available to systems only.
+Removal queries are available to systems only.
 
 #### Events
 
@@ -307,7 +307,7 @@ Sending an event of an unregistered type is a bug and panics, naming the type, a
   - Accept: A release build of the test game writes a timing capture of 600 frames of the benchmark scene. Each row has the frame index, the frame's tick count, its dropped-tick count, a time for every step and for the save point, the main-thread time, and a time for every row of ENG-ARCH's frame budget tables, filled as this spec's mapping assigns the work.
 - **ENG-CORE-013** (SHOULD): Per-phase timers add at most 0.05 ms to the mean main-thread time.
   - Accept: A microbenchmark measures the median cost of one timer start and stop over 1,000,000 pairs on the reference machine. That cost, times the number of timer pairs per frame in a capture of the benchmark scene, is at most 0.05 ms.
-  - Why: The timers ship in release builds and run in every budget measurement, and they can't measure their own cost. Assumption: the 0.05 ms threshold.
+  - Why: The timers ship in release builds and run in every budget measurement, and they can't measure their own cost. The 0.05 ms threshold.
 - **ENG-CORE-014** (MUST): A game system can be inserted before or after a named system.
   - Accept: A test engine crate registers a named tick-phase system. The test game inserts one system before it and two after it; the logged order of the tick phase shows them in those positions, the two after it in registration order and directly after it. A game system inserted after a game system registered later in startup runs directly after that system.
 - **ENG-CORE-015** (MUST): Command buffer commands are applied in recording order.
@@ -319,7 +319,7 @@ Sending an event of an unregistered type is a bug and panics, naming the type, a
 - **ENG-CORE-018** (MUST): Re-parenting that would create a cycle panics and names both entities.
   - Accept: In an unwinding test, making an entity the parent of its own grandparent panics with a message naming both entities, both directly and through a command buffer at flush time. Making it the parent of an unrelated entity succeeds.
 - **ENG-CORE-019** (MUST): After transform propagation, every entity's world transform is the composition of its ancestors' local transforms and its own.
-  - Accept: In a randomized hierarchy of 1,000 entities, 5 levels deep, with local translations within 10 m and uniform scales between 0.8 and 1.25, and every local transform changed in one tick, each world transform after post-tick matches the composition computed independently in f64, within 1e-4 m, 1e-4 rad, and a relative scale error of 1e-5. Assumption: the tolerances.
+  - Accept: In a randomized hierarchy of 1,000 entities, 5 levels deep, with local translations within 10 m and uniform scales between 0.8 and 1.25, and every local transform changed in one tick, each world transform after post-tick matches the composition computed independently in f64, within 1e-4 m, 1e-4 rad, and a relative scale error of 1e-5. The tolerances.
 - **ENG-CORE-020** (MUST): Handles of different kinds can't be used in place of each other.
   - Accept: A compile-fail test that passes a handle of a second test kind where an entity ID is expected doesn't compile.
 - **ENG-CORE-021** (MUST): Registering two component types under the same name panics, and the panic message names both.

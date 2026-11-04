@@ -99,7 +99,7 @@ The localization crate registers the language setting (ENG-UI, Settings mechanis
 
 A message missing in the current language falls back straight to the default language, with no chain of parent languages. A key missing in the default language shows the key itself and logs an error naming it (ENG-GOAL-024). A language may be partial; its untranslated messages show in the default language.
 
-Assumption: a voice clip that is playing when the language changes plays to its end, and the next line uses the new language.
+Assumption: a voice clip that is playing when the language or the voice language changes plays to its end, and the next line uses the new setting.
 
 ### Stale translations
 
@@ -112,6 +112,8 @@ The export marks a stale translation with gettext's fuzzy flag and keeps the pre
 Voice clips are the only assets that differ by language. Every other asset is the same in every language. Text in the world, such as a sign, a book, or a label on a map, is a message drawn as text, not painted into a texture. So a language switch never reloads resident assets other than voice clips.
 
 A dialogue line's clip for a language is the sound asset at the logical path `voice/<language tag>/<root name>/<line tag>`, such as `voice/de/game/k3x9qa`. No table maps lines to clips: a recording studio delivers files named by line tag, which the export's template lists. A voice mod replaces a clip by shipping an asset at the same path. A line whose clip doesn't exist has none (ENG-GOAL-026).
+
+**Voice language**: the clip comes from the **voice language**, a player setting the localization crate registers beside the language setting, not from the text language. A player can therefore read English subtitles while hearing German voices, which matters for a game that voices only some of its languages. The setting lists the declared languages whose voice package is installed, plus "same as text". "Same as text" is the default: it uses the text language when its voice package is installed, and otherwise the first declared language whose package is, in declaration order. With no voice package installed, lines play no clip.
 
 **Packages**: every language's translations cook into the game's main package. Each language's voice clips cook into a **voice package** of their own (ENG-ASSET, Packages), which a store can offer as a separate download. Unlike other shipped packages, a voice package is optional: when it is missing, its lines play no clip and show their subtitles, and that is not an error. The language list never depends on which voice packages are installed.
 
@@ -208,6 +210,10 @@ Assumption: a language's table takes at most 16 MiB, which fits about a million 
   - Accept: With the OS set to German and `de` declared, a first start shows German; with the OS set to French, it shows the default language.
 - **ENG-LOC-023** (MUST): Formatting the messages of ENG-UI's budget scene stays within 0.1 ms of main-thread time per frame.
   - Accept: On the reference machine, the per-phase timer for formatting shows at most 0.1 ms in the 99th percentile frame over 60 s of the budget scene.
+- **ENG-LOC-024** (MUST): Dialogue lines play the clips of the voice language, which a player can set apart from the text language.
+  - Accept: With English text and German voice set, and both voice packages installed, a test line shows its English subtitle and plays `voice/de/game/<tag>`. Setting the voice language to English plays the English clip from the next line on.
+- **ENG-LOC-025** (MUST): "Same as text" uses the text language's voice package when installed, and otherwise the first declared language whose voice package is installed.
+  - Accept: In a test game declaring German then English, with only the German voice package installed, English text with the voice language on "same as text" plays German clips. After the English package is installed, it plays English clips.
 
 ## Open questions
 

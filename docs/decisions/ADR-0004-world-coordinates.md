@@ -13,7 +13,7 @@ depends: [ENG-GOAL, ENG-ARCH, ADR-0001]
 The core crate defines the math and transform types that every subsystem uses (ENG-ARCH, Crate layering). A 32-bit float loses absolute precision with distance from the origin, so the choice of world coordinates decides how large a continuous play space can be before movement, animation, and physics degrade. The forces:
 
 - Simplicity ranks first (ENG-GOAL). Position math appears in nearly every subsystem, so any scheme other than plain vectors spreads its cost everywhere.
-- ENG-GOAL commits to world streaming, so worlds can be larger than memory. The size of the first game's full world is still open (Q-006).
+- ENG-GOAL commits to world streaming, so worlds can be larger than memory. The size of the first game's full world was still open when this was decided.
 - The physics library is not chosen yet (rapier3d or Jolt, ADR-0001), and neither is the graphics API. GPUs work in f32.
 - The glossary already defines a region as one contiguous, continuous play space. A game world can consist of several regions.
 
@@ -65,4 +65,4 @@ Assumption: the bound applies to the vertical axis too.
 - Required: the world and areas spec defines what happens to an entity that leaves the bound at run time, for example by falling, and how the player moves between regions (ENG-WORLD, Regions and region travel).
 - Required: the test game includes a region that reaches the bound, so movement, animation, and physics are tested at its edge.
 - Harder: a single continuous play space larger than 8 × 8 km. Supporting one later needs a new ADR that supersedes this one.
-- Q-006 keeps its game-side scope question, but a larger full game no longer changes the coordinate scheme; it changes the number of regions.
+- A larger game world no longer changes the coordinate scheme; it changes the number of regions.

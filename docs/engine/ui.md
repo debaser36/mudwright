@@ -15,7 +15,7 @@ Mudwright provides in-game menus, a settings mechanism, and screens for dialogue
 ## Scope
 
 - In: the toolkit and its model, text layout (fonts, shaping, line breaking, the glyph atlas), screens and input focus, navigation by mouse, keyboard, and gamepad, UI scale, the settings mechanism and where player settings are stored, the `theme` content kind and the `font` asset kind, the engine's default screens (main menu, pause menu, settings, rebinding, save and load, dialogue with its conversation log, inventory, mod list, subtitles, notifications, and the screens of the built-in states), the `notify` effect, hot reload, failures, and the UI budget.
-- Out: game-specific screens such as a HUD, a journal, or a death screen (game crates, ENG-ARCH, Crate layering); the editor's panels and debug overlays, which use egui (ADR-0029, editor spec); translation keys, fallback, placeholders, and the exchange format (localization spec); input devices, bindings, and action sets (ENG-PLAT); drawing 2D draw lists and preview views (ENG-REN); playing sounds (ENG-AUD); an on-screen keyboard; capturing save thumbnails (Q-019).
+- Out: game-specific screens such as a HUD, a journal, or a death screen (game crates, ENG-ARCH, Crate layering); the editor's panels and debug overlays, which use egui (ADR-0029, editor spec); translation keys, fallback, placeholders, and the exchange format (localization spec); input devices, bindings, and action sets (ENG-PLAT); drawing 2D draw lists and preview views (ENG-REN); playing sounds (ENG-AUD); an on-screen keyboard; capturing save thumbnails (ENG-REN, Presentation).
 
 ## Design
 
@@ -132,7 +132,7 @@ Assumption: the UI scale setting ranges from 75 % to 150 % in steps of 5 %, with
 | Render (ENG-REN, Graphics settings) | Preset and its single settings, vsync |
 | Audio (ENG-AUD) | Volume per bus and master, muting when the window loses focus |
 | UI (this spec) | UI scale, subtitle settings (see Subtitles) |
-| Localization | Language (ENG-GOAL-023) |
+| Localization | Language (ENG-GOAL-023), voice language (ENG-LOC, Voice clips and language packages) |
 
 **Applying**: a changed setting applies at once, so the player sees or hears its effect while still on the settings screen. A setting registered as **risky**, one that can leave the player unable to see or use the screen, asks for confirmation after the change and reverts to its previous value after 15 s without it. Window mode, display, and UI scale are risky.
 
@@ -356,7 +356,7 @@ Assumption: the budget scene is the inventory's transfer view with 200 stacks on
 
 ## Open questions
 
-- Q-019: who captures a save's thumbnail.
+None.
 
 ## References
 

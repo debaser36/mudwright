@@ -231,9 +231,10 @@ Assumption: transitions to and from game-registered states are defined by the ga
 
 ### Threading
 
-The engine owns two kinds of thread: the main thread and a worker pool. There is no separate render thread.
+The engine owns two kinds of thread: the main thread and a worker pool, plus render's present thread. There is no separate render thread.
 
 - **Main thread**: runs the frame sequence.
+- **Present thread**: acquires surface images, copies each finished frame into one, and presents it, so a compositor that withholds images never blocks the main thread (ENG-REN, Presentation). It touches only render's output textures and the surface, never the world.
 - **Worker pool**: a fixed set of threads that runs jobs from a queue. Jobs include file I/O, decompression, and decoding for world streaming and asset loading; writing serialized saves; and, in release builds, cooking changed mods during Boot (ENG-GOAL-033). Parallel jobs during a frame are added only where profiling shows a budget is missed.
 - Only the main thread reads or changes the world. A job receives owned input and returns its result as a message, which the main thread applies in step 2 of the frame sequence. World state never needs locks.
 - Registries (components, query functions, effect types, content kinds, states) are complete after startup and never change afterward, so jobs, such as the cooker, may read them from any thread.

@@ -252,7 +252,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Swim depth**: The water depth, measured from the bottom of a character's standing capsule, at which it starts to swim. See [ENG-PHYS](engine/physics.md).
 - **Taggable element**: A line, `choice`, or `menu` in the dialogue syntax; each carries a line tag. See [ENG-DLG](engine/dialogue-quests.md).
 - **Tagging command**: The game binary's command that appends a line tag to every untagged taggable element in the dialogue sources, changing nothing else. See [ENG-DLG](engine/dialogue-quests.md).
-- **Target root**: The one content root an editor session writes to; other active roots are read-only, and editing one of their entries creates a replacing copy in the target root. See [ENG-EDIT](engine/editor.md).
+- **Target root**: The one content root an editor session writes to; other active roots are read-only, and editing one of their entries writes a patch entry in the target root. See [ENG-EDIT](engine/editor.md).
 - **Teleported mark**: A flag on an entity that moved discontinuously, or was spawned or re-parented, so rendering draws it and its descendants without interpolation. See [ENG-ARCH](engine/architecture.md).
 - **Terrain layer**: One of up to 16 ground materials, such as grass or rock, that tile across a region's terrain and blend by painted weights; a layer may name ground cover. See [ENG-TER](engine/terrain.md).
 - **Terrain source**: The text file that a region entry names for its terrain, which sets the grid spacing and height range and names the heightmap, hole mask, weight images, and terrain layers. See [ENG-TER](engine/terrain.md).
@@ -277,6 +277,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Use block**: The part of an item entry that says what using the item does: a condition, effects, and how many it consumes. See [ENG-ENT](engine/entities.md).
 - **Visitor list**: A cooked list on an area of the routine NPCs that can stand in it or whose routes pass within its load distance. See [ENG-SIM](engine/simulation.md).
 - **Visual effect**: An entry of the engine's `visual_effect` content kind: particle emitters, a light, a decal, and a trail, combined. Not to be confused with an effect, which changes world state. See [ENG-ANIM](engine/animation.md).
+- **Voice language**: The player setting that picks which language's voice clips dialogue lines play, independent of the text language; it defaults to "same as text". See [ENG-LOC](engine/localization.md).
 - **Voice package**: A package that holds one language's voice clips; it is optional, and without it that language's lines show subtitles only. See [ENG-LOC](engine/localization.md).
 - **VRAM budget**: The GPU memory render may count: the process's VRAM limit minus a reserve for memory render can't count. See [ENG-REN](engine/rendering.md).
 - **Wait point**: Where a conversation's runtime stops in a step: a line being shown, a choice group or topic menu, or effects just queued by `do`. See [ENG-DLG](engine/dialogue-quests.md).

@@ -15,7 +15,7 @@ Specifies the render crate (layer 2, ENG-ARCH Crate layering): how the engine tu
 ## Scope
 
 - In: the graphics API and shader language; the render API that the world layer extracts into; frame structure and passes; cameras as render sees them; the mesh, texture, and material asset kinds, their cooked formats and placeholders; GPU skinning and the combination of worn meshes per character (ENG-ENT); the GPU side of particles, ribbons, and visual effects; drawing 2D draw lists for UI, debug overlays, and the editor; lighting, including the day–night cycle (ENG-SIM) and indoor and outdoor lighting together (ENG-WORLD); decals; vegetation wind; shadows; culling; sky, fog, and post-processing; the texture residency policy and the VRAM split (ADR-0007); GPU memory and uploads (ENG-ASSET); presentation, vsync, render scale, and the Wayland case in ENG-PLAT; shaders, the shader cache, and warm-up; graphics settings; the GPU budget split across passes (ENG-ARCH, Frame budget); rendering failures.
-- Out: terrain format and drawing, and grass scattered across the ground (terrain spec); animation and poses (animation and effects spec, which hands render bone matrices); effect definitions, emitters, and particle simulation (animation and effects spec, which extracts particles into render's API); UI layout, the toolkit's draw list, and text shaping (UI spec); camera control, which is game code; how assets of entities outside an area's asset list load (Q-016).
+- Out: terrain format and drawing, and grass scattered across the ground (terrain spec); animation and poses (animation and effects spec, which hands render bone matrices); effect definitions, emitters, and particle simulation (animation and effects spec, which extracts particles into render's API); UI layout, the toolkit's draw list, and text shaping (UI spec); camera control, which is game code; how assets of entities outside an area's asset list load (ENG-WORLD, Spawning).
 
 ## Design
 
@@ -310,11 +310,19 @@ The 3D image is drawn at the window's size in physical pixels (ENG-PLAT, Window 
 
 Vsync is a graphics setting, independent of the frame cap (ENG-PLAT, Timing). With vsync on, render presents at most one frame per display refresh and never tears. With it off, frames present at once and may tear. Up to two frames are in flight (ENG-ARCH, Frame budget); time spent waiting for a free frame or a surface image counts as waiting for the GPU (ENG-CORE, Per-phase timers).
 
-While the window is hidden, render draws nothing (ENG-PLAT-007). On a Wayland compositor that reports neither minimizing nor occlusion, presentation can stall instead (ENG-PLAT, OS events). Render then waits for a surface image only until a deadline 50 ms after the frame started, like the frame cap's target end time (ENG-PLAT, Timing). If no image arrives by then, render skips drawing that frame and the frame sequence goes on. A stalled window therefore runs frames of about 50 ms, the same rate as the hidden frame cap, and the simulation keeps real-time speed, since a 50 ms frame runs 3 ticks, below ENG-ARCH's limit of 4.
+**Present thread**: render draws each frame, 2D pass included, into one of two **output textures** at the output size, never directly into a surface image. The main thread then hands the finished texture to render's present thread (ENG-ARCH, Threading), which acquires a surface image, copies the texture into it, and presents it. wgpu's surface acquire waits up to a fixed 1 s that the caller can't shorten (ADR-0016), so the wait happens on the present thread, never on the main thread.
+
+Before drawing a frame, the main thread waits until the present thread has taken the previous frame. That wait is what paces frames to the display with vsync on, as an acquire would. It counts as waiting for presentation (ENG-CORE, Per-phase timers), and it lasts at most until a deadline 50 ms after the frame started, like the frame cap's target end time (ENG-PLAT, Timing). Past the deadline, render skips drawing that frame and the frame sequence goes on; the previous frame stays queued and is replaced by the next drawn one.
+
+While the window is hidden, render draws nothing (ENG-PLAT-007). On a Wayland compositor that reports neither minimizing nor occlusion, presentation can stall instead (ENG-PLAT, OS events): the present thread stays blocked in its acquire, and the main thread meets the deadline every frame. A stalled window therefore runs frames of about 50 ms, the same rate as the hidden frame cap, and the simulation keeps real-time speed, since a 50 ms frame runs 3 ticks, below ENG-ARCH's limit of 4.
+
+Assumption: the copy is a full-screen pass, since the surface's format can differ from the output texture's, and takes about 0.1 ms of GPU time at 1080p, counted in the 2D row of the GPU budget. The two output textures are counted in render's VRAM. A surface that the present thread finds outdated is reported to the main thread, which reconfigures it as below.
 
 A skipped frame records and submits no GPU work for the 3D image or the 2D pass. Everything else continues: changes to the retained scene are applied, deferred frees whose frames have finished are carried out, the residency policy keeps requesting and releasing levels, and uploads wait for the next frame that draws. The next drawn frame discards TAA's history (see Anti-aliasing).
 
-Whether wgpu lets render bound its wait for a surface image is not yet verified (Q-017). If it doesn't, the deadline needs another mechanism, and ENG-REN-025 may not be met as written.
+**Save thumbnails**: a save's listing holds a thumbnail (ENG-SAVE, Save files and slots). When a save is serialized, the world layer asks render for a thumbnail of that frame. Render copies the finished 3D image, after post-processing and before the 2D pass, so screens and menus never appear in it. It downscales the copy on the GPU and reads it back without waiting, and the save's write job attaches the image when the readback completes, usually one or two frames later. A frame that draws no 3D image, because the window is hidden or the world is being unloaded, gives the save no thumbnail.
+
+Assumption: the thumbnail is 320 × 180 pixels, encoded as PNG by the write job. A readback not complete within 100 ms is dropped, and the save is written without a thumbnail.
 
 Assumption: the upscaler is a WGSL port of AMD FSR 1 (MIT license). Vsync on uses the FIFO present mode; vsync off uses immediate presentation where the driver offers it, and mailbox otherwise. Output is standard dynamic range (SDR); HDR displays are out of scope. A surface that becomes outdated, after a resize or a change of the display's scale factor, is reconfigured at the start of the next frame's submission.
 
@@ -435,7 +443,7 @@ Assumption: the message uses SDL's native message box (ENG-PLAT), since render c
   - Accept: An image test of a UI screen shows the same text pixels at 50 % render scale as at 100 %.
 - **ENG-REN-024** (MUST): With vsync on, render presents at most one frame per display refresh.
   - Accept: At 60 Hz with vsync on and the frame cap unlimited, a 10 s capture of a test scene that renders above 60 fps without vsync shows 600 ± 1 presents and no tearing, and a capture of the benchmark scene shows at most 601 presents.
-- **ENG-REN-025** (MUST): Render waits for a surface image at most until 50 ms after the frame started.
+- **ENG-REN-025** (MUST): The main thread waits for presentation at most until 50 ms after the frame started.
   - Accept: With presentation withheld by a test compositor, or simulated by a test hook that never returns surface images, every frame ends within 52 ms of its start, and over 60 s the in-game clock advances 60 s ± 0.5 s.
 - **ENG-REN-026** (MUST): The 3D image follows the window's size in physical pixels.
   - Accept: Resizing the test game's window, and moving it to a display with a scale factor of 1.5, each give a 3D image at the window's new physical size, at 100 % render scale, within 2 frames.
@@ -544,11 +552,14 @@ Assumption: the message uses SDL's native message box (ENG-PLAT), since render c
   - Accept: A test character instance with its forearm primitive in the hidden parts list draws no forearm in any pass, shadows included.
 - **ENG-REN-077** (MUST): Surfaces inside an interior volume stay dry whatever the wetness.
   - Accept: At wetness 1, a test floor outside a volume is darker and glossier than at wetness 0, and the same floor inside a volume matches its wetness-0 render within 0.5 % per pixel.
+- **ENG-REN-081** (MUST): A save's thumbnail shows the 3D image of the frame the save is serialized in, without screens or menus.
+  - Accept: A save requested from the test game's pause menu has a thumbnail that matches, within compression error, a downscaled capture of that frame's image before the 2D pass, and contains none of the menu's pixels.
+- **ENG-REN-082** (MUST): Capturing a save's thumbnail adds no wait to the frame sequence.
+  - Accept: Over 100 quicksaves in the benchmark scene on the reference machine, no frame in which a thumbnail is captured or read back is longer than the frame before it by more than 0.5 ms of main-thread time, apart from ENG-SAVE's capture time.
 
 ## Open questions
 
-- Q-016 touches placeholders, but its answer belongs to ENG-WORLD and ENG-ASSET.
-- Q-017: whether wgpu lets render bound its wait for a surface image (Presentation, ENG-REN-025).
+None.
 
 ## References
 

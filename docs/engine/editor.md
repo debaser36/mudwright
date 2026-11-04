@@ -3,7 +3,7 @@ id: ENG-EDIT
 title: Editor
 status: review
 summary: Edit mode and its panels: how edits reach source files, undo, the edit-mode world, the viewport and panels, dedicated views, renames that rewrite references, play tests, failures, and budgets.
-depends: [ENG-GOAL, ENG-ARCH, ENG-LOOP, ENG-ASSET, ENG-DATA, ENG-WORLD, ENG-SAVE, ENG-SIM, ENG-DLG, ENG-TER, ENG-LOC, ADR-0006, ADR-0008, ADR-0014, ADR-0015, ADR-0018, ADR-0029]
+depends: [ENG-GOAL, ENG-ARCH, ENG-LOOP, ENG-ASSET, ENG-DATA, ENG-WORLD, ENG-SAVE, ENG-SIM, ENG-DLG, ENG-TER, ENG-LOC, ADR-0006, ADR-0008, ADR-0014, ADR-0015, ADR-0018, ADR-0029, ADR-0031]
 ---
 
 # Editor
@@ -36,11 +36,15 @@ The Phase 3 milestones decide the order in which they are built.
 
 ### Content roots
 
-Each editor session writes to one **target root**, a content root given when the editor starts, normally the game's. Content from every other active root is shown and can be selected, but is read-only. Editing an entry from another root creates a copy of it in the target root with the replace marker (ENG-DATA, Files and entries), and the edit applies to the copy. The editor never writes outside the target root.
+Each editor session writes to one **target root**, a content root given when the editor starts, normally the game's. Content from every other active root is shown and can be selected, but is read-only. Editing an entry from another root writes a patch entry for it in the target root (ADR-0031), holding only the fields the target root changes; later edits to the same entry extend that patch. The editor never writes outside the target root.
+
+Patches survive game updates to the fields they don't touch and combine with other mods' patches, which a whole copy would not. The inspector therefore shows the merged entry, marks each field that the target root's patch sets, and offers to revert a marked field, which removes it from the patch. A patch with no fields left is deleted.
+
+A patch can't remove a field, a table key, or a sub-entry (ADR-0031). An edit that removes one asks first, then turns the patch into a copy of the merged entry with the replace marker (ENG-DATA, Files and entries) and applies the edit to it. From then on the entry is a replacement, and the inspector marks every field as the target root's.
 
 So the editor can serve a mod's root as well as the game's, whatever Q-003 decides about giving players the editor.
 
-Assumption: the target root is a command-line option of the game binary in a development build, defaulting to the game's own content root. A copied entry goes into a file of the target root with the same relative path as its original's file.
+Assumption: the target root is a command-line option of the game binary in a development build, defaulting to the game's own content root. A patch, or a copied entry, goes into a file of the target root with the same relative path as its original's file. A dialogue entry, whose syntax has no patch form, is copied with the replace marker on its first edit.
 
 ### The edit-mode world
 
@@ -272,7 +276,7 @@ Assumption: a busy area is the test game's densest area, with 50 NPCs in view an
 - **ENG-EDIT-008** (MUST): A failed write leaves the world and the history unchanged and names the file.
   - Accept: A commit to a read-only file reports an error naming it, the world shows the previous state, and the history's length is unchanged.
 - **ENG-EDIT-009** (MUST): The editor writes content only inside its target root.
-  - Accept: With the game's root as target and a test mod's root active, editing an entry of the mod creates a copy with the replace marker in the target root, and every file in the mod's root has its previous hash.
+  - Accept: With the game's root as target and a test mod's root active, editing a field of an entry of the mod creates a patch entry in the target root, and every file in the mod's root has its previous hash.
 - **ENG-EDIT-010** (MUST): A rename rewrites every reference to the renamed thing in the target root's sources as one commit.
   - Accept: Renaming a test entry ID referenced from a TOML field, a condition, an effect, a dialogue file, and a PO file's derived key, then cooking, reports no errors. One undo restores every touched file byte-identically.
 - **ENG-EDIT-011** (MUST): A rename changes only the byte ranges of the renamed declaration and its references.
@@ -307,6 +311,13 @@ Assumption: a busy area is the test game's densest area, with 50 NPCs in view an
   - Accept: Closing the editor at a camera position and starting it again places the camera there, within 0.01 m.
 - **ENG-EDIT-026** (SHOULD): Edit mode holds at least 30 frames per second.
   - Accept: On the reference machine, in the test game's densest area with the panels open and the routine preview on, a 60 s capture has no frame longer than 33.3 ms.
+- **ENG-EDIT-027** (MUST): Editing a field of an entry from another content root writes a patch entry in the target root that holds only the changed fields.
+  - Accept: With a test mod as target, changing one field of a game item in the inspector writes a patch with `patch = true`, the item's ID, and that one field. After a test game update changes a different field of the item, the merged item has both changes.
+  - Refs: ADR-0031
+- **ENG-EDIT-028** (MUST): The inspector marks the fields a target root's patch sets, and reverting the last marked field deletes the patch.
+  - Accept: After two fields of a game item are changed, the inspector marks exactly those two. Reverting both restores the game's values and leaves no patch for the item in the target root.
+- **ENG-EDIT-029** (MUST): An edit that removes a field, table key, or sub-entry from a foreign entry asks before replacing the patch with a copy of the merged entry.
+  - Accept: Removing a sub-entry of a patched game item shows a confirmation; confirming writes a replacement holding the merged entry without that sub-entry, and cancelling leaves the patch unchanged.
 
 ## Open questions
 

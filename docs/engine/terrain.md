@@ -176,7 +176,12 @@ While a terrain loads, its render data waits in RAM until it is uploaded, and th
 
 Memory scales with the number of samples, so a 2 × 2 km region at 1 m costs one sixteenth of this.
 
-The physics height field is built on workers from the loaded heights and then handed to physics by moving it, so the main thread's insert copies nothing. Whether that build fits ENG-ASSET's job length for a maximum-size grid is open (Q-018).
+The physics height field is built on workers from the loaded heights and then handed to physics by moving it, so the main thread's insert copies nothing. The build has two stages:
+
+1. Block jobs expand the 16-bit heights into the 32-bit matrix that parry takes, one stored block each, within ENG-ASSET's job length.
+2. One **height field job** passes the matrix to parry's constructor and marks the hole cells. The constructor scans every height for the bounds and allocates a status per cell in one call, which can't be split from outside the library (ADR-0019); for a maximum-size grid it takes tens of milliseconds.
+
+The height field job is therefore exempt from the job length, like cook jobs and navmesh tile jobs, and counts with them toward the limit that keeps one worker free for urgent loads (ENG-PHYS, Navigation). It runs only when a region becomes active, which happens only in Loading or Hold, when no ticks run.
 
 Assumption: heights are stored as 16-bit values in the cooked asset and expanded to 32-bit floats for physics, as parry stores them (ADR-0010). Stored blocks decompress straight into their final buffers, one block at a time (ENG-ASSET, Background loading), so decompression adds no full-size buffer. The hole mask is uploaded as packed bits in an integer texture, since the GPU has no one-bit format.
 
@@ -289,10 +294,13 @@ The cooker rejects, as invalid content, a terrain that breaks a rule in the fiel
   - Accept: A test terrain with a density that would scatter 400,000 instances within the cover distance scatters at most 200,000, as a debug count shows, and every instance within 20 m of the camera that the uncapped scatter places is still present.
 - **ENG-TER-033** (MUST): A loading maximum-size terrain holds at most 600 MB of RAM, and a prefetched one next to an active one at most 960 MB in all.
   - Accept: Memory tracking per asset kind (ENG-ASSET, Lifetime and memory) shows peaks of at most 600 MB while a test terrain of 8,001 × 8,001 samples loads, and at most 960 MB while a second one is prefetched next to it.
+- **ENG-TER-034** (MUST): Building the physics height field holds a worker beyond ENG-ASSET's job length only in its one constructor job.
+  - Accept: A per-job log of activating a region with an 8,001 × 8,001 test terrain shows every height-expansion job at or below 5 ms, exactly one height field job above it, and that job running only in Loading or Hold.
+  - Refs: ENG-ASSET-026, ENG-PHYS-060
 
 ## Open questions
 
-- Q-018: whether rapier's height field for a maximum-size grid can be built within ENG-ASSET's job length.
+None.
 
 ## References
 

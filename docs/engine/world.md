@@ -133,6 +133,13 @@ Loading an area runs in these stages:
 
 An area's entities are those the area record assigns to it, except the ones in the destroyed record. That includes entities that have moved here and excludes placed entities that have moved away. A spawned entity takes its stored state, if it has any, and is marked as teleported (ENG-ARCH, Main loop and timing).
 
+**Entities outside the asset list**: an area's cooked asset list covers its place entry and its routine visitors (ENG-SIM), but an area can also hold entities the cooker never saw, such as an NPC who followed the player and was stored there, or an item dropped there. Their assets are loaded in two ways:
+
+- **Stored entities**: when an area loads, its load group also requests the assets of every entity the area record assigns to it from elsewhere, read from their defining entries. They are ready when the area's other assets are, so the area spawns as it would with a complete list.
+- **Run-time spawns**: an entity spawned during play, by `spawn_at` (ENG-ENT), a drop, or game code, spawns at once in the simulation and requests its own assets. Each subsystem attaches its part when the asset is ready: render its mesh instance, physics its collider from a collision asset. The simulation never waits for a disk read, so whether an entity exists in a tick doesn't depend on loading speed.
+
+Assumption: until its collider is ready, a loose object stays where it spawned and is not simulated, and an item can't be picked up before its mesh is drawn. A run-time spawn whose assets are already loaded, the usual case for items the player carries, attaches its parts in the frame it spawns.
+
 In states that run ticks, spawning is time-sliced like the rest of step 2, so a large area spawns over several frames (ENG-ARCH, Frame sequence). An area counts as loaded when its last entity has spawned.
 
 Unloading reverses this: changed state is stored, the entities despawn, scenery is removed, and the load group is dropped. It runs in step 2 and is time-sliced too.
@@ -342,6 +349,10 @@ Assumption: components are compared by their cooked bytes. An entity that takes 
   - Accept: A test item dropped in a loaded area is held by that area, and after the area unloads and reloads, the item is there.
 - **ENG-WORLD-042** (MUST): A prefetch is released once the focus is past the prefetch distance plus the margin.
   - Accept: Approaching a transition point and turning back releases the prefetched terrain and assets, as the asset memory counter shows, and doesn't cross.
+- **ENG-WORLD-043** (MUST): An area's load group includes the assets of the stored entities its area record assigns to it from other areas.
+  - Accept: A test NPC whose mesh is used by no other entry follows the player into a test area, is stored there, and the area unloads. When it loads again, the NPC's mesh is loaded before the area counts as loaded, and the NPC is drawn in the first frame it is spawned.
+- **ENG-WORLD-044** (MUST): A run-time spawn exists in the simulation from the tick that spawns it, whether or not its assets are loaded.
+  - Accept: With asset reads delayed by 500 ms through a test hook, `spawn_at` of an entry whose assets aren't loaded makes the entity visible to a condition in the next tick; its mesh is drawn once the delayed read completes.
 
 ## Open questions
 

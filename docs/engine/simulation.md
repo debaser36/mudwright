@@ -357,6 +357,6 @@ Assumption: loading a save spawns areas as usual, so a routine NPC that was live
 
 ## Open questions
 
-- Q-016: how assets of an entity outside an area's cooked asset list get loaded. Routine visitors are covered here; the general case isn't.
+None.
 
 ## References

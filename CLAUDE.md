@@ -35,10 +35,10 @@ We write documentation and specs; no engine or game code exists yet. Don't write
 
 - Find docs through the index and each doc's `depends`. Read only what the task needs, never all of `docs/`.
 - Save doc changes after every interview batch, so work survives `/clear`.
-- Use subagents only through `/review` (spec-reviewer) and `/decide` (researcher, when external facts are needed). Don't spawn others.
+- Use subagents only through `/review` and `/review-batch` (spec-reviewer) and `/decide` (researcher, when external facts are needed). Don't spawn others.
 - A hook lints and checks Markdown after every edit and is silent on success. If it reports errors, fix them before moving on.
 
 ## Commands
 
 `just check | fix | index | links` in the dev shell (direnv or `nix develop`).
-Workflow skills: `/status`, `/interview <topic>`, `/decide <question>`, `/review <doc ID>`.
+Workflow skills: `/status`, `/interview <topic>`, `/decide <question>`, `/review <doc ID>`, `/review-batch <doc IDs> | all` (parallel reviews, fixed autonomously).

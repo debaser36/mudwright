@@ -33,6 +33,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
 - **Blocked mode**: What a moving platform does when something it doesn't carry is in its way: stop, or crush, which sends a crushed event for the game to handle. See [ENG-PHYS](engine/physics.md).
 - **Body part**: A named height band on a character's capsule, such as `head`, which a hit event names. See [ENG-CMB](engine/combat.md).
+- **Bug report bundle**: One zip archive with the logs, crash reports, settings, mod list, a timing capture, and a save of the current world, written when a player asks for it. See [ENG-DIAG](engine/diagnostics.md).
 - **Bus**: A mixer channel that groups voices for one volume setting and shared processing, such as music or voice; the engine has a fixed set. See [ENG-AUD](engine/audio.md).
 - **Capture**: The main-thread work at the save point that serializes live entities and resources for a save or snapshot. See [ENG-SAVE](engine/saves.md).
 - **Carried index**: A transient map from a carrier to the entities the area record says it carries, so a not-loaded inventory is found without a scan. See [ENG-ENT](engine/entities.md).
@@ -62,6 +63,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Conversation owner**: The one NPC a conversation belongs to, whose topics form its topic menu. See [ENG-DLG](engine/dialogue-quests.md).
 - **Cook cache**: A disposable store of cooked assets, keyed by a hash of their inputs, so unchanged assets are never cooked twice. See [ENG-ASSET](engine/assets.md).
 - **Cooking**: The build step that converts human-readable content sources into packages optimized for loading and streaming.
+- **Crash helper**: A small separate process that the game starts at boot to watch it; when the game crashes, it writes the minidump and the crash report. See [ENG-DIAG](engine/diagnostics.md).
 - **Crossfade**: The linear blend from a layer's previous cue to a newly requested one over a set duration. See [ENG-ANIM](engine/animation.md).
 - **Cue**: A name, such as `walk` or `attack_heavy`, that a system requests on an animator; the animator's clip set says which clips play it. See [ADR-0021](decisions/ADR-0021-animation-logic.md).
 - **Current step**: The one step a started quest is at; a finished quest keeps its end step. See [ENG-DLG](engine/dialogue-quests.md).
@@ -69,6 +71,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Daily routine**: The schedule an NPC follows over one in-game day: where it is and what it does at each time.
 - **Data content**: Content authored as human-readable text, such as dialogue, quests, characters, items, and places; contrast with asset.
 - **Day plan**: One version of an NPC's day inside its routine, with an optional condition; the first that holds is used. See [ENG-SIM](engine/simulation.md).
+- **Debug console**: The development-build text console that runs registered commands and evaluates conditions and applies effects of the content language. See [ENG-DIAG](engine/diagnostics.md).
+- **Debug view**: A switchable development-build display that a subsystem registers by name, such as the navmesh; the debug console and the diagnostics view switch it. See [ENG-DIAG](engine/diagnostics.md).
 - **Decal**: A box that projects a texture onto the surfaces it intersects, such as a blood splatter or a poster, changing their material before lighting. See [ENG-REN](engine/rendering.md).
 - **Default language**: The language a game writes its content's inline text and its code strings in; every other language is a translation of it, and missing translations fall back to it. See [ENG-LOC](engine/localization.md).
 - **Defining entry**: An entry that defines an entity, such as a character or item, and can be placed or spawned many times. See [ENG-ENT](engine/entities.md).
@@ -77,6 +81,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Detention**: The transient state of a conversation's participant whose routine doesn't move it until it leaves the conversation, if the game enables it; separate from routine suspension. See [ENG-DLG](engine/dialogue-quests.md).
 - **Destroyed record**: The world-state record of destroyed placed entities; a destroyed spawned entity is implied by its ID, not recorded. See [ENG-SAVE](engine/saves.md).
 - **Detail part**: A part of a cooked asset that the owning subsystem loads and releases on its own, such as a higher mip level. See [ENG-ASSET](engine/assets.md).
+- **Diagnostics view**: The development-build display of frame step and subsystem times against their budgets, memory per asset kind, and VRAM use. See [ENG-DIAG](engine/diagnostics.md).
 - **ECS**: Entity–component–system, the engine's world data model. Entities are IDs, components are plain data attached to them, and systems are functions that run over all entities with a given set of components. See [ENG-ARCH](engine/architecture.md).
 - **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
@@ -141,6 +146,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Maximum swing time**: How long a door may stay Opening or Closing before the engine completes the swing itself. See [ENG-PHYS](engine/physics.md).
 - **Message**: A player-visible string in one language, text with optional placeholders, plurals, and selects, in the syntax the localization spec defines. See [ENG-LOC](engine/localization.md).
 - **Message global**: A named value a game registers that every message can read without it being passed, such as the player character's grammatical gender. See [ENG-LOC](engine/localization.md).
+- **Minidump**: A file holding every thread's stack and registers at the moment of a crash, read later with a debugger and the crashed build's debug symbols. See [ENG-DIAG](engine/diagnostics.md).
 - **Mip level**: A copy of a texture at a reduced resolution; each level has a quarter of the pixels of the one above it. See [ADR-0007](decisions/ADR-0007-texture-mip-streaming.md).
 - **Mod**: A set of content that replaces or adds data and assets in a game, made by players rather than the game's author; a content root plus a manifest, installed as a folder or a zip archive. See [ENG-MOD](engine/mods.md).
 - **Mod cook record**: The file in the cache directory, written by the last mod cook, with the game build's identity, the active mods in load order, and each mod's source fingerprint; when all match at Boot, nothing is cooked. See [ENG-MOD](engine/mods.md).
@@ -172,6 +178,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Patch marker**: The `patch = true` line that marks a mod entry as a patch, which lists only the fields it changes in an earlier entry of the same kind and ID. See [ADR-0031](decisions/ADR-0031-patch-entries.md).
 - **Pending save**: A save that has been requested but not yet serialized or dropped. See [ENG-LOOP](engine/main-loop.md).
 - **Perception**: How a fully simulated NPC notices entities, by sight and by noise events. See [ENG-CMB](engine/combat.md).
+- **Performance overlay**: The compact display of frames per second and frame times that a player setting turns on, in every build. See [ENG-DIAG](engine/diagnostics.md).
 - **Period**: One part of a day plan: a start time, a role, and an activity. See [ENG-SIM](engine/simulation.md).
 - **Persistent entity**: An entity that can be saved or referenced across areas, and so has a persistent ID. See [ENG-ARCH](engine/architecture.md).
 - **Persistent ID**: A stable identity for an entity that survives saves and streaming, unlike its runtime entity ID. See [ENG-ARCH](engine/architecture.md).
@@ -186,6 +193,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Playthrough**: One new game and every save made from it; quicksaves and autosaves rotate within it. See [ENG-SAVE](engine/saves.md).
 - **Preview view**: A small offscreen 3D view of a few objects with its own lights, such as an item in the inventory, shown by a 2D draw list. See [ENG-REN](engine/rendering.md).
 - **Pristine**: The state of a persistent entity defined only by content, with no state of its own; it adds nothing to a save. See [ENG-WORLD](engine/world.md).
+- **Profiling build**: A release build with the full profiler's cargo feature enabled, used to profile optimized code; never shipped to players. See [ENG-DIAG](engine/diagnostics.md).
 - **Projectile**: A transient entity, such as an arrow or a spell missile, that combat moves by its own ballistic step and that ends its flight with a hit event. See [ENG-CMB](engine/combat.md).
 - **Push limit**: The mass at or above which a loose object blocks a character instead of being pushed. See [ENG-PHYS](engine/physics.md).
 - **Query function**: A function registered by the engine or a game that conditions call to read world state, such as whether the player has an item. See [ADR-0003](decisions/ADR-0003-content-logic.md).

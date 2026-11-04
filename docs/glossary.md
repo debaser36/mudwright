@@ -180,7 +180,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Navmesh tile**: A square piece of the navmesh, built by a worker job from the loaded static collision around navigation invokers. See [ADR-0020](decisions/ADR-0020-runtime-navmesh.md).
 - **Node**: A named jump target inside a dialogue entry; a sub-entry, and what a bark plays. See [ENG-DLG](engine/dialogue-quests.md).
 - **Noise event**: An event with a point, a radius, and a cause, which every perceiving NPC within the radius hears. See [ENG-CMB](engine/combat.md).
-- **NPC budget**: The most NPCs the engine fully simulates at once, set in ENG-GOAL's performance budgets. See [ENG-GOAL](engine/goals.md).
+- **NPC budget**: The most NPCs the engine fully simulates at once; a per-game setting, 50 by default, as ENG-GOAL's performance budgets assume. See [ENG-GOAL](engine/goals.md).
 - **Opening topic**: A topic that runs at once when a conversation starts and its condition holds, before the topic menu, so the NPC speaks first. See [ENG-DLG](engine/dialogue-quests.md).
 - **Opponent score**: A function a game may register that replaces distance when combat AI chooses among its known opponents. See [ENG-CMB](engine/combat.md).
 - **Owning handle**: A reference-counted handle to an asset; the asset unloads when the last one is dropped. See [ENG-ASSET](engine/assets.md).

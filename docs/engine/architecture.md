@@ -108,7 +108,7 @@ The ECS is written for Mudwright (ADR-0002) and lives in its own crate. This sec
 
 #### Entity identity
 
-Runtime entity IDs are reused after a despawn, and world streaming despawns whole areas. So every entity whose own state is saved, or that is referenced across areas, is a **persistent entity**: besides its runtime ID, it has a **persistent ID**. A starting item that hasn't changed is saved as part of its carrier's definition instead, and gets a persistent ID only once it changes (ENG-ENT, ADR-0012). The spec that spawns an entity decides whether it is persistent: ENG-WORLD for placed entities, ENG-ENT for entities spawned from defining entries. An entity spawned without a persistent ID, such as a projectile, is transient: it isn't saved as an entity and can't be referenced across areas.
+Runtime entity IDs are reused after a despawn, and world streaming despawns whole areas. So some entities are **persistent entities**: besides its runtime ID, each has a **persistent ID**, and only persistent entities can be saved as entities or referenced across areas. A starting item that hasn't changed is saved as part of its carrier's definition instead, and gets a persistent ID only once it changes (ENG-ENT, ADR-0012). The spec that spawns an entity decides whether it is persistent, and makes persistent every entity it allows to be saved or referenced across areas: ENG-WORLD for placed entities, ENG-ENT for entities spawned from defining entries. An entity spawned without a persistent ID, such as a projectile, is transient: it isn't saved as an entity and can't be referenced across areas.
 
 - Entities placed by content get a persistent ID derived from their place entry and their name within it, so content and mods can name them. Names are unique within a place entry. The ID stays the same across loads and builds as long as the place entry and the name do.
 - Persistent entities spawned during play, including repeated spawns from one content definition, get a fresh persistent ID from a counter kept in world state.
@@ -147,7 +147,7 @@ The defaults are 60 ticks per second, at most 4 ticks per frame, and a snapping 
 Without worker results whose arrival depends on worker timing, the simulation is reproducible across frame rates, given the same starting state and the same input per tick (ENG-ARCH-002):
 
 - The simulation owns its random number generator. Its state is part of world state. Visual-only randomness, such as particle jitter, uses a separate generator outside world state.
-- Input reaches ticks as a snapshot per tick (see Input routing). A test hook replaces the platform input and the UI commands with input and UI commands scripted by tick number. Test hooks, the debug commands that panic on purpose included, are in every build, since the budgets are measured on release builds (ENG-GOAL), and are inactive unless a command-line option turns them on, so the crash path that ships is the one ENG-ARCH-004 tests; calls only development builds have, such as freezing the simulation, are left out of release builds.
+- Input reaches ticks as a snapshot per tick (see Input routing). A test hook replaces the platform input and the UI commands with input and UI commands scripted by tick number. Test hooks, the debug commands that panic on purpose included, are in every build, since the budgets are measured on release builds (ENG-GOAL), and are inactive unless a command-line option turns them on, so the crash path that ships is the one ENG-ARCH-004 tests; the rule for what else ships is that hooks tests of release behavior need are in every build, and calls that stop or alter the simulation outside normal play, such as freezing it, exist only in development builds.
 - In states that run ticks, steps that run once per frame change simulation state only through queues that the next tick drains. Applying worker results (step 2) is the one exception, which is why results that depend on worker timing are excluded: streamed areas, loaded assets, navmesh tiles, and hot-reloaded content. A reproducibility test pins them through a test hook: every such result the test scene needs is applied before the first tick, and none arrives during the run.
 
 #### Frame sequence
@@ -196,7 +196,7 @@ flowchart TB
 Input is either **held state** (keys down, buttons down, stick positions) or **edge events** (a key press or release). Mouse motion and scroll wheel movement are accumulated as deltas and handled like edge events.
 
 - Each edge event goes to exactly one consumer: the UI or the simulation, never both. The UI handles events first, in step 1; if an active screen consumes one (for example Esc closing the inventory), the simulation doesn't see it. The current application state decides which screens are active.
-- Held state is read once per frame, in step 1. Every tick in the frame sees that snapshot.
+- Held state is read once per frame, in step 1. Every tick in the frame sees that snapshot. Held state reaches the simulation only through the actions of enabled action sets (ENG-PLAT, Action sets), so a state or screen that doesn't enable a set masks its held inputs as well as its edges.
 - Edge events for the simulation are queued and go to the next tick as part of its input snapshot. If a frame runs several ticks, the first tick takes them. If a frame runs no tick in a state that runs ticks, they wait.
 - When a state that runs ticks is left, edge events still queued for the simulation are discarded. In states that don't run ticks, edge events for the simulation are discarded, not queued. When ticks resume, the first tick reads held state fresh, so a key pressed during a pause doesn't fire on resume, and a key still held is seen as held.
 
@@ -215,8 +215,8 @@ Built-in states:
 | Loading | Being loaded | No | Starting a game or loading a save; shows a loading screen. |
 | Play | Loaded | Yes | |
 | Paused | Loaded | No | Rendering and UI keep running. Each game decides which screens pause, for example the inventory but not dialogue. |
-| Hold | Partly loaded | No | Entered whenever the surroundings the player needs are not loaded, for example after a teleport or above the streaming traversal speed (ENG-GOAL-030). Shows a fade or indicator instead of the world. Game time does not pass. |
-| Edit | Loaded | No | Development builds only (see Edit mode). Entering it from Boot or Main menu loads the world to edit. |
+| Hold | Partly loaded | No | Entered from a state that runs ticks whenever the surroundings the player needs are not loaded, for example after a teleport or above the streaming traversal speed (ENG-GOAL-030), and in place of a ticking state requested while they are missing (ENG-LOOP, Transitions). In other states, a frame that finds them missing draws the fade without a transition (see Frame sequence, step 5). Shows a fade or indicator instead of the world. Game time does not pass. |
+| Edit | Loaded, after Edit loads it | No | Development builds only (see Edit mode). Entering it from Boot or Main menu loads the world to edit. |
 | Exit | Unchanged until shutdown | No | Waits for a save being written, with frames still running, then shuts down. |
 
 Games register more states, such as a cutscene or character creation. Each registered state declares whether ticks run, whether a world is required, and which screens are active.
@@ -229,15 +229,13 @@ Engine code, game code, effects, screens, and the editor request transitions thr
 | Boot, Main menu | Edit | A development build starts in edit mode, or the editor is opened from the main menu. |
 | Main menu, Play, Paused | Loading | New game, or loading a save. A save is checked (format version, integrity) before the current world is unloaded; if the check fails, the state does not change and an error is shown. |
 | Loading | Play | The surroundings of the player are loaded. |
-| Loading | Main menu | Loading fails after the check, for example on invalid content. An error is shown. |
 | Play | Paused, and back | A pausing screen opens or closes. |
 | Play | Hold, and back | The surroundings the player needs are missing, then loaded. |
 | Hold | Paused, and back | The player pauses during a hold. |
 | Paused, Hold | Main menu | Quit to the main menu; the world is unloaded. |
-| Any state except Exit | Main menu | A load failure (ENG-LOOP, Loading). An error is shown. |
+| Any state except Exit | Main menu | A load failure (ENG-LOOP, Loading), such as Loading or Edit failing to load the world. An error is shown. |
 | Edit | Play | Starting a play test (see Edit mode). |
 | Any state during a play test, except Exit | Edit | Stopping a play test (see Edit mode). During a play test, a request for Main menu becomes one for Edit (ENG-LOOP, Edit). |
-| Edit | Main menu | Loading the edited world fails. An error is shown. |
 | Any | Exit | Quit. A save that is being written finishes first, unless a close request ends the process during Exit (ENG-LOOP, Exit). |
 
 Transitions to and from game-registered states are defined by the game; the engine enforces only that a state requiring a world is entered with one loaded.
@@ -263,8 +261,8 @@ How it fits the rest of the architecture:
 
 - **Registries**: the engine and the game register query functions (for conditions) and effect types at startup, in the same way they register components and systems. The content crate holds their signatures, so the cooker (a mode of the game binary) and the loader can check content. Their implementations live in the world layer and in game crates.
 - **Evaluation**: conditions are evaluated on the main thread, by systems in the tick phase or by screens during the UI update. They only read the world.
-- **Effects**: effects are queued and applied in first-in, first-out order at the end of the phase that queued them. Effects chosen in the UI, such as a dialogue choice, arrive as UI commands: in states that run ticks they are applied in the pre-tick phase of the next tick, otherwise at the end of the UI update.
-- **No cascades within a tick**: effects queued while effects are being applied are deferred to the pre-tick phase of the next tick. A loop between effects therefore advances one step per tick and can't recurse within a tick: each tick applies a finite queue, so one evaluation always terminates, as ADR-0003 requires. A chain that grows from tick to tick, such as an effect that queues two copies of itself, is a content bug the engine can't rule out. It warns once a tick applies more than 1,000 deferred effects (ENG-ARCH-035), and above 100,000 in one tick it drops the rest with an error naming the entry that queued the most of the dropped ones (ENG-ARCH-038), so a runaway chain stops instead of exhausting memory (ENG-GOAL-032). Only deferred effects count toward these limits, not effects queued by systems or UI commands. The dropped ones are the newest in the queue, and they are gone: a later save doesn't contain them. A tick near the limit takes far longer than its budget; the limit bounds memory, not time, because the chain is already a bug.
+- **Effects**: effects are queued and applied in first-in, first-out order at the end of the phase that queued them. Effects chosen in the UI, such as a dialogue choice, arrive as UI commands: in states that run ticks they are applied in the pre-tick phase of the next tick, otherwise at the end of the UI update. In states that run no ticks, effects deferred from such an application wait for the next tick (ENG-LOOP, Pre-tick queue), so a chain started in Paused applies its first step at once and continues when ticks resume.
+- **No cascades within a tick**: effects queued while effects are being applied are deferred to the pre-tick phase of the next tick. A loop between effects therefore advances one step per tick and can't recurse within a tick: each tick applies a finite queue, so one evaluation always terminates, as ADR-0003 requires. A chain that grows from tick to tick, such as an effect that queues two copies of itself, is a content bug the engine can't rule out. It warns once a tick applies more than 1,000 deferred effects (ENG-ARCH-035), and above 100,000 in one tick it drops the rest with an error naming the entry that queued the most of the dropped ones (ENG-ARCH-038), so a runaway chain stops instead of exhausting memory (ENG-GOAL-032). Only deferred effects count toward these limits, not effects queued by systems or UI commands. When entries tie for the most, the warning and the error name the first in entry ID order. The dropped ones are the newest in the queue, and they are gone: a later save doesn't contain them. A tick near the limit takes far longer than its budget; the limit bounds memory, not time, because the chain is already a bug.
 - **State**: content logic keeps all persistent state in world-state variables and the deferred-effect queue, which saves capture with the rest of the world.
 - **Hot reload**: a reloaded entry replaces its compiled conditions and effects. Running state that refers to the entry follows ENG-DATA (Hot reload).
 
@@ -282,7 +280,7 @@ Abort removes the risk of unwinding across a foreign-function boundary (ADR-0001
 
 Crashes that are not Rust panics, such as a fault inside a C library, a stack overflow, or running out of memory, are left to the diagnostics spec, which also refines the crash report.
 
-The crash report contains the panic message, a backtrace, the last 200 log lines, the build version, and the active mods with their load order. It is written to the user data directory; if that fails, to the system's temporary directory, and to standard error where one is attached (Windows GUI builds have none). If a second thread panics while the hook runs, it waits for the first report. Content-handling crates deny `unwrap` and `expect` through Clippy lints. That removes the most common accidental panics, but indexing and arithmetic can still panic, so the malformed-content tests of ENG-GOAL-032 remain the real check.
+The crash report contains the panic message, a backtrace, the last 200 log lines, the build version, and the active mods with their load order. It is written to the user data directory; if that fails, to the system's temporary directory, and to standard error where one is attached (Windows GUI builds have none). If a second thread panics while the hook runs, it waits for the first report. The crates that parse content and assets, content and assets, deny `unwrap` and `expect` through Clippy lints. That removes the most common accidental panics, but indexing and arithmetic can still panic, so the malformed-content tests of ENG-GOAL-032 remain the real check.
 
 ### Frame budget
 
@@ -391,7 +389,7 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-003** (MUST): A frame runs at most the maximum number of ticks, and whole ticks beyond the maximum are dropped, while the fraction of a tick is kept.
   - Accept: With the default maximum of 4, the frame that measures an injected 1 s stall runs exactly 4 ticks, and the next frame, at an injected 16.7 ms, runs exactly 1 tick with less than one tick left in the accumulator.
 - **ENG-ARCH-004** (MUST): A Rust panic on any thread writes a crash report before the process exits.
-  - Accept: In a release build, debug commands that panic on the main thread, on a worker thread, and in the audio callback each produce a crash report that contains the panic message, a backtrace, the last 200 log lines, the build version, and the active mods with their load order. With the user data directory read-only, the report appears in the temporary directory instead.
+  - Accept: In a release build, debug commands that panic on the main thread, on a worker thread, on render's present thread, and in the audio callback each produce a crash report that contains the panic message, a backtrace, the last 200 log lines, the build version, and the active mods with their load order. With the user data directory read-only, the report appears in the temporary directory instead.
 - **ENG-ARCH-005** (MUST): A stale entity ID never resolves to another entity.
   - Accept: A test despawns an entity, spawns new entities until its slot is reused, and finds that every lookup through the old ID reports the entity as missing. A test that forces a slot's generation to its maximum finds the slot retired after the next despawn.
 - **ENG-ARCH-006** (MUST): Saves store components under their registered name, not by Rust type identity.
@@ -413,8 +411,8 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-013** (SHOULD): Rendering stays within its GPU budget.
   - Accept: GPU timer queries over the benchmark scene show a mean GPU frame time of at most 13.5 ms.
 - **ENG-ARCH-014** (SHOULD): A frame that runs two simulation ticks takes at most 20 ms of main-thread time.
-  - Accept: The benchmark scene runs with vsync off, a 60 fps frame cap, and an injected timing jitter of ±1 ms per frame, until at least 500 frames with two ticks have occurred. The 99th-percentile main-thread time of those frames is at most 20 ms.
-  - Why: Keeps the 1% low at or above 50 fps (ENG-GOAL-003) when jitter causes catch-up frames. The jitter deliberately exceeds the snapping tolerance, so catch-up frames occur. The jitter and the frame count are test sizes.
+  - Accept: The benchmark scene runs with vsync off, a 60 fps frame cap, and an injected timing jitter of ±1 ms per frame, until at least 2,000 frames with two ticks have occurred; the test fails if they haven't within 200,000 frames. The 99th-percentile main-thread time of those frames is at most 20 ms.
+  - Why: Keeps the 1% low at or above 50 fps (ENG-GOAL-003) when jitter causes catch-up frames. The cap makes one tick per frame the norm, and the jitter deliberately exceeds the snapping tolerance, so catch-up frames occur. The jitter and the frame counts are test sizes.
 - **ENG-ARCH-015** (MUST): Content refers to components by their registered name.
   - Accept: A test entry that sets a component by its registered name takes effect in game. Renaming the Rust type without changing the registered name leaves the entry valid. A test entry with an unknown component name is reported as invalid content as ENG-GOAL-010 and ENG-GOAL-031 define.
 - **ENG-ARCH-016** (MUST): A save and load round trip preserves references between entities.
@@ -442,7 +440,7 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-027** (MUST): A fatal environment error shows a message naming the problem and exits cleanly.
   - Accept: Starting the test game with GPU adapter selection forced to fail, and with an engine file it requires removed, each shows a message naming the problem, exits with a non-zero code, and writes no crash report.
 - **ENG-ARCH-028** (MUST): Games can register application states, each declaring whether simulation ticks run.
-  - Accept: The test game registers a cutscene state that runs ticks and routes input to a cutscene screen. While it is active, NPCs keep moving and no player input reaches a tick.
+  - Accept: The test game registers a cutscene state that runs ticks and routes input to a cutscene screen. While it is active, NPCs keep moving and no player input reaches a tick, including a movement key held from before the cutscene began.
 - **ENG-ARCH-029** (MUST): Every simulation tick in a frame sees the held input state read at the start of that frame.
   - Accept: A key held through a frame with 4 ticks is seen as held by all 4. A key released during that frame is seen as held by all 4 and as released by the first tick of the next frame.
 - **ENG-ARCH-030** (MUST): A state transition requested during a tick takes effect right after that tick, before any further tick and before render-extract.
@@ -456,16 +454,16 @@ This rule places time and simulation, and the four specs added in review (main l
 - **ENG-ARCH-034** (MUST): Loading a save that fails its check leaves the current application state and world unchanged.
   - Accept: In Play, loading a save with corrupted bytes shows an error, the state stays Play, and the serialized world state equals the one from before the attempt.
 - **ENG-ARCH-035** (SHOULD): When more than 1,000 deferred effects are applied in one tick, a warning names the entry that queued the most of them, once per entry per process run.
-  - Accept: A test entry whose effect queues two copies of itself logs one warning naming the entry within 11 ticks of the first, and no further warning for it during that process run.
+  - Accept: A test entry whose effect queues two copies of itself logs one warning naming the entry within 11 ticks of the chain's first effect, and no further warning for it during that process run.
   - Why: A growing chain is a content bug that would otherwise show only as a slow game.
 - **ENG-ARCH-036** (SHOULD): In Boot, Loading, and Hold, frames stay short enough for the window to respond and loading screens to animate.
   - Accept: Loading a save made in the benchmark scene, a 2 km teleport into Hold, and a Boot with a changed mod list each have at least 95% of their frames in Loading, Hold, or Boot take at most 50 ms of main-thread time, and none take more than 1 s.
   - Why: The 1 s limit stays well below the time after which an OS reports a window as not responding.
 - **ENG-ARCH-037** (MUST): The render, audio, physics, and UI toolkit crates don't depend on the ECS crate.
   - Accept: The ENG-ARCH-001 CI check finds the ECS crate among the dependencies of none of the four crates, directly or indirectly, of every dependency kind.
-- **ENG-ARCH-038** (MUST): A tick applies at most 100,000 deferred effects; the rest are dropped, and an error names the entry that queued the most of the dropped ones.
+- **ENG-ARCH-038** (MUST): A tick applies at most 100,000 deferred effects; the rest are dropped, and an error names the entry that queued the most of the dropped ones, once per entry per process run.
   - Accept: A test entry whose effect queues two copies of itself runs for 100 ticks without exceeding the RAM budget, logs one error naming the entry, and every tick applies at most 100,000 deferred effects.
-- **ENG-ARCH-039** (MUST): Queued effects are applied in the order they were queued, at the end of the phase that queued them.
+- **ENG-ARCH-039** (MUST): Effects queued by systems are applied in the order they were queued, at the end of the phase that queued them.
   - Accept: Three tick-phase test systems each queue one effect that appends its system's name to a world-state list. After the tick phase, and before any post-tick system runs, the list holds the three names in system order.
   - Why: Determinism (ENG-ARCH-002). The other ordering contracts are covered elsewhere: system insertion by ENG-CORE-014, pre-tick order by ENG-LOOP-013, flushes by ENG-CORE-015, and fixed registries by ENG-CORE-022.
 

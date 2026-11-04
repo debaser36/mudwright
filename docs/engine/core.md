@@ -3,7 +3,7 @@ id: ENG-CORE
 title: Core and ECS
 status: review
 summary: The core crate's services (math, handles, errors, logging, timers, worker pool, transition requests) and the ECS in implementable detail, refining the contract in ENG-ARCH.
-depends: [ENG-ARCH, ADR-0001, ADR-0002, ADR-0004, ADR-0034]
+depends: [ENG-ARCH, ADR-0001, ADR-0002, ADR-0004, ADR-0034, ADR-0035]
 ---
 
 # Core and ECS
@@ -46,13 +46,15 @@ Each crate defines its own error enum for its API, and the core crate provides o
 
 Engine and game code log through the macros of the `log` crate. Third-party libraries that use `log`, such as graphics and windowing crates, end up in the same log. The core crate owns the sink:
 
-- A log file in the user data directory, replaced on each start, with the previous run's file kept as one backup.
+- A log file in the user data directory, replaced on each game start, with the previous run's file kept as one backup. Cook mode doesn't touch it and logs to standard error and to its own `cook.log` next to it; the crash helper's log belongs to ENG-DIAG.
 - Standard error, where one is attached.
 - A ring buffer holding the log lines the crash report contains, as many as ENG-ARCH's crash report assumes (ENG-ARCH, Error handling and panics).
 
 Any thread may log, except the audio callback, which must never wait: it sends its messages to the main thread, which logs them. If the log file can't be opened or written, for example in a read-only user data directory, logging continues to standard error and the ring buffer, and one warning says so; the game keeps running.
 
-The panic hook flushes the log file before it writes the crash report, so the lines logged before a panic are on disk even though the process aborts.
+The core crate installs the panic hook and writes the crash report that ENG-ARCH defines (Error handling and panics), with its fallback order and its rule for a second panicking thread. The hook flushes the log file before it writes the report, so the lines logged before a panic are on disk even though the process aborts, unless another thread holds the buffer (see below).
+
+Crates above core register report sections at startup and update their text when it changes, such as the build version from the facade and the active mods with their load order from the content crate; the hook writes each section's latest text in registration order. The ring buffer is read from a lock-free snapshot, so the report always contains its lines.
 
 Profiling spans are not part of logging. The core crate holds the span macros and the profiler backend, and forwards render's GPU timestamps to the profiler (ADR-0033); ENG-DIAG specifies the full profiler and its requirements.
 
@@ -82,6 +84,7 @@ Every step and every piece of engine work that isn't a system counts toward one 
 | Previous-transform copy, command buffer flushes, transform propagation in post-tick, event queue upkeep | Engine upkeep |
 | Applying queued and deferred effects at phase ends and in pre-tick | Content logic |
 | Applying UI commands in pre-tick | Other gameplay |
+| Any other main-thread work in step 3, such as the tick loop and timer bookkeeping | Engine upkeep |
 | Save point | None: bounded by the capture budget (ENG-SAVE) |
 | Step 4: UI update, and UI commands applied in states that run no ticks | UI update |
 | Step 5: render-extract systems registered with visual effects simulation | Visual effects simulation |
@@ -170,7 +173,7 @@ A system reads and writes components through queries, for example `world.query::
 
 Each component storage and each resource carries a borrow state that is checked at run time: any number of shared borrows, or one exclusive borrow. A query or resource access that conflicts with a live borrow, such as `&mut Position` while another query holds `&Position`, or the same type twice with `&mut` in one query, is a bug and panics at once. The panic message names both conflicting types.
 
-- Why runtime checks: storages are type-erased, so the compiler can't prove two of them are distinct without the heavy trait machinery of declared system access, which would cost build time and readability (simplicity, rank 1). ADR-0001 notes that this turns some compile errors into run-time panics. Here they are deterministic: a conflict panics every time its code path runs, so a test that runs the path catches it.
+- Why run-time checks: ADR-0035. A conflict panics every time its code path runs with the same data, so a test that reaches the path catches it.
 - Panics abort the process and write a crash report (ENG-ARCH, Error handling and panics).
 
 The order in which a query visits entities is a deterministic function of the sequence of ECS operations since the world was created or loaded; no hash with a random seed or memory address decides it. Systems that consume random numbers or act on entities one by one, such as AI, therefore behave the same on every run, as ENG-ARCH-002 requires. Continuing a game after a load may visit entities in a different order than the original run would have; the world state and saves spec may tighten this.
@@ -200,7 +203,7 @@ Systems are plain functions, `fn(&mut World, &mut Context)`, that run in a fixed
 
 The context gives a system its command buffer, its event readers, and the epoch of its last run (see Change detection).
 
-When several systems are inserted at the same position, such as after the same named system, they run in registration order, together and directly at that position.
+When several systems are inserted at the same position, such as after the same named system, they run in registration order at that position, each with the groups anchored to it (see below).
 
 Positions are resolved when startup ends, in registration order, so a game system can name a game system registered after it. Insertions that can't all be satisfied, such as A before B and B before A, are a bug and panic at startup, naming the systems.
 
@@ -240,7 +243,7 @@ Despawning a child removes it from its parent's `Children` too.
 
 - Attaching or re-parenting that would make an entity its own ancestor, including its own parent, is a bug and panics, naming both entities. A cyclic re-parent recorded in a command buffer panics when the buffer is flushed.
 - Despawning an entity despawns all of its descendants. To keep a child, such as a sword dropped by a dying NPC, it is detached first.
-- An entity that is placed in space has a `Transform`, its local transform relative to its parent, and a `WorldTransform`. Inserting `Transform` inserts `WorldTransform` and `PreviousTransform` with it, both set to the transform composed from its ancestors at that moment, and marks the entity as teleported; removing it removes them. Transform propagation computes world transforms from parents to children. An ancestor without a `Transform` counts as the identity. A `WorldTransform` is current only after propagation: between a change and the next pass it holds the value from the last pass.
+- An entity that is placed in space has a `Transform`, its local transform relative to its parent, and a `WorldTransform`. Inserting `Transform` inserts `WorldTransform` and `PreviousTransform` with it, both set to the transform composed from its ancestors at that moment, and marks the entity as teleported; removing it removes them. Transform propagation computes world transforms from parents to children: an entity's world transform is its parent's world transform composed with its own `Transform`, and an ancestor without a `Transform` contributes the identity and passes its own parent's world transform through. Inserts, detaches, and propagation all compose from the ancestors' current `Transform`s. Inserting `Transform` on an entity that already has one replaces the value like any insert and marks nothing; only a first insert creates `WorldTransform` and `PreviousTransform` and marks the entity. A `WorldTransform` is current only after propagation: between a change and the next pass it holds the value from the last pass.
 
 Propagation is incremental. It recomputes the world transforms of entities whose `Transform` or `Parent` changed, was inserted, or was removed since propagation last ran, together with all their descendants, and no others. A detach changes the `Transform`, so a detached entity is recomputed too. Propagation runs as two engine systems: `transform_propagation`, the last engine system of the post-tick phase (ENG-ARCH, Frame sequence), and `transform_propagation_late`, the first system of the render-extract phase. Games can insert systems after either, not before them: inserting a system before either is a bug and panics at startup, naming both systems. The two are one consumer of change detection and share one last-run epoch, the one exception to every system keeping its own, so the second pass sees only changes made after the last post-tick: changes outside ticks, such as an item equipped in a paused inventory or an area spawned in step 2 of a frame without ticks. Render-extract therefore never reads a stale world transform, and in a frame whose last tick was followed by no changes, the second pass recomputes nothing.
 
@@ -263,7 +266,7 @@ Consumers that aren't systems are reached through a replacement count that the w
 Resources that aren't world state, such as the input snapshot, survive the replacement; code that owns one and needs it reset does so in a state hook (ENG-LOOP, Transitions).
 
 - False positives remain possible: a write of an unchanged value still stamps. Consumers of change detection, such as render-extract and edit mode, must tolerate them.
-- Per-instance stamps cost 8 bytes per component instance, well under 1 MB for the loaded world (ADR-0002).
+- Per-instance stamps cost 8 bytes per component instance, for example 0.8 MB for 5,000 entities with 20 components each (ADR-0002).
 
 #### Removal detection
 
@@ -271,7 +274,7 @@ Removed components can't be queried as changed, because they no longer exist. St
 
 - A system declares, when it is registered, the component types whose removals it reads. Querying removals of an undeclared type is a bug and panics, naming the system and the type. A type that no system declares keeps no log.
 - A log entry is kept until every declaring system has run since the removal, then dropped.
-- A system that doesn't run, for example a tick system in Hold, holds the log until it runs again. The log then grows by the removals made in the meantime, such as an area unloaded while the player waits in Hold, and drains on the consumer's next run. This is accepted: at 16 bytes per entry, the removals of a whole loaded world take about 1 MB (ADR-0002).
+- A system that doesn't run, for example a tick system in Hold, holds the log until it runs again. The log then grows by the removals made in the meantime, such as an area unloaded while the player waits in Hold, and drains on the consumer's next run. This is accepted: at 16 bytes per entry, removing a loaded world of 5,000 entities takes 80 KB per declared component type (ADR-0002).
 - States that run no ticks for long, such as Edit with areas streaming as the camera moves, could grow a tick system's log without bound. Once the entries a consumer hasn't yet read in one component type's log reach 65,536, that number included, whether it skipped runs or one tick removed that many, the log is cleared for it, and its next removal query reports an overflow instead of entities; the consumer then rebuilds its own state from the world, as on its first run.
 
 Removal queries are available to systems only.
@@ -362,7 +365,7 @@ Events are sent with `send_event(e)`, from a system or from code outside one. Se
 - **ENG-CORE-033** (MUST): A consumer's first change-filtered query returns every component of the queried type that exists.
   - Accept: A render-extract system registered for the test game runs for the first time after 500 entities with `A` were spawned during startup and step 2. Its changed-`A` query returns all 500.
 - **ENG-CORE-034** (MUST): Transform propagation recomputes exactly the entities whose `Transform` or `Parent` was stamped, inserted, or removed since it last ran, and their descendants.
-  - Accept: A test hook counts the entities each pass recomputes. In a hierarchy of 1,000 entities, a tick changes the `Transform` of 3 entities with 40 descendants between them. The post-tick pass recomputes those 43 entities, and the render-extract pass of the same frame recomputes none. A UI command in Paused that re-parents one leaf makes the next render-extract pass recompute exactly that entity. Removing the `Transform` of a middle entity with 5 descendants makes the next pass recompute those 5, each composed as if the middle entity were the identity.
+  - Accept: A test hook counts the entities each pass recomputes. In a hierarchy of 1,000 entities, a tick changes the `Transform` of 3 entities with 40 descendants between them. The post-tick pass recomputes those 43 entities, and the render-extract pass of the same frame recomputes none. A UI command in Paused that re-parents one leaf makes the next render-extract pass recompute exactly that entity. Removing the `Transform` of a middle entity with 5 descendants makes the next pass recompute those 5, each composed with the middle entity's parent's world transform, as if the middle entity's local transform were the identity.
 - **ENG-CORE-035** (MUST): An entity's `Parent` and its parent's `Children` always agree.
   - Accept: After 10,000 random spawns, despawns, re-parents, and detaches from a fixed seed, through both the world and command buffers, every `Parent` has its entity in the parent's `Children` and every `Children` entry has the matching `Parent`, with no entry for a despawned entity, and each `Children` list is in attach order.
 - **ENG-CORE-036** (MUST): Inserting or removing `Parent` or `Children` directly panics, naming the component.
@@ -411,11 +414,16 @@ Events are sent with `send_event(e)`, from a system or from code outside one. Se
 - **ENG-CORE-056** (MUST): The rows of a timing capture account for the whole main-thread time.
   - Accept: In a 600-frame timing capture of the benchmark scene with one save, each row's per-frame subsystem times, plus its per-tick subsystem times summed over its ticks, plus step 0 and the save point, equal its main-thread time within 1%. A test job result that takes 2 ms to apply raises only the applying worker results time, by 2 ms ± 0.1 ms.
 - **ENG-CORE-057** (MUST): Inserting `Transform` inserts `WorldTransform` and `PreviousTransform`, both set to the transform composed from the entity's ancestors.
-  - Accept: Inserting a `Transform` 1 m from a parent 10 m from the origin gives the entity a `WorldTransform` and a `PreviousTransform` 11 m from the origin within 1e-4 m, before any propagation; removing the `Transform` removes both.
+  - Accept: Inserting a `Transform` 1 m from a parent 10 m from the origin gives the entity a `WorldTransform` and a `PreviousTransform` 11 m from the origin within 1e-4 m, before any propagation; removing the `Transform` removes both. Inserting a second `Transform` on an entity replaces the value and leaves it unmarked.
 - **ENG-CORE-058** (MUST): Sending an event of an unregistered type panics, naming the type.
   - Accept: In an unwinding test, sending an event of an unregistered test type panics with a message naming the type.
 - **ENG-CORE-059** (MUST): The `MUDWRIGHT_LOG` environment variable overrides the log level per crate.
   - Accept: With `MUDWRIGHT_LOG=warn,render=trace`, a release build logs a trace line from render and no info line from any other crate.
+- **ENG-CORE-060** (MUST): The crash report contains every section that crates above core register, with its latest text, and the ring buffer's lines.
+  - Accept: A test crate registers a report section and updates its text once; a panic through a test hook writes a report with the updated text and the last log lines. A panic while another thread is held inside a log call by a test hook still writes a report with the ring buffer's lines.
+  - Refs: ENG-ARCH-004
+- **ENG-CORE-061** (MUST): A query returns exactly the entities its terms and filters select.
+  - Accept: In a world of 100 entities that all have `A`, the even ones `B`, and every third one `C`, `(Entity, &A, With<B>, Without<C>)` returns exactly the even entities whose index isn't divisible by 3, with their IDs; `(&A, Option<&C>)` returns all 100, with `C` present on exactly every third. `get::<A>` through a stale ID returns nothing, and `get_mut::<A>` changes one entity's `A` and stamps only it.
 
 ## Open questions
 

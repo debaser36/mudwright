@@ -10,12 +10,12 @@ depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ADR-0001, ADR-0005]
 
 ## Purpose
 
-The platform crate is the engine's only contact with the operating system's windowing, input, and timing facilities. It hides the differences between Linux and Windows (ENG-GOAL-002) behind one API, so no other crate contains OS-specific code for these concerns. It also fixes where the engine reads and writes files, and how the Windows build is produced (ADR-0001).
+The platform crate is the engine's only contact with the operating system's windowing and input facilities, and it provides the precise sleep that paces frames. It hides the differences between Linux and Windows (ENG-GOAL-002) behind one API, so no other crate contains OS-specific code for these concerns. It also fixes where the engine reads and writes files, and how the Windows build is produced (ADR-0001).
 
 ## Scope
 
 - In: the windowing and input library, the window and its modes, OS events, input devices (keyboard, mouse, gamepads, generic joysticks, text input), input bindings and rebinding, timing sources and frame pacing on the CPU side, file system paths and the user data directory, supported OS versions, and producing the Windows build.
-- Out: the GPU surface and present modes (rendering spec); routing input between UI and simulation (ENG-ARCH, refined by the main loop and application states spec); focus among screens and the settings screens (UI spec); audio devices (audio spec); text shaping (UI spec).
+- Out: the GPU surface and present modes (rendering spec); routing input between UI and simulation (ENG-ARCH, refined by the main loop and application states spec); focus among screens and the settings screens (UI spec); audio devices and mixing (audio spec; the platform crate only wraps SDL's audio subsystem for it, ADR-0028); text shaping (UI spec).
 
 ## Design
 
@@ -23,7 +23,7 @@ The platform crate is the engine's only contact with the operating system's wind
 
 The platform crate builds on SDL3, called through the generated sdl3-sys bindings; the crate itself is the safe wrapper (ADR-0005). No other crate calls SDL. The crate's API is the engine's own: SDL types don't appear in it, so the rest of the engine depends on the platform crate, not on SDL.
 
-The window exposes its native handles (Win32, X11, or Wayland) so the rendering spec can create a GPU surface without depending on SDL. Only the main thread calls SDL. The handles stay valid until the window is destroyed at shutdown, which happens after render has stopped its present thread.
+The window exposes its native handles (Win32, X11, or Wayland) so the rendering spec can create a GPU surface without depending on SDL. Only the main thread calls SDL's window, event, and input functions. Audio is the one exception: the platform crate also wraps SDL's audio subsystem for the audio crate, and SDL's device thread calls the audio crate's mix function (ADR-0028). SDL's audio subsystem starts with the others at startup and shuts down after the audio crate stops, before the window is destroyed. The handles stay valid until the window is destroyed at shutdown, which happens after render has stopped its present thread.
 
 SDL is linked dynamically and its shared library ships next to the executable on both OSes, as SDL recommends. On Linux it is built in the same glibc-floor environment as the release build. On Windows the build first tries building SDL from source with the cross toolchain, and otherwise uses SDL's official prebuilt Windows package. CI and release builds use the same SDL binary, so the build that is tested is the one that ships.
 
@@ -40,7 +40,7 @@ Window modes:
 
 There is no exclusive fullscreen: Wayland has no equivalent, and borderless fullscreen avoids display mode changes and slow switching between applications. Rendering below the display's resolution is the renderer's job (render scaling), not a display mode change.
 
-The engine is DPI-aware on both OSes: the window reports its size in physical pixels and the display's scale factor, including fractional factors on Wayland. The rendering spec renders at that physical size, so the OS upscales nothing. The UI scales with the window's height and a player setting for UI scale (ENG-UI, Scaling).
+The engine is DPI-aware on both OSes: the window reports its size in physical pixels and the display's scale factor, including fractional factors on Wayland; on X11 the factor is the one SDL derives from `Xft.dpi`, divided by 96. The rendering spec renders at that physical size, so the OS upscales nothing. The UI scales with the window's height and a player setting for UI scale (ENG-UI, Scaling).
 
 The window mode, the display used for borderless fullscreen, and the windowed size and position are part of the settings and restored on the next start. Wayland lets applications neither read nor set a window's position, nor reliably choose the display, so there only the size and mode are restored, and the compositor places the window. A saved position or display that is no longer connected falls back to the primary display.
 
@@ -54,7 +54,7 @@ On GNOME's Wayland session, the frame of a window in windowed mode comes from li
 
 The platform crate reads all pending OS events in step 1 of the frame sequence (ENG-ARCH) and turns them into engine events. Besides input, these are window events: close requested, resized, moved to another display, scale factor changed, focus gained or lost, minimized, and restored.
 
-**Close requests**, from the window's close button or the OS shortcut such as Alt+F4, emit a close-request event. A game may handle it, for example by asking whether to quit without saving. Without a handler, the engine requests the Exit transition (ENG-ARCH, Application states), which finishes a save in progress first. The handler answers each close request by requesting Exit or by dismissing it; until it does, the request counts as being handled. A second close request while a game's handler is still handling the first requests Exit regardless of the handler, so a broken confirmation never traps the player. A close request received in Exit ends the process at once (ENG-LOOP, Exit). The OS's own quit requests, SIGTERM and SIGINT on Linux and logoff or shutdown on Windows, are not close requests: they skip the game's handler and request Exit at once, so a confirmation never stalls an OS shutdown. Exit then waits for a save in progress without a time limit (ENG-LOOP, Exit); an OS that kills the process during that wait leaves the previous save intact (ENG-GOAL-013).
+**Close requests**, from the window's close button or the OS shortcut such as Alt+F4, emit a close-request event. A game may handle it, for example by asking whether to quit without saving. Without a handler, the engine requests the Exit transition (ENG-ARCH, Application states), which finishes a save in progress first. The handler answers each close request by requesting Exit or by dismissing it; until it does, the request counts as being handled. A second close request while a game's handler is still handling the first requests Exit regardless of the handler, so a broken confirmation never traps the player. The handler is called in every state except Exit; a close request received in Exit is handled as ENG-LOOP defines: ignored in Exit's first 2 s, so a double-click never abandons a save, and ending the process at once after that (ENG-LOOP, Exit). The OS's own quit requests, SIGTERM and SIGINT on Linux and logoff or shutdown on Windows, are not close requests: they skip the game's handler and request Exit at once, so a confirmation never stalls an OS shutdown. Exit then waits for a save in progress without a time limit (ENG-LOOP, Exit); an OS that kills the process during that wait leaves the previous save intact (ENG-GOAL-013).
 
 **Focus loss** is handled the same way in every application state:
 
@@ -118,7 +118,7 @@ Raw device input reaches only these readers: the UI toolkit's pointer input, tex
 | 2D axis | A vector of length at most 1 | A stick, or four keys |
 | 2D delta | Motion since the last tick that received input, and zero on a tick without motion | Mouse motion, the wheel, or a gamepad's gyroscope |
 
-Mouse motion is in the pixels of relative motion that SDL reports, and wheel motion in steps. Each action has exactly one value type. Looking with the mouse and with a stick are therefore two actions, a 2D delta and a 2D axis, which the game combines into camera motion.
+Mouse motion is in raw device counts, independent of the display's scale factor and of OS pointer acceleration, and wheel motion in steps. Outside mouse capture, mouse 2D deltas read zero, since the cursor then belongs to the UI. Each action has exactly one value type. Looking with the mouse and with a stick are therefore two actions, a 2D delta and a 2D axis, which the game combines into camera motion.
 
 #### Action sets
 
@@ -141,7 +141,7 @@ Device input is turned into action values in step 1 of the frame sequence:
   - A button action is **down on a tick** if any of its inputs is held in the frame's held state, or was pressed since the previous tick. The **held count** is the number of consecutive ticks, up to and including the current one, in which the action was down. Every tick of a frame increments it; a frame without ticks leaves it unchanged.
   - A press and release within one frame give the next tick both the press and the release edge, and a held count of 1. Several presses of one input within a frame give the next tick that many presses and releases, so 5 wheel steps in one frame are 5 presses.
   - A trigger, stick direction, or other analog input bound to a button action is down from when its value reaches the binding's press threshold until it falls below its release threshold. Both are per-binding settings of the default bindings. The thresholds are checked on every axis event SDL delivers, not only on the frame's held state, so a tap shorter than a frame still gives a press and a release, and code that tests for a held count of at least 1 sees it.
-- **Key repeat**: keys bound to actions in sets enabled by screens pass on the OS's key repeat. A key's repeats count only after its press was seen while the set was enabled; a key held when the set is enabled gives no repeats until it is released and pressed again, so opening a screen never fires an action by itself. A button action receives each repeat as a press edge, and an axis bound to keys as a repeat of that key's direction, so holding a direction scrolls a menu (ENG-UI, Menu actions). Sticks and gamepad buttons, the d-pad included, have no OS repeat; the UI toolkit repeats their navigation itself (ENG-UI, Menu actions). Simulation actions never receive repeat.
+- **Key repeat**: keys bound to actions in sets enabled by screens pass on the OS's key repeat. A key's repeats count only after its press was seen while the set was enabled; a key held when the set is enabled gives no repeats until it is released and pressed again, so opening a screen never fires an action by itself. A button action receives each repeat as a press edge, and an axis bound to keys as a repeat of that key's direction, so holding a direction scrolls a menu (ENG-UI, Menu actions). An axis action that repeats reports, besides its value, a step count: the presses and repeats of its directions since its previous read, so a screen tells a repeat from a direction that is merely held. Sticks and gamepad buttons, the d-pad included, have no OS repeat; the UI toolkit repeats their navigation itself (ENG-UI, Menu actions). Simulation actions never receive repeat.
 
 An action receives repeats only if it is registered as repeating, as navigation and scrolling are; confirm and cancel aren't, so holding Enter never confirms a screen that the first press opened.
 
@@ -153,7 +153,7 @@ Patterns such as tap versus hold or double taps are game code built on the held 
 
 **Default bindings** are data content, so they can be tuned and hot-reloaded without rebuilding. Each keyboard binding states whether it matches the key's position (scancode) or its label (keycode): movement keys typically match by position, so they work on any layout, and mnemonic keys, such as I for inventory, by label. A label binding also names a position; when the active layout has no key with that label, as with a Latin letter on a Russian or Greek layout, the binding falls back to that position. A binding to a generic joystick names the device's GUID and the axis, button, or hat index.
 
-**Player overrides** are stored in the user data directory and replace the default binding of an action without changing the content. A rebound key keeps the match kind of the binding it replaces, and a label binding takes the rebound key's position as its fallback.
+**Player overrides** are stored in the user data directory and replace the default binding of an action without changing the content. A rebound key keeps the match kind of the binding it replaces, and a label binding takes the rebound key's position as its fallback. An override replaces one slot, the primary or the secondary binding of one device type, and can set it to unbound, which differs from having no override. On load, an override that names an action no longer registered is dropped with a warning. An override that conflicts within a set with a default binding added later, by a game update or a mod, keeps the player's binding and unbinds the conflicting default, with a warning.
 
 A **binding** is one source: a single input, or a group of keys that drives an axis, two for a 1D axis and four for a 2D axis. Each action can have up to two bindings, a primary and a secondary, per device type: keyboard and mouse, gamepad, and joystick. Key combinations such as Ctrl+S are not supported, so a modifier key, such as Shift for sprinting, is never ambiguous.
 
@@ -163,8 +163,8 @@ A **binding** is one source: a single input, or a group of keys that drives an a
 | --- | --- | --- |
 | Dead zone | Default bindings | Radial for sticks, so diagonals are not cut off, and on the magnitude for 1D axes and triggers; inputs inside it read as zero, and the rest is rescaled to start at zero. |
 | Response curve | Default bindings | Maps the magnitude after the dead zone, for example linear or squared for finer aim. |
-| Sensitivity | Player setting | Scales the result. For axes, the scaled value is then clamped to the value type's range. |
-| Invert | Player setting | Per axis, for example inverted vertical look. |
+| Sensitivity | Player setting | Scales the result. A 1D axis is then clamped to its range, and a 2D axis's length to 1, keeping its direction. |
+| Invert | Player setting | Per action and per component, x or y, for example inverted vertical look. |
 
 Player settings for tuning are stored with the binding overrides.
 
@@ -189,11 +189,11 @@ The engine distinguishes four locations:
 | Location | Contains | Default on Windows | Default on Linux |
 | --- | --- | --- | --- |
 | Install directory | Executable, SDL, shipped content packages | Where the game was installed | Where the game was installed |
-| User data directory | Saves, settings, binding overrides, `mods/` (ENG-MOD), editor state (ENG-EDIT), logs, crash reports | `%LOCALAPPDATA%\<Game>\data` | `$XDG_DATA_HOME/<game>`, usually `~/.local/share/<game>` |
-| Cache directory | Files that can be regenerated, such as shader caches and cooked mods | `%LOCALAPPDATA%\<Game>\cache` | `$XDG_CACHE_HOME/<game>`, usually `~/.cache/<game>` |
+| User data directory | Saves, settings, binding overrides, `mods/` (ENG-MOD), editor state (ENG-EDIT), logs, crash reports | `%LOCALAPPDATA%\<Game>\data` | `$XDG_DATA_HOME/<Game>`, usually `~/.local/share/<Game>` |
+| Cache directory | Files that can be regenerated, such as shader caches and cooked mods | `%LOCALAPPDATA%\<Game>\cache` | `$XDG_CACHE_HOME/<Game>`, usually `~/.cache/<Game>` |
 | Temporary directory | Fallback for crash reports (ENG-ARCH, Error handling and panics) | The system's temporary directory | The system's temporary directory |
 
-`<Game>` and `<game>` both stand for the one directory name each game registers, used verbatim on both OSes; the different case only follows each OS's convention in the table. A relative or empty `XDG_DATA_HOME` or `XDG_CACHE_HOME` is ignored, as the XDG Base Directory specification requires. Deleting the cache directory is always safe: the engine regenerates its content, at the cost of a slower next start.
+`<Game>` stands for the one directory name each game registers, used verbatim on both OSes. The name consists of ASCII letters, digits, hyphens, and underscores, so it is valid on both file systems; registering another name is a bug and panics. A relative or empty `XDG_DATA_HOME` or `XDG_CACHE_HOME` is ignored, as the XDG Base Directory specification requires. Deleting the cache directory is always safe: the engine regenerates its content, at the cost of a slower next start.
 
 **Startup order**: before Boot does anything else, the facade resolves the directories in this order, and nothing is written to the user data directory before step 3:
 
@@ -204,7 +204,7 @@ The engine distinguishes four locations:
 
 The command-line option sets the user data directory for one run, for tests and for several builds side by side; it overrides portable mode, and the cache directory then defaults to a `cache` folder inside it, so side-by-side instances never share cooked mods. Players can't move the directories from the game; portable mode covers a game kept on another drive.
 
-Messages during startup, such as the already-running message and fatal environment errors, use SDL's native message box, since they appear before rendering and the UI exist. They are player-visible text shown before content is loaded, so their translations are compiled into the executable, and they use the language saved in the settings if those can be read, otherwise the OS's UI language, otherwise the game's default language.
+Messages during startup, such as the already-running message and fatal environment errors, use SDL's native message box, since they appear before rendering and the UI exist. They are player-visible text shown before content is loaded, so their translations are compiled into the executable, and they use the language saved in the settings if those can be read, otherwise the OS's UI language, otherwise the game's default language. The facade owns these messages; at build time it compiles in their translations from the game's PO files (ENG-LOC), and at startup it reads only the language from the settings file.
 
 **Single instance**: the engine locks its user data directory at startup, before writing anything else there, with an exclusive lock on a lock file in it (`flock` on Linux, `LockFileEx` on Windows). If another instance holds the lock, the engine shows a message saying the game is already running and exits without writing any file. Two instances can run side by side only with different user data directories, for example through the command-line option. The OS releases the lock when a process ends, so a crash never leaves a stale lock. On a file system that doesn't support the lock, the engine runs without the check and logs a warning.
 
@@ -263,6 +263,9 @@ How the Windows build is produced:
 | The window can't be created | A fatal environment error naming the cause. |
 | A user data or cache directory, or the lock file, can't be created | A fatal environment error naming the folder (see File system paths). |
 | A gamepad mapping file is malformed | Its errors are logged with the file and line, and SDL's database stays in use. |
+| A gamepad mapping file can't be read | Logged with the file, and handled as a missing file. |
+| SDL's gamepad or joystick subsystem fails to initialize | Logged; the game runs with keyboard and mouse only. |
+| The compositor refuses borderless fullscreen | The window stays in its previous mode, and a warning is logged. |
 
 ### Testing
 
@@ -322,11 +325,11 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-023** (MUST): A button action reports, on each tick, its press and release edges and its held count, as defined in this spec.
   - Accept: In a scripted test run, holding a bound key for exactly 30 ticks reports held counts 1 to 30 on consecutive ticks, at frame caps of 30 fps and 144 fps. A press and release within one frame, at 30 fps, gives the next tick both edges and a held count of 1.
 - **ENG-PLAT-024** (MUST): Axis bindings apply a radial dead zone and a response curve from the default bindings, and sensitivity and invert from the player settings.
-  - Accept: With a dead zone of 0.15 and a linear curve, stick input at magnitude 0.10 reads 0, at 0.575 reads 0.50 ± 0.01, and at 45° reads equal x and y within 0.01. Setting invert on vertical look and sensitivity 2.0 turns a vertical input of 0.25 into −0.50 ± 0.01, and an input of 0.75 into −1.0, clamped. Two sticks at equal magnitude give the first-connected one's direction.
+  - Accept: With a dead zone of 0.15 and a linear curve, stick input at magnitude 0.10 reads 0, at 0.575 reads 0.50 ± 0.01, and at 45° reads equal x and y within 0.01. A stick at (0.6, 0.6) with sensitivity 2.0 reads length 1.0 ± 0.01 at 45°. Setting invert on vertical look and sensitivity 2.0 turns a vertical input of 0.25 into −0.50 ± 0.01, and an input of 0.75 into −1.0, clamped. Two sticks at equal magnitude give the first-connected one's direction.
 - **ENG-PLAT-025** (MUST): The player can cap the frame rate in settings, independently of vsync.
   - Accept: With vsync off, a cap of 60 in the test game's main menu gives a mean frame time of 16.67 ms ± 0.1 ms over 600 frames, and every frame that did not end after its target lasts 16.67 ms ± 1 ms, on both OSes. A cap of 30 gives a mean of 33.33 ms ± 0.2 ms, with vsync off and with vsync on at a 60 Hz refresh.
 - **ENG-PLAT-026** (MUST): By default, the user data directory and the cache directory are the OS folders defined in this spec.
-  - Accept: On a fresh install of the test game, a save, the settings, and the log appear under `%LOCALAPPDATA%\<Game>\data` on Windows and `~/.local/share/<game>` on Linux, and the shader cache under `%LOCALAPPDATA%\<Game>\cache` and `~/.cache/<game>`. Nothing is written under `%APPDATA%`.
+  - Accept: On a fresh install of the test game, a save, the settings, and the log appear under `%LOCALAPPDATA%\<Game>\data` on Windows and `~/.local/share/<Game>` on Linux, and the shader cache under `%LOCALAPPDATA%\<Game>\cache` and `~/.cache/<Game>`. Nothing is written under `%APPDATA%`.
 - **ENG-PLAT-027** (MUST): The engine runs correctly after its cache directory is deleted.
   - Accept: Deleting the test game's cache directory between two runs leaves saves and settings intact; the second run reaches the main menu and loads a save without errors.
 - **ENG-PLAT-028** (MUST): With a file named `portable` next to the executable and no command-line location, the engine creates and writes nothing in the default OS user data and cache directories.
@@ -342,20 +345,20 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-034** (MUST): A second instance using the same user data directory shows a message and exits without writing any file.
   - Accept: Starting the test game while it already runs shows the already-running message in the second instance, which exits. Comparing the user data directory just before and just after the second instance runs, no file is created, deleted, or changed, other than the first instance's own log file. After killing the first instance, the next start succeeds.
 - **ENG-PLAT-035** (MUST): The platform crate reports the window's size in physical pixels and the display's scale factor.
-  - Accept: In borderless fullscreen on a 3840×2160 display at 150 % scaling, on Windows, X11, and Wayland, the reported size is 3840×2160 and the reported scale factor is 1.5.
+  - Accept: In borderless fullscreen on a 3840×2160 display at 150 % scaling, on Windows, X11 with `Xft.dpi` set to 144, and Wayland, the reported size is 3840×2160 and the reported scale factor is 1.5.
 - **ENG-PLAT-036** (MUST): Several inputs driving one action combine as defined in this spec: buttons by any input down, axes by the largest magnitude, four keys as a normalized vector, deltas by sum.
-  - Accept: In a test of the mapping, W plus a stick pushed forward to 0.5 reads 1.0 forward; W plus D reads (0.71, 0.71) ± 0.01; A plus D reads 0; releasing one of two pressed bindings of a button gives no release edge; two mice moving 10 and 5 pixels along x in one tick read 15.
+  - Accept: In a test of the mapping, W plus a stick pushed forward to 0.5 reads 1.0 forward; W plus D reads (0.71, 0.71) ± 0.01; A plus D reads 0; releasing one of two pressed bindings of a button gives no release edge; two mice moving 10 and 5 counts along x in one tick read 15.
 - **ENG-PLAT-037** (MUST): Disabling an action set while one of its inputs is held reads the action as released without a release edge; enabling a set while an input is held reads it as held without a press edge.
   - Accept: In the test game, holding E while the dialogue screen closes gives no release edge to the dialogue set and no press edge to the on-foot set's interact action on any tick.
 - **ENG-PLAT-038** (MUST): A key repeat on a key bound to an action in a set enabled by a screen reaches that action as a repeat press, for buttons and key-bound axes alike.
-  - Accept: Holding the down arrow, bound to the menu navigate axis, for 2 s in the test game's main menu moves focus once on the press and once per OS repeat after that, and holding a stick or the d-pad down moves it at the UI toolkit's repeat rate. Holding E past the OS repeat delay while it opens the dialogue screen picks no reply until E is released and pressed again.
+  - Accept: Holding the down arrow, bound to the menu navigate axis, for 2 s in the test game's main menu moves focus once on the press and once per OS repeat after that, with the navigate axis reporting a step count of 1 on each such frame and 0 between them, and holding a stick or the d-pad down moves it at the UI toolkit's repeat rate. Holding E past the OS repeat delay while it opens the dialogue screen picks no reply until E is released and pressed again.
 - **ENG-PLAT-039** (MUST): No binding is a key combination.
   - Accept: The rebinding screen offers no way to bind a combination, and a default bindings file containing one fails validation with the file and line.
 - **ENG-PLAT-040** (MUST): The Linux release build starts with Mesa's Vulkan drivers on the current Fedora release.
   - Accept: On a fresh install of the current Fedora release using Mesa's software Vulkan driver, the test game reaches the main menu, and `ldd` on the executable and every bundled library lists no `libstdc++`.
 - **ENG-PLAT-041** (MUST): The Windows build runs on a fresh Windows install without a Visual C++ redistributable.
   - Accept: On a fresh Windows 11 install with only a GPU driver added, the test game reaches the main menu. The imports of the executable and of every shipped DLL list only DLLs that are part of Windows or ship with the game.
-- **ENG-PLAT-042** (MUST): When the display used for borderless fullscreen is disconnected, the window moves to the primary display and stays in borderless fullscreen.
+- **ENG-PLAT-042** (MUST): On Windows and X11, when the display used for borderless fullscreen is disconnected, the window moves to the primary display and stays in borderless fullscreen.
   - Accept: Unplugging the second display while the test game runs in borderless fullscreen on it, on Windows and X11, leaves the game in borderless fullscreen on the primary display at its resolution within 1 s, without a crash.
   - Why: Wayland is left out because there the compositor, not the engine, places the window.
 - **ENG-PLAT-043** (MUST): A button action receives every press and release of its combined state since the previous tick, however many fall into one frame.
@@ -378,6 +381,12 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-051** (MUST): A user data or cache directory, or a lock file, that can't be created is a fatal environment error naming the folder.
   - Accept: Starting the test game with the command-line option pointing into a read-only directory shows a message naming the folder, exits with a non-zero code, and writes no crash report.
   - Refs: ENG-ARCH-027
+- **ENG-PLAT-052** (MUST): During mouse capture, the cursor is hidden and locked to the window, and mouse motion arrives as raw counts without OS pointer acceleration.
+  - Accept: On Windows, X11, and Wayland, with OS pointer acceleration on, 1,000 counts of captured motion injected at the device level sum to a delta of 1,000 ± 1, the cursor stays hidden inside the window, and after focus is lost and regained, capture stays off until the test game requests it.
+- **ENG-PLAT-053** (MUST): Startup messages use the language saved in the settings, otherwise the OS's UI language, otherwise the game's default language.
+  - Accept: With the test game's second language saved in the settings, the already-running message shows in that language. With the settings file unreadable and the OS's UI language set to the second language, it shows in that language too, and with neither, in the default language.
+- **ENG-PLAT-054** (MUST): A player override that names an unregistered action, or that conflicts with a default binding added later, is resolved on load with a warning.
+  - Accept: An override file with an override for a removed action, and one for a key that a later default bindings file binds to another action in the same set, loads with two warnings: the first override is dropped, and the second keeps the player's key while the conflicting default is unbound.
 
 ## Open questions
 

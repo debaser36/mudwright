@@ -140,7 +140,7 @@ An area's entities are those the area record assigns to it, except the ones in t
 
 Assumption: until its collider is ready, a loose object stays where it spawned and is not simulated, and an item can't be picked up before its mesh is drawn. A run-time spawn whose assets are already loaded, the usual case for items the player carries, attaches its parts in the frame it spawns.
 
-In states that run ticks, spawning is time-sliced like the rest of step 2, so a large area spawns over several frames (ENG-ARCH, Frame sequence). An area counts as loaded when its last entity has spawned.
+Spawning is time-sliced like the rest of step 2, at the slice ENG-ARCH sets per state, so outside Boot, Loading, Hold, and Edit's world load a large area spawns over several frames (ENG-ARCH, Frame sequence). An area counts as loaded when its last entity has spawned.
 
 Unloading reverses this: changed state is stored, the entities despawn, scenery is removed, and the load group is dropped. It runs in step 2 and is time-sliced too.
 
@@ -306,8 +306,8 @@ Assumption: components are compared by their cooked bytes. An entity that takes 
   - Refs: ENG-ARCH-017
 - **ENG-WORLD-024** (MUST): Every persistent entity is exactly one of pristine, live, stored, or destroyed.
   - Accept: Saves taken in every frame of a partly spawned test area, with one entity in each state, each load to a world with every entity of the area present exactly once, or absent if destroyed, with its state at the time of the save.
-- **ENG-WORLD-025** (MUST): In states that run ticks, spawning and unloading an area are time-sliced.
-  - Accept: A test area of 5,000 entities spawns over several frames, none of them a hitch, while ENG-ASSET-028 holds. In Hold, the same area spawns in one pass.
+- **ENG-WORLD-025** (MUST): Outside Boot, Loading, Hold, and Edit's world load, spawning and unloading an area are time-sliced at 1.0 ms per frame (ENG-ARCH, Frame sequence).
+  - Accept: A test area of 5,000 entities spawns over several frames, none of them a hitch, while ENG-ASSET-028 holds, in Play and in Paused. In Hold, the same area spawns in one pass.
 - **ENG-WORLD-026** (MUST): A placed entity's persistent ID is the XXH3-64 hash, with the default seed, of the UTF-8 string `<entry ID>#<name>`, with the top bit set.
   - Accept: A test computes the IDs of 1,000 entry and name pairs in Linux and Windows builds. Both match values computed independently by a reference XXH3 tool, and the top bit is set on each.
   - Refs: ENG-ARCH-025

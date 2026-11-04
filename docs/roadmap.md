@@ -19,5 +19,4 @@ The order in which docs get written. This file only plans; the status of written
 
 ## Phase 3: Handoff to implementation
 
-1. **Full review cycle**: once all specs are written, review every spec again, in rounds, until a round finds nothing left to fix. Specs accepted after a single review get their full review here.
-2. **Milestones** and a first playable vertical slice, with the specs each milestone implements. After this, the project switches from docs to code.
+1. **Milestones** and a first playable vertical slice, with the specs each milestone implements. After this, the project switches from docs to code.

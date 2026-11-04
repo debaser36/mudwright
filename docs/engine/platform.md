@@ -44,7 +44,7 @@ The engine is DPI-aware on both OSes: the window reports its size in physical pi
 
 Assumption: the window mode, the display used for borderless fullscreen, and the windowed size and position are part of the settings and restored on the next start. Wayland lets applications neither read nor set a window's position, nor reliably choose the display, so there only the size and mode are restored, and the compositor places the window. A saved position or display that is no longer connected falls back to the primary display.
 
-Assumption: a minimized window that reports a size of 0×0 counts as hidden (see OS events), and no resize to 0×0 reaches render.
+A minimized window that reports a size of 0×0 counts as hidden (see OS events), and no resize to 0×0 reaches render.
 
 If the display used for borderless fullscreen is disconnected, the window moves to the primary display and stays in borderless fullscreen at that display's resolution. A window that moves to a display with another scale factor gets a scale-factor event, and the rendering spec renders at the new physical size.
 
@@ -56,7 +56,7 @@ The platform crate reads all pending OS events in step 1 of the frame sequence (
 
 **Close requests**, from the window's close button or the OS shortcut such as Alt+F4, emit a close-request event. A game may handle it, for example by asking whether to quit without saving. Without a handler, the engine requests the Exit transition (ENG-ARCH, Application states), which finishes a save in progress first. The handler answers each close request by requesting Exit or by dismissing it; until it does, the request counts as being handled. A second close request while a game's handler is still handling the first requests Exit regardless of the handler, so a broken confirmation never traps the player. A close request received in Exit ends the process at once (ENG-LOOP, Exit). The OS's own quit requests count as close requests: SIGTERM and SIGINT on Linux, and logoff or shutdown on Windows.
 
-Assumption: OS quit requests skip the game's handler and request Exit at once, so a confirmation never stalls an OS shutdown.
+OS quit requests skip the game's handler and request Exit at once, so a confirmation never stalls an OS shutdown.
 
 **Focus loss** is handled the same way in every application state:
 
@@ -78,7 +78,7 @@ Keyboard, mouse, every connected gamepad, and every connected generic joystick a
 
 **Text input** is a separate stream from key events. It is on only while a text field has focus, and delivers composed text, so an IME can be added later without changing the API (ENG-ARCH, Kept-possible checklist). While it is on, the UI receives the composed text and the key events it needs for editing.
 
-Assumption: while text input is on, keys that produce text drive no action; only keys that produce none, such as Esc, Enter, Tab, and the arrow keys, still reach the actions of enabled sets.
+While text input is on, keys that produce text drive no action; only keys that produce none, such as Esc, Enter, Tab, and the arrow keys, still reach the actions of enabled sets.
 
 **Mouse**: buttons, wheel, and cursor position. The wheel reports motion on two axes, with vertical steps also usable as two buttons, wheel up and wheel down. Fractional steps add up, and each whole step gives one press and one release. During mouse capture, used for mouse-look, the cursor is hidden and locked to the window, and the crate reports relative motion. Focus loss releases capture (see OS events).
 
@@ -90,7 +90,7 @@ Assumption: captured motion is raw, without the OS's pointer acceleration, and f
 - Rumble on the two main motors.
 - Gyroscope readings, on pads that have one, as angular velocity in degrees per second, calibrated by SDL, on SDL's sensor axes.
 
-Assumption: devices connected before start emit a connect event each in the first frame, like devices connected later. A new rumble request replaces the pad's active rumble, and rumble stops on focus loss, on disconnect, and when Exit is entered.
+Devices connected before start emit a connect event each in the first frame, like devices connected later. A new rumble request replaces the pad's active rumble, and rumble stops on focus loss, on disconnect, and when Exit is entered.
 
 Touchpads, light bars, and trigger rumble are not supported. SDL offers them, so adding one later changes no existing API.
 
@@ -142,9 +142,9 @@ Device input is turned into action values in step 1 of the frame sequence:
   - A trigger, stick direction, or other analog input bound to a button action is down from when its value reaches the binding's press threshold until it falls below its release threshold. Both are per-binding settings of the default bindings. The thresholds are checked on every axis event SDL delivers, not only on the frame's held state, so a tap shorter than a frame still gives a press and a release, and code that tests for a held count of at least 1 sees it.
 - **Key repeat**: keys bound to actions in sets enabled by screens pass on the OS's key repeat. A key's repeats count only after its press was seen while the set was enabled; a key held when the set is enabled gives no repeats until it is released and pressed again, so opening a screen never fires an action by itself. A button action receives each repeat as a press edge, and an axis bound to keys as a repeat of that key's direction, so holding a direction scrolls a menu (ENG-UI, Menu actions). Sticks have no OS repeat; the UI toolkit repeats stick navigation itself. Simulation actions never receive repeat.
 
-Assumption: an action receives repeats only if it is registered as repeating, as navigation and scrolling are; confirm and cancel aren't, so holding Enter never confirms a screen that the first press opened.
+An action receives repeats only if it is registered as repeating, as navigation and scrolling are; confirm and cancel aren't, so holding Enter never confirms a screen that the first press opened.
 
-Assumption: the default press threshold is 0.5 and the release threshold 0.4, so a stick resting near the threshold doesn't chatter.
+The default press threshold is 0.5 and the release threshold 0.4, so a stick resting near the threshold doesn't chatter.
 
 Patterns such as tap versus hold or double taps are game code built on the held count, which keeps bindings simple and makes the patterns depend on ticks, not frame timing. A button that became down without a press edge, after its set was enabled or focus returned, has a held count like any other, so these patterns start only from a down period that began with a press edge.
 
@@ -175,7 +175,7 @@ Assumption: the platform crate defines the binding types and the mapping from de
 
 The engine measures time with the standard library's monotonic clock (`std::time::Instant`), which the core crate's per-phase timers (ENG-CORE) and the accumulator (ENG-ARCH, Main loop and timing) read. The platform crate adds no clock of its own, so the core crate needs nothing from a higher layer. ADR-0005 counts timing among what SDL covers; the engine doesn't use SDL's clock, because the core crate in layer 0 can't reach the platform crate. The platform crate provides the precise sleep used by the frame cap.
 
-Assumption: the precise sleep is `SDL_DelayPrecise`, which sleeps coarsely and then spins.
+The precise sleep is `SDL_DelayPrecise`, which sleeps coarsely and then spins.
 
 **Frame cap**: the player can cap the frame rate in settings, with presets of 30, 60, 120, and 144 frames per second, unlimited, and a custom value from 20 to 500. The cap is independent of vsync, which belongs to rendering. At the end of a frame, the engine waits until the frame's target end time, using a precise sleep that sleeps coarsely and then spins for the last part. Each target is the previous target plus the frame period, not the end of the previous frame plus the period, so wake-up delays don't add up. If a frame ends after its target, the next target is computed from that frame's end instead. The time spent waiting counts as waiting, not as main-thread time (ENG-ARCH, Frame budget).
 
@@ -203,11 +203,11 @@ The engine distinguishes four locations:
 
 The command-line option sets the user data directory for one run, for tests and for several builds side by side; it overrides portable mode, and the cache directory then defaults to a `cache` folder inside it, so side-by-side instances never share cooked mods. Players can't move the directories from the game; portable mode covers a game kept on another drive.
 
-Assumption: messages during startup, such as the already-running message and fatal environment errors, use SDL's native message box, since they appear before rendering and the UI exist. They are player-visible text shown before content is loaded, so their translations are compiled into the executable, and they use the language saved in the settings if those can be read, otherwise the OS's UI language, otherwise the game's default language.
+Messages during startup, such as the already-running message and fatal environment errors, use SDL's native message box, since they appear before rendering and the UI exist. They are player-visible text shown before content is loaded, so their translations are compiled into the executable, and they use the language saved in the settings if those can be read, otherwise the OS's UI language, otherwise the game's default language.
 
 **Single instance**: the engine locks its user data directory at startup, before writing anything else there, with an exclusive lock on a lock file in it (`flock` on Linux, `LockFileEx` on Windows). If another instance holds the lock, the engine shows a message saying the game is already running and exits without writing any file. Two instances can run side by side only with different user data directories, for example through the command-line option. The OS releases the lock when a process ends, so a crash never leaves a stale lock. On a file system that doesn't support the lock, the engine runs without the check and logs a warning.
 
-**Portable mode**: if a file named `portable` lies next to the executable, the user data and cache directories default to folders next to the executable instead of the OS folders. Assumption: they are named `data` and `cache`. This suits a game unzipped to a USB stick or several test builds side by side.
+**Portable mode**: if a file named `portable` lies next to the executable, the user data and cache directories default to folders next to the executable instead of the OS folders. They are named `data` and `cache`. This suits a game unzipped to a USB stick or several test builds side by side.
 
 The install directory is treated as read-only: the engine never writes there, except in portable mode.
 
@@ -220,7 +220,7 @@ Supported operating systems:
 | Windows | Windows 11, and Windows 10 22H2 on a best-effort basis | Windows 11 on the reference machine; nothing verifies Windows 10. |
 | Linux | Distributions whose glibc is at least the glibc floor, on Wayland or X11 | The reference machine's distribution, plus the release checks in ENG-PLAT-002. |
 
-Assumption: the user data directory uses the roaming `%APPDATA%`, so saves and settings follow a roaming profile; logs and crash reports are small enough to roam with them.
+The user data directory uses the roaming `%APPDATA%`, so saves and settings follow a roaming profile; logs and crash reports are small enough to roam with them.
 
 Assumption: the reference machine runs Windows 11. Windows 10, past its end of support, is best effort: its bugs are fixed when reported, but no requirement or budget is verified on it.
 
@@ -269,7 +269,7 @@ How the Windows build is produced:
 
 The platform crate has a test double below the mapping layer, a test hook like the others (ENG-ARCH, Reproducibility). It injects device events (key presses, axis values, button presses, connects and disconnects, sensor readings) and records the rumble and sensor calls that would reach SDL. Tests of the mapping from device input to actions, and the Accept lines of this spec that name a test double, use it.
 
-Assumption: CI runs tests that need a real window under a virtual display: Xvfb for X11 and a headless Wayland compositor on Linux, the runner's desktop session on Windows.
+CI runs tests that need a real window under a virtual display: Xvfb for X11 and a headless Wayland compositor on Linux, the runner's desktop session on Windows.
 
 ## Requirements
 
@@ -337,7 +337,6 @@ Assumption: CI runs tests that need a real window under a virtual display: Xvfb 
 - **ENG-PLAT-032** (RETIRED): Chosen locations were removed; a default directory that can't be created or written is a fatal environment error.
 - **ENG-PLAT-033** (MUST): A close request emits an event that a game may handle; without a handler, on a second close request while the first is handled, or for the OS's quit signals, the engine requests Exit, which finishes a save in progress first.
   - Accept: In a build of the test game without a close handler, Alt+F4 during a save exits after the save completes, and the save loads. With the test game's confirmation handler, Alt+F4 shows the confirmation, and a second Alt+F4 exits. On Linux, SIGTERM in Play exits like Alt+F4 without a handler, and with the confirmation handler it exits without showing the confirmation.
-  - Why: Assumption: OS quit signals skip the game's handler.
   - Refs: ENG-LOOP-020
 - **ENG-PLAT-034** (MUST): A second instance using the same user data directory shows a message and exits without writing any file.
   - Accept: Starting the test game while it already runs shows the already-running message in the second instance, which exits. Comparing the user data directory just before and just after the second instance runs, no file is created, deleted, or changed, other than the first instance's own log file. After killing the first instance, the next start succeeds.
@@ -361,10 +360,8 @@ Assumption: CI runs tests that need a real window under a virtual display: Xvfb 
   - Accept: Through the test double, 5 wheel-down steps within one frame give the next tick 5 presses and 5 releases of an action bound to wheel down.
 - **ENG-PLAT-044** (MUST): An analog input bound to a button action gives a press and a release for a tap shorter than a frame, and no edges while it stays between the release and the press threshold.
   - Accept: Through the test double, at 30 fps, a trigger pressed fully and released within 5 ms gives the next tick a press and a release. A stick jittering between 0.42 and 0.55 for 2 s, after one press, gives no further edge until it falls below 0.4.
-  - Why: Assumption: the default thresholds of 0.5 and 0.4.
 - **ENG-PLAT-045** (MUST): While text input is on, keys that produce text drive no action.
   - Accept: Typing "E" into a text field of the test game, with E bound to an action in an enabled set, puts E in the field, and the action receives no press. Esc in the same field still closes the screen.
-  - Why: Assumption: which keys still reach actions while text input is on.
 - **ENG-PLAT-046** (MUST): A failure to initialize SDL, reach a display server, or create the window is a fatal environment error.
   - Accept: Starting the test game on Linux with `WAYLAND_DISPLAY` and `DISPLAY` both unset, and with window creation made to fail by a test hook, each shows or logs a message naming the cause, exits with a non-zero code, and writes no crash report.
   - Refs: ENG-ARCH-027

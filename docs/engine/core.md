@@ -60,7 +60,7 @@ A per-crate override of the level is set by the `MUDWRIGHT_LOG` environment vari
 
 Assumption: five levels (error, warn, info, debug, trace), with info as the default in release builds and debug in development builds. The platform spec defines the user data directory.
 
-Assumption: a log call formats its line on the calling thread and appends it to an in-memory buffer; a worker job writes the buffer to the file, so the main thread never waits for file I/O. The time a log call takes counts toward the step that makes it.
+A log call formats its line on the calling thread and appends it to an in-memory buffer; a worker job writes the buffer to the file, so the main thread never waits for file I/O. The time a log call takes counts toward the step that makes it.
 
 #### Per-phase timers
 
@@ -90,7 +90,7 @@ Every step and every piece of engine work that isn't a system counts toward one 
 - A **timing capture** writes the times of a chosen number of frames to a file. Core provides the call that starts one and a test hook that triggers it; how a player starts one, for a bug report, belongs to the diagnostics spec. Each row is one frame: the frame index, the number of ticks the frame ran, the dropped-tick count (ENG-ARCH, Main loop and timing), the time of each step, the time of the save point, the frame's main-thread time, and the time of each subsystem row, the simulation subsystems summed over the frame's ticks. A subsystem's mean per tick is the sum of its times divided by the sum of the tick counts. Statistics such as the mean and the 99th percentile are computed from timing captures, which is how ENG-ARCH-008 and ENG-ARCH-014 are checked.
 - The core crate exposes the current times to other crates. Displaying them, for example in an overlay, belongs to the diagnostics spec.
 
-Assumption: timing captures are CSV files, written to the user data directory.
+Timing captures are CSV files, written to the user data directory.
 
 #### Worker pool
 
@@ -107,7 +107,7 @@ At Exit, running jobs and queued urgent jobs finish, and queued background jobs 
 
 The assets and streaming spec decides how short a job must be.
 
-Assumption: step 2 applies results in the order the jobs finished. Streaming and hot reload are outside reproducibility (ENG-ARCH, Reproducibility), so completion order is enough; a submitter whose results must apply in a fixed order orders them itself.
+Step 2 applies results in the order the jobs finished. Streaming and hot reload are outside reproducibility (ENG-ARCH, Reproducibility), so completion order is enough; a submitter whose results must apply in a fixed order orders them itself.
 
 #### Transition requests
 
@@ -125,7 +125,7 @@ An entity ID is a core handle (see Handles). Spawning returns a fresh ID; despaw
 
 Structural changes (spawn, despawn, component insert and removal, attaching, re-parenting, detaching, and resource insert, replacement, and removal) take exclusive access to the world, `&mut World`. Queries and resource access take shared access, `&World`, and check their borrows at run time (see Queries and borrowing). The compiler therefore rejects a structural change while any query or resource borrow is live; code that iterates records structural changes in a command buffer instead.
 
-Assumption: a direct structural change on a despawned or stale entity ID (insert, removal, despawn, attach, re-parent, detach, teleport) follows the command buffer's rule: it is skipped and logged at debug level (see Command buffer). Two systems that kill the same NPC in one tick, one directly and one through a buffer, then behave the same.
+A direct structural change on a despawned or stale entity ID (insert, removal, despawn, attach, re-parent, detach, teleport) follows the command buffer's rule: it is skipped and logged at debug level (see Command buffer). Two systems that kill the same NPC in one tick, one directly and one through a buffer, then behave the same.
 
 Assumption: the world has room for 2³² entity slots. The loaded world holds a few thousand entities (ADR-0002), so slot retirement on generation exhaustion never limits a game in practice.
 
@@ -199,7 +199,7 @@ The context gives a system its command buffer, its event readers, and the epoch 
 
 Assumption: when several systems are inserted at the same position, such as after the same named system, they run in registration order, together and directly at that position.
 
-Assumption: positions are resolved when startup ends, in registration order, so a game system can name a game system registered after it. Insertions that can't all be satisfied, such as A before B and B before A, are a bug and panic at startup, naming the systems.
+Positions are resolved when startup ends, in registration order, so a game system can name a game system registered after it. Insertions that can't all be satisfied, such as A before B and B before A, are a bug and panic at startup, naming the systems.
 
 #### Command buffer
 
@@ -249,7 +249,7 @@ The world's epoch starts at 1, and every system's last-run epoch, like any other
 
 **World replacement**: unloading the world, loading a save, and restoring an edit-mode snapshot replace the world's contents, all through one ECS operation that despawns every entity and replaces the world-state resources with the given ones, or removes them when the world is unloaded. The epoch never decreases, so no stamp ever looks older than a consumer's last run. On replacement, every consumer's last-run epoch is reset to 0, every removal log reports an overflow to its next query, and every event queue is emptied. Each consumer then sees the new world as on its first run, and rebuilds its own state, such as render objects, from it.
 
-Assumption: resources that aren't world state, such as the input snapshot, survive the replacement; code that owns one and needs it reset does so in a state hook (ENG-LOOP, Transitions).
+Resources that aren't world state, such as the input snapshot, survive the replacement; code that owns one and needs it reset does so in a state hook (ENG-LOOP, Transitions).
 
 - False positives remain possible: a write of an unchanged value still stamps. Consumers of change detection, such as render-extract and edit mode, must tolerate them.
 - Per-instance stamps cost 8 bytes per component instance, well under 1 MB for the loaded world (ADR-0002).
@@ -277,7 +277,7 @@ Events are typed messages from one system to others, such as "damage dealt" or "
 
 An event sent outside a tick, for example in step 2 of the frame sequence or in a state that runs no ticks, counts as sent in the next tick, so its lifetime starts when ticks resume. Events sent while no ticks run accumulate until then; this is accepted, because outside ticks only UI commands and worker results send events, and they send few.
 
-Assumption: sending an event of an unregistered type is a bug and panics, naming the type, as inserting an unregistered component does.
+Sending an event of an unregistered type is a bug and panics, naming the type, as inserting an unregistered component does.
 
 ## Requirements
 

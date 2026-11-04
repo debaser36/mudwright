@@ -118,7 +118,7 @@ Paused and Hold are both left by a resume. Paused therefore returns to Play or H
 
 A resume is valid whenever the current state is resumable, has a resume target, that target is registered, and its world requirement holds; it needs no entry in the transition table. Of the built-in states, only Paused and Hold are resumable, so a stale resume target, such as Main menu's Boot or Play's Loading, is never used. Hold may be entered from every state that runs ticks, built-in or registered, so a game declares only the transitions between its states and the others it names, such as Play to a cutscene.
 
-Assumption: a resume from a state that isn't resumable or has no resume target, such as Boot, is an invalid request (see Transitions). Only Paused, Hold, and registered states that declare it are resumable.
+A resume from a state that isn't resumable or has no resume target, such as Boot, is an invalid request (see Transitions). Only Paused, Hold, and registered states that declare it are resumable.
 
 ### Transitions
 
@@ -207,7 +207,7 @@ Hold is entered, through a hold request from the facade, when the surroundings t
 
 If the loading that Hold waits for fails, it is a load failure, whether the state is Hold or Paused entered from Hold. The world is unloaded, Main menu shows the error, and the player loses progress since their last save.
 
-Assumption: such failures indicate a damaged installation, so no retry path exists. A transient read error ends the same way.
+Such failures indicate a damaged installation, so no retry path exists. A transient read error ends the same way.
 
 How the data content spec handles invalid content in an area is separate: content that it accepts, perhaps with errors reported, is not a loading failure. The same holds for a failed asset, which the assets and streaming spec replaces with a placeholder.
 
@@ -235,7 +235,7 @@ Exit is a built-in state, entered from any state (ENG-ARCH's transition table). 
 
 The exit code is 0 unless a requested save wasn't written, because its write failed, it was dropped, or a close request abandoned it, or Exit carries a fatal error. This rule is stated only here; the requirements refer to it.
 
-Assumption: the native message box is SDL's, as during startup (ENG-PLAT, File system paths).
+The native message box is SDL's, as during startup (ENG-PLAT, File system paths).
 
 ### Unloading the world
 
@@ -247,7 +247,7 @@ Two queues feed the pre-tick phase: effects deferred from the previous tick (ENG
 
 Deferred effects stay queued while no ticks run. In Paused, UI commands are therefore applied before older deferred effects, which wait until ticks resume. Unloading the world clears both queues.
 
-Assumption: UI commands still queued when a state that runs ticks is left for one that doesn't, such as those from the UI update just before a pause, are applied at the end of the next UI update, before that update's own commands, so the player's actions keep their order.
+UI commands still queued when a state that runs ticks is left for one that doesn't, such as those from the UI update just before a pause, are applied at the end of the next UI update, before that update's own commands, so the player's actions keep their order.
 
 The deferred-effect queue is part of world state, so a save or snapshot taken between two ticks of an effect chain continues that chain after loading. The world state and saves spec defines its format, including what happens to a deferred effect whose type or entry no longer exists. UI commands stay transient: a save taken while one is queued holds the world as it was before that command.
 

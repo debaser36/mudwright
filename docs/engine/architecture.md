@@ -267,7 +267,7 @@ How it fits the rest of the architecture:
 - **State**: content logic keeps all persistent state in world-state variables and the deferred-effect queue, which saves capture with the rest of the world.
 - **Hot reload**: a reloaded entry replaces its compiled conditions and effects. Running state that refers to the entry follows ENG-DATA (Hot reload).
 
-Assumption: conditions and effects are compiled to a small tree form when content is cooked or loaded, not interpreted from text on every evaluation. The deferred-effect thresholds of 1,000 and 100,000 are assumptions too.
+Conditions and effects are compiled to a small tree form when content is cooked or loaded, not interpreted from text on every evaluation.
 
 ### Error handling and panics
 

@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 022
+Next free number: 024
 
 ## Q-003: Does the full game publish a modding build with the editor?
 

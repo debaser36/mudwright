@@ -236,7 +236,7 @@ Assumption: a step's position is its game save version, so two steps for one ver
 
 ### Edit-mode snapshots
 
-An edit-mode snapshot is a capture kept in memory (ENG-ARCH, Edit mode). It is taken at the save point in the first frame of a play test (ENG-LOOP, Save point), and it uses the same capture and the same records as a save. It has no file, header, listing, or compression, and needs no field matching or migration, because the schemas can't change within a run.
+An edit-mode snapshot is a capture kept in memory (ENG-ARCH, Edit mode). It is taken when the transition that starts a play test is applied (ENG-LOOP, Save point), and it uses the same capture and the same records as a save. It has no file, header, listing, or compression, and needs no field matching or migration, because the schemas can't change within a run.
 
 Restoring a snapshot installs its resources, records, and stored blocks, as Save check and loading does, and resolves them against current content (ENG-DATA, Hot reload). Stored blocks are immutable, so a snapshot shares them with the running world until play changes them.
 

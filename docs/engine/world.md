@@ -189,7 +189,7 @@ The first rule stays with authors, because the cooker can't tell what is visible
 
 A load failure is what ENG-LOOP defines. A required area whose data or no-placeholder asset fails is one; a wanted area that isn't required yet is logged, enters the Failed state, and loads again when it becomes required (ENG-LOOP, Loading).
 
-The Hold check runs in the post-tick phase of every tick, so Hold takes effect right after that tick (ENG-ARCH-030). It uses the area table and the load set as they stand, and doesn't wait for the next load-set update.
+The Hold check runs in the post-tick phase of every tick, so Hold takes effect right after that tick (ENG-ARCH-030). It runs again at the start of render-extract in every frame with a world present, outside Edit, so a frame without ticks never draws unloaded surroundings (ENG-LOOP, Hold). It uses the area table and the load set as they stand, and doesn't wait for the next load-set update.
 
 Assumption: the lead is 3 s at the streaming traversal speed of 12 m/s, so 36 m.
 

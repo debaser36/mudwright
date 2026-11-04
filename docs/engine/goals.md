@@ -77,16 +77,16 @@ All budgets apply on the reference machine at default settings and 1080p, measur
 
 A subsystem spec doesn't lower an engine default only to meet a budget; a budget that can't be met at the intended defaults is changed in this doc instead.
 
-The hot-reload budget is measured on the development build that the dev shell's default build command produces.
+The hot-reload budget is measured on a build with the workspace's Cargo `dev` profile, which the dev shell's default build command uses.
 
 | Budget | Limit on the reference machine |
 | --- | --- |
-| Frame rate | 60 fps average, 1% low ≥ 50 fps |
-| Start to main menu | ≤ 10 s, median of 5 runs |
-| Loading a save | ≤ 10 s, median of 5 runs |
-| RAM (process) | ≤ 6 GB |
-| VRAM | ≤ 3.5 GB |
-| Data content hot reload | ≤ 2 s |
+| Frame rate | 60 fps average, 1% low ≥ 50 fps, and no hitch, over one benchmark scene run |
+| Start to main menu | ≤ 10 s, median of 5 runs, and no run over 15 s |
+| Loading a save | ≤ 10 s, median of 5 runs, and no run over 15 s |
+| RAM (process) | ≤ 6 GB peak, over the benchmark scene run and the streaming crossing (ENG-GOAL-007) |
+| VRAM | ≤ 3.5 GB peak, over the same runs |
+| Data content hot reload | ≤ 2 s per edit |
 | Fully simulated NPCs | 50 |
 | Streaming traversal speed | 12 m/s |
 
@@ -96,13 +96,11 @@ The budgets are measured on the benchmark scene. It belongs to the test game (EN
 
 - 50 fully simulated NPCs following their daily routines.
 - Combat between the player character and 10 of those NPCs, with melee, projectiles, and visual effects.
-- Streaming in progress: a scripted camera path crossing the world at 6 m/s, about running speed, the typical case. ENG-GOAL-007 covers the 12 m/s worst case for streaming.
+- Streaming in progress: the player character moves along a scripted path across the world at 6 m/s, about running speed, the typical case, with the camera following. Streaming follows the streaming focus, which is the player. ENG-GOAL-007 covers the 12 m/s worst case for streaming.
 - Enough loaded content to use at least 4 GB of RAM and 2.5 GB of VRAM.
 - A scripted, repeatable 5-minute run at default settings.
 
 The architecture doc may add to the scene but not weaken it.
-
-The content volume, NPC count in combat, speed, and duration above.
 
 #### Measurement definitions
 
@@ -111,15 +109,17 @@ The content volume, NPC count in combat, speed, and duration above.
 | Average fps | Frames divided by seconds over the run, with vsync off and no frame cap. |
 | 1% low | The frame rate equivalent of the 99th-percentile frame time over the run. |
 | RAM | The OS's peak counter for the process: `VmHWM` (peak resident set size, mapped files included) on Linux, `PeakWorkingSetSize` on Windows. The two counters differ in detail, such as how shared pages count; each OS is measured with its own, against the same limit. |
-| VRAM | Peak video memory the engine has allocated, from render's own allocation total, sampled every frame. On Linux it is cross-checked once per second against the GPU vendor's per-process figure (`nvidia-smi` on the reference machine), which Windows doesn't report per process. |
+| VRAM | Peak video memory the engine has allocated, from render's own allocation total, sampled every frame. On Linux it is cross-checked once per second against the GPU vendor's per-process figure (`nvidia-smi` on the reference machine), which Windows doesn't report per process, so there the figure is self-reported. On Linux, the limit applies to the higher of the two figures. |
 | Cold start | Launch after a reboot, so the OS file cache is empty, of the test game with all its content, the benchmark scene's included. Shader caches are filled from an earlier run, and the mod list is unchanged since the previous start, so no mod is cooked; mod cooking has its own budget (ENG-MOD). The first launch after installing is not measured. Ends when the main menu accepts input. |
 | Loading a save | After a reboot, from confirming the load to the first frame in which player input moves the character. Every measured run follows its own reboot, as for cold starts. |
 | Player held | The player is held while the application state is Hold; the state log records every entry. |
 | Unloaded area visible | A test hook checks every submitted frame for geometry of an area that isn't loaded and counts such frames. |
-| Hot reload | While the benchmark scene runs in a development build, from saving a source file to the first frame that shows the change. |
+| Hot reload | While the benchmark scene runs in a development build, from saving a source file to the first frame rendered after the reloaded entry's new version is active, as a test hook reports. A change with nothing visible, such as a quest condition, is measured the same way. |
 | Hitch | A frame that takes longer than 50 ms. |
 
 The streaming test world may be generated rather than handcrafted.
+
+Along the ENG-GOAL-007 path, the streaming test world holds at least as much cooked content per meter of path as the benchmark scene's world along its path, and the crossing runs with the benchmark scene's 50 NPCs following their routines, without combat.
 
 ### Quality attributes
 
@@ -148,6 +148,8 @@ Mods replace existing content and add new content: data content (characters, ite
 
 Mods ship as sources. Release builds include the cooker and cook the active mods whenever the mod list changes, keeping the result in a cache. Modders need no tools beyond the game itself.
 
+Two mods that replace the same asset conflict like entries do: the engine reports the conflict, and the later mod in the load order wins.
+
 Which of these a game exposes to its players is up to the game.
 
 #### Kept possible
@@ -170,7 +172,7 @@ Each capability gets its own subsystem spec; the architecture doc sets the order
 - **Data-driven content**: dialogue trees, quests, characters, and item definitions are authored as content, outside engine and game code.
 - **World state**: persistent state that records player choices, which content can query and react to.
 - **Time and simulation**: an in-game clock with a day–night cycle, and NPCs following daily routines. Full simulation goes to NPCs within a radius around the player; the radius is a per-game setting. The engine caps full simulation at the NPC budget. NPCs engaged with the player (in dialogue or combat) get it first, wherever they are, nearest first if more are engaged than the budget allows (ENG-SIM); the nearest other NPCs in the radius fill the rest. The cap is never exceeded. All other NPCs are simulated plausibly: whenever the player meets one, it is where its routine says it should be at that time. ENG-SIM defines how routines react when world state gets in the way, and tie-breaking and switching stability.
-- **Saves**: saving and loading the full world state at almost any moment, with quicksave and autosave. Saves are files. Every save records its format version, and the engine supports migration steps from older versions. Each game decides which older versions it supports; nothing is promised during development. Saves from a newer format version, and corrupt saves, are rejected with a clear error. Writing a save replaces the previous file atomically, so neither a killed process nor a power loss leaves a damaged save behind. The world state and saves spec sets how long saving may take.
+- **Saves**: saving and loading the full world state at almost any moment (ENG-LOOP, Save point, says when a save waits or is rejected), with quicksave and autosave. Saves are files. Every save records its format version, and the engine supports migration steps from older versions. Each game decides which older versions it supports; nothing is promised during development. Saves from a newer format version, and corrupt saves, are rejected with a clear error. Writing a save replaces the previous file atomically, so neither a killed process nor a power loss leaves a damaged save behind. The world state and saves spec sets how long saving may take.
 - **Input**: keyboard and mouse, gamepads, and generic joysticks such as flight sticks and steering wheels.
 - **UI**: in-game menus, a settings mechanism, and screens for dialogue and inventory.
 - **Audio**: sound effects and music.
@@ -208,9 +210,9 @@ Data content text is keyed by its entry and field, not by hand-written keys.
 Budgets, the benchmark scene, and measurement definitions are in Performance budgets. "Reference machine" in an Accept means both of its operating systems.
 
 - **ENG-GOAL-001** (MUST): Engine code contains no code specific to one game.
-  - Accept: A test game, separate from any shipped game, builds and runs on the engine without changes to engine source, and ENG-ARCH-001's check finds no engine crate depending on it or on any other game crate. It contains the benchmark scene. A coverage table in the test game maps every capability goal listed under Capability goals to a test-game scene or test that exercises it, with no capability unmapped, and every mapped scene and test runs.
+  - Accept: A test game, separate from any shipped game, builds and runs on the engine without changes to engine source, and ENG-ARCH-001's check finds no engine crate depending on it or on any other game crate. It contains the benchmark scene. A coverage table in the test game maps every capability goal listed under Capability goals to a test-game scene or test that exercises it, with no capability unmapped, and every mapped scene and test runs and passes.
 - **ENG-GOAL-002** (MUST): The engine builds and runs on Linux and Windows, 64-bit x86.
-  - Accept: CI or a manual release checklist produces both builds, and each one runs the benchmark scene to completion.
+  - Accept: CI produces both builds, and each one, started on the reference machine under its own OS, runs the benchmark scene to completion.
 - **ENG-GOAL-003** (MUST): The engine holds the frame-rate budget on the reference machine.
   - Accept: A run of the benchmark scene shows an average ≥ 60 fps, a 1% low ≥ 50 fps, and no hitch.
 - **ENG-GOAL-004** (MUST): The engine stays within the RAM and VRAM budgets on the reference machine.
@@ -222,7 +224,7 @@ Budgets, the benchmark scene, and measurement definitions are in Performance bud
 - **ENG-GOAL-007** (MUST): Up to the streaming traversal speed, the engine streams the world without holding the player, even when the world is larger than the memory budgets.
   - Accept: The player character crosses a test world, whose cooked content is larger than the RAM budget, at 12 m/s along a scripted 4 km path. The state log shows no entry into Hold, no hitch occurs, and the frame-rate budget of ENG-GOAL-003 holds over the crossing.
 - **ENG-GOAL-008** (MUST): Development builds hot-reload changed data content, including logic that lives in content, within the hot-reload budget.
-  - Accept: For each content kind (dialogue, quest, character including its daily routine, item, place), editing an entry in its source file reloads it within 2 s, and the change is visible in game, without a restart.
+  - Accept: While the benchmark scene runs in a development build, for each content kind (dialogue, quest, character including its daily routine, item, place), each of 5 edits to an entry in its source file reloads it within 2 s, as the hot-reload measurement defines, and the change is in effect in game, without a restart.
 - **ENG-GOAL-009** (MUST): Data content is authored as human-readable text.
   - Accept: Every data content source file of the test game is UTF-8 text and opens and diffs as text in git.
 - **ENG-GOAL-010** (MUST): At cook time, invalid content produces an error that names the file, the location within it, the entry, and, for mod content, the mod.
@@ -232,15 +234,15 @@ Budgets, the benchmark scene, and measurement definitions are in Performance bud
 - **ENG-GOAL-012** (MUST): Every save records its format version, and the engine can migrate saves from older versions.
   - Accept: A save written by format version N loads in a build with version N+1 that registers a migration step, and the migrated world state equals the expected state.
 - **ENG-GOAL-013** (MUST): Neither a killed process nor a power loss during saving damages the previous save.
-  - Accept: Killing the process at random points during saving, 100 times, always leaves the previous save loadable.
+  - Accept: Killing the process during saving at 100 points drawn from a fixed seed over the save's duration always leaves the previous save loadable.
   - Why: Robustness (rank 3). The kill test cannot show power-loss safety; ENG-SAVE-019 covers that through the atomic-replace steps. 100 runs is the test size.
   - Refs: ENG-SAVE-019
 - **ENG-GOAL-014** (MUST): Player-visible text is referenced by key, never hard-coded.
-  - Accept: With a pseudo-locale that rewrites every keyed string (for example, wrapping it in brackets), a scripted play-through of the test game, including a disabled mod's warning, a rejected save, and a mod conflict in the mod list, shows no player-visible text that is not rewritten, other than names supplied by modders and players.
+  - Accept: With a pseudo-locale that rewrites every keyed string (for example, wrapping it in brackets), a scripted play-through of the test game, including a disabled mod's warning, a rejected save, and a mod conflict in the mod list, finds no player-visible text that is not rewritten, other than names supplied by modders and players. A test hook checks every text run submitted for drawing and counts those not rewritten.
 - **ENG-GOAL-015** (MUST): Text exports to and imports from a standard translation exchange format.
   - Accept: Exporting, translating one string in an external tool, and importing changes that string in game and nothing else.
 - **ENG-GOAL-016** (MUST): A dialogue line with a voice clip for the current language plays the clip with its subtitle, paced by the clip.
-  - Accept: A test line with a 4 s clip shows its subtitle for at least 4 s and does not advance before the clip ends unless the player skips it.
+  - Accept: A test line with a 4 s clip shows its subtitle for at least 4 s and does not advance before the clip ends unless the player skips it. The audio command that starts the clip is sent in the frame that first shows the subtitle.
 - **ENG-GOAL-017** (MUST): Editor code can be excluded from release builds at compile time.
   - Accept: A release build links no editor module, and the input that enters edit mode in a development build has no effect.
 - **ENG-GOAL-018** (RETIRED): Merged into the benchmark scene definition and ENG-GOAL-003; replaced by ENG-GOAL-028.
@@ -263,7 +265,7 @@ Budgets, the benchmark scene, and measurement definitions are in Performance bud
 - **ENG-GOAL-027** (MUST): An invalid hot-reloaded edit keeps the previous version active and reports the error.
   - Accept: Saving a malformed edit to a dialogue entry leaves the previous version in game and shows an error as defined by ENG-GOAL-031.
 - **ENG-GOAL-028** (MUST): When more NPCs qualify for full simulation than the NPC budget allows, the engine gives it to NPCs engaged with the player first, then to the nearest others in the radius, up to the budget.
-  - Accept: With 60 NPCs inside the radius and 2 more engaged in combat with the player from outside it, exactly 50 are fully simulated: the 2 engaged ones and the nearest 48 in the radius. The frame-rate budget holds. With 55 NPCs engaged, exactly the nearest 50 engaged ones are fully simulated.
+  - Accept: In a test scene of the test game with 60 NPCs inside the radius and 2 more engaged in combat with the player from outside it, exactly 50 are fully simulated: the 2 engaged ones and the nearest 48 in the radius. The frame-rate budget of ENG-GOAL-003 holds over a 5-minute run of that scene. With 55 NPCs engaged, exactly the nearest 50 engaged ones are fully simulated.
 - **ENG-GOAL-029** (SHOULD): Development builds hot-reload changed assets.
   - Accept: Replacing a texture and a glTF model on disk updates both in the running game without a restart.
   - Why: Authoring productivity (rank 2). No time budget, because asset sizes vary widely.
@@ -279,13 +281,13 @@ Budgets, the benchmark scene, and measurement definitions are in Performance bud
   - Accept: Saving to a full disk and to a read-only directory each shows an error, and the previous save still loads.
 - **ENG-GOAL-035** (MUST): When fewer NPCs are inside the full-simulation radius than the NPC budget allows, all of them are fully simulated.
   - Accept: With 30 NPCs inside the radius, all 30 are fully simulated.
-- **ENG-GOAL-036** (MUST): The engine runs for hours without crashing.
-  - Accept: The benchmark scene, looped for 2 hours on the reference machine with a quicksave and a load of it in every loop, completes without a crash, with RAM and VRAM within budget, and with peak RAM in the last loop at most 5% above the first loop's.
-  - Why: Robustness (rank 3). 2 hours is the soak length, and 5% is the allowed growth.
+- **ENG-GOAL-036** (MUST): The engine runs a 2-hour session without crashing.
+  - Accept: The benchmark scene, looped for 2 hours on the reference machine with a quicksave and a load of it in every loop, completes without a crash, with RAM and VRAM within budget, and with peak RAM in the last loop at most 5% above the second loop's.
+  - Why: Robustness (rank 3). 2 hours is the soak length, and 5% is the allowed growth. The first loop warms caches, so the second is the baseline.
 
 ## Open questions
 
-- Q-003: whether players get edit mode. Affects whether edit mode must work on release-like builds.
+- Q-003: whether a game publishes a modding build with the editor, which would give players edit mode. Affects whether edit mode must work on release-like builds.
 
 ## References
 

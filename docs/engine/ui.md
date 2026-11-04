@@ -104,7 +104,7 @@ When a screen opens, focus goes to the widget the screen names as its default, o
 
 **Pointer and focus**: the last device used decides how focus shows. Moving the mouse shows the cursor, and hovering a focusable widget focuses it. Pressing a gamepad or keyboard input hides the cursor and shows the focus highlight. A screen has one focus whichever device is used, so switching devices never leaves two widgets highlighted. Clicking a widget activates it like confirm, and the scroll wheel scrolls the scroll area under the cursor.
 
-Assumption: a stick deflected past half its range moves focus once, and moves it again after 0.4 s and then every 0.1 s while held, like key repeat. The nearest widget in a direction scores the distance along the direction plus twice the offset across it, and only widgets whose center lies ahead count.
+Sticks and the d-pad have no OS repeat, so the UI toolkit repeats their navigation itself (ENG-PLAT, From device input to action values). Assumption: a stick deflected past half its range, or a d-pad direction held, moves focus once, and moves it again after 0.4 s and then every 0.1 s while held, like key repeat. The nearest widget in a direction scores the distance along the direction plus twice the offset across it, and only widgets whose center lies ahead count.
 
 Assumption: the engine has no on-screen keyboard. Every engine screen that has a text field gives it a default, such as a save's name, so play with a gamepad alone never requires typing.
 

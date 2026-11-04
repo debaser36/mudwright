@@ -227,7 +227,7 @@ The navmesh is built at run time in square **navmesh tiles**, by worker jobs, fr
 
 Tiles are built around **navigation invokers**: the player and every fully simulated NPC. A tile is wanted while an invoker is within the **navigation radius** of it, and dropped once no invoker is within that radius plus a margin.
 
-- A finished tile is a worker result, applied in frame step 2 like streaming (ENG-ARCH, Frame sequence). ENG-ARCH-002 excludes streaming, so a reproducibility test pins the tile set through a test hook: every tile in the test scene is built before the first tick, and none is dropped or rebuilt during the run.
+- A finished tile is a worker result, applied in frame step 2 like streaming (ENG-ARCH, Frame sequence). ENG-ARCH-002 excludes timing-dependent worker results, so a reproducibility test pins the tile set through ENG-ARCH's test hook: every tile in the test scene is built before the first tick, and none is dropped or rebuilt during the run.
 - An NPC whose path needs a tile that isn't built yet walks as far as the built tiles reach, then waits until the tile arrives, and then plans its path again. Neither Loading nor Hold waits for tiles, so after a load, NPCs near the player may stand for a moment before they walk.
 - NPCs don't path onto moving platforms. One standing on a platform rides it, and a game that wants NPCs to board a ferry moves them with its own logic.
 

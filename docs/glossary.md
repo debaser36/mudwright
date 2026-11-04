@@ -260,6 +260,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Terrain layer**: One of up to 16 ground materials, such as grass or rock, that tile across a region's terrain and blend by painted weights; a layer may name ground cover. See [ENG-TER](engine/terrain.md).
 - **Terrain source**: The text file that a region entry names for its terrain, which sets the grid spacing and height range and names the heightmap, hole mask, weight images, and terrain layers. See [ENG-TER](engine/terrain.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
+- **Test hook**: An engine call that scripts input, injects failures, or triggers captures for automated tests; present in every build, inactive unless a command-line option turns it on. See [ENG-ARCH](engine/architecture.md).
 - **Text key**: The name of one message across all languages, scoped by the content root that holds the text: a derived key for a TOML text field, a line tag for dialogue, or a `text` entry ID for code strings. See [ENG-LOC](engine/localization.md).
 - **Texture pool**: The VRAM left for texture detail parts: the VRAM budget minus every other GPU resource render has allocated. See [ENG-REN](engine/rendering.md).
 - **Theme**: A data content entry that sets how screens look: fonts, colors, textures, spacing, and UI sounds. Games and mods restyle screens through it without code. See [ENG-UI](engine/ui.md).

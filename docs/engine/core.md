@@ -100,9 +100,9 @@ Workers always take the oldest urgent job before any background job; within a le
 
 A job's result goes back to the main thread as a message, applied in step 2 of the frame sequence (ENG-ARCH, Frame sequence), never earlier or on another thread. Submitting a job returns a handle, through which a job that is queued but not yet started can be cancelled; it then never runs and delivers no result. Jobs can't be cancelled once running; a result that is no longer needed, such as an area the player has already left, is discarded when it is applied.
 
-At Exit, running jobs and queued urgent jobs finish, and queued background jobs are dropped without running. A save being written therefore finishes first (ENG-ARCH, Application states), and quitting during a mod cook doesn't wait for the whole cook.
+At Exit, running jobs and queued urgent jobs finish, and queued background jobs are dropped without running. A queued urgent job that its submitter cancels, as the world layer does with loading jobs (ENG-LOOP, Exit), doesn't run: cancellation wins. Results of jobs that finish during Exit are still applied in step 2, so Exit sees a save write finish. A save being written therefore finishes first (ENG-ARCH, Application states), and quitting during a mod cook doesn't wait for the whole cook.
 
-Assumption: cancellation through a handle. The assets and streaming spec decides how short a job must be.
+The assets and streaming spec decides how short a job must be.
 
 #### Transition requests
 
@@ -139,8 +139,8 @@ The engine registers these components of its own:
 |---|---|---|
 | `Transform` | Yes | Local transform relative to the parent. |
 | `WorldTransform` | No | Computed by propagation. |
-| Previous transform | No | Copied before each tick for interpolation (ENG-ARCH, Frame sequence). |
-| Teleported mark | No | Set on spawning, attaching, re-parenting, and teleporting, on the entity and all its descendants; cleared after the next render-extract phase (ENG-ARCH, Main loop and timing). |
+| `PreviousTransform` | No | Copied before each tick for interpolation (ENG-ARCH, Frame sequence). |
+| `Teleported` | No | The teleported mark. Set on spawning, attaching, re-parenting, and teleporting, on the entity and all its descendants; cleared after the next render-extract phase (ENG-ARCH, Main loop and timing). |
 | `Parent` | No | Runtime ID of the parent. How the hierarchy of persistent entities is saved belongs to the world state and saves spec. |
 | `Children` | No | Derived from `Parent`; loading rebuilds it. |
 
@@ -165,6 +165,18 @@ Each component storage and each resource carries a borrow state that is checked 
 - Panics abort the process and write a crash report (ENG-ARCH, Error handling and panics).
 
 The order in which a query visits entities is a deterministic function of the sequence of ECS operations since the world was created or loaded; no hash with a random seed or memory address decides it. Systems that consume random numbers or act on entities one by one, such as AI, therefore behave the same on every run, as ENG-ARCH-002 requires. Continuing a game after a load may visit entities in a different order than the original run would have; the world state and saves spec may tighten this.
+
+The query surface:
+
+| Operation | Result |
+| --- | --- |
+| `query::<(&mut A, &B)>()` | Every entity that has all the named components. |
+| `With<C>` and `Without<C>` filters | Limits the query to entities that have, or lack, `C`, without borrowing it. |
+| `Option<&C>` | Visits entities with or without `C`, giving the component where it exists. |
+| `Changed<A>` filter | Limits the query to components changed since the consumer last ran (see Change detection). |
+| `get::<A>(entity)` | The entity's component, or nothing if the entity is missing, stale, or lacks it. |
+| `removed::<A>()` | The entities whose `A` was removed since the system last ran, or an overflow (see Removal detection). |
+| `send_event(e)` | Sends an event, from a system or from code outside one (see Events). |
 
 Assumption: a query borrows its storages for its own lifetime only, and borrows end when the query or its iterator is dropped.
 
@@ -201,17 +213,18 @@ An entity can have one parent (ENG-ARCH, Data model). The engine keeps both dire
 
 | Operation | Effect | Transform kept |
 | --- | --- | --- |
-| Attach | Gives an entity without a parent a parent. The child goes to the end of the parent's `Children`. | Local: the child's `Transform` is now relative to the parent, so it jumps, and it is marked as teleported. |
+| Attach | Gives an entity without a parent a parent. The child goes to the end of the parent's `Children`. Attaching an entity that has a parent re-parents it. | Local: the child's `Transform` is now relative to the parent, so it jumps, and it is marked as teleported. |
 | Re-parent | Moves a child to another parent, at the end of that parent's `Children`. Re-parenting to the current parent does nothing. | Local, as for attach. |
-| Detach | Removes the parent. The child leaves its parent's `Children`. | World: its `Transform` is set to its current world transform, so it stays where it is and isn't marked. |
+| Detach | Removes the parent. The child leaves its parent's `Children`. Detaching an entity without a parent does nothing and is logged at debug level. | World: its `Transform` is set to its world transform, computed at that moment from its ancestors' `Transform`s, so it stays where it is even if they changed earlier in the tick, and it isn't marked. |
+| Teleport | Sets the entity's `Transform` and marks it as teleported. Systems that move an entity discontinuously, such as a teleport or a respawn, use it instead of writing `Transform`. | Neither: the new `Transform` is given. |
 
 Despawning a child removes it from its parent's `Children` too.
 
-- Re-parenting that would make an entity its own ancestor is a bug and panics, naming both entities. A cyclic re-parent recorded in a command buffer panics when the buffer is flushed.
+- Attaching or re-parenting that would make an entity its own ancestor, including its own parent, is a bug and panics, naming both entities. A cyclic re-parent recorded in a command buffer panics when the buffer is flushed.
 - Despawning an entity despawns all of its descendants. To keep a child, such as a sword dropped by a dying NPC, it is detached first.
-- An entity that is placed in space has a `Transform`, its local transform relative to its parent, and a `WorldTransform`. Inserting `Transform` inserts `WorldTransform` and the previous transform with it, and removing it removes them. Transform propagation computes world transforms from parents to children. An ancestor without a `Transform` counts as the identity.
+- An entity that is placed in space has a `Transform`, its local transform relative to its parent, and a `WorldTransform`. Inserting `Transform` inserts `WorldTransform` and `PreviousTransform` with it, both set to the transform composed from its ancestors at that moment, and marks the entity as teleported; removing it removes them. Transform propagation computes world transforms from parents to children. An ancestor without a `Transform` counts as the identity. A `WorldTransform` is current only after propagation: between a change and the next pass it holds the value from the last pass.
 
-Propagation is incremental. It recomputes the world transforms of entities whose `Transform` or `Parent` changed, or was inserted, since propagation last ran, together with all their descendants, and no others. A detach changes the `Transform`, so a detached entity is recomputed too. Propagation runs as two engine systems: `transform_propagation`, the last system of the post-tick phase (ENG-ARCH, Frame sequence), and `transform_propagation_late`, the first of the render-extract phase. Games can insert systems after the first and after the second, not before them. The two are one consumer of change detection and share one last-run epoch, the one exception to every system keeping its own, so the second pass sees only changes made after the last post-tick: changes outside ticks, such as an item equipped in a paused inventory or an area spawned in step 2 of a frame without ticks. Render-extract therefore never reads a stale world transform, and in a frame whose last tick was followed by no changes, the second pass recomputes nothing.
+Propagation is incremental. It recomputes the world transforms of entities whose `Transform` or `Parent` changed, was inserted, or was removed since propagation last ran, together with all their descendants, and no others. A detach changes the `Transform`, so a detached entity is recomputed too. Propagation runs as two engine systems: `transform_propagation`, the last engine system of the post-tick phase (ENG-ARCH, Frame sequence), and `transform_propagation_late`, the first system of the render-extract phase. Games can insert systems after either, not before them: inserting a system before either is a bug and panics at startup, naming both systems. The two are one consumer of change detection and share one last-run epoch, the one exception to every system keeping its own, so the second pass sees only changes made after the last post-tick: changes outside ticks, such as an item equipped in a paused inventory or an area spawned in step 2 of a frame without ticks. Render-extract therefore never reads a stale world transform, and in a frame whose last tick was followed by no changes, the second pass recomputes nothing.
 
 Assumption: a transform is a translation, a rotation, and a uniform scale. Non-uniform scale is baked into meshes when assets are imported, which avoids the shear that non-uniform scale causes under rotated children.
 
@@ -221,9 +234,11 @@ Every component instance carries the change epoch at which it was last changed. 
 
 Stamping is automatic: mutable access through a query yields a wrapper instead of a plain `&mut T`, and the wrapper stamps the component with the current epoch when its `DerefMut` is invoked. A component that is borrowed mutably but never dereferenced mutably is therefore not stamped. Inserting a component stamps it too.
 
-A query can be limited to components changed since the running system last ran: those whose stamp is greater than the epoch of the system's previous run. A system therefore doesn't see its own writes from its previous run, but sees all writes made after it, including those of flushes and other steps. Each system records the epoch of its last run, so this works the same for systems that run per tick and for render-extract systems that run per frame. Code that isn't a system, such as an edit-mode view, keeps its own last-seen epoch and passes it to the query.
+A query can be limited to components changed since the running system last ran: those whose stamp is greater than the epoch of the system's previous run. A system therefore doesn't see its own direct writes from its previous run, but sees all writes made after it, including those of flushes and other steps. Changes it recorded in a command buffer are stamped at the flush, after its run, so it sees them on its next run. Each system records the epoch of its last run, so this works the same for systems that run per tick and for render-extract systems that run per frame. Code that isn't a system, such as an edit-mode view, keeps its own last-seen epoch and passes it to the query.
 
 The world's epoch starts at 1, and every system's last-run epoch, like any other consumer's, starts at 0. A consumer's first changed-query therefore returns every component that exists, so render-extract and edit-mode views start from the complete world.
+
+**World replacement**: unloading the world, loading a save, and restoring an edit-mode snapshot replace the world's contents. The epoch never decreases, so no stamp ever looks older than a consumer's last run. On replacement, every consumer's last-run epoch is reset to 0, every removal log reports an overflow to its next query, and every event queue is emptied. Each consumer then sees the new world as on its first run, and rebuilds its own state, such as render objects, from it.
 
 - False positives remain possible: a write of an unchanged value still stamps. Consumers of change detection, such as render-extract and edit mode, must tolerate them.
 - Per-instance stamps cost 8 bytes per component instance, well under 1 MB for the loaded world (ADR-0002).
@@ -244,7 +259,7 @@ Assumption: removal queries are available to systems only.
 Events are typed messages from one system to others, such as "damage dealt" or "door opened" (ENG-ARCH, Data model). Each event type has one queue.
 
 - Each reader keeps its own cursor and sees each event exactly once, in the order sent. Readers don't affect one another.
-- An event lives for two ticks: it is dropped in the post-tick upkeep of the tick after the one in which it was sent. An event sent in tick N is readable in ticks N and N+1. A reader that runs before the sender in the system list therefore sees the event on the next tick. The order of systems doesn't decide whether an event arrives, only when.
+- An event lives for two ticks: it is dropped in the event queue upkeep of the tick after the one in which it was sent. The upkeep runs after the last post-tick system and the phase's flush, so every system of a tick runs before it. An event sent in tick N is readable in ticks N and N+1. A reader that runs before the sender in the system list therefore sees the event on the next tick. The order of systems doesn't decide whether an event arrives, only when.
 - A reader that doesn't run in tick N or N+1 misses the events of tick N. This is accepted; a system that must never miss an event runs every tick.
 - Only per-tick systems read events. A frame can run several ticks, so a per-frame reader would miss events. A system in a per-frame phase, such as render-extract, that creates an event reader panics on its first run, naming the system and the event type. Per-frame systems learn about the simulation through components, change detection, and removal detection.
 - Event types are registered at startup like components. Events are transient: saves and snapshots don't contain them (ENG-ARCH, Edit mode).
@@ -264,7 +279,7 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
 - **ENG-CORE-005** (MUST): The registry's serialization of an entity contains its components with serialization functions and leaves out its transient components.
   - Accept: An entity with one serializable and one transient test component is serialized through the registry. The output contains the serializable component under its registered name and nothing of the transient one, and deserializing it gives the serializable component with an equal value.
 - **ENG-CORE-006** (MUST): A change-filtered query returns exactly the components written or inserted after the querying system's previous run.
-  - Accept: Of 1,000 entities with component `A`, a system writes 10, another system takes mutable access to 10 others without dereferencing them mutably, and a command buffer flush inserts `A` on 5 more entities. A third system's changed-`A` query then returns exactly the 15 written or inserted components. Run again with no writes in between, it returns none. If the third system itself writes 3 components, its next run doesn't return them.
+  - Accept: Of 1,000 entities with component `A`, a system writes 10, another system takes mutable access to 10 others without dereferencing them mutably, and a command buffer flush inserts `A` on 5 more entities. A third system's changed-`A` query then returns exactly the 15 written or inserted components. Run again with no writes in between, it returns none. If the third system itself writes 3 components, its next run doesn't return them; if it records an insert of `A` on 2 entities in a command buffer, its next run returns those 2.
 - **ENG-CORE-007** (MUST): Change-filtered queries work the same for systems that run per frame as for systems that run per tick.
   - Accept: With a frame that runs 2 ticks, a render-extract system's changed-`A` query returns components written in either tick. In a following frame that runs no tick, it returns none.
 - **ENG-CORE-008** (MUST): Each event reader sees every event exactly once, in send order, provided it runs in the tick in which the event was sent or the tick after.
@@ -291,7 +306,7 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
 - **ENG-CORE-018** (MUST): Re-parenting that would create a cycle panics and names both entities.
   - Accept: In an unwinding test, making an entity the parent of its own grandparent panics with a message naming both entities, both directly and through a command buffer at flush time. Making it the parent of an unrelated entity succeeds.
 - **ENG-CORE-019** (MUST): After transform propagation, every entity's world transform is the composition of its ancestors' local transforms and its own.
-  - Accept: In a randomized hierarchy of 1,000 entities, 5 levels deep, with local translations within 10 m and uniform scales between 0.8 and 1.25, and every local transform changed in one tick, each world transform after post-tick matches the composition computed independently in f64, within 1e-4 m and 1e-4 rad. Assumption: the tolerance.
+  - Accept: In a randomized hierarchy of 1,000 entities, 5 levels deep, with local translations within 10 m and uniform scales between 0.8 and 1.25, and every local transform changed in one tick, each world transform after post-tick matches the composition computed independently in f64, within 1e-4 m, 1e-4 rad, and a relative scale error of 1e-5. Assumption: the tolerances.
 - **ENG-CORE-020** (MUST): Handles of different kinds can't be used in place of each other.
   - Accept: A compile-fail test that passes a handle of a second test kind where an entity ID is expected doesn't compile.
 - **ENG-CORE-021** (MUST): Registering two component types under the same name panics, and the panic message names both.
@@ -317,11 +332,11 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
 - **ENG-CORE-031** (MUST): The transition request queue hands pending requests to the facade in request order.
   - Accept: A unit test submits three distinct requests to the queue and drains it; the drained requests are the three, in submission order.
 - **ENG-CORE-032** (MUST): At Exit, running jobs and queued urgent jobs finish, and queued background jobs are dropped without running.
-  - Accept: With all workers blocked, 3 urgent and 50 background jobs are queued and Exit is requested before the workers are released. All 3 urgent jobs complete, no background job starts, and the process exits.
+  - Accept: With all workers blocked, 3 urgent and 50 background jobs are queued and Exit is requested before the workers are released. All 3 urgent jobs complete and their results are applied, no background job starts, and the process exits. A fourth urgent job cancelled after Exit is entered never starts.
 - **ENG-CORE-033** (MUST): A consumer's first change-filtered query returns every component of the queried type that exists.
   - Accept: A render-extract system registered for the test game runs for the first time after 500 entities with `A` were spawned during startup and step 2. Its changed-`A` query returns all 500.
 - **ENG-CORE-034** (MUST): Transform propagation recomputes exactly the entities whose `Transform` or `Parent` changed since it last ran, and their descendants.
-  - Accept: In a hierarchy of 1,000 entities, a tick changes the `Transform` of 3 entities with 40 descendants between them. The post-tick pass recomputes those 43 entities, and the render-extract pass of the same frame recomputes none. A UI command in Paused that re-parents one leaf makes the next render-extract pass recompute exactly that entity.
+  - Accept: In a hierarchy of 1,000 entities, a tick changes the `Transform` of 3 entities with 40 descendants between them. The post-tick pass recomputes those 43 entities, and the render-extract pass of the same frame recomputes none. A UI command in Paused that re-parents one leaf makes the next render-extract pass recompute exactly that entity. Removing the `Transform` of a middle entity with 5 descendants makes the next pass recompute those 5, each composed as if the middle entity were the identity.
 - **ENG-CORE-035** (MUST): An entity's `Parent` and its parent's `Children` always agree.
   - Accept: After 10,000 random spawns, despawns, re-parents, and detaches from a fixed seed, through both the world and command buffers, every `Parent` has its entity in the parent's `Children` and every `Children` entry has the matching `Parent`, with no entry for a despawned entity, and each `Children` list is in attach order.
 - **ENG-CORE-036** (MUST): Inserting or removing `Parent` or `Children` directly panics, naming the component.
@@ -334,7 +349,7 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
   - Accept: In an unwinding test, a system that declared no removal types queries removals of `A` and panics with a message naming the system and `A`.
 - **ENG-CORE-040** (MUST): A job cancelled through its handle before it starts never runs and delivers no result; cancelling a running job has no effect on it.
   - Accept: With all workers blocked, 10 jobs are queued and 5 of them cancelled; after release, only the other 5 run and deliver results. A job cancelled while running completes and delivers its result.
-  - Why: ENG-LOOP's Exit and the world layer's loading rely on it. Assumption: cancellation through a handle.
+  - Why: ENG-LOOP's Exit and the world layer's loading rely on it.
 - **ENG-CORE-041** (MUST): Job results reach the world only in step 2 of the frame sequence, on the main thread.
   - Accept: A test job that finishes during step 3 has its result applied in the next frame's step 2, as the per-step log shows, and the world is unchanged until then.
 - **ENG-CORE-042** (MUST): Spawning, attaching, re-parenting, and teleporting mark the entity and all its descendants as teleported, and the mark is cleared after the next render-extract phase.
@@ -342,7 +357,7 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
 - **ENG-CORE-043** (MUST): A structural change can't be made while a query or resource borrow is live.
   - Accept: A compile-fail test that spawns an entity, and one that inserts a resource, while a query's iterator is in scope don't compile.
 - **ENG-CORE-044** (MUST): Detaching an entity keeps its world transform; attaching and re-parenting keep its local transform.
-  - Accept: A child 2 m from a parent that is 10 m from the origin, detached, has a world transform equal to its previous one within 1e-4 m after the next propagation, and its `Transform` equals that world transform. Attached to a parent 5 m away, its world transform is the composition with the new parent's.
+  - Accept: A child 2 m from a parent that is 10 m from the origin, detached, has a world transform equal to its previous one within 1e-4 m after the next propagation, and its `Transform` equals that world transform. Attached to a parent 5 m away, its world transform is the composition with the new parent's. A child whose parent moves 3 m in a tick and that is detached later in the same tick, before propagation, keeps the world transform that includes the parent's move.
 - **ENG-CORE-045** (MUST): Accessing a resource the world doesn't hold panics, naming the type; the checked access returns nothing.
   - Accept: In an unwinding test, reading a test resource that was never inserted panics with a message naming its type, and the checked access returns nothing without panicking.
 - **ENG-CORE-046** (MUST): If the log file can't be opened, logging continues to standard error and the ring buffer, with one warning, and the game keeps running.
@@ -350,6 +365,12 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
 - **ENG-CORE-047** (MUST): No workspace crate other than core depends on glam.
   - Accept: A CI check over `cargo metadata` finds glam among the direct dependencies of the core crate only, of every dependency kind.
   - Refs: ADR-0034
+- **ENG-CORE-048** (MUST): Inserting a system before `transform_propagation` or `transform_propagation_late` panics at startup, naming both systems.
+  - Accept: In an unwinding test, a test game system inserted before each of the two panics at startup with a message naming both systems; one inserted after each runs after it.
+- **ENG-CORE-049** (MUST): After the world is replaced, every consumer of change and removal detection sees the new world as on its first run.
+  - Accept: Stopping a play test that spawned 100 and despawned 50 entities makes the next render-extract system's changed query return every component of the restored world, its removal query report an overflow, and the render objects equal those of the snapshot's world. Every event queue is empty.
+- **ENG-CORE-050** (MUST): A removal log that reaches 65,536 entries for a consumer that hasn't run is cleared, and the consumer's next removal query reports an overflow.
+  - Accept: With a tick system that declares `A` removals not running in Edit, removing `A` from 70,000 entities makes its next removal query report an overflow, not entities, and the log is empty after it.
 
 ## Open questions
 

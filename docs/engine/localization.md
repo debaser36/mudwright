@@ -95,7 +95,7 @@ Assumption: the export writes, as `#.` comments, the kind and entry ID, the spea
 
 ### Switching language and fallback
 
-The localization crate registers the language setting (ENG-UI, Settings mechanism). A changed language applies at once, without a restart (ENG-GOAL-023): messages are looked up when they are shown, so the next frame draws every screen in the new language. Journal text already follows the current language (ENG-DLG, Journal).
+Localization, part of the content crate (ENG-ARCH, Crate layering), registers the language setting (ENG-UI, Settings mechanism). A changed language applies at once, without a restart (ENG-GOAL-023): messages are looked up when they are shown, so the next frame draws every screen in the new language. Journal text already follows the current language (ENG-DLG, Journal).
 
 A message missing in the current language falls back straight to the default language, with no chain of parent languages. A key missing in the default language shows the key itself and logs an error naming it (ENG-GOAL-024). A language may be partial; its untranslated messages show in the default language.
 
@@ -113,7 +113,7 @@ Voice clips are the only assets that differ by language. Every other asset is th
 
 A dialogue line's clip for a language is the sound asset at the logical path `voice/<language tag>/<root name>/<line tag>`, such as `voice/de/game/k3x9qa`. No table maps lines to clips: a recording studio delivers files named by line tag, which the export's template lists. A voice mod replaces a clip by shipping an asset at the same path. A line whose clip doesn't exist has none (ENG-GOAL-026).
 
-**Voice language**: the clip comes from the **voice language**, a player setting the localization crate registers beside the language setting, not from the text language. A player can therefore read English subtitles while hearing German voices, which matters for a game that voices only some of its languages. The setting lists the declared languages whose voice package is installed, plus "same as text". "Same as text" is the default: it uses the text language when its voice package is installed, and otherwise the first declared language whose package is, in declaration order. With no voice package installed, lines play no clip.
+**Voice language**: the clip comes from the **voice language**, a player setting that localization registers beside the language setting, not from the text language. A player can therefore read English subtitles while hearing German voices, which matters for a game that voices only some of its languages. The setting lists the declared languages whose voice package is installed, plus "same as text". "Same as text" is the default: it uses the text language when its voice package is installed, and otherwise the first declared language whose package is, in declaration order. With no voice package installed, lines play no clip.
 
 **Packages**: every language's translations cook into the game's main package. Each language's voice clips cook into a **voice package** of their own (ENG-ASSET, Packages), which a store can offer as a separate download. Unlike other shipped packages, a voice package is optional: when it is missing, its lines play no clip and show their subtitles, and that is not an error. The language list never depends on which voice packages are installed.
 

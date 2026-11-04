@@ -14,7 +14,7 @@ Specifies the two lowest engine crates: core (layer 0), which every other crate 
 
 ## Scope
 
-- In: core crate services (math, handles, errors, logging, per-phase timers, worker pool, transition request queue) and the ECS: entities, components and the component registry, storage, queries, global state, systems and phases, command buffer, hierarchy, change and removal detection, events.
+- In: core crate services (math, handles, errors, logging, per-phase timers, profiling span macros, worker pool, transition request queue) and the ECS: entities, components and the component registry, storage, queries, global state, systems and phases, command buffer, hierarchy, change and removal detection, events.
 - Out: save format and serialization of world state (world state and saves spec); derivation of persistent IDs (world and areas spec); main loop and application states (main loop spec); the timing overlay, full profiler, crash reports beyond ENG-ARCH, and crashes that are not panics (diagnostics spec).
 
 ## Design
@@ -54,11 +54,13 @@ Any thread may log, except the audio callback, which must never wait: it sends i
 
 The panic hook flushes the log file before it writes the crash report, so the lines logged before a panic are on disk even though the process aborts.
 
-Profiling spans are not part of logging; the diagnostics spec chooses the full profiler.
+Profiling spans are not part of logging. The core crate holds the span macros and the profiler backend, and forwards render's GPU timestamps to the profiler (ADR-0033); ENG-DIAG specifies the full profiler and its requirements.
 
 A per-crate override of the level is set by the `MUDWRIGHT_LOG` environment variable, in the form `info,render=trace`.
 
 Assumption: five levels (error, warn, info, debug, trace), with info as the default in release builds and debug in development builds. The platform spec defines the user data directory.
+
+Assumption: a log call formats its line on the calling thread and appends it to an in-memory buffer; a worker job writes the buffer to the file, so the main thread never waits for file I/O. The time a log call takes counts toward the step that makes it.
 
 #### Per-phase timers
 
@@ -66,6 +68,7 @@ The core crate times each step of the frame sequence and each simulation subsyst
 
 - Step timers don't overlap. Subsystem timers nest inside the step that runs them: the simulation subsystems inside step 3, and visual effects simulation inside step 5.
 - Every system in the pre-tick, tick, and post-tick phases is registered with the simulation subsystem it counts toward, one row of ENG-ARCH's per-tick budget table. Engine systems name theirs; a game system that names none counts as other gameplay. A subsystem's time is the sum of its systems' times and of the engine work the table below assigns to it.
+- Every render-extract system is registered with one of two rows of the per-frame table: visual effects simulation, or render extraction and submission. A system that names none counts as render extraction and submission.
 
 Every step and every piece of engine work that isn't a system counts toward one row of ENG-ARCH's frame budget tables:
 
@@ -79,15 +82,15 @@ Every step and every piece of engine work that isn't a system counts toward one 
 | Applying UI commands in pre-tick | Other gameplay |
 | Save point | None: bounded by the capture budget (ENG-SAVE) |
 | Step 4: UI update, and UI commands applied in states that run no ticks | UI update |
-| Step 5: visual effects simulation | Visual effects simulation |
+| Step 5: render-extract systems registered with visual effects simulation | Visual effects simulation |
 | Step 5: the rest, transform propagation's second pass included, and step 7 | Render extraction and submission |
 | Step 6 | Audio commands |
 
 - Time spent waiting for the GPU or for presentation is timed separately and excluded from the step it occurs in, matching ENG-ARCH's definition of main-thread time.
-- A capture writes the times of a chosen number of frames to a file. Core provides the call that starts a capture and a test hook that triggers it; how a player starts one, for a bug report, belongs to the diagnostics spec. Each row is one frame: the frame index, the number of ticks the frame ran, the time of each step, and the time of each simulation subsystem summed over the frame's ticks. A subsystem's mean per tick is the sum of its times divided by the sum of the tick counts. Statistics such as the mean and the 99th percentile are computed from captures, which is how ENG-ARCH-008 and ENG-ARCH-014 are checked.
+- A **timing capture** writes the times of a chosen number of frames to a file. Core provides the call that starts one and a test hook that triggers it; how a player starts one, for a bug report, belongs to the diagnostics spec. Each row is one frame: the frame index, the number of ticks the frame ran, the dropped-tick count (ENG-ARCH, Main loop and timing), the time of each step, the time of the save point, the frame's main-thread time, and the time of each subsystem row, the simulation subsystems summed over the frame's ticks. A subsystem's mean per tick is the sum of its times divided by the sum of the tick counts. Statistics such as the mean and the 99th percentile are computed from timing captures, which is how ENG-ARCH-008 and ENG-ARCH-014 are checked.
 - The core crate exposes the current times to other crates. Displaying them, for example in an overlay, belongs to the diagnostics spec.
 
-Assumption: captures are CSV files, written to the user data directory.
+Assumption: timing captures are CSV files, written to the user data directory.
 
 #### Worker pool
 
@@ -104,6 +107,8 @@ At Exit, running jobs and queued urgent jobs finish, and queued background jobs 
 
 The assets and streaming spec decides how short a job must be.
 
+Assumption: step 2 applies results in the order the jobs finished. Streaming and hot reload are outside reproducibility (ENG-ARCH, Reproducibility), so completion order is enough; a submitter whose results must apply in a fixed order orders them itself.
+
 #### Transition requests
 
 The core crate holds the request queue through which engine code, game code, effects, screens, and the editor request application-state transitions (ENG-ARCH, Application states). The queue only collects requests and hands them to the facade in request order; the facade owns the state machine and applies them. It lives in core so that crates below the facade can request transitions without depending on it. Requests are made on the main thread only. What a request contains, and what happens when one request invalidates a later one, belong to the main loop and application states spec.
@@ -119,6 +124,8 @@ This section refines the ECS contract in ENG-ARCH (Data model). Where ENG-ARCH a
 An entity ID is a core handle (see Handles). Spawning returns a fresh ID; despawning removes all of the entity's components and, through the hierarchy, its descendants (see Hierarchy).
 
 Structural changes (spawn, despawn, component insert and removal, attaching, re-parenting, detaching, and resource insert, replacement, and removal) take exclusive access to the world, `&mut World`. Queries and resource access take shared access, `&World`, and check their borrows at run time (see Queries and borrowing). The compiler therefore rejects a structural change while any query or resource borrow is live; code that iterates records structural changes in a command buffer instead.
+
+Assumption: a direct structural change on a despawned or stale entity ID (insert, removal, despawn, attach, re-parent, detach, teleport) follows the command buffer's rule: it is skipped and logged at debug level (see Command buffer). Two systems that kill the same NPC in one tick, one directly and one through a buffer, then behave the same.
 
 Assumption: the world has room for 2³² entity slots. The loaded world holds a few thousand entities (ADR-0002), so slot retirement on generation exhaustion never limits a game in practice.
 
@@ -192,6 +199,8 @@ The context gives a system its command buffer, its event readers, and the epoch 
 
 Assumption: when several systems are inserted at the same position, such as after the same named system, they run in registration order, together and directly at that position.
 
+Assumption: positions are resolved when startup ends, in registration order, so a game system can name a game system registered after it. Insertions that can't all be satisfied, such as A before B and B before A, are a bug and panic at startup, naming the systems.
+
 #### Command buffer
 
 A command buffer records spawns, despawns, component inserts and removals, and hierarchy operations while queries iterate (ENG-ARCH, Data model). The engine flushes it at the end of each phase, after queued effects are applied, and after every other main-thread step that writes the world outside a system: step 2 of the frame sequence, UI commands applied in states that run no ticks, state hooks (ENG-LOOP, Transitions), and edit-mode changes. No writer returns with commands left in the buffer.
@@ -238,7 +247,9 @@ A query can be limited to components changed since the running system last ran: 
 
 The world's epoch starts at 1, and every system's last-run epoch, like any other consumer's, starts at 0. A consumer's first changed-query therefore returns every component that exists, so render-extract and edit-mode views start from the complete world.
 
-**World replacement**: unloading the world, loading a save, and restoring an edit-mode snapshot replace the world's contents. The epoch never decreases, so no stamp ever looks older than a consumer's last run. On replacement, every consumer's last-run epoch is reset to 0, every removal log reports an overflow to its next query, and every event queue is emptied. Each consumer then sees the new world as on its first run, and rebuilds its own state, such as render objects, from it.
+**World replacement**: unloading the world, loading a save, and restoring an edit-mode snapshot replace the world's contents, all through one ECS operation that despawns every entity and replaces the world-state resources with the given ones, or removes them when the world is unloaded. The epoch never decreases, so no stamp ever looks older than a consumer's last run. On replacement, every consumer's last-run epoch is reset to 0, every removal log reports an overflow to its next query, and every event queue is emptied. Each consumer then sees the new world as on its first run, and rebuilds its own state, such as render objects, from it.
+
+Assumption: resources that aren't world state, such as the input snapshot, survive the replacement; code that owns one and needs it reset does so in a state hook (ENG-LOOP, Transitions).
 
 - False positives remain possible: a write of an unchanged value still stamps. Consumers of change detection, such as render-extract and edit mode, must tolerate them.
 - Per-instance stamps cost 8 bytes per component instance, well under 1 MB for the loaded world (ADR-0002).
@@ -250,7 +261,7 @@ Removed components can't be queried as changed, because they no longer exist. St
 - A system declares, when it is registered, the component types whose removals it reads. Querying removals of an undeclared type is a bug and panics, naming the system and the type. A type that no system declares keeps no log.
 - A log entry is kept until every declaring system has run since the removal, then dropped.
 - A system that doesn't run, for example a tick system in Hold, holds the log until it runs again. The log then grows by the removals made in the meantime, such as an area unloaded while the player waits in Hold, and drains on the consumer's next run. This is accepted: at 16 bytes per entry, the removals of a whole loaded world take about 1 MB (ADR-0002).
-- States that run no ticks for long, such as Edit with areas streaming as the camera moves, could grow a tick system's log without bound. A log that reaches 65,536 entries for a consumer that hasn't run is cleared for it, and its next removal query reports an overflow instead of entities; the consumer then rebuilds its own state from the world, as on its first run.
+- States that run no ticks for long, such as Edit with areas streaming as the camera moves, could grow a tick system's log without bound. Once the entries a consumer hasn't yet read reach 65,536, whether it skipped runs or one tick removed that many, the log is cleared for it, and its next removal query reports an overflow instead of entities; the consumer then rebuilds its own state from the world, as on its first run.
 
 Assumption: removal queries are available to systems only.
 
@@ -265,6 +276,8 @@ Events are typed messages from one system to others, such as "damage dealt" or "
 - Event types are registered at startup like components. Events are transient: saves and snapshots don't contain them (ENG-ARCH, Edit mode).
 
 An event sent outside a tick, for example in step 2 of the frame sequence or in a state that runs no ticks, counts as sent in the next tick, so its lifetime starts when ticks resume. Events sent while no ticks run accumulate until then; this is accepted, because outside ticks only UI commands and worker results send events, and they send few.
+
+Assumption: sending an event of an unregistered type is a bug and panics, naming the type, as inserting an unregistered component does.
 
 ## Requirements
 
@@ -291,12 +304,12 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
 - **ENG-CORE-011** (MUST): Log lines from engine, game, and third-party code that uses the `log` crate reach the log file and the crash report's ring buffer.
   - Accept: A test logs one line each from an engine crate, the test game, and a third-party `log` call, then panics through a test hook. All three lines appear in the log file and in the crash report.
 - **ENG-CORE-012** (MUST): Release builds contain the per-phase timers and can write a capture.
-  - Accept: A release build of the test game writes a capture of 600 frames of the benchmark scene. Each row has the frame index, the frame's tick count, a time for every step, and a time for every row of ENG-ARCH's frame budget tables, filled as this spec's mapping assigns the work.
+  - Accept: A release build of the test game writes a timing capture of 600 frames of the benchmark scene. Each row has the frame index, the frame's tick count, its dropped-tick count, a time for every step and for the save point, the main-thread time, and a time for every row of ENG-ARCH's frame budget tables, filled as this spec's mapping assigns the work.
 - **ENG-CORE-013** (SHOULD): Per-phase timers add at most 0.05 ms to the mean main-thread time.
   - Accept: A microbenchmark measures the median cost of one timer start and stop over 1,000,000 pairs on the reference machine. That cost, times the number of timer pairs per frame in a capture of the benchmark scene, is at most 0.05 ms.
   - Why: The timers ship in release builds and run in every budget measurement, and they can't measure their own cost. Assumption: the 0.05 ms threshold.
 - **ENG-CORE-014** (MUST): A game system can be inserted before or after a named system.
-  - Accept: A test engine crate registers a named tick-phase system. The test game inserts one system before it and two after it; the logged order of the tick phase shows them in those positions, the two after it in registration order and directly after it.
+  - Accept: A test engine crate registers a named tick-phase system. The test game inserts one system before it and two after it; the logged order of the tick phase shows them in those positions, the two after it in registration order and directly after it. A game system inserted after a game system registered later in startup runs directly after that system.
 - **ENG-CORE-015** (MUST): Command buffer commands are applied in recording order.
   - Accept: A buffer records an insert of `A` on an existing entity, a removal of `A`, and an insert of `B`. After the flush, the entity has `B` and doesn't have `A`.
 - **ENG-CORE-016** (MUST): A command that targets a despawned entity is skipped without error.
@@ -335,14 +348,14 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
   - Accept: With all workers blocked, 3 urgent and 50 background jobs are queued and Exit is requested before the workers are released. All 3 urgent jobs complete and their results are applied, no background job starts, and the process exits. A fourth urgent job cancelled after Exit is entered never starts.
 - **ENG-CORE-033** (MUST): A consumer's first change-filtered query returns every component of the queried type that exists.
   - Accept: A render-extract system registered for the test game runs for the first time after 500 entities with `A` were spawned during startup and step 2. Its changed-`A` query returns all 500.
-- **ENG-CORE-034** (MUST): Transform propagation recomputes exactly the entities whose `Transform` or `Parent` changed since it last ran, and their descendants.
-  - Accept: In a hierarchy of 1,000 entities, a tick changes the `Transform` of 3 entities with 40 descendants between them. The post-tick pass recomputes those 43 entities, and the render-extract pass of the same frame recomputes none. A UI command in Paused that re-parents one leaf makes the next render-extract pass recompute exactly that entity. Removing the `Transform` of a middle entity with 5 descendants makes the next pass recompute those 5, each composed as if the middle entity were the identity.
+- **ENG-CORE-034** (MUST): Transform propagation recomputes exactly the entities whose `Transform` or `Parent` was stamped, inserted, or removed since it last ran, and their descendants.
+  - Accept: A test hook counts the entities each pass recomputes. In a hierarchy of 1,000 entities, a tick changes the `Transform` of 3 entities with 40 descendants between them. The post-tick pass recomputes those 43 entities, and the render-extract pass of the same frame recomputes none. A UI command in Paused that re-parents one leaf makes the next render-extract pass recompute exactly that entity. Removing the `Transform` of a middle entity with 5 descendants makes the next pass recompute those 5, each composed as if the middle entity were the identity.
 - **ENG-CORE-035** (MUST): An entity's `Parent` and its parent's `Children` always agree.
   - Accept: After 10,000 random spawns, despawns, re-parents, and detaches from a fixed seed, through both the world and command buffers, every `Parent` has its entity in the parent's `Children` and every `Children` entry has the matching `Parent`, with no entry for a despawned entity, and each `Children` list is in attach order.
 - **ENG-CORE-036** (MUST): Inserting or removing `Parent` or `Children` directly panics, naming the component.
   - Accept: In unwinding tests, inserting `Parent` through the world and removing `Children` through a command buffer each panic with a message naming the component.
-- **ENG-CORE-037** (MUST): Every system in the pre-tick, tick, and post-tick phases counts toward exactly one row of ENG-ARCH's per-tick budget table.
-  - Accept: After startup of the test game, the logged system list maps each pre-tick, tick, and post-tick system to exactly one subsystem row, and a test game system registered without a subsystem maps to other gameplay.
+- **ENG-CORE-037** (MUST): Every system counts toward exactly one row of ENG-ARCH's frame budget tables: a pre-tick, tick, or post-tick system toward a per-tick row, a render-extract system toward visual effects simulation or render extraction and submission.
+  - Accept: After startup of the test game, the logged system list maps each system to exactly one row of those allowed for its phase. A test game tick system registered without a row maps to other gameplay, and a render-extract system without one to render extraction and submission.
 - **ENG-CORE-038** (MUST): Removals made while a declaring system doesn't run are all returned on its next run, and the log is then empty.
   - Accept: In Hold, an area of 2,000 entities with `A` is unloaded while a tick system that declares `A` removals doesn't run. When ticks resume, its first removal query returns all 2,000 entities, and the `A` removal log is empty after the tick.
 - **ENG-CORE-039** (MUST): A removal query for a component type the system didn't declare panics, naming the system and the type.
@@ -368,9 +381,14 @@ An event sent outside a tick, for example in step 2 of the frame sequence or in 
 - **ENG-CORE-048** (MUST): Inserting a system before `transform_propagation` or `transform_propagation_late` panics at startup, naming both systems.
   - Accept: In an unwinding test, a test game system inserted before each of the two panics at startup with a message naming both systems; one inserted after each runs after it.
 - **ENG-CORE-049** (MUST): After the world is replaced, every consumer of change and removal detection sees the new world as on its first run.
-  - Accept: Stopping a play test that spawned 100 and despawned 50 entities makes the next render-extract system's changed query return every component of the restored world, its removal query report an overflow, and the render objects equal those of the snapshot's world. Every event queue is empty.
-- **ENG-CORE-050** (MUST): A removal log that reaches 65,536 entries for a consumer that hasn't run is cleared, and the consumer's next removal query reports an overflow.
-  - Accept: With a tick system that declares `A` removals not running in Edit, removing `A` from 70,000 entities makes its next removal query report an overflow, not entities, and the log is empty after it.
+  - Accept: In a core test, a world with 100 entities, after 50 of them were despawned and a test event sent, is replaced through the world replacement operation with a world of 30 entities. A render-extract test system's next changed-`A` query returns all 30 entities' components, its next removal query reports an overflow, and every event queue is empty. In the test game, stopping a play test leaves render objects equal to those of the snapshot's world.
+- **ENG-CORE-050** (MUST): Once a consumer's unread removal entries reach 65,536, its log is cleared, and its next removal query reports an overflow.
+  - Accept: With a tick system that declares `A` removals not running in Edit, removing `A` from 70,000 entities makes its next removal query report an overflow, not entities, and the log is empty after it. The same holds when one tick removes `A` from 70,000 entities while the system runs every tick.
+- **ENG-CORE-051** (MUST): A timing capture's main-thread time equals the sum of the frame's step and save-point times.
+  - Accept: In a 600-frame timing capture of the benchmark scene with one save, each row's main-thread time equals the sum of its step and save-point times within 1%, and the save frame's save-point time is above zero.
+  - Why: ENG-ARCH-014 checks the 99th percentile of main-thread time, which only the full sum gives.
+- **ENG-CORE-052** (MUST): An event sent outside a tick is readable in the next two ticks.
+  - Accept: An event sent in step 2 of a frame in Paused is read by a tick system in the first and second ticks after resuming, and is gone after the second tick's post-tick phase.
 
 ## Open questions
 

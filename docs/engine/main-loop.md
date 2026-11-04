@@ -25,15 +25,15 @@ The frame sequence is ENG-ARCH's steps 0 to 7, with the save point between steps
 
 | When | What |
 | --- | --- |
-| Start of the frame | The frame's start time is read from the monotonic clock (ENG-PLAT, Timing). The frame time is the difference from the previous frame's start; for the first frame it is 0. |
+| Start of the frame | The frame's start time is read from the monotonic clock (ENG-PLAT, Timing). The frame time is the difference from the previous frame's start, or from the previous frame's end if that was an entry frame (see Accumulator); for the first frame it is 0. |
 | Step 0 | The batch of requests made outside a tick is resolved (see Transitions). |
 | After step 2 | The facade reads the loading status reported by the world layer (see Hold and Loading). |
 | Before step 3 | The frame time becomes ticks, unless this is an entry frame or the simulation is frozen (see Accumulator and Tick debugging). |
-| After each tick | The batch of requests made during the tick is resolved. |
+| After each tick | The facade reads the result of the tick's Hold check from the world layer and, if the surroundings the player needs are missing, adds a hold request to the tick's batch (see Hold). Then the batch of requests made during the tick is resolved. |
 | Save point | A pending save or snapshot is serialized (see Save point). |
 | After step 4 | In Loading, the ready gates are polled (see Loading). |
 | Step 5 | Render-extract interpolates by the frame's interpolation factor (see Accumulator). |
-| After step 7 | The frame cap wait (ENG-PLAT, Timing). |
+| After step 7 | The frame cap wait (ENG-PLAT, Timing). An entry frame then reads the clock again, as the next frame's baseline. |
 
 ### Tick timing
 
@@ -52,11 +52,11 @@ Invalid timing settings are a bug and panic at registration, naming the values:
 In states that run ticks, each frame turns its frame time into ticks. With `t` as the frame time, and `n` as the whole number of ticks nearest to `t`, limited to the range from 1 to the maximum:
 
 1. **Snapping**: if `t` lies within the snapping tolerance of `n` ticks, the snapped time is exactly `n` ticks, and the difference, `t` minus `n` ticks, is added to the carry. Otherwise the snapped time is `t`, and the carry is unchanged.
-2. **Carry**: once the carry's magnitude reaches half a tick, it is added to the snapped time of the next frame that snaps, and reset to zero. A snapped time is at least one tick less the tolerance, so the sum is never negative, and the accumulator never is. Snapping differences therefore never accumulate in game time, and game time stays within two ticks of real time (ENG-ARCH-026). Random jitter around one tick moves the carry only slowly, so such a correction is rare, and it changes one frame's tick count by at most one. A display whose refresh rate differs slightly from the tick rate gets one correction every so often, which is the drift it needs.
+2. **Carry**: once the carry's magnitude reaches half a tick, it is added to the snapped time of the next frame that snaps, and reset to zero. That frame applies the carry first and then adds its own difference to the reset carry, so the frame that pushes the carry past half a tick never applies it itself. A snapped time is at least one tick less the tolerance, so the sum is never negative, and the accumulator never is. Snapping differences therefore never accumulate in game time, and game time stays within two ticks of real time (ENG-ARCH-026). Random jitter around one tick moves the carry only slowly, so such a correction is rare, and it changes one frame's tick count by at most one. A display whose refresh rate differs slightly from the tick rate gets one correction every so often, which is the drift it needs.
 3. **Ticks**: the snapped time is added to the accumulator. The frame runs as many whole ticks as the accumulator holds, at most the maximum, and subtracts them. If more were due, the accumulator keeps only the fraction of a tick, and the rest is dropped (ENG-ARCH-003).
 4. **Interpolation factor**: the remaining fraction of a tick, from 0 to 1, by which render-extract interpolates between the previous and the current transforms (ENG-ARCH-021).
 
-An **entry frame** is a frame in which a state that runs ticks is entered, or in which a freeze ends. Entering a state clears the accumulator and the carry. An entry frame discards its frame time and runs no further tick, so a long loading frame or a low frame cap can't produce a burst of ticks (ENG-ARCH-033). Ticking starts in the next frame. A transition right after a tick, into another state that runs ticks, makes that frame an entry frame too, and the frame's remaining ticks are skipped.
+An **entry frame** is a frame in which a state that runs ticks is entered, or in which a freeze ends. Entering a state clears the accumulator and the carry. An entry frame discards its frame time and runs no further tick, so a long loading frame or a low frame cap can't produce a burst of ticks (ENG-ARCH-033). Its own work, such as on-enter hooks or an edit-mode snapshot, can be long too, so it ends by reading the clock again, and the next frame's frame time starts there. Ticking starts in the next frame. A transition right after a tick, into another state that runs ticks, makes that frame an entry frame too, and the frame's remaining ticks are skipped.
 
 Assumption: in states that run no ticks, and in entry frames, the interpolation factor keeps the value of the last frame that ran ticks, so pausing doesn't make moving objects jump to their current tick's position. It starts at 0 and resets to 0 when the world is unloaded.
 
@@ -66,11 +66,11 @@ Development builds let a developer freeze and step the simulation, for debugging
 
 - **Freeze** stops ticks without a transition: no hooks run and no screen opens. While frozen, the accumulator step is skipped and the frame runs no tick, as if no tick were due. Everything else behaves as in a state that runs ticks, so ENG-ARCH's rules apply unchanged: edge events for the simulation and UI commands wait for the next tick, rendering and UI continue, and the interpolation factor keeps its value.
 - A freeze lasts until it is ended, across transitions, and affects only states that run ticks. A play test started while frozen starts frozen; its snapshot is taken as usual. The frame in which a freeze ends is an entry frame.
-- **Step**: a step requested during frame N, while frozen, runs exactly one tick in frame N+1, whatever the accumulator holds. Further steps requested during frame N are ignored and logged at debug level, so each step is one frame and one tick. The tick receives an input snapshot like any other, including the edge events waiting for it, so a stepped run is as reproducible as a normal one (ENG-ARCH-002). After a step, the interpolation factor is 1, so the frame draws that tick's result. A step in a state that runs no ticks, or while not frozen, is ignored and logged at debug level.
+- **Step**: a step requested during frame N, while frozen, runs exactly one tick in frame N+1, whatever the accumulator holds. Further steps requested during frame N are ignored and logged at debug level, so each step is one frame and one tick. The tick receives an input snapshot like any other, including the edge events waiting for it, so a stepped run is as reproducible as a normal one (ENG-ARCH-002). After a step, the interpolation factor is 1, so the frame draws that tick's result. A step in a state that runs no ticks, or while not frozen, is ignored and logged at debug level. So is a step requested in frame N if frame N+1's step 0 enters a state that runs no ticks.
 
 There is no speed control: the simulation runs at real time or not at all.
 
-The test hook can freeze and step. Assumption: freeze and step are also engine actions in a debug action set, bound by default bindings (ENG-PLAT, Bindings).
+Freeze and step are reached through the test hook and the debug console (ENG-DIAG, Console commands), nowhere else.
 
 ### State model
 
@@ -84,6 +84,7 @@ Each state, built-in or registered by the game, is registered under a unique nam
 | World required | Whether the state may be entered only with a world present. |
 | Screens | The screens active in the state. |
 | Action sets | The action sets the state enables (ENG-PLAT, Action sets). |
+| Resumable | Whether the state can be left by a resume (see Resume). |
 | Payload | Optional. The type of the payload a request for this state carries, and whether that payload is required (see Transitions). |
 | On enter | Optional. A function with access to the world, run when the state is entered. |
 | On exit | Optional. A function with access to the world, run when the state is left. |
@@ -115,9 +116,9 @@ A transition either names its target state or is a **resume**. Each state record
 
 Paused and Hold are both left by a resume. Paused therefore returns to Play or Hold, whichever it was entered from (ENG-ARCH's transition table), and Hold returns to whichever ticking state was interrupted, including a game-registered one such as a cutscene that teleports the player.
 
-A resume is valid whenever the current state has a resume target, that target is registered, and its world requirement holds; it needs no entry in the transition table. Hold may be entered from every state that runs ticks, built-in or registered, so a game declares only the transitions between its states and the others it names, such as Play to a cutscene.
+A resume is valid whenever the current state is resumable, has a resume target, that target is registered, and its world requirement holds; it needs no entry in the transition table. Of the built-in states, only Paused and Hold are resumable, so a stale resume target, such as Main menu's Boot or Play's Loading, is never used. Hold may be entered from every state that runs ticks, built-in or registered, so a game declares only the transitions between its states and the others it names, such as Play to a cutscene.
 
-Assumption: a resume from a state without a resume target, such as Boot, is an invalid request (see Transitions).
+Assumption: a resume from a state that isn't resumable or has no resume target, such as Boot, is an invalid request (see Transitions). Only Paused, Hold, and registered states that declare it are resumable.
 
 ### Transitions
 
@@ -162,7 +163,7 @@ Assumption: hooks run like any other main-thread step that writes the world: the
 
 #### Boot
 
-The game's `main` registers its pieces and hands control to the engine (ENG-ARCH, Engine/game boundary). The engine resolves the directories (ENG-PLAT, Startup order), then creates the window and the worker pool and enters Boot, which runs frames like every other state, so a boot screen can animate. Boot loads the base content and, in release builds whose mod list has changed, cooks the mods on worker threads (ENG-GOAL-033), which the player can skip (ENG-MOD, Cooking mods). When that is done, it requests Main menu, or Edit in a development build started in edit mode. A fatal environment error during Boot ends the process as ENG-ARCH-027 requires.
+The game's `main` registers its pieces and hands control to the engine (ENG-ARCH, Engine/game boundary). The engine resolves the directories (ENG-PLAT, Startup order), then creates the window and the worker pool and enters Boot, which runs frames like every other state, so a boot screen can animate. Boot's on-enter work only submits jobs: loading the base content and, in release builds whose mod list has changed, cooking the mods on worker threads (ENG-GOAL-033), which the player can skip (ENG-MOD, Cooking mods). Boot is done when the content layer reports the base content loaded and every mod cook has finished or been skipped; it then requests Main menu, or Edit in a development build started in edit mode. A fatal environment error during startup, before Boot is entered, or during Boot ends the process as ENG-ARCH-027 requires.
 
 Failures during Boot:
 
@@ -202,9 +203,11 @@ Assumption: a gate that blocks Loading for more than 30 s after the surroundings
 
 #### Hold
 
-Hold is entered, through a hold request from the facade, when the surroundings the player needs are not loaded (ENG-ARCH, Application states; the world and areas spec defines the trigger). After step 2 of each frame, the facade reads the loading status from the world layer. Once the surroundings are loaded and the state is Hold, it requests a resume, which applies at the next frame's step 0. If the state is Paused, entered from Hold, nothing happens until the player resumes into Hold; the next status check then ends Hold.
+Hold is entered, through a hold request from the facade, when the surroundings the player needs are not loaded (ENG-ARCH, Application states; the world and areas spec defines the trigger). The world layer's Hold check runs in the post-tick phase (ENG-WORLD); the facade reads its result right after the tick and adds the hold request to that tick's batch, so Hold takes effect right after the tick (ENG-ARCH-030). After step 2 of each frame, the facade reads the loading status from the world layer. Once the surroundings are loaded and the state is Hold, it requests a resume, which applies at the next frame's step 0. If the state is Paused, entered from Hold, nothing happens until the player resumes into Hold; the next status check then ends Hold.
 
-If the loading that Hold waits for fails, it is a load failure, whether the state is Hold or Paused entered from Hold. The world is unloaded, Main menu shows the error, and the player loses progress since their last save. Such failures indicate a damaged installation, so no retry path exists.
+If the loading that Hold waits for fails, it is a load failure, whether the state is Hold or Paused entered from Hold. The world is unloaded, Main menu shows the error, and the player loses progress since their last save.
+
+Assumption: such failures indicate a damaged installation, so no retry path exists. A transient read error ends the same way.
 
 How the data content spec handles invalid content in an area is separate: content that it accepts, perhaps with errors reported, is not a loading failure. The same holds for a failed asset, which the assets and streaming spec replaces with a placeholder.
 
@@ -226,13 +229,13 @@ Exit is a built-in state, entered from any state (ENG-ARCH's transition table). 
 - On enter, queued background jobs are dropped (ENG-CORE, Worker pool). Loading stops as when the world is unloaded (see Unloading the world), but the world is kept, so no new jobs start. Only save writes then remain urgent, and quitting during Loading or Hold doesn't wait for the load.
 - A save held back because the surroundings aren't loaded is dropped on enter, because they won't be loaded before the process ends. It is reported as not written (see Save point).
 - A save that is pending when Exit is entered, and not held back, is serialized at the next save point and written like any other. Save requests made after Exit is entered are rejected.
-- Once no save is pending, no job is running, and no urgent job is queued, the current state's on-exit hook runs, the engine shuts its subsystems down in the reverse order of their creation, and the process exits.
-- Once no save is pending, Exit's screen, or a native message box without one, shows what applies, in this order: each save that failed or was dropped, then the fatal error. It waits until the player confirms or sends a close request. The previous save stays intact (ENG-GOAL-013), and the player never quits believing a save worked.
+- Once no save is pending, if anything needs reporting, Exit's screen shows it, in this order: each save that failed or was dropped, then the fatal error. A native message box shows it instead when the game supplies no Exit screen or render can't draw, as after a device loss (ENG-REN, Failures). It waits until the player confirms or sends a close request. The previous save stays intact (ENG-GOAL-013), and the player never quits believing a save worked.
+- Once no save is pending, no job is running, no urgent job is queued, and the player has confirmed whatever was shown, Exit's on-exit hook runs, the engine shuts its subsystems down in the reverse order of their creation, and the process exits.
 - A close request in Exit ends the process at once, abandoning any write in progress. The atomic replace keeps the previous save intact (ENG-GOAL-013), so only the new save is lost, and a hung write never traps the player. This is the same event as ENG-PLAT's close request received while the engine is already exiting (ENG-PLAT, OS events). Exit otherwise has no time limit.
 
 The exit code is 0 unless a requested save wasn't written, because its write failed, it was dropped, or a close request abandoned it, or Exit carries a fatal error. This rule is stated only here; the requirements refer to it.
 
-Assumption: if the game supplies no Exit screen, a native message box shows the failure, as during startup (ENG-PLAT, File system paths).
+Assumption: the native message box is SDL's, as during startup (ENG-PLAT, File system paths).
 
 ### Unloading the world
 
@@ -244,11 +247,13 @@ Two queues feed the pre-tick phase: effects deferred from the previous tick (ENG
 
 Deferred effects stay queued while no ticks run. In Paused, UI commands are therefore applied before older deferred effects, which wait until ticks resume. Unloading the world clears both queues.
 
+Assumption: UI commands still queued when a state that runs ticks is left for one that doesn't, such as those from the UI update just before a pause, are applied at the end of the next UI update, before that update's own commands, so the player's actions keep their order.
+
 The deferred-effect queue is part of world state, so a save or snapshot taken between two ticks of an effect chain continues that chain after loading. The world state and saves spec defines its format, including what happens to a deferred effect whose type or entry no longer exists. UI commands stay transient: a save taken while one is queued holds the world as it was before that command.
 
 ### Save point
 
-A save, or an edit-mode snapshot, is serialized at the save point, between step 3 and step 4 (ENG-ARCH, Frame sequence). A save request isn't a UI command: it goes straight to the facade, in every state, and the save is **pending** from that moment until it is serialized or dropped. A request is rejected with an error, and never becomes pending, if no world is present, in Edit, or after Exit is entered.
+A save, or an edit-mode snapshot, is serialized at the save point, between step 3 and step 4 (ENG-ARCH, Frame sequence). A save request isn't a UI command: it goes straight to the facade, whatever the state. The facade rejects it with an error if no world is present, in Edit, or after Exit is entered; otherwise the save is **pending** from that moment until it is serialized or dropped.
 
 - A pending save is serialized at the next save point: in the same frame for a request made in step 3 or earlier, and in the next frame for one made in the UI update. It captures the world at that save point, so it includes the UI commands queued before the request whenever a tick ran in between.
 - A pending save is serialized only while the surroundings the player needs are loaded. A save requested in Loading or Hold, or in Paused entered from Hold, is held back until the first save point after they are loaded. Saves therefore never see a partly spawned area, and an autosave that coincides with Hold lands a few frames late.
@@ -269,7 +274,7 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
   - Accept: In the test game, Play → a registered cutscene state → Paused, then two resumes, enter the cutscene state and then Play; Hold → Paused → resume enters Hold.
 - **ENG-LOOP-003** (MUST): A batch of transition requests that contains an Exit request enters Exit.
   - Accept: A batch of a Paused request followed by an Exit request enters Exit, and Paused's on-enter hook does not run.
-- **ENG-LOOP-004** (MUST): In a batch without an Exit request or a load failure, only the first valid request is applied.
+- **ENG-LOOP-004** (MUST): In a batch without an Exit request, a load failure, or a hold request, only the first valid request is applied.
   - Accept: A tick that requests a registered cutscene state and then Paused enters the cutscene state; the Paused request appears in the debug log as dropped.
 - **ENG-LOOP-005** (MUST): An invalid transition request leaves the application state unchanged and is logged as a warning naming the target and the current state, except an Exit request in Exit, which is logged at debug level.
   - Accept: A resume requested in Boot, a request for a registered state that requires a world with no world present, and a request with a payload of the wrong type each leave the state unchanged and log one warning.
@@ -297,7 +302,7 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
 - **ENG-LOOP-017** (MUST): In development builds, each step while frozen runs exactly one tick.
   - Accept: While frozen in Play, 10 steps advance the tick counter by exactly 10.
 - **ENG-LOOP-018** (MUST): An entry frame adds no frame time to the accumulator and runs no tick after the transition.
-  - Accept: With a frame time of 8 s injected into the frame that enters Play from Loading, that frame runs no tick, and the next frame, at an injected 16.7 ms, runs at most one. The same holds for the frame that ends a 5 s freeze.
+  - Accept: With a frame time of 8 s injected into the frame that enters Play from Loading, that frame runs no tick, and the next frame, at an injected 16.7 ms, runs at most one. The same holds for the frame that ends a 5 s freeze. With no injected time, and Play's on-enter hook stalled for 8 s by a test hook, the entry frame runs no tick and the next frame runs at most one.
 - **ENG-LOOP-019** (MUST): A save held back when Exit is entered is dropped and reported as not written, and the process still exits.
   - Accept: Quitting during Hold, with a save held back, writes no save file, reports the save to the game as not written, shows that on Exit's screen, and exits with a non-zero code after confirmation.
 - **ENG-LOOP-020** (MUST): A close request in Exit ends the process at once.
@@ -307,14 +312,14 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
 - **ENG-LOOP-022** (MUST): A save requested with no world present, in Edit, or after Exit is entered is rejected with an error.
   - Accept: A save requested in Main menu, in Edit, and in Exit each return an error and write no save file.
 - **ENG-LOOP-023** (MUST): The deferred-effect queue survives a save and load.
-  - Accept: In a scene with no physics, saving after a tick that queued a deferred effect, then loading, gives the same world state after the next tick as a run without the save and load.
+  - Accept: In a scene with no physics, since physics caches are rebuilt on load and may diverge (ENG-ARCH, Edit mode), saving after a tick that queued a deferred effect, then loading, gives the same world state after the next tick as a run without the save and load.
 - **ENG-LOOP-024** (MUST): A failed save check leaves the application state and the world unchanged, and shows an error.
   - Accept: Choosing a corrupt save from Paused shows an error, keeps Paused, and leaves the world unchanged. A compile-fail test that constructs a checked save outside the engine doesn't compile.
   - Refs: ENG-ARCH-034
 - **ENG-LOOP-025** (MUST): A load failure in Loading shows an error and enters Main menu.
   - Accept: A save that passes its check but refers to an area whose data is corrupted ends in Main menu with an error naming the package.
 - **ENG-LOOP-026** (MUST): Invalid timing settings panic at registration, naming the values.
-  - Accept: A snapping tolerance of half a tick, a tick rate of 0, a maximum of 0, a tick rate of 90 with a maximum of 4, and a tick rate of 79 with a maximum of 4 each panic before the window opens; a tick rate of 60 with a maximum of 4 doesn't.
+  - Accept: A snapping tolerance of half a tick, a tick rate of 0, a maximum of 0, a tick rate of 90 with a maximum of 4, and a tick rate of 61 with a maximum of 4 each panic before the window opens; a tick rate of 60 with a maximum of 4 doesn't.
 - **ENG-LOOP-027** (MUST): A ready gate that has passed stays passed for the rest of that Loading.
   - Accept: A gate that passes for one frame only, before the surroundings are loaded, doesn't block the transition to Play.
 - **ENG-LOOP-028** (SHOULD): A ready gate that blocks Loading long after the surroundings are loaded logs a warning naming it.
@@ -351,16 +356,18 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
 - **ENG-LOOP-043** (MUST): A failed load of the world Edit needs shows an error and enters Main menu.
   - Accept: With the data of the edited world's area corrupted, opening the editor ends in Main menu with an error naming the package.
 - **ENG-LOOP-044** (MUST): Exit with a fatal error shows its message after any pending save is written, and the process exits with a non-zero code.
-  - Accept: A test hook that requests Exit with a fatal error in Play, one frame after a save request, writes a complete save file, shows the message, and exits with a non-zero code. The same hook in Main menu shows the message and exits with a non-zero code.
+  - Accept: A test hook that requests Exit with a fatal error in Play, one frame after a save request, writes a complete save file, shows the message, and exits with a non-zero code only after the message is confirmed. The same hook in Main menu shows the message and exits with a non-zero code. After the device-loss test hook, the message appears in a native message box.
   - Refs: ENG-REN-069
-- **ENG-LOOP-045** (MUST): A save request becomes pending at once, in every state, and is serialized at the next save point whose surroundings are loaded.
+- **ENG-LOOP-045** (MUST): A save request that isn't rejected becomes pending at once, and with the surroundings the player needs loaded, is serialized at the next save point.
   - Accept: A save requested in a tick is in a file written from that frame's save point; a save requested in the UI update in Play and in Paused is serialized at the next frame's save point: in each case, the tick counter stored in the save file equals the tick counter at that save point.
 - **ENG-LOOP-046** (MUST): A hold request outranks every other request in its batch except Exit and a load failure.
-  - Accept: A tick in a registered cutscene state that requests another registered state and then teleports the player into an unloaded area enters Hold, and no frame draws geometry from the unloaded area.
+  - Accept: A tick in a registered cutscene state that requests another registered state and then teleports the player into an unloaded area enters Hold in the same frame as the teleport, and no frame draws geometry from the unloaded area.
 - **ENG-LOOP-047** (MUST): The accumulator is never negative, and the interpolation factor stays within 0 to 1.
   - Accept: Over 10,000 frames with injected frame times alternating between 2 ms and one tick ±0.1 ms, from a fixed seed, the accumulator is never negative and the interpolation factor never leaves 0 to 1.
 - **ENG-LOOP-048** (MUST): A base package that is missing or can't be opened at Boot is a fatal environment error naming the package.
   - Accept: Starting the test game with one base package removed, and with another one's header corrupted, each shows a message naming the package, exits with a non-zero code, and writes no crash report.
+- **ENG-LOOP-049** (MUST): A resume is invalid in a state that isn't resumable.
+  - Accept: A resume requested in Main menu, and one in Play after a load, each leave the state unchanged and log one warning. A resume in a registered cutscene state that declares itself resumable returns to the state it was entered from.
 
 ## Open questions
 

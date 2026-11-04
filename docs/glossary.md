@@ -31,6 +31,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Base part**: The part of a cooked asset that loads with it and stays until it unloads; the asset is usable with this part alone. See [ENG-ASSET](engine/assets.md).
 - **Baseline**: The minimum hardware class the engine targets; its budgets are verified on the reference machine. See [ENG-GOAL](engine/goals.md).
 - **Benchmark scene**: The scripted scene in the engine's test game that performance budgets are measured on. See [ENG-GOAL](engine/goals.md).
+- **Binding**: One source mapped to an action: a single input, or a group of keys that drives an axis. Each action has up to two per device type. See [ENG-PLAT](engine/platform.md).
 - **Blocked mode**: What a moving platform does when something it doesn't carry is in its way: stop, or crush, which sends a crushed event for the game to handle. See [ENG-PHYS](engine/physics.md).
 - **Body part**: A named height band on a character's capsule, such as `head`, which a hit event names. See [ENG-CMB](engine/combat.md).
 - **Bug report bundle**: One zip archive with the logs, crash reports, settings, mod list, a timing capture, and a save of the current world, written when a player asks for it. See [ENG-DIAG](engine/diagnostics.md).
@@ -84,6 +85,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Destroyed record**: The world-state record of destroyed placed entities; a destroyed spawned entity is implied by its ID, not recorded. See [ENG-SAVE](engine/saves.md).
 - **Detail part**: A part of a cooked asset that the owning subsystem loads and releases on its own, such as a higher mip level. See [ENG-ASSET](engine/assets.md).
 - **Diagnostics view**: The development-build display of frame step and subsystem times against their budgets, current and peak memory per asset kind, and VRAM use. See [ENG-DIAG](engine/diagnostics.md).
+- **Dropped-tick count**: The number of whole ticks a frame discarded because it reached the maximum ticks per frame; timing captures record it. See [ENG-ARCH](engine/architecture.md).
 - **ECS**: Entity–component–system, the engine's world data model. Entities are IDs, components are plain data attached to them, and systems are functions that run over all entities with a given set of components. See [ENG-ARCH](engine/architecture.md).
 - **Edge event**: An input change at one moment, such as a key press or release, delivered to exactly one consumer; contrast with held state. See [ENG-ARCH](engine/architecture.md).
 - **Edit mode**: The mode of the engine executable in which content is edited in place; the editor. Can be excluded from release builds.
@@ -117,6 +119,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Held**: Said of a loose object frozen in place and not simulated while an area containing its position isn't fully loaded, so it never falls through a missing floor. See [ENG-PHYS](engine/physics.md).
 - **Held count**: The number of consecutive ticks, up to and including the current one, in which a button action was down. See [ENG-PLAT](engine/platform.md).
 - **Held state**: The current state of input devices, such as which keys are down and where sticks point, read once per frame. See [ENG-ARCH](engine/architecture.md).
+- **Hidden frame cap**: The frame rate of 20 frames per second the engine runs at while its window is minimized or occluded. See [ENG-PLAT](engine/platform.md).
 - **Hit event**: The ECS event the engine sends when an attack or projectile connects, naming attacker, target, and where it hit; games apply its consequences. See [ENG-CMB](engine/combat.md).
 - **Hit mode**: How a melee attack finds what it hits: an attack volume relative to the attacker, or a swept weapon shape along its socket's path. See [ADR-0023](decisions/ADR-0023-melee-hit-detection.md).
 - **Hit shape**: A weapon item's collision shape in its wielded socket's space, which a swept attack casts. See [ENG-CMB](engine/combat.md).
@@ -194,6 +197,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Player-movement system**: The engine system that turns the player's bindings into movement intent; a game may replace it. See [ENG-PHYS](engine/physics.md).
 - **Player setting**: A choice a player makes for their machine or taste, such as a volume or the language, registered by an engine crate or the game and stored outside saves. See [ENG-UI](engine/ui.md).
 - **Playthrough**: One new game and every save made from it; quicksaves and autosaves rotate within it. See [ENG-SAVE](engine/saves.md).
+- **Portable mode**: Started with a file named `portable` next to the executable, the engine keeps its user data and cache directories next to the executable. See [ENG-PLAT](engine/platform.md).
 - **Preview view**: A small offscreen 3D view of a few objects with its own lights, such as an item in the inventory, shown by a 2D draw list. See [ENG-REN](engine/rendering.md).
 - **Pristine**: The state of a persistent entity defined only by content, with no state of its own; it adds nothing to a save. See [ENG-WORLD](engine/world.md).
 - **Profiling build**: A release build with the full profiler's cargo feature enabled, used to profile optimized code; never shipped to players. See [ENG-DIAG](engine/diagnostics.md).
@@ -253,6 +257,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Surface sound**: An entry of the engine's `surface_sound` content kind mapping surface tags to sound events, such as one footstep sound per surface. See [ENG-AUD](engine/audio.md).
 - **Surface tag**: A name for what a surface is made of, such as `wood`, carried by collision assets and terrain layers. See [ENG-AUD](engine/audio.md).
 - **Swim depth**: The water depth, measured from the bottom of a character's standing capsule, at which it starts to swim. See [ENG-PHYS](engine/physics.md).
+- **System-library allowlist**: The list of libraries a Linux release build may take from the system instead of bundling. See [ENG-PLAT](engine/platform.md).
 - **Taggable element**: A line, `choice`, or `menu` in the dialogue syntax; each carries a line tag. See [ENG-DLG](engine/dialogue-quests.md).
 - **Tagging command**: The game binary's command that appends a line tag to every untagged taggable element in the dialogue sources, changing nothing else. See [ENG-DLG](engine/dialogue-quests.md).
 - **Target root**: The one content root an editor session writes to; other active roots are read-only, and editing one of their entries writes a patch entry in the target root. See [ENG-EDIT](engine/editor.md).
@@ -266,6 +271,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Theme**: A data content entry that sets how screens look: fonts, colors, textures, spacing, and UI sounds. Games and mods restyle screens through it without code. See [ENG-UI](engine/ui.md).
 - **Tick pose**: A skinned instance's pose at one simulation tick, as translation, rotation, and scale per bone; render blends the last two per frame. See [ENG-REN](engine/rendering.md).
 - **Time skip**: The effect that jumps the in-game clock forward, for sleeping, waiting, or travel that costs time. See [ENG-SIM](engine/simulation.md).
+- **Timing capture**: A file with the per-phase timer values of a chosen number of frames, one row per frame. See [ENG-CORE](engine/core.md).
 - **Told**: Said of a topic that has queued its first effect or reached its end; a told topic is no longer offered unless it is repeatable. Shared across a character entry's entities, or per NPC for a per-entity topic. See [ENG-DLG](engine/dialogue-quests.md).
 - **Topic**: A part of a dialogue entry offered for one character entry under a condition, which the player picks from the topic menu; any dialogue entry can add topics to any NPC. See [ENG-DLG](engine/dialogue-quests.md).
 - **Topic menu**: The player's choices at the top level of a conversation: every topic offered for the NPC whose condition holds, then the leave choice. See [ENG-DLG](engine/dialogue-quests.md).

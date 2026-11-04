@@ -157,7 +157,7 @@ Assumption: hooks run like any other main-thread step that writes the world: the
 
 #### Boot
 
-The game's `main` registers its pieces and hands control to the engine (ENG-ARCH, Engine/game boundary). The engine resolves the directories (ENG-PLAT, Startup order), then creates the window and the worker pool and enters Boot, which runs frames like every other state, so a boot screen can animate. Boot loads the base content and, in release builds whose mod list has changed, cooks the mods on worker threads (ENG-GOAL-033). When that is done, it requests Main menu, or Edit in a development build started in edit mode. A fatal environment error during Boot ends the process as ENG-ARCH-027 requires.
+The game's `main` registers its pieces and hands control to the engine (ENG-ARCH, Engine/game boundary). The engine resolves the directories (ENG-PLAT, Startup order), then creates the window and the worker pool and enters Boot, which runs frames like every other state, so a boot screen can animate. Boot loads the base content and, in release builds whose mod list has changed, cooks the mods on worker threads (ENG-GOAL-033), which the player can skip (ENG-MOD, Cooking mods). When that is done, it requests Main menu, or Edit in a development build started in edit mode. A fatal environment error during Boot ends the process as ENG-ARCH-027 requires.
 
 Assumption: the registries are complete before Boot is entered, so a registration bug, such as a duplicate name, panics before the window opens.
 
@@ -299,8 +299,8 @@ Assumption: saves are rejected in Edit because the edited world lives in source 
   - Accept: A key press made while frozen reaches the next stepped tick exactly once; with no step, it reaches the first tick after the freeze ends exactly once.
 - **ENG-LOOP-032** (MUST): Hold is left by a resume at the first step 0 after the surroundings the player needs are loaded.
   - Accept: A teleport from a registered ticking state into an unloaded area returns to that state in the frame after the area finishes loading. If the player pauses during that Hold, Paused stays current after the area has loaded.
-- **ENG-LOOP-033** (MUST): Boot requests Main menu only after the base content is loaded and changed mods are cooked.
-  - Accept: A release build of the test game with a changed mod list enters Main menu only after all cooking jobs have finished.
+- **ENG-LOOP-033** (MUST): Boot requests Main menu only after the base content is loaded and each changed mod is cooked or skipped by the player (ENG-MOD, Cooking mods).
+  - Accept: A release build of the test game with a changed mod list enters Main menu only after all cooking jobs have finished. When the player skips, it enters Main menu once the mods that weren't skipped have cooked.
 - **ENG-LOOP-034** (MUST): A fatal environment error during Boot exits with a non-zero code and writes no crash report.
   - Accept: With window creation made to fail by a test hook, the process shows a message, exits with a non-zero code, and leaves no crash report.
   - Refs: ENG-ARCH-027

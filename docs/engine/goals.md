@@ -140,7 +140,7 @@ Assumption: 12 m/s is about twice running speed.
 
 #### Mods
 
-Mods replace existing content and add new content: data content (characters, items, dialogue, quests, places) and assets. Several mods can be active at once, applied in a load order. When two mods change the same entry, the engine reports the conflict and the load order decides which one wins; whether a conflict is per entry or per field is open (Q-008). A save records the active mods and their load order. Mod scripting is not supported.
+Mods replace existing content and add new content: data content (characters, items, dialogue, quests, places) and assets. Several mods can be active at once, applied in a load order. When two mods change the same part of an entry, the engine reports the conflict and the load order decides which one wins; a mod can patch single fields, so conflicts are per field path (ADR-0031). A save records the active mods and their load order. Mod scripting is not supported.
 
 Mods ship as sources. Release builds include the cooker and cook the active mods whenever the mod list changes, keeping the result in a cache. Modders need no tools beyond the game itself.
 
@@ -244,8 +244,8 @@ Thresholds in `Accept:` lines that are not stated in the Design section are assu
   - Why: Assumption: 20 NPCs, the 20 m meeting distance, and the 2 m tolerance.
 - **ENG-GOAL-020** (MUST): Release builds load only cooked content.
   - Accept: A release build of the test game, started without content sources and with a test mod active, runs the benchmark scene with the mod's content.
-- **ENG-GOAL-021** (MUST): When two active mods change the same entry, the engine reports the conflict, and the later mod in the load order wins.
-  - Accept: Two test mods changing the same item produce a conflict report naming both mods and the item, in the log and in the mod list. The game uses the later mod's version.
+- **ENG-GOAL-021** (MUST): When two active mods change the same part of an entry, the engine reports the conflict, and the later mod in the load order wins (ADR-0031).
+  - Accept: Two test mods changing the same field of one item produce a conflict report naming both mods and the item, in the log and in the mod list. The game uses the later mod's value.
   - Why: Assumption: the report goes to the log and the mod list.
 - **ENG-GOAL-022** (MUST): A save records the active mods and their load order, and loading it with a different set warns the player.
   - Accept: Loading a save with one of its mods disabled shows a warning naming that mod before the load proceeds.
@@ -284,7 +284,6 @@ Thresholds in `Accept:` lines that are not stated in the Design section are assu
 ## Open questions
 
 - Q-003: which mod capabilities a game exposes, and whether players get edit mode. Affects whether edit mode must work on release-like builds.
-- Q-008: mod conflict granularity.
 
 ## References
 

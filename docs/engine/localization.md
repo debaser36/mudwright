@@ -39,7 +39,7 @@ A **text key** names one message across all languages. Keys are scoped by the co
 
 Code never holds player-visible text, only keys, so the `text` kind gives code strings the same path through validation, export, and translation as any other text.
 
-**Replaced entries**: a mod's replacement entry belongs to the mod's root, so its text fields have the mod's keys. When a replacement's default-language message is identical to the message it replaces, the replaced root's translations still apply to it. So a mod that only changes a sword's damage keeps the sword's name in every language. Once the mod changes the text, only translations for the mod's root apply.
+**Replaced entries**: a mod's replacement entry belongs to the mod's root, so its text fields have the mod's keys. When a replacement's default-language message is identical to the message it replaces, the replaced root's translations still apply to it. So a mod that only changes a sword's damage keeps the sword's name in every language. Once the mod changes the text, only translations for the mod's root apply. A patch (ADR-0031) is simpler: the text fields it sets have the mod's keys, and the others keep the root and translations they had.
 
 Assumption: the engine's own strings, such as the labels of its default screens and settings, live in a built-in `engine` root, compiled into the engine in English like the built-in font (ENG-UI, Failures). A game whose default language isn't English translates the `engine` root like any other, and the `engine` root's missing translations fall back to its English messages. The key format joins kind, IDs, and field with dots.
 
@@ -121,7 +121,7 @@ Assumption: a line's clip is a streamed sound asset (ENG-AUD). The voice package
 
 A mod can provide translations for any content root's keys, not only its own, and can add a language entry. So a fan translation of the game, or of another mod, is an ordinary mod. When two active mods translate the same key into the same language, the later one in load order wins.
 
-Assumption: translation conflicts are per key, not per file, whatever Q-008 decides for entries. A mod that adds a language whose characters the game's fonts lack ships its fonts and extends the theme's text styles (ENG-UI, Themes).
+Assumption: translation conflicts are per key, not per file, like field conflicts in entries (ADR-0031). A mod that adds a language whose characters the game's fonts lack ships its fonts and extends the theme's text styles (ENG-UI, Themes).
 
 ### Hot reload
 

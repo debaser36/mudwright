@@ -98,7 +98,7 @@ A save is one file that stands alone: it depends on no earlier save. Its encodin
 | --- | --- |
 | Header | Magic number, container version, game ID, game save version, the body's length, and its number of file blocks. |
 | Listing | What a save list shows (see Save files and slots). |
-| Mods | The active mods and their load order (ENG-GOAL-022). |
+| Mods | The active mods, their load order, and their versions (ENG-GOAL-022; ENG-MOD, What a mod is). |
 | Schema table | Each saved component's, resource's, and effect type's name and fields. |
 | Body | Resources, records, and entity sections, in file blocks. |
 
@@ -383,8 +383,8 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
 - **ENG-SAVE-060** (MUST): A save with a wrong magic number or checksum fails the save check.
   - Accept: Changing the magic number, and changing one byte in each part and in one file block, each fail the check with an error, and the world is unchanged.
   - Refs: ENG-GOAL-025
-- **ENG-SAVE-061** (MUST): The save check's result lists the mods added, removed, and reordered since the save.
-  - Accept: A save with test mods A and B, checked with A removed, C added, and then with A and B swapped, names each difference.
+- **ENG-SAVE-061** (MUST): The save check's result lists the mods added, removed, reordered, and updated to another version since the save.
+  - Accept: A save with test mods A and B, checked with A removed, C added, then with A and B swapped, and then with B at another version, names each difference, the last with both versions.
   - Refs: ENG-GOAL-022
 - **ENG-SAVE-062** (MUST): A failed write leaves no temporary file.
   - Accept: A write made to fail by a test hook leaves the directory with only the previous save.

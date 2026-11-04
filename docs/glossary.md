@@ -53,6 +53,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Command buffer**: A queue of spawns, despawns, and component changes recorded during iteration and applied afterward. See [ENG-ARCH](engine/architecture.md).
 - **Commit**: The end of one editing action in edit mode, such as releasing a transform handle or confirming a field; it writes the change to source files at once and is one step in the editor's undo history. See [ENG-EDIT](engine/editor.md).
 - **Condition**: A read-only expression in the engine's condition language that content uses to test world state, such as whether a dialogue line is available. See [ADR-0003](decisions/ADR-0003-content-logic.md).
+- **Conflict**: Two mods' changes to one entry whose field paths overlap, or to one asset's logical path; it is reported, and the later mod in the load order wins. See [ADR-0031](decisions/ADR-0031-patch-entries.md).
 - **Container item**: An item that carries other items whose tags its `accepts` list names, such as a keyring that holds keys. See [ENG-ENT](engine/entities.md).
 - **Content kind**: A category of data content with its own format, such as dialogue, quest, character, item, or place.
 - **Content location**: Where a content or asset error comes from: the file, the position within it (line and column, or key path), the entry, and the mod, if any. See [ENG-CORE](engine/core.md).
@@ -141,7 +142,12 @@ Every project term is defined here exactly once; other docs use the term without
 - **Message**: A player-visible string in one language, text with optional placeholders, plurals, and selects, in the syntax the localization spec defines. See [ENG-LOC](engine/localization.md).
 - **Message global**: A named value a game registers that every message can read without it being passed, such as the player character's grammatical gender. See [ENG-LOC](engine/localization.md).
 - **Mip level**: A copy of a texture at a reduced resolution; each level has a quarter of the pixels of the one above it. See [ADR-0007](decisions/ADR-0007-texture-mip-streaming.md).
-- **Mod**: A set of content that replaces or adds data and assets in a game, made by players rather than the game's author.
+- **Mod**: A set of content that replaces or adds data and assets in a game, made by players rather than the game's author; a content root plus a manifest, installed as a folder or a zip archive. See [ENG-MOD](engine/mods.md).
+- **Mod cook record**: The file in the cache directory, written by the last mod cook, with the game build's identity, the active mods in load order, and each mod's source fingerprint; when all match at Boot, nothing is cooked. See [ENG-MOD](engine/mods.md).
+- **Mod directory**: A directory the engine scans at Boot for installed mods: `mods/` in the user data directory, or one the game registers. See [ENG-MOD](engine/mods.md).
+- **Mod ID**: The name a mod declares in its manifest, which identifies it in the mod list, saves, content locations, and as the root name of its text keys. See [ENG-MOD](engine/mods.md).
+- **Mod list**: The player's stored list of installed mods in load order, each active or inactive. See [ENG-MOD](engine/mods.md).
+- **Mod manifest**: The `mod.toml` file at a mod's root with its ID, name, version, the game version it was made for, and the mods it requires. See [ENG-MOD](engine/mods.md).
 - **Motion vector**: The screen-space movement of a pixel since the previous frame, written by everything drawn in the 3D image and used by TAA. See [ENG-REN](engine/rendering.md).
 - **Movement intent**: A character's component holding the movement it wants this tick, such as a desired velocity, jump, or crouch, which the character controller carries out. See [ENG-PHYS](engine/physics.md).
 - **Moving platform**: An entity with a kinematic body that code or an effect moves, such as a lift or a ferry; characters standing on it move with it. See [ENG-PHYS](engine/physics.md).
@@ -163,6 +169,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Opponent score**: A function a game may register that replaces distance when combat AI chooses among its known opponents. See [ENG-CMB](engine/combat.md).
 - **Owning handle**: A reference-counted handle to an asset; the asset unloads when the last one is dropped. See [ENG-ASSET](engine/assets.md).
 - **Package**: An archive file of cooked assets with a table of contents, from which any one asset can be read on its own. See [ENG-ASSET](engine/assets.md).
+- **Patch marker**: The `patch = true` line that marks a mod entry as a patch, which lists only the fields it changes in an earlier entry of the same kind and ID. See [ADR-0031](decisions/ADR-0031-patch-entries.md).
 - **Pending save**: A save that has been requested but not yet serialized or dropped. See [ENG-LOOP](engine/main-loop.md).
 - **Perception**: How a fully simulated NPC notices entities, by sight and by noise events. See [ENG-CMB](engine/combat.md).
 - **Period**: One part of a day plan: a start time, a role, and an activity. See [ENG-SIM](engine/simulation.md).

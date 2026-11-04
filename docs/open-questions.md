@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 020
+Next free number: 021
 
 ## Q-003: What does modding support cover?
 
@@ -18,11 +18,6 @@ Next free number: 020
 
 - Context: GAME-VIS defines the demo as the opening part of Mudgrave, but not the full game: its world size and number of regions, whether it needs world streaming, which languages it ships and how much dialogue is voiced, whether it is free or sold, and whether demo saves carry over to it (which constrains save-format stability). A larger world would make streaming an eventual engine requirement, which shapes the world and asset architecture even if the demo does not use it.
 - Blocks: Phase 2 game design (world size, number of regions); save-format stability. The engine side is settled: ENG-GOAL makes world streaming an engine goal.
-
-## Q-008: How fine-grained are mod conflicts?
-
-- Context: ENG-GOAL requires conflict reports when two mods change the same entry. Open: whether two mods changing different fields of one entry conflict (whole-entry override is simpler; per-field merging spares modders patch mods). ENG-DATA settles what happens to invalid content.
-- Blocks: the mods spec.
 
 ## Q-012: Are the names Mudgrave and Mudwright free to use?
 
@@ -53,3 +48,8 @@ Next free number: 020
 
 - Context: ENG-SAVE gives a save's listing a thumbnail, and ENG-UI's save and load screens show it, but no spec says who produces it. Render's API has no capture of the main view, and the image at the save point may show an open screen, such as the pause menu, instead of the world. Candidates: render captures the 3D image before the 2D pass in the frame a save is requested, downscaled on the GPU and read back asynchronously; or the game supplies the image.
 - Blocks: ENG-UI (Save and load); a render API addition in ENG-REN.
+
+## Q-020: Should the editor write a patch instead of a replacing copy when it edits another root's entry?
+
+- Context: ENG-EDIT copies an entry from another content root into the target root with the replace marker. ADR-0031 adds patch entries, which survive game updates and stack with other mods. Writing a patch of only the changed fields would suit mods better, but the inspector would then show a merged entry whose fields come from two roots.
+- Blocks: ENG-EDIT (Content roots); mod tooling in edit mode.

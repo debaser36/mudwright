@@ -12,7 +12,7 @@ depends: [ENG-GOAL, ENG-DATA, ENG-ENT, ADR-0008]
 
 The dialogue and quests spec (ENG-DLG) defines the dialogue syntax that ADR-0008 requires. Before the syntax can be designed, it must be settled how an NPC's dialogue is put together. The answer shapes every dialogue file, so changing it later means rewriting all dialogue. The forces:
 
-- An entry is the unit a mod replaces (ENG-DATA, Files and entries). Whatever holds an NPC's dialogue is what two mods conflict over when both change it (ENG-GOAL-021, Q-008).
+- An entry is the unit a mod replaces (ENG-DATA, Files and entries). Whatever holds an NPC's dialogue is what two mods conflict over when both change it (ENG-GOAL-021; per field path since ADR-0031).
 - Quests add lines to NPCs who have nothing else to do with the quest, and authors want those lines next to the quest's other content (authoring productivity, rank 2).
 - Running state refers to sub-entries by ID (ENG-DATA, Hot reload), so the structure needs stable points for a conversation to resume from.
 - ENG-ENT expected the character kind to get a dialogue field from this spec.
@@ -46,7 +46,7 @@ As above, plus marked hub nodes that other entries can add choices to.
 
 An NPC's dialogue is the set of topics offered for its character entry, gathered from every dialogue entry and filtered by their conditions.
 
-The deciding reason: it is the only option where adding a line to an NPC, the most common dialogue change in quests and mods, needs no entry replacement. That avoids mod conflicts without per-field merging (Q-008), and keeps a quest's lines together (authoring productivity, rank 2). The runtime cost of gathering topics is small next to that (simplicity, rank 1).
+The deciding reason: it is the only option where adding a line to an NPC, the most common dialogue change in quests and mods, needs no entry replacement. That avoids mod conflicts without per-field merging (later added by ADR-0031), and keeps a quest's lines together (authoring productivity, rank 2). The runtime cost of gathering topics is small next to that (simplicity, rank 1).
 
 ## Consequences
 

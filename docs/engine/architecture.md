@@ -365,7 +365,7 @@ Each spec depends only on specs before it. Within that rule, the goals hardest t
 | 20 | Mods | Load order, conflict granularity, cooking mods in release builds. |
 | 21 | Diagnostics | Logging, the full profiler, crash reports, crashes that are not panics. |
 
-The data content spec answers what happens to invalid content, and the mods spec answers how fine-grained conflicts are (Q-008).
+The data content spec answers what happens to invalid content, and ADR-0031 answers how fine-grained conflicts are.
 
 Assumption: the placement of time and simulation, and of the four specs added in review (main loop and application states, world and areas, entities and inventories, dialogue and quests). Each spec gets its ID when it is created. Logging, crash reports, and per-phase timers exist from the first spec onward, as part of the core crate.
 
@@ -446,7 +446,7 @@ Assumption: the placement of time and simulation, and of the four specs added in
 
 ## Open questions
 
-- Q-008: mod conflict granularity. Goes to the mods spec (Subsystem spec order).
+None.
 
 ## References
 

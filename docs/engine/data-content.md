@@ -15,7 +15,7 @@ Data content holds what a game is made of besides code and media: dialogue, ques
 ## Scope
 
 - In: the text format, files and entries, content kinds and their registration, references between entries and to assets, validation and the fate of invalid content, the cooked form of entries, hot reload of data content and what happens to running state, the condition language, how content names effects, and world-state variables (declaration, types, namespaces).
-- Out: the fields of each content kind (the specs that own the kind, such as world and areas, or dialogue and quests); storing variables and the state of unloaded areas in saves (world state and saves spec); mod conflict granularity (mods spec); localization keys, fallback, and the exchange format (localization spec); asset kinds and packages (ENG-ASSET).
+- Out: the fields of each content kind (the specs that own the kind, such as world and areas, or dialogue and quests); storing variables and the state of unloaded areas in saves (world state and saves spec); mod conflicts and patches (ENG-MOD); localization keys, fallback, and the exchange format (localization spec); asset kinds and packages (ENG-ASSET).
 
 ## Design
 
@@ -40,13 +40,13 @@ id = "steel_sword"
 components = { game_weapon = { damage = 18 } }
 ```
 
-Every kind's TOML has three reserved keys that no schema can redefine: `id`, `replace` (see Files and entries), and `vars` (see World-state variables).
+Every kind's TOML has four reserved keys that no schema can redefine: `id`, `replace` and `patch` (see Files and entries; ADR-0031), and `vars` (see World-state variables).
 
 Assumption: the file extension selects the source format: `.toml` for the general format, with the dialogue syntax's extension set by the dialogue and quests spec. Sources are TOML 1.1, whose multi-line inline tables ADR-0008 relies on. Cook and load read TOML through a tree API with a byte range per value, not through serde, so positions survive every value type (ADR-0008).
 
 ### Files and entries
 
-A content file holds one or more entries. Small entries, such as 30 swords, can share a file, and a long quest can have one to itself. An entry is still the unit that mods replace: a replacement provides the whole entry. Q-008 decides whether per-field merging is added on top.
+A content file holds one or more entries. Small entries, such as 30 swords, can share a file, and a long quest can have one to itself. An entry is still the unit that mods replace: a replacement provides the whole entry. A mod can instead patch an entry, listing only the fields it changes (ADR-0031); ENG-MOD defines patches and their conflicts.
 
 Each entry declares its **entry ID**, which is unique within its content kind and content root. Content refers to an entry by this ID, never by file. So the engine gives a file's name and directory no meaning for entries, and moving an entry to another file changes nothing: not its references, nor the persistent IDs derived from a place entry (ENG-ARCH, Entity identity), nor a mod's replacement of it. A mod needs no copy of the game's file layout. The cost is that the author writes every ID, and the cooker must check them across all files.
 
@@ -300,7 +300,7 @@ Assumption: a variable has any value type except collection and entity (ADR-0013
   - Refs: ADR-0008, ENG-GOAL-032
 - **ENG-DATA-022** (MUST): The cooker reports a reference to a missing entry or sub-entry as invalid content.
   - Accept: Removing an item that a test quest refers to fails the next cook with an error naming the quest and the item. A reference to a sub-entry that doesn't exist fails in the same way.
-- **ENG-DATA-023** (MUST): A mod entry with the kind and ID of earlier content, and no replace marker, is invalid content.
+- **ENG-DATA-023** (MUST): A mod entry with the kind and ID of earlier content, and neither a replace marker nor a patch marker (ADR-0031), is invalid content.
   - Accept: A test mod that adds an item with the ID of a game item, without the marker, is disabled with an error naming both locations, and the game's item stays unchanged.
 - **ENG-DATA-024** (MUST): A replace marker with no earlier entry to replace is invalid content.
   - Accept: A test mod with `replace = true` on a mistyped item ID is disabled with an error naming the entry.
@@ -371,7 +371,7 @@ Assumption: a variable has any value type except collection and entity (ADR-0013
 
 ## Open questions
 
-- Q-008: this spec answers what happens to invalid content; conflict granularity stays with the mods spec.
+- None. Conflict granularity is settled by ADR-0031 and ENG-MOD.
 
 ## References
 

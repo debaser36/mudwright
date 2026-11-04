@@ -61,5 +61,5 @@ The deciding reason: one mechanism covers exteriors, in-place interiors, and alw
 - Easier: the load logic is one rule, a distance check per area. Hot reload of a place entry affects one area. A mod adds to the world by adding an overlapping place entry, without touching a shared cell.
 - Required: the cooker reports each area's size and the worst-case set of areas loaded at any point in a region, against the memory budgets (ENG-WORLD).
 - Harder: authors must keep areas small enough to stream at the traversal speed. The load no longer has the regular shape behind the throughput estimate in ENG-ASSET, Streaming throughput, so that estimate holds only while the cooker's reports stay within budget.
-- Harder: replacing one object in an area means replacing the whole place entry, until Q-008 is answered.
+- Harder: replacing one object in an area means replacing the whole place entry, unless the object is a placed entity, which a mod can patch alone (ADR-0031).
 - If a future world proves too large to cut by hand, the cooker or the editor can generate place entries on a grid without changing the runtime model. This keeps an automatic grid possible as a tool, not as an engine concept.

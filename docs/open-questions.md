@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 019
+Next free number: 020
 
 ## Q-003: What does modding support cover?
 
@@ -48,3 +48,8 @@ Next free number: 019
 
 - Context: ENG-TER builds the physics height field on workers, and ENG-ASSET limits a load job to 5 ms. An 8,001 × 8,001 grid has 64 million samples. Parry's height field constructor takes the whole matrix at once and scans it to compute its bounds, which may take tens of milliseconds and can't be split from outside the library (ADR-0019). If it can't be split, the construction is either exempt from the job length, like cook jobs, or physics builds the field from prepared parts some other way.
 - Blocks: implementation of terrain loading in the physics crate; ENG-TER (Cooked form and memory).
+
+## Q-019: Who captures a save's thumbnail, and from what image?
+
+- Context: ENG-SAVE gives a save's listing a thumbnail, and ENG-UI's save and load screens show it, but no spec says who produces it. Render's API has no capture of the main view, and the image at the save point may show an open screen, such as the pause menu, instead of the world. Candidates: render captures the 3D image before the 2D pass in the frame a save is requested, downscaled on the GPU and read back asynchronously; or the game supplies the image.
+- Blocks: ENG-UI (Save and load); a render API addition in ENG-REN.

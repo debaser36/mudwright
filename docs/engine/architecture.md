@@ -359,8 +359,8 @@ Each spec depends only on specs before it. Within that rule, the goals hardest t
 | 14 | Animation and effects | Skeletons and animation clips, blending, root motion, worn items on a skeleton, activity animation, ragdolls, visual effects and particle simulation. |
 | 15 | Combat | Hit detection, projectiles, combat AI, and when combat engages an NPC. |
 | 16 | Audio | Sound effects, music, and voice-over. |
-| 17 | UI | The toolkit and the screens: menus, settings, dialogue and inventory; focus among screens. |
-| 18 | Localization | Keys, fallback, text shaping, the translation exchange format. |
+| 17 | UI | The toolkit and the screens: menus, settings, dialogue and inventory; focus among screens; text layout, including fonts and shaping. |
+| 18 | Localization | Keys, fallback, the translation exchange format. |
 | 19 | Editor | Edit mode and its panels. |
 | 20 | Mods | Load order, conflict granularity, cooking mods in release builds. |
 | 21 | Diagnostics | Logging, the full profiler, crash reports, crashes that are not panics. |

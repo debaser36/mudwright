@@ -99,6 +99,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Full simulation**: Updating an NPC every simulation tick with its complete behavior: AI, movement, animation, and daily routine. The engine gives it to a capped number of NPCs near the player.
 - **Generic record**: A saved component or resource as named fields with typed values, which migration steps edit without any Rust type from an older build. See [ADR-0011](decisions/ADR-0011-save-format.md).
 - **Glibc floor**: The oldest glibc version that Linux release builds link against, and so the oldest one a player's system may have. See [ENG-PLAT](engine/platform.md).
+- **Glyph atlas**: The textures that hold rasterized glyphs at their final pixel sizes, grown page by page up to a limit and evicting the glyphs unused longest. See [ENG-UI](engine/ui.md).
 - **Ground cover**: Small meshes such as grass tufts or pebbles that a terrain layer names, scattered on the GPU around the camera from the layer weights, with nothing stored. See [ENG-TER](engine/terrain.md).
 - **Handle**: A generational index that refers to a pooled engine object, such as an entity or asset, instead of a Rust reference; a handle to a removed object is detected as stale. See [ENG-CORE](engine/core.md).
 - **Held**: Said of a loose object frozen in place and not simulated while an area containing its position isn't fully loaded, so it never falls through a missing floor. See [ENG-PHYS](engine/physics.md).
@@ -115,6 +116,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Impact speed**: A character's downward speed at the start of the tick in which it lands, reported in the landing event. See [ENG-PHYS](engine/physics.md).
 - **Import rules file**: An optional file in a content directory that sets import settings, by name pattern, for the files below it. See [ENG-ASSET](engine/assets.md).
 - **Inert**: Said of an NPC a game has marked as needing no simulation, such as a corpse: no routine, no derivation, no selection. See [ENG-SIM](engine/simulation.md).
+- **Input focus**: Held by the topmost modal screen: it alone moves its focused widget and receives pointer input. See [ENG-UI](engine/ui.md).
 - **Input version**: A navmesh tile's counter that goes up whenever its inputs change: static collision, water bodies, or an overlapping area finishing loading or starting to unload; a build result with an old version is discarded. See [ENG-PHYS](engine/physics.md).
 - **Interior volume**: An authored box inside which sky ambient light fades out and the box's own ambient light applies, so in-place interiors and dungeons aren't lit by the sky. See [ENG-REN](engine/rendering.md).
 - **Inventory**: The set of entities carried by one carrier; it has no rows of its own. See [ADR-0012](decisions/ADR-0012-items-as-entities.md).
@@ -167,6 +169,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Plausible simulation**: Keeping an NPC outside full simulation where its daily routine places it when the player meets it: reduced simulation while it is live, and derived placement while it is unloaded. See [ENG-SIM](engine/simulation.md).
 - **Play test**: A run of the game started from Edit; it ends when Edit is entered again, which restores the snapshot. See [ENG-LOOP](engine/main-loop.md).
 - **Player-movement system**: The engine system that turns the player's bindings into movement intent; a game may replace it. See [ENG-PHYS](engine/physics.md).
+- **Player setting**: A choice a player makes for their machine or taste, such as a volume or the language, registered by an engine crate or the game and stored outside saves. See [ENG-UI](engine/ui.md).
 - **Playthrough**: One new game and every save made from it; quicksaves and autosaves rotate within it. See [ENG-SAVE](engine/saves.md).
 - **Preview view**: A small offscreen 3D view of a few objects with its own lights, such as an item in the inventory, shown by a 2D draw list. See [ENG-REN](engine/rendering.md).
 - **Pristine**: The state of a persistent entity defined only by content, with no state of its own; it adds nothing to a save. See [ENG-WORLD](engine/world.md).
@@ -199,6 +202,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Routine table**: A cooked table of each placed routine NPC's role bindings and marker positions, so derivation reads no place entry. See [ENG-SIM](engine/simulation.md).
 - **Scenery**: Static, unnamed objects in a place entry, baked into one block per area and handed to render and physics directly; they are not entities. See [ENG-WORLD](engine/world.md).
 - **Schema table**: The part of a save that lists each saved component's and resource's fields by name and type. See [ADR-0011](decisions/ADR-0011-save-format.md).
+- **Screen**: One piece of UI, such as a menu, the inventory, or the dialogue screen, opened by an application state or another screen. Screens handle input before the simulation and change the world only through UI commands. See [ENG-UI](engine/ui.md).
 - **Search point**: Where an Alerted NPC goes to look around: the latest hostile noise it heard. See [ENG-CMB](engine/combat.md).
 - **Selection margin**: How much closer a rival must be before a fully simulated NPC loses its place. See [ENG-SIM](engine/simulation.md).
 - **Sight check**: The function that decides whether an NPC sees an entity; the engine's tests distance, view cone, and line of sight, and a game may replace it. See [ENG-CMB](engine/combat.md).
@@ -231,6 +235,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Terrain source**: The text file that a region entry names for its terrain, which sets the grid spacing and height range and names the heightmap, hole mask, weight images, and terrain layers. See [ENG-TER](engine/terrain.md).
 - **Test game**: A small game, separate from any shipped game, that exercises every engine capability and contains the benchmark scene.
 - **Texture pool**: The VRAM left for texture detail parts: the VRAM budget minus every other GPU resource render has allocated. See [ENG-REN](engine/rendering.md).
+- **Theme**: A data content entry that sets how screens look: fonts, colors, textures, spacing, and UI sounds. Games and mods restyle screens through it without code. See [ENG-UI](engine/ui.md).
 - **Tick pose**: A skinned instance's pose at one simulation tick, as translation, rotation, and scale per bone; render blends the last two per frame. See [ENG-REN](engine/rendering.md).
 - **Time skip**: The effect that jumps the in-game clock forward, for sleeping, waiting, or travel that costs time. See [ENG-SIM](engine/simulation.md).
 - **Told**: Said of a topic that has queued its first effect or reached its end; a told topic is no longer offered unless it is repeatable. Shared across a character entry's entities, or per NPC for a per-entity topic. See [ENG-DLG](engine/dialogue-quests.md).
@@ -242,6 +247,8 @@ Every project term is defined here exactly once; other docs use the term without
 - **Transient component**: A component registered without serialization functions; saves and edit-mode snapshots skip it, and content can't set it. See [ENG-CORE](engine/core.md).
 - **Trigger**: An entity with a shape that runs effects when a counting entity, by default the player, enters or leaves it. See [ENG-PHYS](engine/physics.md).
 - **UI command**: A player action from a screen, such as equipping an item or choosing a dialogue line, queued for the simulation instead of changing the world directly. See [ENG-ARCH](engine/architecture.md).
+- **UI scale**: The factor from UI units to physical pixels: the window's height divided by 1080, times the player's UI scale setting. See [ENG-UI](engine/ui.md).
+- **UI unit**: The length unit screens are laid out in, one pixel of a 1080-pixel-high reference window. See [ENG-UI](engine/ui.md).
 - **Unique entry**: A defining entry whose entity exists once, so content can name that entity by the entry ID. See [ENG-ENT](engine/entities.md).
 - **Use block**: The part of an item entry that says what using the item does: a condition, effects, and how many it consumes. See [ENG-ENT](engine/entities.md).
 - **Visitor list**: A cooked list on an area of the routine NPCs that can stand in it or whose routes pass within its load distance. See [ENG-SIM](engine/simulation.md).

@@ -15,7 +15,7 @@ The platform crate is the engine's only contact with the operating system's wind
 ## Scope
 
 - In: the windowing and input library, the window and its modes, OS events, input devices (keyboard, mouse, gamepads, generic joysticks, text input), input bindings and rebinding, timing sources and frame pacing on the CPU side, file system paths and the user data directory, supported OS versions, and producing the Windows build.
-- Out: the GPU surface and present modes (rendering spec); routing input between UI and simulation (ENG-ARCH, refined by the main loop and application states spec); focus among screens and the settings screens (UI spec); audio devices (audio spec); text shaping (localization spec).
+- Out: the GPU surface and present modes (rendering spec); routing input between UI and simulation (ENG-ARCH, refined by the main loop and application states spec); focus among screens and the settings screens (UI spec); audio devices (audio spec); text shaping (UI spec).
 
 ## Design
 
@@ -40,7 +40,7 @@ Window modes:
 
 There is no exclusive fullscreen: Wayland has no equivalent, and borderless fullscreen avoids display mode changes and slow switching between applications. Rendering below the display's resolution is the renderer's job (render scaling), not a display mode change.
 
-The engine is DPI-aware on both OSes: the window reports its size in physical pixels and the display's scale factor, including fractional factors on Wayland. The rendering spec renders at that physical size, so the OS upscales nothing. The UI scales by the scale factor; the UI spec adds a player setting for UI scale.
+The engine is DPI-aware on both OSes: the window reports its size in physical pixels and the display's scale factor, including fractional factors on Wayland. The rendering spec renders at that physical size, so the OS upscales nothing. The UI scales with the window's height and a player setting for UI scale (ENG-UI, Scaling).
 
 Assumption: the window mode, the display used for borderless fullscreen, and the windowed size and position are part of the settings and restored on the next start. A saved position that lies on no connected display falls back to the primary display.
 

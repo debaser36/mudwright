@@ -35,7 +35,7 @@ Not borrowed: Gothic's control scheme.
 
 Camera: the demo is third person only. First person may come in the full game.
 
-Controls: keyboard and mouse, and gamepad. Assumption: everything, including menus, dialogue, and inventory, is playable with a gamepad alone; rebinding is Phase 2 design.
+Controls: keyboard and mouse, and gamepad. Everything, including menus, dialogue, and inventory, is playable with a gamepad alone; rebinding is Phase 2 design.
 
 Saves: the player can save anywhere outside combat and dialogue, with quicksave and autosave (GAME-VIS-003). This is a game rule on top of the engine's ability to save at almost any moment. A refused save tells the player why. Where combat begins and ends beyond the clear case in GAME-VIS-003, and when autosave fires besides at the start of a new game (GAME-VIS-004), are Phase 2 design.
 
@@ -107,7 +107,7 @@ Loading screens appear only at startup, including the mod cook at startup (ENG-M
 Players can mod the game. This is an explicit goal.
 
 - **Reach**: mods may add, replace, and patch every content kind and asset the game ships, as the engine allows (ENG-GOAL, ENG-MOD). The game adds no allowlist.
-- **What modders get**: the demo ships no editor and no documentation for modders. Assumption: a separate modder download publishes the demo's data content sources, its entries and dialogue, which are Nico's own work; it contains no raw assets. With it, modders see the entry IDs, fields, and dialogue syntax they patch, and write mods by hand with no tools beyond the game (ENG-GOAL, Mods). Whether the full game publishes a modding build with the editor is open (Q-003); it depends on the game's assets being its own, since a modding build ships content sources, raw assets included.
+- **What modders get**: the demo ships no editor and no documentation for modders. A separate modder download publishes the demo's data content sources, its entries and dialogue, which are Nico's own work; it contains no raw assets. With it, modders see the entry IDs, fields, and dialogue syntax they patch, and write mods by hand with no tools beyond the game (ENG-GOAL, Mods). Whether the full game publishes a modding build with the editor is open (Q-003); it depends on the game's assets being its own, since a modding build ships content sources, raw assets included.
 - **Stability**: content formats and IDs carry no stability promise for mods during the demo and before the full game's release; patch notes list changes that can break mods. This waiver doesn't cover saves (GAME-VIS-006). From the full game's release on, entry IDs and fields are renamed or removed only in major versions.
 
 ### Non-goals
@@ -134,13 +134,13 @@ ENG-GOAL covers every engine capability this game needs. The game adds only rule
 - **GAME-VIS-001** (MUST): Inside the demo region, including interiors and dungeons, the player never sees a loading screen during play.
   - Accept: A 30-minute walk through the region at the player character's running speed that enters every interior and dungeon shows no loading screen and no teleport hold.
 - **GAME-VIS-002** (MUST): The demo meets the engine's frame-rate and memory budgets in its densest location.
-  - Accept: A scripted, repeatable 5-minute run at default settings, starting in the densest location at its busiest in-game hour and including combat with at least 3 NPCs, passes the ENG-GOAL-003 and ENG-GOAL-004 thresholds, under ENG-GOAL's measurement definitions, on the reference machine. The densest location and hour are where the most NPCs are fully simulated, ties broken by the most loaded lights; Phase 2 world design names them.
-  - Why: The engine's benchmark scene belongs to the test game; this measures the demo's own content. Assumption: at least 3 NPCs in combat.
+  - Accept: A scripted, repeatable 5-minute run at default settings, starting in the densest location at its busiest in-game hour and including combat with at least 5 NPCs, passes the ENG-GOAL-003 and ENG-GOAL-004 thresholds, under ENG-GOAL's measurement definitions, on the reference machine. The densest location and hour are where the most NPCs are fully simulated, ties broken by the most loaded lights; Phase 2 world design names them.
+  - Why: The engine's benchmark scene belongs to the test game; this measures the demo's own content.
 - **GAME-VIS-003** (MUST): A save requested while the player is in combat or dialogue is refused, and the player is told which of the two caused it.
   - Accept: A quicksave pressed while an NPC is Fighting with the player as its opponent (ENG-CMB), and one pressed while a conversation with the player runs (ENG-DLG), each write no file and show a message naming combat or dialogue. A quicksave after both end writes a save.
 - **GAME-VIS-004** (MUST): Starting a new game makes an autosave as soon as the player can act.
   - Accept: Starting a new game and quitting to the main menu without saving leaves one autosave, and loading it puts the player at the start.
-  - Why: The hard start can kill the player before their first save, and death needs a save to load (GAME-VIS-005). Assumption: the new-game autosave.
+  - Why: The hard start can kill the player before their first save, and death needs a save to load (GAME-VIS-005).
 - **GAME-VIS-005** (MUST): When the player dies, a death screen offers loading the most recent save or quitting to the main menu; the player is never revived in the world.
   - Accept: Killing the player shows the death screen with both choices; choosing to load restores the most recent save, and no choice continues the world in which the player died.
 - **GAME-VIS-006** (MUST): A save made in any earlier public version of the demo loads in the latest version.

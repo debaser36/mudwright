@@ -99,7 +99,7 @@ Conditions and effects go through the same parser as in TOML (ENG-DATA, Conditio
 
 Indentation is significant, so a choice's reply stays next to it and short branches need no labels. The cost is that mixing tabs and spaces in the indentation of one block is a syntax error, reported with its position.
 
-Assumption: the file extension is `.dlg`, and a file can hold several `dialogue` entries. A comment starts with `//`. Line text is a message that may read message globals but no passed values (ADR-0030). A choice's text appears only in the menu; a topic that wants the player character to say it writes a `player:` line.
+The file extension is `.dlg`, and a file can hold several `dialogue` entries. A comment starts with `//`. Line text is a message that may read message globals but no passed values (ADR-0030). A choice's text appears only in the menu; a topic that wants the player character to say it writes a `player:` line.
 
 ### The dialogue kind
 
@@ -109,7 +109,7 @@ The `dialogue` kind registers, beyond the syntax above (ENG-DATA, Content kinds)
 - Its check function: every `for` names a character entry; every jump names a node of the entry; every label is defined; `told` names a shared topic and `told_by` a per-entity one; every node a `say` names is a valid bark (see Barks).
 - Its reload function: a running conversation resolves its position (see Saves and hot reload), and told marks for removed topics are dropped with a warning.
 
-Assumption: dialogue entries load at Boot, like items and quests, so a conversation never waits for its content.
+Dialogue entries load at Boot, like items and quests, so a conversation never waits for its content.
 
 ### Line tags and voice
 
@@ -121,7 +121,7 @@ Translations and voice clips are found by tag and language, so no line names its
 
 A tag is unique within its content root; a duplicate, for example from a copied line, is invalid content naming both.
 
-Assumption: the localization spec defines how keys from different content roots stay apart, and the pattern of a clip's logical path. The tagging command writes each changed file atomically, and hot reload picks the change up like any other edit.
+ENG-LOC defines how keys from different content roots stay apart (Text keys) and a clip's logical path (Voice clips and language packages). The tagging command writes each changed file atomically, and hot reload picks the change up like any other edit.
 
 ### Game settings
 
@@ -134,8 +134,6 @@ A game sets these at registration, as it sets the clock rate (ENG-SIM, In-game c
 | Line advance | Whether a line waits for the player after its clip or reading time, or advances on its own. | Wait |
 | Reading time | How long a line without a clip lasts when it advances on its own: a base time plus a time per character. | 1 s + 0.05 s per character |
 | Leave text | The text key of the leave choice. | None; required |
-
-Assumption: the defaults above.
 
 ### Starting a conversation
 
@@ -163,7 +161,7 @@ With the detention setting on, conversations **detain** their participants. Whil
 
 Detention is separate from routine suspension (ENG-SIM, Routine suspension). Ending detention doesn't release a suspension, so a companion stays suspended after a conversation with them. A detained NPC whose routine isn't suspended walks to its current period's position when detention ends, as on release from suspension.
 
-Assumption: detention is a transient component.
+Detention is a transient component.
 
 ### Running a conversation
 
@@ -202,7 +200,7 @@ A bark always advances on its own: each line lasts its clip, or its reading time
 
 An NPC plays one bark at a time. A `say` for an NPC that is barking, in a conversation, not live, or inert does nothing and logs a debug entry; for an absent NPC it logs a warning. Starting a conversation with a barking NPC cuts the bark off.
 
-Assumption: barks are transient: a save drops them, and they never count as told. Two NPCs chatting is game code or AI that alternates `say` calls. Whether a bark's subtitle shows, and at what distance, is the UI spec's.
+Barks are transient: a save drops them, and they never count as told. Two NPCs chatting is game code or AI that alternates `say` calls. Whether a bark's subtitle shows, and at what distance, is the UI spec's.
 
 ### The quest kind
 
@@ -244,7 +242,7 @@ journal = "The apprentice is alive. The smith gave me his old hammer."
 
 The kind's check function rejects a quest with no end step, an end step with step transitions, and a `to` that names no step of the quest. References to a step from other content, as in `set_step` or `quest_at`, are checked like any reference to a sub-entry (ENG-DATA, Validation and invalid content). Its reload function resolves quest states and journal entries by step ID (see Saves and hot reload).
 
-Assumption: quests load at Boot (ENG-DATA, Cooked form). There is no start step: a quest starts at whichever step content sets first.
+Quests load at Boot (ENG-DATA, Cooked form). There is no start step: a quest starts at whichever step content sets first.
 
 ### Quest state
 
@@ -267,7 +265,7 @@ Entering a step queues its effects, by either way. Quest logic can therefore sit
 
 A step's transitions are tried in list order, and the first whose condition holds is taken. A quest takes at most one step transition per tick, and none in a tick in which an effect already set its step. So a chain of steps whose conditions all hold advances one step per tick and can't loop within one, as with effect cascades (ENG-ARCH, Logic in content).
 
-Assumption: the check is one system in the tick phase.
+The check is one system in the tick phase.
 
 ### Journal
 

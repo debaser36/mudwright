@@ -31,7 +31,7 @@ Render depends on core, platform, assets, and the terrain crate, whose plain-dat
 
 Render uses wgpu on its Vulkan backend, on both OSes, with shaders in WGSL (ADR-0016). wgpu types stay inside the render crate: its API takes and returns its own handles and plain data, so the world layer, the UI path, and games never name a wgpu type.
 
-Assumption: keeping wgpu out of render's API, so that switching backend or library touches only the render crate. A game that needs its own shaders gets them through custom materials (see Materials), not through raw wgpu access.
+Render keeps wgpu out of its API, so that switching backend or library touches only the render crate. A game that needs its own shaders gets them through custom materials (see Materials), not through raw wgpu access.
 
 ### Render API
 
@@ -72,7 +72,7 @@ Render limits its per-frame inputs, and drops the excess with a warning in devel
 | Skinned instances in view | 256 | The farthest are drawn in their bind pose without skinning. |
 | Interior volumes in view | 64 | The farthest are left out. |
 
-Assumption: the limits in this table. Debug drawing is compiled into development builds only.
+Debug drawing is compiled into development builds only.
 
 #### GPU resource lifetime and hot reload
 
@@ -102,7 +102,7 @@ Surfaces are shaded by clustered forward rendering with a depth-and-normal prepa
 | 14 | 2D | Draw lists for UI, debug overlays, and the editor, at the output size. |
 | 15 | Present | |
 
-Assumption: skinning runs as a compute pass into a vertex buffer, rather than in every vertex shader that draws a skinned mesh, because a skinned mesh is drawn in the prepass, the shading pass, and several shadow maps per frame. The skinned positions of the previous frame are kept for motion vectors.
+Skinning runs as a compute pass into a vertex buffer, rather than in every vertex shader that draws a skinned mesh, because a skinned mesh is drawn in the prepass, the shading pass, and several shadow maps per frame. The skinned positions of the previous frame are kept for motion vectors.
 
 ### Cameras and views
 
@@ -110,21 +110,21 @@ The camera is an entity whose components the game controls (ENG-ARCH, Kept-possi
 
 Each frame has one **main view**, drawn with every pass, and up to 4 **preview views**: small offscreen views of a few objects, such as an item turning in the inventory or the character on an equipment screen. A preview view renders into a texture that 2D draw lists show like any image. It has its own simple light setup instead of the world's lights, no shadows from the world, and tone mapping as its only post effect. Mirrors, picture-in-picture views of the world, and split screen are out of scope.
 
-Assumption: 4 preview views at up to 512×512 each; a preview view is drawn only in frames in which a 2D draw list shows it. A first-person camera stays possible: a later version can add a draw layer with its own projection for first-person weapon models, drawn after opaque shading, without changing the pass sequence's other entries.
+There are at most 4 preview views, at up to 512×512 each; a preview view is drawn only in frames in which a 2D draw list shows it. A first-person camera stays possible: a later version can add a draw layer with its own projection for first-person weapon models, drawn after opaque shading, without changing the pass sequence's other entries.
 
 ### Materials
 
 Shading is physically based and uses glTF 2.0's metallic-roughness material model, the model of the primary 3D format (ENG-GOAL, Other capabilities). Assets authored for that model, including those in common asset packs, look as authored without being tuned for the engine. Lighting is computed in high dynamic range and tone-mapped to the display at the end of the frame.
 
-Assumption: the glTF core material only (base color, metallic-roughness, normal, occlusion, emissive textures and factors; opaque, alpha-masked, and blended modes). Extensions such as clearcoat or transmission are added only when a need comes up.
+Materials cover the glTF core material only (base color, metallic-roughness, normal, occlusion, emissive textures and factors; opaque, alpha-masked, and blended modes). Extensions such as clearcoat or transmission are added only when a need comes up.
 
 A game can register **custom materials**: material shaders in WGSL, such as water, a magic shield, or a stylized NPC. A custom material plugs into the engine's passes through a fixed interface: it receives the vertex attributes and its own parameters, writes depth, normals, and motion vectors in the prepass, and computes its color by calling the engine's lighting function, so local lights, shadows, interior volumes, and fog apply to it as to the standard material. The pass sequence stays the engine's, so the GPU budget and graphics settings stay under engine control.
 
-Assumption: custom materials are registered at startup like other registries (ENG-ARCH, Threading) and hot-reload in development builds. Mods can't add custom materials, since mods add data and assets only (ENG-GOAL, Mods).
+Custom materials are registered at startup like other registries (ENG-ARCH, Threading) and hot-reload in development builds. Mods can't add custom materials, since mods add data and assets only (ENG-GOAL, Mods).
 
 Meshes flagged as **vegetation** sway in the wind: their vertex shader bends them by a global wind direction and strength, which is a weather parameter (see Sky and weather), weighted per vertex so trunks stay still and leaves move most. Foliage uses alpha-masked materials. Dense grass scattered across the ground belongs to the terrain spec, which owns the ground.
 
-Assumption: the sway weight comes from a vertex color channel, or from height above the mesh's origin when the source has none. Sway is computed in the vertex shader of every pass that draws the mesh, including the prepass and shadows, so shadows sway with the leaves, and it writes motion vectors.
+The sway weight comes from a vertex color channel, or from height above the mesh's origin when the source has none. Sway is computed in the vertex shader of every pass that draws the mesh, including the prepass and shadows, so shadows sway with the leaves, and it writes motion vectors.
 
 ### Lighting
 
@@ -141,7 +141,7 @@ All lighting is computed at run time; nothing is baked by the cooker. That keeps
 
 The sky cubemap is re-rendered continuously, one face per frame, so it is never more than 6 frames behind the sky. A reflection probe is a cubemap that render captures from the center of an interior volume when its area loads, with the volume's local lights and its own ambient, and recaptures in edit mode when anything in the volume changes. Captures are spread over frames, one face per frame, and a volume uses the sky's reflections dimmed by its ambient until its probe is complete. Probes don't change with later light changes, such as a snuffed torch, until the area loads again.
 
-Assumption: the sky cubemap and probes are 128×128 texels per face and prefiltered for roughness; probes are drawn without decals, particles, or skinned meshes; one probe is captured at a time, and further captures wait in a queue.
+The sky cubemap and probes are 128×128 texels per face and prefiltered for roughness; probes are drawn without decals, particles, or skinned meshes; one probe is captured at a time, and further captures wait in a queue.
 
 Interiors and dungeons sit in place in the region (ENG-WORLD, Interiors), so sky ambient would leak into rooms and caves that the sky can't reach. An **interior volume** stops that: a box that authors place, inside which sky ambient and sky reflections fade out and the volume's own ambient and reflection probe apply instead. Walls and ceilings block the directional light through shadows.
 
@@ -156,8 +156,6 @@ Each effect of a volume applies at its own point:
 
 Within a margin of 1 m inside its edge, a volume's values fade toward the values outside it, so walking through a door changes the light smoothly. Where volumes overlap, the one with the smaller box volume wins, whether or not one contains the other, and inside its margin it fades toward the other volume's values instead of the sky's. Of two equal volumes, the one listed first in its place entry wins.
 
-Assumption: the 1 m margin.
-
 Local lights have no per-object limit: every surface receives every light whose range reaches it, up to the cluster limit below. A light is **in view** when the sphere of its range intersects the main view's frustum, whether or not the light itself is on screen. A compute pass assigns lights in view to **clusters**, the cells of a 3D grid that divides the view, each frame (ADR-0017). Up to 256 local lights in view are supported, enough for a village at night with a torch on every house, and a cluster holds up to 64 of them. Both limits rank lights by their **reach** at a point: intensity in candela divided by the squared distance to that point in meters, with the distance taken as at least 0.5 m.
 
 - **More than 256 in view**: the lights with the lowest reach at the camera are left out, and development builds log a warning once per area that causes it.
@@ -165,7 +163,7 @@ Local lights have no per-object limit: every surface receives every light whose 
 
 A light without shadows shines through walls: a torch in one room lights the next room within its range. Authors prevent that by keeping ranges inside the room, or by marking the torch as shadow-casting, which only helps while it is among the nearest shadowed lights (see Shadows).
 
-Assumption: the cluster grid of 16 × 9 tiles on screen and 24 depth slices, and the limit of 64 lights per cluster.
+The cluster grid has 16 × 9 tiles on screen and 24 depth slices, with at most 64 lights per cluster.
 
 ### Decals
 
@@ -173,7 +171,7 @@ A **decal** is a box that projects a texture onto the surfaces it intersects, su
 
 Authors place decals as scenery items (ADR-0018), and games spawn them at run time, for example where a hit lands. Run-time decals are transient: they fade out after a time the game sets and are not saved. Up to 512 decals are supported in view. When more are in view, the run-time decals spawned earliest are removed first, then placed decals farthest from the camera are left out, and development builds log a warning.
 
-Assumption: decal textures share one atlas. A material can opt out of receiving decals, as skin and particles do.
+Decal textures share one atlas. A material can opt out of receiving decals, as skin and particles do.
 
 ### Shadows
 
@@ -181,7 +179,7 @@ The directional light casts shadows through cascaded shadow maps: several shadow
 
 Shadow maps are drawn from each light's point of view, so a caster outside the main view, such as a tree behind the camera, still casts into it when it lies inside a cascade or a shadowed light's range. Each shadow map culls against its own volume, not the main view's frustum. Shadow passes respect an object's maximum draw distance, scaled by the draw distance setting: an object stops casting when it stops being drawn.
 
-Assumption: 4 cascades of 2048×2048 texels covering 150 m from the camera, with split distances that grow logarithmically; shadowed local lights at 512×512 texels per cube face for point lights and 1024×1024 for spot lights. The number of cascades and shadowed lights are graphics settings, and these are the High values the budgets are measured at.
+At High, shadows use 4 cascades of 2048×2048 texels covering 150 m from the camera, with split distances that grow logarithmically, and shadowed local lights use 512×512 texels per cube face for point lights and 1024×1024 for spot lights. The number of cascades and shadowed lights are graphics settings, and these are the High values the budgets are measured at.
 
 ### Anti-aliasing
 
@@ -217,13 +215,13 @@ If MSAA is built, the prepass and the opaque and transparent passes render multi
 
 Color grading isn't a player setting, since it is part of how a game looks, not of how much the machine can do.
 
-Assumption: games choose the color grading table through render's API, for example per region, per time of day, or for a poisoned state, and blend between two tables.
+Games choose the color grading table through render's API, for example per region, per time of day, or for a poisoned state, and blend between two tables.
 
 ### Exposure
 
 Exposure adapts automatically, like an eye: render measures the average brightness of the image and moves exposure toward a target over a second or two, within a clamped range. Walking from noon into a cellar, the image goes dark and then becomes readable. An **exposure bias** is an offset in stops added to the exposure that adaptation aims for. An interior volume carries one, which fades with the volume's ambient at its edge (see Lighting), so a dungeon can stay darker than full adaptation would make it. A game can add its own through render's API; the two biases add up.
 
-Assumption: the brightness is measured with a luminance histogram in a compute pass, ignoring the darkest and brightest 5 % of pixels. Adapting to brighter takes about 1 s and to darker about 3 s, as eyes do. The range spans about 10 stops, enough for noon to a single torch.
+The brightness is measured with a luminance histogram in a compute pass, ignoring the darkest and brightest 5 % of pixels. Adapting to brighter takes about 1 s and to darker about 3 s, as eyes do. The range spans about 10 stops, enough for noon to a single torch.
 
 ### Sky and weather
 
@@ -246,7 +244,7 @@ The moon is where the sun was half a day earlier, on the same circle. With day a
 
 The directional light is the sun while the sun is above the horizon, otherwise the moon while the moon is above it, with its intensity scaled by its phase, and otherwise there is none and only the sky lights the world. It fades between these over the half hour of clock time around each crossing. There is one sun and one moon.
 
-Assumption: the parameter names and defaults above, and expressing times as fractions of a day for games whose day has other than 24 clock hours.
+For games whose day has other than 24 clock hours, the times above are expressed as fractions of a day.
 
 Render has no weather system. It exposes the parameters a weather system needs: cloud cover, fog density, sky haze, wind direction and strength, a **wetness** factor that darkens surfaces and makes them glossier, and the color grading table. Rain and snow are particle effects (animation and effects spec). A system that changes the weather over time belongs to the game, or to a later engine feature.
 
@@ -258,11 +256,11 @@ The main view's passes draw only what intersects the view frustum, tested on the
 
 A scenery item can override its maximum draw distance (ADR-0018).
 
-Assumption: the cooker splits an area's scenery block into spatial clusters of up to 64 objects, which are the unit of culling and batching; a cluster is drawn if any of its objects is, and culled per object inside. The default maximum draw distance is 150 times the object's bounding radius, at least 30 m, and never beyond the region's view distance, so a 1 m crate disappears at about 75 m and a house never does.
+The cooker splits an area's scenery block into spatial clusters of up to 64 objects, which are the unit of culling and batching; a cluster is drawn if any of its objects is, and culled per object inside. The default maximum draw distance is 150 times the object's bounding radius, at least 30 m, and never beyond the region's view distance, so a 1 m crate disappears at about 75 m and a house never does.
 
 Meshes have discrete **levels of detail**: simpler versions for greater distances. The cooker generates them for every mesh that has none of its own, using meshoptimizer, a C++ library with its own wrapper crate (ENG-ARCH, Crate layering). A glTF file that contains its own levels of detail uses those instead. Render picks a level by the object's size on screen.
 
-Assumption: generated levels keep 50 %, 25 %, and 12.5 % of the triangles, and skinned meshes get them too. A mesh of fewer than 500 triangles gets no generated levels, and generation stops at a level that would have fewer than 100. Levels switch without a crossfade when the object's bounding sphere covers less than 25 %, 12 %, and 6 % of the screen height; switching back to a finer level needs 10 % more, so an object at a threshold doesn't flicker between levels. Because the cooker runs in release builds for mods (ENG-GOAL, Mods), meshoptimizer ships in release builds.
+Generated levels keep 50 %, 25 %, and 12.5 % of the triangles, and skinned meshes get them too. A mesh of fewer than 500 triangles gets no generated levels, and generation stops at a level that would have fewer than 100. Levels switch without a crossfade when the object's bounding sphere covers less than 25 %, 12 %, and 6 % of the screen height; switching back to a finer level needs 10 % more, so an object at a threshold doesn't flicker between levels. Because the cooker runs in release builds for mods (ENG-GOAL, Mods), meshoptimizer ships in release builds.
 
 ### Texture residency and VRAM
 
@@ -280,9 +278,9 @@ If the base parts alone don't fit, the texture pool is empty: every texture show
 
 A failed GPU allocation for a texture detail part is treated like an over-budget pool, not as a failure (ADR-0007): the VRAM budget is lowered to the memory counted at that moment, for the rest of the run, and render logs a warning. Another desktop application holding VRAM therefore lowers texture quality instead of ending the game, wherever the driver reports the shortage as a failed allocation.
 
-Assumption: on Windows, the driver may move memory to system RAM instead of failing an allocation. Render's own count then still keeps it within its budget, but VRAM held by other applications only shows as lower performance, not lower texture quality.
+On Windows, the driver may move memory to system RAM instead of failing an allocation. Render's own count then still keeps it within its budget, but VRAM held by other applications only shows as lower performance, not lower texture quality.
 
-Assumption: the reserve is 300 MB, so the VRAM budget is 3.2 GB on the reference machine. On other cards, the limit is the card's dedicated memory minus 512 MB for other applications. The texture quality setting lowers the VRAM budget. Objects estimate wanted levels over 4 frames in rotation, so a newly visible object's wanted level is known within 67 ms. Evaluation happens on the main thread, with its own per-phase timer and budget (see GPU budget).
+The reserve is 300 MB, so the VRAM budget is 3.2 GB on the reference machine. On other cards, the limit is the card's dedicated memory minus 512 MB for other applications. The texture quality setting lowers the VRAM budget. Objects estimate wanted levels over 4 frames in rotation, so a newly visible object's wanted level is known within 67 ms. Evaluation happens on the main thread, with its own per-phase timer and budget (see GPU budget).
 
 ### Asset kinds
 
@@ -294,7 +292,7 @@ Render registers three asset kinds with the assets crate (ENG-ASSET, Asset kinds
 | Mesh | Vertex and index data per level of detail, bounds, texel density, the lights the source defines (`KHR_lights_punctual`, ADR-0018), and, for skinned meshes, bone weights and the skeleton's bind pose. | A 0.5 m checkered cube. |
 | Material | Material type (standard or a custom material), parameters, and texture references. | The standard material with the checkerboard texture. |
 
-Assumption: color textures use BC7, normal maps BC5, and single-channel textures BC4; UI textures may stay uncompressed. Meshes are imported from glTF 2.0 (ENG-GOAL, Other capabilities). If the texture compressor is a native library, it gets its own wrapper crate (ENG-ARCH, Crate layering); the choice is left to implementation.
+Color textures use BC7, normal maps BC5, and single-channel textures BC4; UI textures may stay uncompressed. Meshes are imported from glTF 2.0 (ENG-GOAL, Other capabilities). If the texture compressor is a native library, it gets its own wrapper crate (ENG-ARCH, Crate layering); the choice is left to implementation.
 
 ### Shaders and pipelines
 
@@ -302,7 +300,7 @@ Every pipeline (a compiled shader plus its fixed GPU state) that the engine's pa
 
 In development builds, a changed engine shader or custom material shader is recompiled and its pipelines recreated while running. A shader that fails to compile keeps its previous version and reports an error naming the file, line, and column (ENG-GOAL, Tooling goals). In release builds, shaders are compiled into the executable, and one that fails to compile is a bug.
 
-Assumption: the pipeline cache is keyed by the GPU, driver version, and build, and a cache that doesn't match or fails to load is discarded and rebuilt.
+The pipeline cache is keyed by the GPU, driver version, and build, and a cache that doesn't match or fails to load is discarded and rebuilt.
 
 ### Presentation
 
@@ -316,15 +314,15 @@ Before drawing a frame, the main thread waits until the present thread has taken
 
 While the window is hidden, render draws nothing (ENG-PLAT-007). On a Wayland compositor that reports neither minimizing nor occlusion, presentation can stall instead (ENG-PLAT, OS events): the present thread stays blocked in its acquire, and the main thread meets the deadline every frame. A stalled window therefore runs frames of about 50 ms, the same rate as the hidden frame cap, and the simulation keeps real-time speed, since a 50 ms frame runs 3 ticks, below ENG-ARCH's limit of 4.
 
-Assumption: the copy is a full-screen pass, since the surface's format can differ from the output texture's, and takes about 0.1 ms of GPU time at 1080p, counted in the 2D row of the GPU budget. The two output textures are counted in render's VRAM. A surface that the present thread finds outdated is reported to the main thread, which reconfigures it as below.
+The copy is a full-screen pass, since the surface's format can differ from the output texture's, and takes about 0.1 ms of GPU time at 1080p, counted in the 2D row of the GPU budget. The two output textures are counted in render's VRAM. A surface that the present thread finds outdated is reported to the main thread, which reconfigures it as below.
 
 A skipped frame records and submits no GPU work for the 3D image or the 2D pass. Everything else continues: changes to the retained scene are applied, deferred frees whose frames have finished are carried out, the residency policy keeps requesting and releasing levels, and uploads wait for the next frame that draws. The next drawn frame discards TAA's history (see Anti-aliasing).
 
 **Save thumbnails**: a save's listing holds a thumbnail (ENG-SAVE, Save files and slots). When a save is serialized, the world layer asks render for a thumbnail of that frame. Render copies the finished 3D image, after post-processing and before the 2D pass, so screens and menus never appear in it. It downscales the copy on the GPU and reads it back without waiting, and the save's write job attaches the image when the readback completes, usually one or two frames later. A frame that draws no 3D image, because the window is hidden or the world is being unloaded, gives the save no thumbnail.
 
-Assumption: the thumbnail is 320 × 180 pixels, encoded as PNG by the write job. A readback not complete within 100 ms is dropped, and the save is written without a thumbnail.
+The thumbnail is 320 × 180 pixels, encoded as PNG by the write job. A readback not complete within 100 ms is dropped, and the save is written without a thumbnail.
 
-Assumption: the upscaler is a WGSL port of AMD FSR 1 (MIT license). Vsync on uses the FIFO present mode; vsync off uses immediate presentation where the driver offers it, and mailbox otherwise. Output is standard dynamic range (SDR); HDR displays are out of scope. A surface that becomes outdated, after a resize or a change of the display's scale factor, is reconfigured at the start of the next frame's submission.
+The upscaler is a WGSL port of AMD FSR 1 (MIT license). Vsync on uses the FIFO present mode; vsync off uses immediate presentation where the driver offers it, and mailbox otherwise. Output is standard dynamic range (SDR); HDR displays are out of scope. A surface that becomes outdated, after a resize or a change of the display's scale factor, is reconfigured at the start of the next frame's submission.
 
 ### Graphics settings
 
@@ -344,7 +342,7 @@ The player picks a preset (Low, Medium, or High) or changes single settings, whi
 
 Vsync and the frame cap (ENG-PLAT, Timing) are not part of the presets. Every setting takes effect without a restart. The view distance is the region's (ENG-WORLD, Beyond the loaded areas) and isn't a setting, since raising it would show unloaded areas; the draw distance scale shortens only objects' maximum draw distances.
 
-Assumption: the values of Low and Medium. They are checked informally on weaker hardware; only High has budgets.
+Low and Medium are checked informally on weaker hardware; only High has budgets.
 
 ### GPU budget
 
@@ -375,7 +373,7 @@ Terrain is drawn within the shadow, prepass, and opaque shading budgets, and gro
 | Culling, sorting, and recording GPU commands | 2.5 ms |
 | **Total** | **4.0 ms** |
 
-Assumption: all numbers in both tables. They are tuned once the benchmark scene runs, and changing them changes only these tables.
+The numbers in both tables are tuned once the benchmark scene runs, and changing them changes only these tables.
 
 ### Failures
 
@@ -388,7 +386,7 @@ Assumption: all numbers in both tables. They are tuned once the benchmark scene 
 
 The world is intact when the GPU fails, since the failure isn't a bug in engine code, so saving it is safe, unlike after a panic (ENG-ARCH, Error handling and panics).
 
-Assumption: the message uses SDL's native message box (ENG-PLAT), since render can't draw. The facade requests the autosave and then Exit, which waits for the write (ENG-LOOP, Exit).
+The message uses SDL's native message box (ENG-PLAT), since render can't draw. The facade requests the autosave and then Exit, which waits for the write (ENG-LOOP, Exit).
 
 ## Requirements
 

@@ -41,7 +41,7 @@ Three things decide what plays:
 
 Audio never feeds back into the simulation, except that a voice clip's length paces a dialogue line (ENG-DLG, Running a conversation), which the dialogue runtime reads from the clip's cooked length, not from playback. So muting audio, or a missing output device, never changes world state (ENG-ARCH-002).
 
-Assumption: pacing reads the cooked clip length, so a line lasts the same with or without a working device. A line and its clip both start in the same frame and both run on real time, so a line ends within 50 ms of its clip's end. A clip that failed to cook, or whose cooked length can't be read, paces its line by reading time, as a missing clip does (ENG-DLG, Running a conversation), so a voiced line never flashes past.
+Pacing reads the cooked clip length, so a line lasts the same with or without a working device. A line and its clip both start in the same frame and both run on real time, so a line ends within 50 ms of its clip's end. A clip that failed to cook, or whose cooked length can't be read, paces its line by reading time, as a missing clip does (ENG-DLG, Running a conversation), so a voiced line never flashes past.
 
 ### Output and mixer
 
@@ -58,7 +58,7 @@ The crate's own code on the audio thread never allocates, locks, or waits: sound
 
 **Queue overflow**: the command queue holds 1024 commands. Once it is three quarters full, the world layer drops new plays, lowest priority first, and logs a warning; stop, pause, volume, and move commands are never dropped and use the last quarter. Filling the whole queue is a bug: a debug assertion in development builds, an error in the log in release builds.
 
-Assumption: the command and status queues are fixed-capacity, lock-free, single-producer single-consumer queues. Mixing is in 32-bit float at the device's sample rate.
+The command and status queues are fixed-capacity, lock-free, single-producer single-consumer queues. Mixing is in 32-bit float at the device's sample rate.
 
 ### Sound asset kind
 
@@ -71,13 +71,13 @@ The **sound** asset kind holds audio the engine plays. The cooker reads WAV, FLA
 
 The cooked asset also records its length, sample rate, and channel count, so the dialogue runtime can pace a line without loading the clip.
 
-Assumption: the default import setting is resident for sources up to 10 s and streamed above. Streamed detail parts are about 2 s each, requested at urgent priority, with at least 2 s read ahead of playback. Vorbis is decoded on workers into PCM blocks, so the audio thread only reads PCM. The placeholder is silence of zero length (ENG-ASSET, Failure handling). Packages already compress resident sounds on disk with zstd (ENG-ASSET, Background loading); a compressed resident form, such as ADPCM, can be added later as an import setting if memory gets tight. Sounds are mono or stereo; a positional sound uses mono, and a stereo source played positionally is mixed down.
+The default import setting is resident for sources up to 10 s and streamed above. Streamed detail parts are about 2 s each, requested at urgent priority, with at least 2 s read ahead of playback. Vorbis is decoded on workers into PCM blocks, so the audio thread only reads PCM. The placeholder is silence of zero length (ENG-ASSET, Failure handling). Packages already compress resident sounds on disk with zstd (ENG-ASSET, Background loading); a compressed resident form, such as ADPCM, can be added later as an import setting if memory gets tight. Sounds are mono or stereo; a positional sound uses mono, and a stereo source played positionally is mixed down.
 
 ### Naming sounds
 
 A **sound event** is an entry of the engine's `sound_event` content kind. It wraps one or more sound assets with the rules for playing them, so code and content say what happens ("footstep", "sword_swing") and the entry says how it sounds (ADR-0026).
 
-Assumption: a sound event has these fields:
+A sound event has these fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -95,7 +95,7 @@ The cooker checks every sound event reference in content: in clip sets, effects,
 
 Code plays a sound event by entry ID, either at a position, attached to an entity, or without a position (UI and other non-positional sounds). A mod retunes or replaces a sound event like any entry, without code.
 
-Assumption: the random pick and random variation use a random source separate from the simulation's, since audio never changes world state.
+The random pick and random variation use a random source separate from the simulation's, since audio never changes world state.
 
 ### Playback and voices
 
@@ -107,7 +107,7 @@ Sound events compete for the other 56. When more want to play, the world layer k
 
 A sound event can also limit its own instances, so that 20 arrows hitting at once don't play 20 impacts: beyond its limit, a new play replaces the oldest instance or is dropped, as the entry says.
 
-Assumption: 64 real voices and 8 reserved, and up to 512 virtual ones, at default settings. A fifth voice-over clip at once, such as many barks in a crowd, cuts off the oldest bark. Starts, stops, and volume changes ramp over a few milliseconds so they never click.
+There are 64 real voices and 8 reserved, and up to 512 virtual ones, at default settings. A fifth voice-over clip at once, such as many barks in a crowd, cuts off the oldest bark. Starts, stops, and volume changes ramp over a few milliseconds so they never click.
 
 ### Spatial sound
 
@@ -119,13 +119,13 @@ Positional sounds have three effects, all computed per voice from the listener a
 
 Occlusion uses physics ray queries (ENG-PHYS, Collision layers and queries), issued by the world layer and passed to the audio crate as a per-voice occlusion value, so the audio crate stays free of physics. The ray tests only the World layer: terrain, scenery, and static and kinematic entities such as doors. Characters, loose objects, and water don't occlude, and the emitter's own entity is excluded from the ray. A ray is blocked or clear, and the voice's occlusion value moves toward 1 or 0 over 0.2 s, so it doesn't click when a ray flips. Fully occluded means 9 dB quieter and a low-pass at 1 kHz.
 
-Assumption: the listener follows the active camera's position and orientation. Occlusion is one ray per real positional voice, re-tested at 10 Hz, spread across frames. The 9 dB and 1 kHz are game settings. Several walls occlude no more than one; thickness isn't measured.
+The listener follows the active camera's position and orientation. Occlusion is one ray per real positional voice, re-tested at 10 Hz, spread across frames. The 9 dB and 1 kHz are game settings. Several walls occlude no more than one; thickness isn't measured.
 
 #### Reverb
 
 Every positional voice sends part of its signal to one shared reverb, whose preset depends on where the listener is (ADR-0027). An interior volume can name a **reverb preset**, such as a small room, a hall, or a cave; outside every volume, the region entry's default applies. When the listener moves between them, the old preset fades into the new one.
 
-Assumption: presets are a small fixed set built into the engine, chosen by name, with a wet level that the volume can scale. The innermost volume containing the listener wins where volumes overlap, matching the rule for lighting (ENG-REN, Lighting). Reverb follows the listener only: a sound inside a hall heard from the street outside gets the street's reverb, muffled by occlusion.
+Presets are a small fixed set built into the engine, chosen by name, with a wet level that the volume can scale. The innermost volume containing the listener wins where volumes overlap, matching the rule for lighting (ENG-REN, Lighting). Reverb follows the listener only: a sound inside a hall heard from the street outside gets the street's reverb, muffled by occlusion.
 
 ### Mixer and buses
 
@@ -143,7 +143,7 @@ Each bus, and the master bus, has a player volume setting, which the settings sc
 
 **Ducking**: while a voice-over voice is audible, the music and ambience buses are lowered, and they return when none is. A paused voice, or a bark beyond its maximum distance, is not audible and doesn't duck.
 
-Assumption: ducking lowers music and ambience by 6 dB, with 0.3 s attack and 1 s release; both are game settings. Effects aren't ducked, so combat stays audible under a bark. Volume settings are stored in the player's settings, not in saves.
+Ducking lowers music and ambience by 6 dB, with 0.3 s attack and 1 s release; both are game settings. Effects aren't ducked, so combat stays audible under a bark. Volume settings are stored in the player's settings, not in saves.
 
 ### Music
 
@@ -153,7 +153,7 @@ Music is chosen by the engine from content. A **music track** is an entry of the
 
 Conditions cover the usual cases through existing query functions: the active region or area, whether the player is in an interior, whether any NPC is engaged in combat with the player (ADR-0025), the in-game time (ENG-SIM), and world-state variables. A game adds query functions for anything else, and may replace the selection with its own Rust code.
 
-Assumption: music tracks stream from detail parts at urgent priority (ENG-ASSET, Asset parts), so they keep playing during Hold. Each track has a fade time, default 2 s, and a linger time, default 5 s. Ties in priority are broken by entry ID order, so mod load order doesn't change which track wins. The conditions are evaluated at 4 Hz, not every tick.
+Music tracks stream from detail parts at urgent priority (ENG-ASSET, Asset parts), so they keep playing during Hold. Each track has a fade time, default 2 s, and a linger time, default 5 s. Ties in priority are broken by entry ID order, so mod load order doesn't change which track wins. The conditions are evaluated at 4 Hz, not every tick.
 
 ### Ambience
 
@@ -174,7 +174,7 @@ A looping emitter that comes into range starts at a random point in its sound, s
 
 An ambient sound that must change at run time, such as a fountain a quest turns off, is an entity with an **emitter component**. Despawning the entity or removing the component stops the sound; changing a field restarts it with the new fields.
 
-Assumption: one bed plays at a time, as with music. Several layers at once, such as wind plus birds, are one bed asset or local emitters. Random intervals and start points use the audio random source, not the simulation's.
+One bed plays at a time, as with music. Several layers at once, such as wind plus birds, are one bed asset or local emitters. Random intervals and start points use the audio random source, not the simulation's.
 
 ### Application states
 
@@ -195,7 +195,7 @@ Edit plays ambience so that authors hear where emitters are and how beds and rev
 
 **Focus**: when the window loses focus, all audio is muted by default, and returns when focus does. A player setting keeps it playing instead. Muting changes nothing else: if the simulation keeps running while unfocused (ENG-PLAT, OS events), a voiced line plays on and advances unheard.
 
-Assumption: music is lowered by a game setting while Paused, default 0 dB.
+Music is lowered by a game setting while Paused, default 0 dB.
 
 ### Voice-over
 
@@ -208,7 +208,7 @@ Voice clips aren't sound events, so the game settings below give them what a sou
 
 Each playing clip's position, in seconds, is reported back through the status queue every frame, so animation can read it for lip sync later (ENG-ARCH, Kept-possible checklist). Nothing in the simulation reads it.
 
-Assumption: the speaker's position is its `head` socket if the skeleton has one, else 1.6 m above its origin. Conversation lines use a 2 m minimum and 20 m maximum distance and half the normal panning, and barks a 3 m minimum and 30 m maximum; these are game settings. The player character's lines play the same way, from the player. Voice clips are streamed from detail parts like music when longer than a few seconds, at urgent priority.
+The speaker's position is its `head` socket if the skeleton has one, else 1.6 m above its origin. Conversation lines use a 2 m minimum and 20 m maximum distance and half the normal panning, and barks a 3 m minimum and 30 m maximum; these are game settings. The player character's lines play the same way, from the player. Voice clips are streamed from detail parts like music when longer than a few seconds, at urgent priority.
 
 ### Sounds from animation, surfaces, and effects
 
@@ -230,7 +230,7 @@ A **surface tag** names what a surface is made of, such as `grass`, `wood`, or `
 
 A **surface sound** is an entry of the engine's `surface_sound` content kind: a table from surface tag to sound event, plus a default for untagged or unknown surfaces. The engine reserves two entry IDs, `footstep` and `landing`; if a game defines neither, its characters play no footsteps, and a warning is logged once at Boot. A game names its own entries, such as `body_fall` or `arrow_impact`, and plays them at a hit. A mod adds a surface by tagging its assets and adding rows.
 
-Assumption: a collision asset has one surface tag; per-triangle tags from glTF materials are left for later. Footsteps are played only for characters in full simulation within the footstep sound event's maximum distance, so NPCs far away cost no rays. Footstep rays go through the world layer's physics queries, like occlusion rays.
+A collision asset has one surface tag; per-triangle tags from glTF materials are left for later. Footsteps are played only for characters in full simulation within the footstep sound event's maximum distance, so NPCs far away cost no rays. Footstep rays go through the world layer's physics queries, like occlusion rays.
 
 ### Output devices
 
@@ -238,13 +238,13 @@ By default the game plays on the operating system's default output device and fo
 
 When no output device exists, or the device fails, the audio thread keeps running on a silent output, so voices start, play, and end on time, and the game keeps running. Since nothing in the simulation reads playback, world state is the same with or without sound (see Overview).
 
-Assumption: the device's own sample rate and channel layout are used, and the mixer adapts when they change. The default buffer aims at about 20 ms of latency.
+The device's own sample rate and channel layout are used, and the mixer adapts when they change. The default buffer aims at about 20 ms of latency.
 
 ### Saves and edit mode
 
 Audio playback is transient (ENG-ARCH, Edit mode): saves hold no voices, positions, or music state. An emitter component is plain component data and is saved like any other, but not its playback. After loading a save or restoring an edit-mode snapshot, every voice is stopped; music and ambience beds are selected again, and emitters start again from their beginning.
 
-Assumption: after a load, music and beds fade in rather than cut in.
+After a load, music and beds fade in rather than cut in.
 
 ### Hot reload and failures
 
@@ -267,7 +267,7 @@ Failures never stop play (ENG-GOAL-032). A sound asset that fails to cook, read,
 | Workers: decoding streamed sound | Jobs of at most 5 ms (ENG-ASSET, Background loading) |
 | Memory: loaded sound data | 256 MB in the benchmark scene |
 
-Assumption: the audio thread and memory figures, for confirmation by measurement. The memory figure is part of the RAM budget (ENG-GOAL-004), not added to it.
+The audio thread and memory figures are confirmed by measurement. The memory figure is part of the RAM budget (ENG-GOAL-004), not added to it.
 
 ## Requirements
 

@@ -44,7 +44,7 @@ A patch can't remove a field, a table key, or a sub-entry (ADR-0031). An edit th
 
 So the editor can serve a mod's root as well as the game's, whatever Q-003 decides about giving players the editor.
 
-Assumption: the target root is a command-line option of the game binary in a development build, defaulting to the game's own content root. A patch, or a copied entry, goes into a file of the target root with the same relative path as its original's file. A dialogue entry, whose syntax has no patch form, is copied with the replace marker on its first edit.
+The target root is a command-line option of the game binary in a development build, defaulting to the game's own content root. A patch, or a copied entry, goes into a file of the target root with the same relative path as its original's file. A dialogue entry, whose syntax has no patch form, is copied with the replace marker on its first edit.
 
 ### The edit-mode world
 
@@ -57,7 +57,7 @@ Entering Edit from Boot or Main menu loads the world as a new game sees it: cont
 
 Starting a play test moves NPCs to their derived positions in its first tick, together with the player's placement (see Play tests), as a time skip does for live NPCs (ENG-SIM, Time skip). Leaving play restores the snapshot, so NPCs return to their placed positions.
 
-Assumption: the routine preview draws each ghost with a line to its placed position, and its tooltip names the routine step that put it there.
+The routine preview draws each ghost with a line to its placed position, and its tooltip names the routine step that put it there.
 
 ### Edits reach sources on commit
 
@@ -71,9 +71,9 @@ During a commit in progress, such as dragging a handle, the editor previews the 
 
 Because every edit goes through hot reload, an edit in the editor and the same edit by hand have the same result, during edit and during a play test alike (ENG-ARCH-019).
 
-Assumption: a field checks what it can before it commits, such as its schema type and the syntax of a condition, and refuses invalid input in place. Errors that depend on other entries, such as a reference to a missing entry, are written and reported through hot reload like any invalid hand edit: the entry keeps its previous version, and the problems list shows the error.
+A field checks what it can before it commits, such as its schema type and the syntax of a condition, and refuses invalid input in place. Errors that depend on other entries, such as a reference to a missing entry, are written and reported through hot reload like any invalid hand edit: the entry keeps its previous version, and the problems list shows the error.
 
-Assumption: the file is re-read before each commit, so a hand edit made since the last commit is never overwritten.
+The file is re-read before each commit, so a hand edit made since the last commit is never overwritten.
 
 ### Undo
 
@@ -83,7 +83,7 @@ Undo and redo walk the editor's own history of commits. A history step records t
 - If a file has changed since the step, by hand or by another tool, that step can't be undone; the editor says which file changed, and older steps stay reachable only past it.
 - The history lasts for the editor session and survives play tests. Edits made during a play test are in it too.
 
-Assumption: the history holds the last 200 steps.
+The history holds the last 1,000 steps.
 
 ### Rewriting sources
 
@@ -95,7 +95,7 @@ The editor changes only the text its commit is about. How it does so depends on 
 
 A **span edit** replaces exact byte ranges that a parser reported, such as the positions of references, and leaves every other byte as it was, as the tagging command does (ENG-DLG, Line tags and voice). Renames use span edits in every format, so their result is the same in TOML and dialogue.
 
-Assumption: a new entry is appended at the end of the file chosen for it, after a blank line.
+A new entry is appended at the end of the file chosen for it, after a blank line.
 
 ### Renames
 
@@ -125,7 +125,7 @@ The viewport shows the edit-mode world through the editor camera, which is not t
 
 **Editing objects**: duplicate, delete, and parent within a place entry. New and duplicated entities get a unique name within their place entry (ENG-ARCH-020). New objects go into the **active place entry**, which the outliner sets.
 
-Assumption: picking tests the ray against loaded collision first, then against the bounds of objects without collision, such as decals and icons, so the editor needs nothing from render beyond what it draws. The grid is 1 m and the angle 15°, both adjustable.
+Picking tests the ray against loaded collision first, then against the bounds of objects without collision, such as decals and icons, so the editor needs nothing from render beyond what it draws. The grid is 1 m and the angle 15°, both adjustable.
 
 ### World-editing panels
 
@@ -134,7 +134,7 @@ Assumption: picking tests the ray against loaded collision first, then against t
 - **Content browser**: entries by content kind and assets by logical path, with search. It creates new entries from templates, places assets and entries by dragging them into the viewport, and shows an asset's resolved import settings and which rule set each (ENG-ASSET, Import settings).
 - **Problems**: every current content error and warning, from cooking, hot reload, and the editor's own checks, with its content location (ENG-CORE). Selecting one opens its place: the entry in the inspector, or the file in the text pane.
 
-Assumption: placing an asset creates a scenery item, and placing an entry that defines entities, such as a character or item, creates an entity that refers to it.
+Placing an asset creates a scenery item, and placing an entry that defines entities, such as a character or item, creates an entity that refers to it.
 
 ### Dedicated views
 
@@ -147,7 +147,9 @@ Dedicated views arrange inspector fields for one content kind and add what the g
 
 A game adds views for its own kinds, or for its components, as panels (see Panels and game extensions).
 
-Assumption: the routine timeline is read-only in the first version; routine steps are edited in the inspector.
+The routine timeline is editable. It shows one plan at a time, as its periods along the game's day. Dragging the boundary between two periods changes the later period's `at` time, kept between its neighbors, so periods never swap order or share a start time (ENG-SIM, Daily routines). A period is added by splitting one and removed from the timeline, except a plan's last one. Each drag or change is one commit. The selected period's other fields, such as its role and activity, are edited in the inspector.
+
+Drags snap to 15 minutes of clock time, and a split divides a period at the clicked time into two copies of it.
 
 ### Panels and game extensions
 
@@ -160,7 +162,7 @@ A game registers panels and **field widgets** in Rust through the editor crate, 
 
 A field or component with no registered widget gets the generic widget for its schema type. So every content kind and component is editable from the start, and a game adds widgets only where the generic form is awkward.
 
-Assumption: panels dock in a single window around the viewport, and the layout is stored per user, not in the content root.
+Panels dock in a single window around the viewport, and the layout is stored per user, not in the content root.
 
 ### Quest and dialogue workspace
 
@@ -178,7 +180,7 @@ The editor therefore never restructures dialogue it didn't write, and the dialog
 
 The **character view** lists every topic offered for its character, across all files and content roots, with each topic's condition, and opens the topic in the text pane (ADR-0015).
 
-Assumption: the text pane commits 500 ms after the last keystroke and when it loses focus. While it has focus, its own undo works per keystroke; each commit is one step in the editor's history.
+The text pane commits 500 ms after the last keystroke and when it loses focus. While it has focus, its own undo works per keystroke; each commit is one step in the editor's history.
 
 ### Scenery scatter brush
 
@@ -188,7 +190,7 @@ The scatter brush paints scenery items onto the ground under the cursor, into th
 - One stroke is one commit, written when the mouse button is released.
 - An erase mode removes scenery items of the preset's assets under the brush.
 
-Assumption: brush presets are entries of an editor-only content kind that the cooker leaves out, so they are shared through the target root. Each stroke uses a new random seed.
+Brush presets are entries of an editor-only content kind that the cooker leaves out, so they are shared through the target root. Each stroke uses a new random seed.
 
 ### Terrain sculpt and paint
 
@@ -204,7 +206,7 @@ One stroke is one commit, written when the mouse button is released. Since terra
 
 An undo step for an image holds the changed rectangle of pixels, before and after, rather than the whole file.
 
-Assumption: the brush has a radius, a strength, and a falloff curve; heights are edited in the heightmap's 16-bit range, so a stroke can't exceed the terrain source's height range. The preview needs development-only calls on render's and physics' terrain data, which their crates expose behind the editor feature.
+The brush has a radius, a strength, and a falloff curve; heights are edited in the heightmap's 16-bit range, so a stroke can't exceed the terrain source's height range. The preview needs development-only calls on render's and physics' terrain data, which their crates expose behind the editor feature.
 
 ### Play tests
 
@@ -222,13 +224,13 @@ During a play test, the game runs in the viewport through the game's camera, and
 - A key toggles whether mouse and keyboard go to the game or to the panels. While the game has them, the panels take no input, and input reaches the simulation as in Play (ENG-ARCH-018). Another key hides the panels, so the viewport fills the window.
 - A key stops the play test from any state of it (ENG-LOOP, Edit).
 
-Assumption: the ground is found by a ray straight down from the camera against loaded collision. If it hits nothing within 1,000 m, the play test doesn't start, and the editor says why. During a play test, an entity is selected by clicking it while the panels have input; the selection then follows the live entity.
+The ground is found by a ray straight down from the camera against loaded collision. If it hits nothing within 1,000 m, the play test doesn't start, and the editor says why. During a play test, an entity is selected by clicking it while the panels have input; the selection then follows the live entity.
 
 ### Opening the editor
 
 The editor reopens the region and camera position of the user's last editor session. The first time, or if that region no longer exists, it opens at the new-game start marker.
 
-Assumption: a development build enters Edit when started with an editor command-line option, and its main menu offers the editor too (ENG-ARCH, Application states). Editor state per user, such as the camera position, the panel layout, and snapping settings, is a file in the user data directory (ENG-PLAT, File system paths), never in a content root.
+A development build enters Edit when started with an editor command-line option, and its main menu offers the editor too (ENG-ARCH, Application states). Editor state per user, such as the camera position, the panel layout, and snapping settings, is a file in the user data directory (ENG-PLAT, File system paths), never in a content root.
 
 ### Sound and drawing in Edit
 
@@ -255,7 +257,7 @@ Edit mode and play tests are outside the game's frame budgets (ENG-ARCH, Frame b
 - Edit mode holds at least 30 frames per second with the panels open in a busy area of the test game.
 - A commit to a data entry shows in the world within 0.5 s of the commit. Terrain and other assets have no such target, as for asset hot reload (ENG-GOAL, Tooling goals).
 
-Assumption: a busy area is the test game's densest area, with 50 NPCs in view and the routine preview on.
+A busy area is the test game's densest area, with 50 NPCs in view and the routine preview on.
 
 ## Requirements
 
@@ -320,6 +322,8 @@ Assumption: a busy area is the test game's densest area, with 50 NPCs in view an
   - Accept: Removing a sub-entry of a patched game item shows a confirmation; confirming writes a replacement holding the merged entry without that sub-entry, and cancelling leaves the patch unchanged.
 - **ENG-EDIT-030** (MUST): The editor requests Play for a play test only once the surroundings the player needs at the start position are loaded.
   - Accept: Starting a play test from a camera above an unloaded area shows that the editor is waiting, enters no Play until the area is loaded, and then enters Play with the player at the start position.
+- **ENG-EDIT-031** (MUST): Dragging a period boundary on the routine timeline changes the later period's start time in the source file.
+  - Accept: In a test character's plan with periods starting at 08:00 and 12:00, dragging the boundary to 13:00 writes `13:00` as the second period's start, hot-reloads the character, and adds one history step, which undo reverts to 12:00. Dragging it before 08:00 stops at the first period's start plus one snap step.
 
 ## Open questions
 

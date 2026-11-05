@@ -227,6 +227,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Requirement**: One testable behavior a spec demands, with a stable ID (format in [conventions](conventions.md)) and a keyword: MUST, SHOULD, or MAY.
 - **Residency policy**: The rules by which render decides which mip levels of each texture are loaded, within the texture pool. See [ENG-REN](engine/rendering.md).
 - **Resource**: A typed singleton stored in the ECS world, at most one per Rust type, for state that belongs to the world as a whole, such as the in-game clock. Not a synonym for asset. See [ENG-CORE](engine/core.md).
+- **Resume**: A transition that returns to the current state's resume target instead of naming a state. See [ENG-LOOP](engine/main-loop.md).
 - **Resume target**: The application state a state was entered from; a resume transition returns to it, so Paused returns to Play or Hold. See [ENG-LOOP](engine/main-loop.md).
 - **Reverb preset**: A named reverb setting, such as a hall or a cave, that an interior volume or a region entry names for the listener's surroundings. See [ENG-AUD](engine/audio.md).
 - **Ribbon batch**: A per-frame render API object of connected strips, such as trails, each a list of points with widths and colors. See [ADR-0022](decisions/ADR-0022-ribbon-batches.md).
@@ -279,6 +280,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Texture pool**: The VRAM left for texture detail parts: the VRAM budget minus every other GPU resource render has allocated. See [ENG-REN](engine/rendering.md).
 - **Theme**: A data content entry that sets how screens look: fonts, colors, textures, spacing, and UI sounds. Games and mods restyle screens through it without code. See [ENG-UI](engine/ui.md).
 - **Tick pose**: A skinned instance's pose at one simulation tick, as translation, rotation, and scale per bone; render blends the last two per frame. See [ENG-REN](engine/rendering.md).
+- **Ticket**: What a transition request returns; through it the requester reads whether the request is pending, applied, invalid, or superseded. See [ENG-LOOP](engine/main-loop.md).
 - **Time skip**: The effect that jumps the in-game clock forward, for sleeping, waiting, or travel that costs time. See [ENG-SIM](engine/simulation.md).
 - **Timing capture**: A file with the per-phase timer values of a chosen number of frames, one row per frame. See [ENG-CORE](engine/core.md).
 - **Told**: Said of a topic that has queued its first effect or reached its end; a told topic is no longer offered unless it is repeatable. Shared across a character entry's entities, or per NPC for a per-entity topic. See [ENG-DLG](engine/dialogue-quests.md).

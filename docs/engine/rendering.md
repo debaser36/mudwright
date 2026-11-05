@@ -308,7 +308,7 @@ Assumption: the pipeline cache is keyed by the GPU, driver version, and build, a
 
 The 3D image is drawn at the window's size in physical pixels (ENG-PLAT, Window and display) times the **render scale**, a setting from 50 % to 100 %, with each dimension rounded down to a whole pixel. Below 100 %, it is upscaled to the output size with a sharpening spatial upscaler before the 2D pass, so UI and text always stay at full resolution. Preview views ignore the render scale.
 
-Vsync is a graphics setting, independent of the frame cap (ENG-PLAT, Timing). With vsync on, render presents at most one frame per display refresh and never tears. With it off, frames present at once and may tear. Up to two frames are in flight (ENG-ARCH, Frame budget); time spent waiting for a free frame or a surface image counts as waiting for the GPU (ENG-CORE, Per-phase timers).
+Vsync is a graphics setting, independent of the frame cap (ENG-PLAT, Timing). With vsync on, render presents at most one frame per display refresh and never tears. With it off, frames present at once and may tear. The `--vsync on|off` command-line option sets vsync for one run without changing the setting, in every build, like `--frame-cap` (ENG-PLAT, Timing); budget runs use it to turn vsync off. Up to two frames are in flight (ENG-ARCH, Frame budget); time spent waiting for a free frame or a surface image counts as waiting for the GPU (ENG-CORE, Per-phase timers).
 
 **Present thread**: render draws each frame, 2D pass included, into one of two **output textures** at the output size, never directly into a surface image. The main thread then hands the finished texture to render's present thread (ENG-ARCH, Threading), which acquires a surface image, copies the texture into it, and presents it. wgpu's surface acquire waits up to a fixed 1 s that the caller can't shorten (ADR-0016), so the wait happens on the present thread, never on the main thread.
 
@@ -556,6 +556,8 @@ Assumption: the message uses SDL's native message box (ENG-PLAT), since render c
   - Accept: A save requested from the test game's pause menu has a thumbnail that matches, within compression error, a downscaled capture of that frame's image before the 2D pass, and contains none of the menu's pixels.
 - **ENG-REN-082** (MUST): Capturing a save's thumbnail adds no wait to the frame sequence.
   - Accept: Over 100 quicksaves in the benchmark scene on the reference machine, no frame in which a thumbnail is captured or read back is longer than the frame before it by more than 0.5 ms of main-thread time, apart from ENG-SAVE's capture time.
+- **ENG-REN-083** (MUST): The `--vsync on|off` option sets vsync for one run, in every build, without changing the setting.
+  - Accept: A release build of the test game with vsync on in its settings, started with `--vsync off --frame-cap 0` and no test-hook option, runs its main menu above the display's refresh rate, and the settings file still holds vsync on afterward.
 
 ## Open questions
 

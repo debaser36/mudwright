@@ -117,7 +117,7 @@ A rename is one commit, so one undo step, however many files it touches. Before 
 
 The viewport shows the edit-mode world through the editor camera, which is not the game's camera entity, and draws editor overlays on top: icons for lights, sound emitters, and markers, boxes for interior volumes (ENG-REN, Lighting), area bounds on request, and the selection.
 
-**Camera**: holding the right mouse button looks around, and W, A, S, D, Q, and E fly; the scroll wheel changes the flying speed while the button is held. Alt and the left mouse button orbit around the selection, and F frames it. These are bindings in their own action set, so they can be changed (ENG-PLAT, Action sets).
+**Camera**: holding the right mouse button looks around, and W, A, S, D, Q, and E fly; the scroll wheel changes the flying speed while the button is held. Alt and the left mouse button orbit around the selection, and F frames it. These are bindings in their own action set, so they can be changed (ENG-PLAT, Action sets). Bindings have no combinations (ENG-PLAT-039), so the look button, the orbit modifier, and the orbit button are actions of their own, which the camera code combines.
 
 **Selection**: a click selects the entity or scenery item under the cursor, Shift adds to the selection, and a drag draws a selection box. Everything selectable belongs to one place entry, so the selection always maps to source text.
 
@@ -318,6 +318,8 @@ Assumption: a busy area is the test game's densest area, with 50 NPCs in view an
   - Accept: After two fields of a game item are changed, the inspector marks exactly those two. Reverting both restores the game's values and leaves no patch for the item in the target root.
 - **ENG-EDIT-029** (MUST): An edit that removes a field, table key, or sub-entry from a foreign entry asks before replacing the patch with a copy of the merged entry.
   - Accept: Removing a sub-entry of a patched game item shows a confirmation; confirming writes a replacement holding the merged entry without that sub-entry, and cancelling leaves the patch unchanged.
+- **ENG-EDIT-030** (MUST): The editor requests Play for a play test only once the surroundings the player needs at the start position are loaded.
+  - Accept: Starting a play test from a camera above an unloaded area shows that the editor is waiting, enters no Play until the area is loaded, and then enters Play with the player at the start position.
 
 ## Open questions
 

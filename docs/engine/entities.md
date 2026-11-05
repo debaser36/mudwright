@@ -46,13 +46,13 @@ A defining entry is a template: it can be placed or spawned any number of times.
 
 So one kind covers the smith and ten bandits, at the cost of one more rule to learn.
 
-Assumption: `unique` is available on every defining kind. A unique entry must be placed exactly once, so effects can't spawn it, and no table of unique entities is needed at run time. A character who arrives late is placed in a conditional area (ENG-WORLD, Conditional areas).
+The `unique` field is available on every defining kind. A unique entry must be placed exactly once, so effects can't spawn it, and no table of unique entities is needed at run time. A character who arrives late is placed in a conditional area (ENG-WORLD, Conditional areas).
 
-Assumption: the `character` kind's own fields are name, body (the bare appearance), `items`, and notes, a text for the editor's character view that the cooker leaves out. The time and simulation spec adds the daily routine. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
+The `character` kind's own fields are name, body (the bare appearance), `items`, and notes, a text for the editor's character view that the cooker leaves out. The time and simulation spec adds the daily routine. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
 
-Assumption: defining kinds load at Boot (ENG-DATA, Cooked form).
+Defining kinds load at Boot (ENG-DATA, Cooked form).
 
-Assumption: the game registers one unique character entry as the player's. It is the one unique entry that isn't placed: the engine spawns it when a new game starts, at the start position (ENG-WORLD, Place content kind). The bare name `player` in an entity parameter names it, so any other unique entry or bound name called `player` is invalid content (ENG-DATA, Condition language).
+The game registers one unique character entry as the player's. It is the one unique entry that isn't placed: the engine spawns it when a new game starts, at the start position (ENG-WORLD, Place content kind). The bare name `player` in an entity parameter names it, so any other unique entry or bound name called `player` is invalid content (ENG-DATA, Condition language).
 
 ### Per-entity state
 
@@ -89,7 +89,7 @@ The `item` kind's own fields are name, description, icon, mesh, stack limit, tag
 
 An item is one persistent entity wherever it is (ADR-0012). A **stack** is one item entity with a count, so 50 arrows are one entity. Its count is a component, so a changed count is an ordinary delta in a save.
 
-Assumption: the stack limit defaults to 1, so an item stacks only if its entry says so. A stack count is at least 1.
+The stack limit defaults to 1, so an item stacks only if its entry says so. A stack count is at least 1.
 
 A moved stack **merges** into a stack that its new carrier already has, if both come from the same entry, neither is equipped, and neither has a changed component other than its count and `Transform`. The receiving stack keeps its ID, and the moved stack is destroyed. What exceeds the stack limit stays a separate stack. A sword with changed durability therefore never merges away, and an item with a stack limit of 1 keeps its identity, which is what quest content relies on. Moving only part of a stack **splits** it: the moved part is a new spawned entity, and the rest keeps its ID.
 
@@ -112,7 +112,7 @@ A use is **unavailable** if the item has no use block, `user` doesn't carry the 
 
 Otherwise, the operation queues the effects in order and queues the removal of `consume` as the list's last effect, so the effects still find `item`, even on the last one in a stack. It sends one event, so game systems can react. If the stack has shrunk by the time the removal runs, it removes what is left.
 
-Assumption: `when` is optional, and `consume` defaults to 0.
+The `when` field is optional, and `consume` defaults to 0.
 
 ### Inventories and carrying
 
@@ -152,7 +152,7 @@ A starting item that leaves its carrier takes a fresh spawned ID, keeps its stat
 
 A unique entry can't appear in `items`, because a template's list repeats with every placement.
 
-Assumption: a placed entity's `items` add to its defining entry's. The same item entry in both is invalid content. A container item's `items` must match its `accepts`.
+A placed entity's `items` add to its defining entry's. The same item entry in both is invalid content. A container item's `items` must match its `accepts`.
 
 #### Transfers
 
@@ -173,7 +173,7 @@ Dropping places the item in the world in front of the carrier. From there, ENG-W
 
 A stored carrier's drop uses its stored `Transform`, and the item stays stored with the carrier's holder, so it is there when that area loads.
 
-Assumption: the drop position is 0.5 m along the carrier's forward direction, at its center height, and the physics spec lets it fall.
+The drop position is 0.5 m along the carrier's forward direction, at its center height, and the physics spec lets it fall.
 
 Destroying a carrier destroys what it carries, down the chain, matching ENG-SAVE's rule for a dropped carrier. Unloading a carrier stores what it carries with it. A game that wants the items to fall moves them first. A dead character isn't destroyed: its entity stays until game logic removes it, so its inventory stays lootable.
 
@@ -191,7 +191,7 @@ The cooker checks `equipped`: the item must list that slot, the row must give on
 
 An equipped item's world presence comes back in worn form. The animation and effects spec defines how it attaches, and a slot entry names what that spec needs.
 
-Assumption: a slot entry holds a name for the screens and the attachment fields that spec adds. The carrier of an equipped item is a character or anything else with the carrier component.
+A slot entry holds a name for the screens and the attachment fields that spec adds. The carrier of an equipped item is a character or anything else with the carrier component.
 
 ### Content interface
 
@@ -336,7 +336,7 @@ The rules of ENG-SAVE (Changed content and mods) apply to items unchanged. An it
 - **ENG-ENT-045** (MUST): An effect holding an entity value whose entity has become pristine, with its definition not in memory, is dropped with a warning.
   - Accept: A test effect queued with a `nearby_npcs()` value applies after that entity's area has unloaded and left it pristine. World state doesn't change, and one warning names the entity.
 - **ENG-ENT-046** (MUST): A not-loaded carrier's inventory is read without scanning stored state.
-  - Accept: With 10,000 stored entities, `carried_items` on a stored test carrier with 5 items takes at most 50 µs on the reference machine. Assumption: the time.
+  - Accept: With 10,000 stored entities, `carried_items` on a stored test carrier with 5 items takes at most 50 µs on the reference machine.
 - **ENG-ENT-047** (MUST): Dropping from a stored carrier leaves the item stored with that carrier's holder.
   - Accept: A test effect drops an item from a stored chest. No entity spawns, and when the area loads, the item lies beside the chest.
 - **ENG-ENT-048** (MUST): The cook fails if an item has no name or no mesh.

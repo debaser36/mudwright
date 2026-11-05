@@ -56,7 +56,7 @@ An entity spawned from a content entry records that entry and is saved as a delt
 
 World-state variables are not deltas. A save holds every variable, so a patched default never changes the quest state of an existing save. A variable declared after the save starts at its default (ENG-DATA, World-state variables).
 
-Assumption: a component is compared in the bytes its serialization functions produce, which cooked entries also use (ENG-WORLD, Hot reload). A component not written since its entity spawned needs no comparison, which change epochs show (ENG-CORE, Change detection).
+A component is compared in the bytes its serialization functions produce, which cooked entries also use (ENG-WORLD, Hot reload). A component not written since its entity spawned needs no comparison, which change epochs show (ENG-CORE, Change detection).
 
 ### Area and destroyed records
 
@@ -88,7 +88,7 @@ A game reads the save list, and deletes from it, through the engine. A list entr
 
 The default autosave count is 3. A listing is at most 256 KiB, and a save past that loses its thumbnail, with a warning.
 
-Assumption: a file's path is `saves/<playthrough ID>/<name>` under the user data directory, where the name is `quick`, `auto-<n>`, or `manual-<n>`, with `n` the lowest free number. A file keeps its name when it is replaced, and only the listing holds the sequence number, so replacing a manual save stays atomic. A playthrough ID is 128 random bits from the OS, not from the simulation's random state. The listing holds the playthrough ID, the save's kind, its sequence number, the time it was made, the time played, the build version, a small value the game defines, and an optional thumbnail the game supplies. The playthrough ID and time played aren't part of world state, since neither affects the simulation.
+A file's path is `saves/<playthrough ID>/<name>` under the user data directory, where the name is `quick`, `auto-<n>`, or `manual-<n>`, with `n` the lowest free number. A file keeps its name when it is replaced, and only the listing holds the sequence number, so replacing a manual save stays atomic. A playthrough ID is 128 random bits from the OS, not from the simulation's random state. The listing holds the playthrough ID, the save's kind, its sequence number, the time it was made, the time played, the build version, a small value the game defines, and an optional thumbnail the game supplies. The playthrough ID and time played aren't part of world state, since neither affects the simulation.
 
 ### File format
 
@@ -131,7 +131,7 @@ Stored state is held in memory in its serialized form, as immutable **stored blo
 - A change to stored state writes a new block and repoints the table, and a write in progress keeps its own copy of the table, so it holds the state as captured.
 - Bytes the table no longer points at are dead. A worker job merges an area's blocks, and step 2 installs the result, repointing only the table entries that still point at the bytes it merged. So a change made during a merge wins, and the merge can't bring back old state.
 
-Assumption: a merge runs once more than half of an area's stored bytes are dead.
+A merge runs once more than half of an area's stored bytes are dead.
 
 The **write** runs on a worker, and play continues during it (ENG-ARCH, Frame sequence). It sorts entities into their sections, compresses the body, and replaces the file. A capture made during a write waits in memory, as a queued urgent job, so Exit waits for it (ENG-LOOP, Exit). Writes run one at a time, in capture order. At most one capture of each kind but manual waits, and a newer one replaces it, so autosaves can't outrun the disk. Each manual save waits, because the player asked for that one.
 
@@ -146,7 +146,7 @@ Writing replaces a file atomically (ENG-GOAL-013), in these steps:
 
 A failed write removes the temporary file and reports an error to the game, naming the save and the cause, and the previous save stays intact (ENG-GOAL-034). A killed process leaves a temporary file behind, which is ignored and removed at the next start.
 
-Assumption: on Windows, step 3 uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_WRITE_THROUGH`.
+On Windows, step 3 uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_WRITE_THROUGH`.
 
 ### Save check and loading
 
@@ -180,7 +180,7 @@ A loaded game is reproducible from its save: loading one save twice, with the sa
 
 The cost is that a bug that depends on rebuilt state can disappear after a load. Matching the original run would need entity visit order and physics solver caches in every save, against the capture budget and the choice of physics library.
 
-Assumption: in Loading, areas spawn in ascending order of entry ID, whichever finished loading first, and an area's entities spawn in the order of its entity section, so spawn order depends only on the save.
+In Loading, areas spawn in ascending order of entry ID, whichever finished loading first, and an area's entities spawn in the order of its entity section, so spawn order depends only on the save.
 
 ### Changed content and mods
 
@@ -206,7 +206,7 @@ Dropped state isn't carried along, so the running game and its next save hold no
 
 Finding a dead entry reference needs decoding. The schema table shows which types have such fields, so the check decodes only those, and only when the build or the mods differ from the save's, or in a development build, where content changes without a new build. A normal load in a release build pays nothing.
 
-Assumption: an entity section starts with a directory of each entity's persistent ID, spawn entry, parent or carrier, and byte range. Dropping therefore removes byte ranges without decoding any component, and the check builds the stored blocks and table from what remains.
+An entity section starts with a directory of each entity's persistent ID, spawn entry, parent or carrier, and byte range. Dropping therefore removes byte ranges without decoding any component, and the check builds the stored blocks and table from what remains.
 
 ### Versioning and migration
 
@@ -232,7 +232,7 @@ A game registers its steps and the oldest version it supports. An older save is 
 
 Migration runs in the save check, on the bytes read, so it never touches the file. A step can return an error, which fails the check. The next save is written in the current version.
 
-Assumption: a step's position is its game save version, so two steps for one version run in registration order, and engine steps for the container's version run first.
+A step's position is its game save version, so two steps for one version run in registration order, and engine steps for the container's version run first.
 
 ### Edit-mode snapshots
 

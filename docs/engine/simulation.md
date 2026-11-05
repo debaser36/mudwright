@@ -32,7 +32,7 @@ Every NPC is at one of three levels:
 
 Reduced and unloaded together are plausible simulation. An NPC with no routine has no plans and nothing here moves it, but selection counts it like any other.
 
-Assumption: an NPC is any entity spawned from a `character` entry, other than the player.
+An NPC is any entity spawned from a `character` entry, other than the player.
 
 ### In-game clock
 
@@ -44,7 +44,7 @@ The engine has no weeks, months, or seasons. A game adds its calendar as query f
 
 Rendering reads the time of day as a fraction of a day to draw the day-night cycle.
 
-Assumption: a day has 24 clock hours by default, of 60 minutes. The default rate is 30, so a day lasts 48 real minutes. The game sets the day and time a new game starts at, by default day 1 at 08:00. Because the clock must not drift across frame rates (ENG-ARCH-002), it counts in integers: whole clock milliseconds, with the remainder of each tick carried to the next.
+A day has 24 clock hours by default, of 60 minutes. The default rate is 30, so a day lasts 48 real minutes. The game sets the day and time a new game starts at, by default day 1 at 08:00. Because the clock must not drift across frame rates (ENG-ARCH-002), it counts in integers: whole clock milliseconds, with the remainder of each tick carried to the next.
 
 ### Daily routines
 
@@ -84,7 +84,7 @@ An NPC on its way walks. At its marker it does its period's activity, and one th
 
 An NPC sets off at its period's start time and arrives when the walk is done. No travel-time estimate is needed, and an NPC on its way counts as following its routine, so the position ENG-GOAL-019 compares with includes the route. The cost is that a shop opens a little after its period starts, and more than a little at a high clock rate: at the default rate, a 300 m walk takes about two clock hours. Authors allow for that, and the cooker warns when a walk doesn't fit in its period.
 
-Assumption: `at` is a string `HH:MM` inside the game's day, and no two periods of a plan start at the same time. A plan without a condition must come last, so an NPC always has a plan, and a routine that doesn't end with one is invalid content. A plan holds at least one period. A role's marker lies in the region of the NPC's placement, so a routine never crosses regions. An NPC an effect moved to another region stays where it is, with one warning, until an effect moves it back or suspends its routine. An activity is an entry of an engine content kind, whose fields the animation and effects spec defines.
+A period's `at` time is a string `HH:MM` inside the game's day, and no two periods of a plan start at the same time. A plan without a condition must come last, so an NPC always has a plan, and a routine that doesn't end with one is invalid content. A plan holds at least one period. A role's marker lies in the region of the NPC's placement, so a routine never crosses regions. An NPC an effect moved to another region stays where it is, with one warning, until an effect moves it back or suspends its routine. An activity is an entry of an engine content kind, whose fields the animation and effects spec defines.
 
 ### When world state gets in the way
 
@@ -111,7 +111,7 @@ An exact tie anywhere goes to the lower persistent ID. Inert NPCs never qualify.
 
 An NPC is **engaged** while the transient `Engaged` component on it holds at least one **engagement reason**, such as `conversation` or `combat`. Whatever engages an NPC adds its own reason and removes only that reason, so one engager never ends another's engagement: the dialogue and quests spec and the combat spec define when, and game code can add reasons of its own (ADR-0025).
 
-Assumption: the margin is 5 m, and selection reruns every 15 ticks. The radius is a game setting, by default 40 m.
+The margin is 5 m, and selection reruns every 15 ticks. The radius is a game setting, by default 40 m.
 
 ### Reduced simulation
 
@@ -119,7 +119,7 @@ An NPC can be loaded and visible yet outside full simulation, for example beyond
 
 Its route comes from the route graph (see Routes), and it ignores collision. So a reduced NPC can pass through another NPC or a closed door. The nearest NPCs are fully simulated, so it happens no closer than the last of them, which in a crowd can still be in plain view.
 
-Assumption: an NPC updates at 4 Hz, staggered across ticks, with animation advanced from its speed. Reduced simulation shares the AI and NPCs budget (ENG-ARCH, Frame budget), with about 0.3 ms per tick for 200 NPCs. The walking pace is 1.4 m/s unless the character entry sets another.
+An NPC updates at 4 Hz, staggered across ticks, with animation advanced from its speed. Reduced simulation shares the AI and NPCs budget (ENG-ARCH, Frame budget), with about 0.3 ms per tick for 200 NPCs. The walking pace is 1.4 m/s unless the character entry sets another.
 
 ### Unloaded NPCs
 
@@ -148,7 +148,7 @@ Query functions must answer alike for a loaded and an unloaded NPC (ENG-ENT, Ent
 
 A move makes a pristine NPC stored, with an entry in the area record, like any other move. An NPC near no area the player has been to stays pristine, so world state keeps growing with what the player changed (ENG-SAVE, Area and destroyed records).
 
-Assumption: one derivation takes at most 20 µs on the reference machine. The rolling check runs at most 5 per tick, which is 0.1 ms of the content logic budget and reaches 300 listed NPCs about once per second; a longer list takes longer. The arrival distance is the view distance plus 10 m. The route is the one for the previous period in the current plan, even if the NPC actually came from elsewhere, and a plan with one period has no route. A live NPC that a period change sends into an unloaded area walks on until it is stored, by ENG-WORLD's rules. A stored NPC's `Transform` is stale until it next spawns, and nothing reads it but entity access.
+One derivation takes at most 20 µs on the reference machine. The rolling check runs at most 5 per tick, which is 0.1 ms of the content logic budget and reaches 300 listed NPCs about once per second; a longer list takes longer. The arrival distance is the view distance plus 10 m. The route is the one for the previous period in the current plan, even if the NPC actually came from elsewhere, and a plan with one period has no route. A live NPC that a period change sends into an unloaded area walks on until it is stored, by ENG-WORLD's rules. A stored NPC's `Transform` is stale until it next spawns, and nothing reads it but entity access.
 
 ### Switching levels
 
@@ -173,7 +173,7 @@ The cost is that a forgotten release leaves an NPC stuck, so development builds 
 
 A suspended NPC stays eligible for full simulation, so a companion keeps its AI.
 
-Assumption: suspension is a persistent component, so it is saved. Suspending twice is the same as once, and releasing an NPC that isn't suspended does nothing. The warning comes after one in-game day.
+Suspension is a persistent component, so it is saved. Suspending twice is the same as once, and releasing an NPC that isn't suspended does nothing. The warning comes after one in-game day.
 
 ### Inert NPCs
 
@@ -181,7 +181,7 @@ The engine has no health or death (ENG-ENT, Engine and game), and a dead charact
 
 Inertness is a separate state from suspension because a suspended NPC still needs simulation, and an inert one needs none.
 
-Assumption: inertness is a persistent component, so it is saved. It wins over suspension, and marking an NPC inert also removes `Engaged` with all its reasons.
+Inertness is a persistent component, so it is saved. It wins over suspension, and marking an NPC inert also removes `Engaged` with all its reasons.
 
 ### Time skip
 
@@ -198,7 +198,7 @@ Unloaded NPCs elsewhere need nothing, because the next derivation uses the new t
 
 A skip changes what the player sees all at once, and the engine adds no fade of its own. As with the refresh effect that only removes an area (ENG-WORLD, Conditional areas), a game covers it with its own fade.
 
-Assumption: steps 2 and 3 are time-sliced like spawning (ENG-ARCH, Frame sequence), and the game keeps its fade up until the event's slices are done, which a query function reports.
+Steps 2 and 3 are time-sliced like spawning (ENG-ARCH, Frame sequence), and the game keeps its fade up until the event's slices are done, which a query function reports.
 
 ### Routes
 
@@ -235,7 +235,7 @@ Effect types:
 | `clear_inert(entity)` | Marks it active again. |
 | `refresh_routine(entity)` | Rechecks its plan now. An unloaded NPC needs none: its next derivation reads current world state. |
 
-Assumption: `on_plan` takes a reference to a character entry's plan as `guard#festival`. A plan is the only part of a routine that content names, because periods change with content.
+The `on_plan` query takes a reference to a character entry's plan as `guard#festival`. A plan is the only part of a routine that content names, because periods change with content.
 
 ### Saves and hot reload
 
@@ -245,7 +245,7 @@ Hot reload therefore keeps no running state, but it must rebuild what is cooked 
 
 Reduced simulation, the rolling check, and selection are deterministic from world state, so they keep to reproducibility (ENG-ARCH-002). Arrivals depend on what is loaded, which is excluded from it.
 
-Assumption: loading a save spawns areas as usual, so a routine NPC that was live at the save is derived too, and can shift a few meters from its saved position to its route. An NPC that was at rest on its marker doesn't move. This adds no case to loading, and it takes place behind the load.
+Loading a save spawns areas as usual, so a routine NPC that was live at the save is derived too, and can shift a few meters from its saved position to its route. An NPC that was at rest on its marker doesn't move. This adds no case to loading, and it takes place behind the load.
 
 ## Requirements
 

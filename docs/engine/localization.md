@@ -25,7 +25,7 @@ A language is an entry of the engine's `language` content kind. It holds the lan
 
 The game registers its **default language**: the language that inline text in its content and its code strings is written in. Every other language is a translation of it.
 
-Assumption: the engine bundles CLDR plural rules for all languages, which costs a few kilobytes. On first start, the language setting takes the OS's preferred language if a declared language matches its tag, and the default language otherwise.
+The engine bundles CLDR plural rules for all languages, which costs a few kilobytes. On first start, the language setting takes the OS's preferred language if a declared language matches its tag, and the default language otherwise.
 
 ### Text keys
 
@@ -41,7 +41,7 @@ Code never holds player-visible text, only keys, so the `text` kind gives code s
 
 **Replaced entries**: a mod's replacement entry belongs to the mod's root, so its text fields have the mod's keys. When a replacement's default-language message is identical to the message it replaces, the replaced root's translations still apply to it. So a mod that only changes a sword's damage keeps the sword's name in every language. Once the mod changes the text, only translations for the mod's root apply. A patch (ADR-0031) is simpler: the text fields it sets have the mod's keys, and the others keep the root and translations they had.
 
-Assumption: the engine's own strings, such as the labels of its default screens and settings, live in a built-in `engine` root, compiled into the engine in English like the built-in font (ENG-UI, Failures). A game whose default language isn't English translates the `engine` root like any other, and the `engine` root's missing translations fall back to its English messages. The key format joins kind, IDs, and field with dots.
+The engine's own strings, such as the labels of its default screens and settings, live in a built-in `engine` root, compiled into the engine in English like the built-in font (ENG-UI, Failures). A game whose default language isn't English translates the `engine` root like any other, and the `engine` root's missing translations fall back to its English messages. The key format joins kind, IDs, and field with dots.
 
 ### Message syntax
 
@@ -62,7 +62,7 @@ A translation may use the passed values its default-language message uses, plus 
 
 The syntax is ICU MessageFormat 1 (ADR-0030): `{count, plural, one {# arrow} other {# arrows}}` and `{player_gender, select, feminine {…} other {…}}`. A dialogue line is a message too, but no caller passes it values, so it reads only message globals (ADR-0030, Consequences).
 
-Assumption: the engine registers no message globals itself.
+The engine registers no message globals itself.
 
 ### Translation files
 
@@ -78,7 +78,7 @@ A language's translations of one content root are one gettext PO file (ADR-0030)
 
 The cooker finds a translation by root and key, never by `msgid`, so two keys with the same English text can be translated differently. It checks each translation's syntax, its values (see Message syntax), and its plural categories against the language. The cooked form is one table per language, keyed by root and key, with each message compiled.
 
-Assumption: the root name of a game is `game`, and of a mod its mod ID. A translation of a key its root doesn't have, such as text a game update removed, is skipped with one warning per file, so a fan translation survives updates to the game.
+The root name of a game is `game`, and of a mod its mod ID. A translation of a key its root doesn't have, such as text a game update removed, is skipped with one warning per file, so a fan translation survives updates to the game.
 
 ### Exchange format
 
@@ -91,7 +91,7 @@ The game binary has an **export command**, like the tagging command (ENG-DLG, Li
 
 Import is placing a translated PO file back into the content root; a development build hot-reloads it like any other content (see Hot reload). ENG-GOAL-015's round trip needs nothing more.
 
-Assumption: the export writes, as `#.` comments, the kind and entry ID, the speaker of a dialogue line, the passed values and message globals the message may use, and the source file position. A release build can export templates from cooked content, so fan translators need no game sources.
+The export writes, as `#.` comments, the kind and entry ID, the speaker of a dialogue line, the passed values and message globals the message may use, and the source file position. A release build can export templates from cooked content, so fan translators need no game sources.
 
 ### Switching language and fallback
 
@@ -99,7 +99,7 @@ Localization, part of the content crate (ENG-ARCH, Crate layering), registers th
 
 A message missing in the current language falls back straight to the default language, with no chain of parent languages. A key missing in the default language shows the key itself and logs an error naming it (ENG-GOAL-024). A language may be partial; its untranslated messages show in the default language.
 
-Assumption: a voice clip that is playing when the language or the voice language changes plays to its end, and the next line uses the new setting.
+A voice clip that is playing when the language or the voice language changes plays to its end, and the next line uses the new setting.
 
 ### Stale translations
 
@@ -117,13 +117,13 @@ A dialogue line's clip for a language is the sound asset at the logical path `vo
 
 **Packages**: every language's translations cook into the game's main package. Each language's voice clips cook into a **voice package** of their own (ENG-ASSET, Packages), which a store can offer as a separate download. Unlike other shipped packages, a voice package is optional: when it is missing, its lines play no clip and show their subtitles, and that is not an error. The language list never depends on which voice packages are installed.
 
-Assumption: a line's clip is a streamed sound asset (ENG-AUD). The voice package of a language is named `voice-<language tag>`.
+A line's clip is a streamed sound asset (ENG-AUD). The voice package of a language is named `voice-<language tag>`.
 
 ### Translation mods
 
 A mod can provide translations for any content root's keys, not only its own, and can add a language entry. So a fan translation of the game, or of another mod, is an ordinary mod. When two active mods translate the same key into the same language, the later one in load order wins.
 
-Assumption: translation conflicts are per key, not per file, like field conflicts in entries (ADR-0031). A mod that adds a language whose characters the game's fonts lack ships its fonts and extends the theme's text styles (ENG-UI, Themes).
+Translation conflicts are per key, not per file, like field conflicts in entries (ADR-0031). A mod that adds a language whose characters the game's fonts lack ships its fonts and extends the theme's text styles (ENG-UI, Themes).
 
 ### Hot reload
 
@@ -147,7 +147,7 @@ No localization failure ends the process or stops play (ENG-GOAL-032).
 
 Invalid translations are an exception to ENG-DATA's rule that invalid content disables a mod as a whole: a fan translation with one broken string keeps the rest. A dropped translation leaves nothing inconsistent, because the default-language message is always valid.
 
-Assumption: a `text` entry declares the passed values its message takes, so the cooker can check its translations, and code passes values by name.
+A `text` entry declares the passed values its message takes, so the cooker can check its translations, and code passes values by name.
 
 ### Budget
 
@@ -155,7 +155,7 @@ Only the current language's table and the default language's table are in memory
 
 Formatting runs on the main thread inside the UI update's budget (ENG-UI, Budget), since screens are rebuilt every frame. A message without plurals or selects is stored pre-split into text and placeholders, so formatting it is a copy.
 
-Assumption: a language's table takes at most 16 MiB, which fits about a million words of Cyrillic text. A switch applies within 0.5 s. Formatting every message of ENG-UI's budget scene, about 500, takes at most 0.1 ms on the reference machine.
+A language's table takes at most 16 MiB, which fits about a million words of Cyrillic text. A switch applies within 0.5 s. Formatting every message of ENG-UI's budget scene, about 500, takes at most 0.1 ms on the reference machine.
 
 ## Requirements
 

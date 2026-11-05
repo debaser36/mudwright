@@ -33,9 +33,9 @@ flowchart LR
     cook --> surf[Surface: render]
 ```
 
-Assumption: a `terrain` crate sits in layer 1 and depends only on core (ENG-ARCH, Crate layering), like the Recast wrapper (ENG-PHYS, Navigation). It owns the source format, its validation, the cook and load logic as functions over bytes, and the cooked terrain's plain-data types. The world layer registers the terrain asset kind with the assets crate using those functions, holds the terrain's owning handle, and hands render and physics the loaded data through their APIs. Render and physics depend on the terrain crate for its types and build their own GPU data and height field from them, so neither reads a format the other owns (ADR-0010).
+A `terrain` crate sits in layer 1 and depends only on core (ENG-ARCH, Crate layering), like the Recast wrapper (ENG-PHYS, Navigation). It owns the source format, its validation, the cook and load logic as functions over bytes, and the cooked terrain's plain-data types. The world layer registers the terrain asset kind with the assets crate using those functions, holds the terrain's owning handle, and hands render and physics the loaded data through their APIs. Render and physics depend on the terrain crate for its types and build their own GPU data and height field from them, so neither reads a format the other owns (ADR-0010).
 
-Assumption: the world is Y-up, as in glTF (ENG-GOAL, Other capabilities), so the grid spans X and Z, and heights are Y.
+The world is Y-up, as in glTF (ENG-GOAL, Other capabilities), so the grid spans X and Z, and heights are Y.
 
 ### Source files
 
@@ -72,7 +72,7 @@ Images map onto the grid the same way in every file:
 
 A layer table holds the layer's textures and tiling (see Material layers), its ground cover list (see Ground cover), and an optional surface tag for sounds (ENG-AUD, Sounds from animation, surfaces, and effects).
 
-Assumption: the terrain source uses the extension `.terrain` and the data content text format, like an import rules file (ENG-ASSET, Import settings). The field names and the defaults for distances.
+The terrain source uses the extension `.terrain` and the data content text format, like an import rules file (ENG-ASSET, Import settings).
 
 ### Grid and precision
 
@@ -102,7 +102,7 @@ The terrain source sets the **weight resolution**: full, half, or quarter of the
 
 The cooker keeps the four strongest weights at each point and renormalizes them, so at most four layers blend at any point, and the shading cost per pixel is fixed whatever the number of layers. A layer that loses at a point is not drawn there. Between equal weights, the lower layer index wins. A point whose weights are all zero, and every point of a terrain without weight images, is layer 0 alone.
 
-Assumption: a layer names the textures of the standard material (base color, normal, and a combined occlusion, roughness, and metallic texture; ENG-REN, Materials) and a tiling size in meters. Layer textures stream their mip levels like any other texture (ADR-0007). A weight point is stored in 5 bytes: four 4-bit layer indices and three 8-bit weights, the fourth being the rest to 1.
+A layer names the textures of the standard material (base color, normal, and a combined occlusion, roughness, and metallic texture; ENG-REN, Materials) and a tiling size in meters. Layer textures stream their mip levels like any other texture (ADR-0007). A weight point is stored in 5 bytes: four 4-bit layer indices and three 8-bit weights, the fourth being the rest to 1.
 
 ### Holes
 
@@ -110,7 +110,7 @@ The hole mask removes cells from both drawing and collision (ADR-0010). Holes ar
 
 The collision grid and the navmesh therefore never change while a region is active. Openings follow the grid's cells, so a mesh frames each one to hide its jagged edge (ADR-0010), and the same mesh's collision closes any gap between the cell edge and the opening's walls.
 
-Assumption: the drawing of a hole cell is discarded per pixel in every pass that draws terrain, so a hole's edge follows the cell boundary exactly in shadows and in the prepass. Physics marks hole cells in its height field, so queries and characters pass through them, and Recast sees no ground there (ADR-0020).
+The drawing of a hole cell is discarded per pixel in every pass that draws terrain, so a hole's edge follows the cell boundary exactly in shadows and in the prepass. Physics marks hole cells in its height field, so queries and characters pass through them, and Recast sees no ground there (ADR-0020).
 
 ### Drawing and level of detail
 
@@ -126,7 +126,7 @@ Terrain is drawn out to the region's view distance and no farther, like everythi
 
 Near ground blends its terrain layers. Beyond the **far shading distance**, set by the terrain source, terrain shades from a **color map** alone: a low-resolution color and roughness texture of the blended layers, which the cooker bakes. Distant ground then costs one texture sample per pixel instead of about twelve, and the layers' tiling doesn't repeat visibly across hillsides. The two blend over the last 30 m before the far shading distance, so the change isn't visible as a line.
 
-Assumption: the cooker stores each quadtree node's minimum and maximum height for culling. Normals are computed in the shader from neighboring heights, so no normal texture is stored. Shadow cascades draw terrain one level coarser than the main view. The color map has one texel per 2 m, is block-compressed, and is a texture sub-asset of the terrain, so it streams its mip levels like any texture (ADR-0007).
+The cooker stores each quadtree node's minimum and maximum height for culling. Normals are computed in the shader from neighboring heights, so no normal texture is stored. Shadow cascades draw terrain one level coarser than the main view. The color map has one texel per 2 m, is block-compressed, and is a texture sub-asset of the terrain, so it streams its mip levels like any texture (ADR-0007).
 
 ### Ground cover
 
@@ -142,7 +142,7 @@ Ground cover grows wherever its layer is painted, including under buildings, so 
 
 The scatter is a compute pass in render's pass sequence, after skinning and before the shadow pass, and the ground cover is drawn in the prepass and opaque shading passes (ENG-REN, Frame and passes).
 
-Assumption: ground cover receives shadows but doesn't cast them. Over the cap, the scatter lowers its effective cover distance for that frame until the count fits.
+Ground cover receives shadows but doesn't cast them. Over the cap, the scatter lowers its effective cover distance for that frame until the count fits.
 
 ### Collision
 
@@ -152,7 +152,7 @@ A query hit on the terrain names the terrain (ENG-PHYS-007) and also the stronge
 
 The navmesh is built from the terrain's height field like any other static collider (ADR-0020), and the route graph is cooked from it (ENG-PHYS, Route graph).
 
-Assumption: the terrain keeps a map of the strongest layer at each weight point in RAM, one byte per point, for these hits. Cells beyond the grid's extent have no ground; authors keep the player inside the grid with scenery, as at the region's bound.
+The terrain keeps a map of the strongest layer at each weight point in RAM, one byte per point, for these hits. Cells beyond the grid's extent have no ground; authors keep the player inside the grid with scenery, as at the region's bound.
 
 ### Cooked form and memory
 
@@ -183,7 +183,7 @@ The physics height field is built on workers from the loaded heights and then ha
 
 The height field job is therefore exempt from the job length, like cook jobs and navmesh tile jobs, and counts with them toward the limit that keeps one worker free for urgent loads (ENG-PHYS, Navigation). It runs only when a region becomes active, which happens only in Loading or Hold, when no ticks run.
 
-Assumption: heights are stored as 16-bit values in the cooked asset and expanded to 32-bit floats for physics, as parry stores them (ADR-0010). Stored blocks decompress straight into their final buffers, one block at a time (ENG-ASSET, Background loading), so decompression adds no full-size buffer. The hole mask is uploaded as packed bits in an integer texture, since the GPU has no one-bit format.
+Heights are stored as 16-bit values in the cooked asset and expanded to 32-bit floats for physics, as parry stores them (ADR-0010). Stored blocks decompress straight into their final buffers, one block at a time (ENG-ASSET, Background loading), so decompression adds no full-size buffer. The hole mask is uploaded as packed bits in an integer texture, since the GPU has no one-bit format.
 
 ### Uploads
 
@@ -196,7 +196,7 @@ Render uploads the terrain's GPU data in chunks, with a cap per frame, through i
 
 A region becomes active only in Loading or Hold (ENG-WORLD, Regions and region travel), where no ticks run, so a crossing is not lengthened noticeably. The terrain counts as loaded, for the surroundings the player needs (ENG-WORLD, Terrain), once its upload is complete and physics holds its height field.
 
-Assumption: the two caps. The 4 MB cap keeps a hot-reload upload within the Uploads pass's 0.5 ms (ENG-REN, GPU budget).
+The 4 MB cap keeps a hot-reload upload within the Uploads pass's 0.5 ms (ENG-REN, GPU budget).
 
 ### Budget
 
@@ -212,13 +212,13 @@ Terrain is drawn within the shadow, prepass, and opaque shading budgets of ENG-R
 
 The terrain's and ground cover's draws inside these passes are timed with their own timestamp queries (ADR-0016), so their shares show in the per-phase timers separately from the rest of each pass.
 
-Assumption: all numbers in this table. They are tuned with ENG-REN's once the benchmark scene runs. The ground cover scatter pass and the ground cover's prepass draws count against Opaque shading, so ENG-REN's table needs no row of their own. Timestamp queries inside passes are an optional wgpu feature, which the reference GPU's Vulkan driver is assumed to support. The benchmark scene's region has terrain at 1 m spacing of at least 4 × 4 km, with at least 8 layers and ground cover along its camera path.
+The numbers in this table are tuned with ENG-REN's once the benchmark scene runs. The ground cover scatter pass and the ground cover's prepass draws count against Opaque shading, so ENG-REN's table needs no row of their own. Timestamp queries inside passes are an optional wgpu feature, which the reference GPU's Vulkan driver is assumed to support. The benchmark scene's region has terrain at 1 m spacing of at least 4 × 4 km, with at least 8 layers and ground cover along its camera path.
 
 ### Hot reload
 
 In development builds, a changed terrain source or image re-cooks the terrain, and the new version replaces the old in place (ENG-ASSET, Asset hot reload). The old version stays drawn and collidable while the new one uploads; render and physics then switch to it in the same frame, at step 2 of the frame sequence. Render frees the old GPU data after the frames in flight (ENG-REN, GPU resource lifetime and hot reload). Physics pushes out any character now inside the ground (ENG-PHYS, Overlap and push-out) and rebuilds the navmesh tiles (ENG-PHYS, Hot reload).
 
-Assumption: the whole terrain re-cooks on any change, with no partial re-cook of the changed blocks, so a maximum-size terrain may take several seconds to show an edit. Assets have no hot-reload budget (ENG-GOAL, Tooling goals).
+The whole terrain re-cooks on any change, with no partial re-cook of the changed blocks, so a maximum-size terrain may take several seconds to show an edit. Assets have no hot-reload budget (ENG-GOAL, Tooling goals).
 
 ### Failures
 

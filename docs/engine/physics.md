@@ -66,7 +66,7 @@ Each character has a **movement intent** component: a desired horizontal velocit
 
 The intent's form keeps root motion and knockback possible: a displacement in place of a velocity, or an external velocity added to it. The animation and effects spec and the combat spec decide whether to use them.
 
-Frame step 2 has one shared budget of 1.0 ms in 99 % of frames (ENG-ASSET-028), which physics work shares with spawning and asset results. Assumption: physics designs against a target of 0.5 ms of it: up to 0.3 ms inserting or removing scenery colliders, and up to 0.2 ms gathering tile input and adding finished tiles. ENG-ASSET-028 stays the binding limit. A large area's colliders therefore arrive over several frames, at least 50 per frame, so an area of 3,000 colliders is in within 60 frames. The area counts as loaded only once all of them are in.
+Frame step 2 has one shared budget of 1.0 ms in 99 % of frames (ENG-ASSET-028), which physics work shares with spawning and asset results. Physics designs against a target of 0.5 ms of it: up to 0.3 ms inserting or removing scenery colliders, and up to 0.2 ms gathering tile input and adding finished tiles. ENG-ASSET-028 stays the binding limit. A large area's colliders therefore arrive over several frames, at least 50 per frame, so an area of 3,000 colliders is in within 60 frames. The area counts as loaded only once all of them are in.
 
 ### Rigid bodies
 
@@ -91,7 +91,7 @@ Asset packs therefore collide without extra work, and an author who needs a simp
 
 Collision meshes are never drawn: the cooker leaves every prefixed node out of the render mesh asset (ENG-REN, Asset kinds). Several `UCX_` hulls in one file form one compound shape. A dynamic body can't use a triangle mesh, so a `UTM_` mesh in an asset used as a loose object is invalid content, reported at cook time. A triangle mesh has no inside either, so a trigger or water body whose shape is a collision asset needs convex hulls or primitives. An asset without them used as such a volume is invalid content too.
 
-Assumption: the prefixes follow Unreal's convention, so assets exported for Unreal work unchanged. Primitive prefixes (`UBX_` for boxes, `USP_` for spheres, `UCP_` for capsules) are accepted too. A generated triangle mesh is the full-detail render mesh, simplified with meshoptimizer to a Hausdorff distance of at most 2 cm from it. Simplification may close gaps narrower than that, which no character fits through anyway. A loose object's convex hull has at most 64 vertices.
+The prefixes follow Unreal's convention, so assets exported for Unreal work unchanged. Primitive prefixes (`UBX_` for boxes, `USP_` for spheres, `UCP_` for capsules) are accepted too. A generated triangle mesh is the full-detail render mesh, simplified with meshoptimizer to a Hausdorff distance of at most 2 cm from it. Simplification may close gaps narrower than that, which no character fits through anyway. A loose object's convex hull has at most 64 vertices.
 
 ### Collision layers and queries
 
@@ -109,19 +109,19 @@ So a door or platform moving through a trigger or water body never enters it.
 
 Other subsystems, such as combat, interaction, and AI, ask questions through **queries**: a ray cast, a shape cast with a sphere, capsule, or box, and an overlap test. Each takes a layer filter and entities to exclude, such as the asker. A hit names what was hit: an entity, a scenery item of an area, or the terrain, with the point and the surface normal. Queries read the state after the last step and run on the main thread, like everything that reads the world (ENG-ARCH, Threading).
 
-Assumption: at most 32 layers in all, which fits rapier's 32-bit collision groups. A hit on scenery carries the item's collision asset ID, so a game can, for example, choose a footstep sound by asset; a hit on the terrain carries the strongest terrain layer at the hit point (ENG-TER, Collision). A per-surface material tag on collision assets is left to the audio spec.
+There are at most 32 layers in all, which fits rapier's 32-bit collision groups. A hit on scenery carries the item's collision asset ID, so a game can, for example, choose a footstep sound by asset; a hit on the terrain carries the strongest terrain layer at the hit point (ENG-TER, Collision). A per-surface material tag on collision assets is left to the audio spec.
 
 ### Character movement
 
 The engine's character controller provides these movement modes: walking, running, jumping, falling, climbing stairs and slopes, swimming, and crouching. Ladders, climbing, and mantling are not engine modes; a game that wants them adds them.
 
-Assumption: the controller is kinematic. It moves a capsule by sweeping it through the world and sliding along what it hits (collide and slide), rather than pushing a dynamic body with forces. This gives exact control over speed, stopping, and step height, which is what RPG movement expects.
+The controller is kinematic. It moves a capsule by sweeping it through the world and sliding along what it hits (collide and slide), rather than pushing a dynamic body with forces. This gives exact control over speed, stopping, and step height, which is what RPG movement expects.
 
 The controller applies gravity itself, snaps to the ground when walking down slopes and stairs so the character doesn't hop (but falls off a drop deeper than its step height), and reports each character's state: grounded, falling, swimming, or crouching, and the ground it stands on. On landing it sends an event with the **impact speed**: the character's downward speed at the start of the tick in which it touches ground. The engine has no health (ENG-ENT, Engine and game), so fall damage is the game's.
 
 A character entry sets its capsule size, speeds, and jump height; a game sets defaults for all of them at registration, and the engine has defaults of its own. The controller computes a jump's launch speed so that the apex, as integrated tick by tick, equals the jump height. A crouched character stands up only once there is room. A slope steeper than the limit makes the character slide down.
 
-Assumption: the engine defaults below. Gravity is integrated once per tick with semi-implicit Euler, so a test computes expected values tick by tick, not from the closed-form fall.
+Gravity is integrated once per tick with semi-implicit Euler, so a test computes expected values tick by tick, not from the closed-form fall.
 
 | Setting | Engine default |
 | --- | --- |
@@ -140,7 +140,7 @@ Assumption: the engine defaults below. Gravity is integrated once per tick with 
 
 A capsule can come to overlap solid geometry or another character without moving into it: a teleport onto an occupied spot, an NPC that enters full simulation in a doorway or inside another NPC after walking through it under reduced simulation, or a hot-reloaded collider. Whenever the controller finds its capsule overlapping at the start of a move, it first pushes the capsule out along the shortest way, at most 2 m/s, before applying the intent. When two characters overlap, each covers half the distance, each at most 2 m/s. So overlapping characters separate within a second, and nothing pops visibly.
 
-Assumption: a capsule that can't get free within 2 s, for example inside a closed room's wall, is moved to the nearest navmesh point, with the teleported mark (ENG-ARCH, Main loop and timing), and a warning names it.
+A capsule that can't get free within 2 s, for example inside a closed room's wall, is moved to the nearest navmesh point, with the teleported mark (ENG-ARCH, Main loop and timing), and a warning names it.
 
 #### Characters meeting characters
 
@@ -154,13 +154,13 @@ A **water body** is an entity in a place entry with a water component: a shape, 
 
 Swim depth is measured from the lowest point of the standing capsule to the surface, so crouching doesn't change it. A swimming character moves by the intent's horizontal velocity and its vertical axis, and floats with the top of its capsule a little above the surface; it can't rise higher. It stops swimming only when its feet touch walkable ground and the depth there is below the swim depth, so it never flickers between swimming and walking. Loose objects lighter than the water they displace float.
 
-Assumption: a character swims once the surface is above 70 % of its standing capsule height. A swimmer floats with its capsule top 0.2 m above the surface. Walking speed falls linearly with depth, to half speed at the swim depth. A loose object's density comes from its collision asset's volume and its mass, and one less dense than water floats at the surface.
+A character swims once the surface is above 70 % of its standing capsule height. A swimmer floats with its capsule top 0.2 m above the surface. Walking speed falls linearly with depth, to half speed at the swim depth. A loose object's density comes from its collision asset's volume and its mass, and one less dense than water floats at the surface.
 
 #### Pushing loose objects
 
 A walking character pushes a loose object it walks into, if the object's mass is below the **push limit**. The push brings the object's velocity along the contact normal up to the character's, never beyond, so a barrel rolls and a bottle slides with the character, but nothing is launched. An object at or above the push limit blocks the character like a wall, and so does one pinned against something solid. The engine owns this rule rather than using rapier's push helper (ADR-0019). A loose object never pushes a character.
 
-Assumption: the push limit is 80 kg by default, and a game may change it.
+The push limit is 80 kg by default, and a game may change it.
 
 #### Moving platforms
 
@@ -191,7 +191,7 @@ Sleep state isn't saved, so held release is what wakes loose objects after a loa
 
 One that falls through the world anyway falls until it leaves the region's bound, which ENG-WORLD (Leaving the bound) handles. The controller's grounded state is what ENG-WORLD samples for the player's last safe position.
 
-Assumption: a loose object's mass comes from a component, by default 1 kg; a game may derive it from its own weight component. Loose objects use continuous collision detection, so a small fast object doesn't pass through a thin wall. At most 200 loose objects are awake at once. When more would wake, for example after a chest spills 1,000 items, the ones farthest from the player are put to sleep first, so the solver's cost stays bounded. A loose object put to sleep this way stays where it is until something touches it again.
+A loose object's mass comes from a component, by default 1 kg; a game may derive it from its own weight component. Loose objects use continuous collision detection, so a small fast object doesn't pass through a thin wall. At most 200 loose objects are awake at once. When more would wake, for example after a chest spills 1,000 items, the ones farthest from the player are put to sleep first, so the solver's cost stays bounded. A loose object put to sleep this way stays where it is until something touches it again.
 
 ### Triggers
 
@@ -213,13 +213,13 @@ Which entities are inside is transient and not saved. How each event affects it:
 | An NPC loses its capsule inside the trigger, by leaving full simulation or being marked inert | Exit runs, as if it had moved out, so enter and exit stay balanced. |
 | An NPC gains its capsule inside the trigger, by entering full simulation | Enter runs. An NPC that arrives under reduced simulation (ENG-SIM, Unloaded NPCs) has no capsule until then. |
 
-Assumption: the shape is a box, a sphere, a capsule, or a collision asset. The condition and the effects can name the entering entity as an entity value (ADR-0013); the exit effects of a despawned entity can't, since it no longer exists. The disabled state is a saved component.
+The shape is a box, a sphere, a capsule, or a collision asset. The condition and the effects can name the entering entity as an entity value (ADR-0013); the exit effects of a despawned entity can't, since it no longer exists. The disabled state is a saved component.
 
 ### Navigation
 
 Navigation uses Recast and Detour through their own wrapper crate, and no Recast type appears in the physics crate's API (ADR-0020). Fully simulated NPCs find paths on the navmesh. Reduced simulation and derived positions use the route graph (ENG-SIM, Routes).
 
-Assumption: the Recast wrapper crate sits in layer 1, below physics, and is used by physics and by the cooker through physics.
+The Recast wrapper crate sits in layer 1, below physics, and is used by physics and by the cooker through physics.
 
 #### Navmesh tiles
 
@@ -248,13 +248,13 @@ A tile that overlaps an area whose scenery or entities are still being inserted 
 
 A changed version requests a rebuild. A finished tile whose version is no longer current is discarded, and its newer build replaces it. When a tile is replaced, every NPC whose path crosses it plans its path again, within the per-tick plan limit (see Local avoidance). Doors and moving platforms don't change the version, since they are left out of tile building.
 
-Assumption: tiles are 25.6 m square, with 0.2 m cells and a 1 m border. The navigation radius is the full-simulation radius plus 20 m (ENG-SIM, Selection for full simulation), and a tile is dropped 10 m beyond it. Gathering one tile's input takes at most 0.1 ms, and adding a finished tile to the navmesh at most 0.1 ms. Both are counted against frame step 2's budget (see Physics crate and the world layer), not against the tick. A tile build takes at most 45 ms on one worker, to be measured. The full-simulation radius is 40 m by default (ENG-SIM), so NPC invokers stand up to 40 m away and want tiles up to 100 m from the player. A 200 m square touches at most 9 tiles per axis, so at most 9 × 9 = 81 tiles. At the streaming traversal speed of 12 m/s (ENG-GOAL), the player crosses a tile row every 2.1 s, which wants at most 9 new tiles: about 4.3 tiles per second, or 0.2 s of one worker's time per second.
+Tiles are 25.6 m square, with 0.2 m cells and a 1 m border. The navigation radius is the full-simulation radius plus 20 m (ENG-SIM, Selection for full simulation), and a tile is dropped 10 m beyond it. Gathering one tile's input takes at most 0.1 ms, and adding a finished tile to the navmesh at most 0.1 ms. Both are counted against frame step 2's budget (see Physics crate and the world layer), not against the tick. A tile build takes at most 45 ms on one worker, to be measured. The full-simulation radius is 40 m by default (ENG-SIM), so NPC invokers stand up to 40 m away and want tiles up to 100 m from the player. A 200 m square touches at most 9 tiles per axis, so at most 9 × 9 = 81 tiles. At the streaming traversal speed of 12 m/s (ENG-GOAL), the player crosses a tile row every 2.1 s, which wants at most 9 new tiles: about 4.3 tiles per second, or 0.2 s of one worker's time per second.
 
 #### Tile jobs and the worker pool
 
 A tile build is far longer than ENG-ASSET's job length limit (ENG-ASSET, Background loading), so tile jobs are exempt from it, like cook jobs. Cook jobs already occupy at most half of the workers (ENG-ASSET, Running from sources). Tile jobs, cook jobs, and terrain height field jobs (ENG-TER, Cooked form and memory) together occupy at most one fewer worker than the pool has, so an urgent load always finds a free worker within one job length: 5 ms (ENG-ASSET-026). Tile jobs run below every load priority, and the tiles nearest an invoker are built first.
 
-Assumption: at most 4 tile jobs run at once, and fewer on a pool with 4 or fewer workers. After a teleport, the player's own radius of 60 m wants a 120 m square, at most 6 × 6 = 36 tiles, which 4 workers build in 36 / 4 × 45 ms ≈ 0.4 s, while Hold waits for the surroundings anyway.
+At most 4 tile jobs run at once, and fewer on a pool with 4 or fewer workers. After a teleport, the player's own radius of 60 m wants a 120 m square, at most 6 × 6 = 36 tiles, which 4 workers build in 36 / 4 × 45 ms ≈ 0.4 s, while Hold waits for the surroundings anyway.
 
 #### Navigation links
 
@@ -268,7 +268,7 @@ Because the resolution and inputs are the same, two points connected on the run-
 
 The cook cache keeps the route graph per tile, keyed by the tile's inputs, so a changed area rebuilds only the tiles it overlaps. The mod cooker rebuilds the tiles under every area a mod adds or changes, then the routes that cross them, together with the area tables (ENG-SIM, Saves and hot reload).
 
-Assumption: the route graph of an 8 × 8 km region takes at most 64 MB, and cooking it with an empty cache takes at most 10 minutes on the reference machine. Both are to be measured. Because walls of all variants count, a route may detour around a building that only one variant has. A fully simulated NPC's walked path stays within 3 m of its route, measured as the largest distance from any point of the walked path to the route's polyline, except where a variant's wall, a locked door, or a change made by an effect forces it elsewhere. Avoidance stays within that distance.
+The route graph of an 8 × 8 km region takes at most 64 MB, and cooking it with an empty cache takes at most 10 minutes on the reference machine. Both are to be measured. Because walls of all variants count, a route may detour around a building that only one variant has. A fully simulated NPC's walked path stays within 3 m of its route, measured as the largest distance from any point of the walked path to the route's polyline, except where a variant's wall, a locked door, or a change made by an effect forces it elsewhere. Avoidance stays within that distance.
 
 #### Doors
 
@@ -301,7 +301,7 @@ A door is **effectively locked** when its locked flag is set and its state is Cl
 
 The route graph ignores door state (ENG-SIM, Routes), so only fully simulated NPCs see locks. The door's state and locked flag are saved components. How a door gets unlocked, by key, lockpick, or quest, is the game's.
 
-Assumption: the doorway is the door's opening extended 0.5 m to each side, and the maximum swing time is 3 s. A door has at most one open request per open cycle: NPCs that arrive while one is pending wait for it. If the opener leaves the door open because another NPC was coming, no one closes it; doors left open are the cost of never closing one in someone's face.
+The doorway is the door's opening extended 0.5 m to each side, and the maximum swing time is 3 s. A door has at most one open request per open cycle: NPCs that arrive while one is pending wait for it. If the opener leaves the door open because another NPC was coming, no one closes it; doors left open are the cost of never closing one in someone's face.
 
 #### Deep water
 
@@ -315,7 +315,7 @@ Only an NPC with a navigation target is steered by the crowd. A fully simulated 
 
 A navigating NPC blocked by a standing NPC, for example in a doorway or a narrow corridor, asks it to **step aside**. Unless the standing NPC is engaged (ENG-SIM, Selection for full simulation), it walks to the nearest free spot beside the blocked path, waits until the other has passed, and returns. The player is never asked. A navigating NPC blocked by the player or an engaged NPC waits, and after 3 s plans a path that treats the blocker as an obstacle; with no other way, it waits as ENG-SIM-033 says.
 
-Assumption: an NPC asks a blocker to step aside after being blocked for 1 s, and the free spot is at most 2 m from the path. Avoidance uses DetourCrowd's velocity sampling (ADR-0020). Each fully simulated NPC is a crowd agent with its own capsule radius, and the player is an agent the crowd sees but doesn't steer. The crowd's output velocity becomes the NPC's movement intent, and the character controller then moves it, so collision always has the last word. An NPC leaving full simulation leaves the crowd. The crowd holds at most 50 agents, the NPC budget (ENG-GOAL). A path is planned when an NPC's target changes, its path crosses a replaced tile, or a tile it waits for arrives, at most 10 plans per tick. Others queue for the next tick, and the queue runs in order of persistent ID.
+An NPC asks a blocker to step aside after being blocked for 1 s, and the free spot is at most 2 m from the path. Avoidance uses DetourCrowd's velocity sampling (ADR-0020). Each fully simulated NPC is a crowd agent with its own capsule radius, and the player is an agent the crowd sees but doesn't steer. The crowd's output velocity becomes the NPC's movement intent, and the character controller then moves it, so collision always has the last word. An NPC leaving full simulation leaves the crowd. The crowd holds at most 50 agents, the NPC budget (ENG-GOAL). A path is planned when an NPC's target changes, its path crosses a replaced tile, or a tile it waits for arrives, at most 10 plans per tick. Others queue for the next tick, and the queue runs in order of persistent ID.
 
 ### Determinism and saves
 
@@ -329,7 +329,7 @@ Cross-platform determinism isn't required (ADR-0019).
 
 A save holds, as components: transforms, the linear and angular velocity of awake loose objects, each character's vertical speed and movement state, the state of doors and moving platforms, and whether each trigger is enabled. Everything else is transient and rebuilt on load: the broad phase, contact caches, sleep state, paths, and avoidance state (ENG-ARCH, Edit mode). A loaded game is therefore reproducible from its save, but may differ from the run that made it (ENG-SAVE, Save check and loading).
 
-Assumption: a fully simulated NPC asks for a new path after a load, which takes effect within the tick's path budget.
+A fully simulated NPC asks for a new path after a load, which takes effect within the tick's path budget.
 
 ### Hot reload
 
@@ -337,7 +337,7 @@ In development builds, a changed collision asset replaces the colliders of every
 
 ### Budget
 
-Physics and movement get 1.5 ms per tick (ENG-ARCH, Frame budget). Assumption: the split below, measured in the benchmark scene with 50 fully simulated NPCs.
+Physics and movement get 1.5 ms per tick (ENG-ARCH, Frame budget). The split below is measured in the benchmark scene with 50 fully simulated NPCs.
 
 | Part | Budget per tick |
 | --- | --- |

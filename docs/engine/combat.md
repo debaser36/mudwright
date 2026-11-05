@@ -58,7 +58,7 @@ An attack whose `ammo` the attacker doesn't carry is **unavailable**, as an item
 
 An attack **ends** when its cue ends, when another cue replaces it on its layer (ENG-ANIM, Requests), for example a game's stagger, or when its attacker despawns, is marked inert, or leaves full simulation. A replaced cue sends none of its remaining clip events (ENG-ANIM, Clip events), so the end, not `hit_end`, is what closes every attack.
 
-Assumption: the field names above. An attack's distance range is measured horizontally between the attacker's and the target's capsule surfaces, so it doesn't depend on capsule size.
+An attack's distance range is measured horizontally between the attacker's and the target's capsule surfaces, so it doesn't depend on capsule size.
 
 ### Hit windows
 
@@ -77,7 +77,7 @@ An attack hits each entity at most once, however many ticks of the window it ove
 
 The window opens in the tick that sends `hit_start` and closes in the tick that sends `hit_end`, both included, or when the attack ends, whichever comes first.
 
-Assumption: hit tests run after physics P6 and after the pose system, so they see this tick's positions and poses (ENG-ANIM, Poses and the tick update).
+Hit tests run after physics P6 and after the pose system, so they see this tick's positions and poses (ENG-ANIM, Poses and the tick update).
 
 ### Hit targets
 
@@ -92,7 +92,7 @@ Hit tests ignore hostility: anything in an attack's path is hit, ally or bystand
 
 A volume hit counts only if a ray from the attacker's capsule center to the target's isn't blocked by the world layer, so a volume never hits through a wall. A swept weapon that moves into the world layer sends one world hit (see Hits) and tests nothing more for the rest of its window, as the blade has stopped. A cast that starts already overlapping the world layer, such as a blade resting on the ground at `hit_start`, ignores that overlap; only contact the shape moves into counts. A projectile's flight ends at the first thing it touches.
 
-Assumption: the bands have game and engine defaults like the capsule size; the engine default is a single band, `body`. The grid's cells are 8 m, rebuilt from reduced NPCs' positions at their 4 Hz update. A reduced NPC is tested only against what a full one would be: it doesn't block the world-layer ray of a volume hit, and a projectile ends at it as at a capsule.
+The bands have game and engine defaults like the capsule size; the engine default is a single band, `body`. The grid's cells are 8 m, rebuilt from reduced NPCs' positions at their 4 Hz update. A reduced NPC is tested only against what a full one would be: it doesn't block the world-layer ray of a volume hit, and a projectile ends at it as at a capsule.
 
 ### Hits
 
@@ -123,7 +123,7 @@ The engine provides a **knockback** operation, as a Rust call and an effect type
 
 The external velocity is added to whatever else moves the character in that tick: the intent's velocity, or a root-motion displacement (ENG-ANIM, Root motion), which otherwise replaces the intent's velocity. So a knockback during an attack lunge still pushes. Knockback on an NPC on the reduced update, which has no controller, is ignored.
 
-Assumption: the velocity is horizontal and decays linearly over 0.3 s. A new knockback replaces one still running.
+The velocity is horizontal and decays linearly over 0.3 s. A new knockback replaces one still running.
 
 ### Projectiles
 
@@ -135,7 +135,7 @@ A projectile attack releases its projectile at its cue's `release` clip event, f
 
 Projectiles are transient and not saved: a save made while one flies drops it. On impact, a projectile may leave an item stack (ADR-0012), such as a recoverable arrow, either placed at the hit point as a loose object (ENG-PHYS, Loose objects) or carried by the hit character.
 
-Assumption: the player's aim comes from the player-attack system (see Player attacks), and an NPC's from combat AI (see Combat AI). A projectile that reaches its longest flight time, or leaves the loaded areas, despawns without a hit event. A left item placed in the world falls like any dropped item; an arrow that stays stuck in a wall is not provided. Projectiles move after physics P6, in the same system as the hit tests.
+The player's aim comes from the player-attack system (see Player attacks), and an NPC's from combat AI (see Combat AI). A projectile that reaches its longest flight time, or leaves the loaded areas, despawns without a hit event. A left item placed in the world falls like any dropped item; an arrow that stays stuck in a wall is not provided. Projectiles move after physics P6, in the same system as the hit tests.
 
 ### Area hits
 
@@ -146,19 +146,19 @@ An **area hit** hits everything within a sphere. A projectile entry can make one
 - **A projectile's direct target** gets only the direct hit event, not an area event as well, so no target gets two events from one projectile.
 - **The attacker** is never hit by its own area hit unless the entry's `hits_attacker` is set.
 
-Assumption: a target whose capsule or collider contains the center has a distance of 0.
+A target whose capsule or collider contains the center has a distance of 0.
 
 ### Player attacks
 
 The engine's **player-attack system** turns bindings into the player's attacks (ENG-PLAT, Bindings): an attack and an alternate attack, aiming, and drawing or stowing the weapon. An attack entry says which of the two inputs starts it, and the system starts the matching attack of the wielded weapon, or of the player's character entry when nothing is wielded. While aiming, the aim point is where a ray from the camera through the screen center first hits (ENG-PHYS, Collision layers and queries), or the point 500 m along that ray if it hits nothing, such as the sky; projectile attacks fly toward it. Without aiming, they fly straight ahead of the player. When several attacks of the wielded weapon match an input, the first in the weapon's list that is available starts. Like the player-movement system, it is an ordinary engine system that a game can remove and replace, for example with directional swings or combos.
 
-Assumption: the action names `attack`, `attack_alt`, `aim`, and `draw`. A press during an attack is buffered once and starts the next attack when the current cue ends; there are no engine combos. Pressing attack with a weapon stowed draws it first.
+The player-attack actions are `attack`, `attack_alt`, `aim`, and `draw`. A press during an attack is buffered once and starts the next attack when the current cue ends; there are no engine combos. Pressing attack with a weapon stowed draws it first.
 
 ### Hostility
 
 The engine has no factions. A game registers one **hostility check**, a function that says whether one entity is hostile to another, in the same way it registers an equip check (ENG-ENT, Equipment). Perception and combat AI ask it whenever they need an opponent; the game implements factions, crimes, and reputation behind it however it likes. The engine also registers a query function over it, so conditions can ask it (ADR-0003).
 
-Assumption: the check is asymmetric, so `hostile(a, b)` may differ from `hostile(b, a)`, for a guard hostile to a thief who is not hostile back. A game that registers none gets a default under which nothing is hostile, so no NPC starts a fight on its own.
+The check is asymmetric, so `hostile(a, b)` may differ from `hostile(b, a)`, for a guard hostile to a thief who is not hostile back. A game that registers none gets a default under which nothing is hostile, so no NPC starts a fight on its own.
 
 ### Perception
 
@@ -173,7 +173,7 @@ Known opponents are checked again at every sight check: one that is inert, destr
 
 Only characters with a capsule are perceived, so an NPC on the reduced update is neither seen nor heard as a cause, until something engages it (see Engagement).
 
-Assumption: sight distance and view cone are character-entry fields with game and engine defaults, like the capsule size (ENG-PHYS, Character movement). NPCs outside full simulation perceive nothing. Each NPC checks sight every 4th tick, staggered across NPCs, and casts at most one ray per candidate it could see; noise is handled in the tick it is sent.
+Sight distance and view cone are character-entry fields with game and engine defaults, like the capsule size (ENG-PHYS, Character movement). NPCs outside full simulation perceive nothing. Each NPC checks sight every 4th tick, staggered across NPCs, and casts at most one ray per candidate it could see; noise is handled in the tick it is sent.
 
 ### Combat AI
 
@@ -228,7 +228,7 @@ A **combat style**, an entry of the engine's `combat_style` content kind, tunes 
 | `search_time` | How long it searches or stays Alerted before returning to Calm. |
 | `weapon_switch_time` | How long no attack of the wielded weapon must fit before it switches. |
 
-Assumption: the default slot limit is 2; projectile attacks need no slot. The opponent margin is 2 m. A character without a combat style uses the game's default style, and the engine has one of its own. Combat AI requests only attack cues and leaves movement cues to locomotion (ENG-ANIM, Engine cues). An NPC in a running conversation doesn't change combat state; a game that wants an ambush to interrupt a conversation ends it first (ENG-DLG, Ending a conversation).
+The default slot limit is 2; projectile attacks need no slot. The opponent margin is 2 m. A character without a combat style uses the game's default style, and the engine has one of its own. Combat AI requests only attack cues and leaves movement cues to locomotion (ENG-ANIM, Engine cues). An NPC in a running conversation doesn't change combat state; a game that wants an ambush to interrupt a conversation ends it first (ENG-DLG, Ending a conversation).
 
 ### Rust API
 
@@ -259,7 +259,7 @@ So an NPC that fights gets full simulation first and keeps it while it searches,
 
 The cost is that a large fight between NPCs can claim NPC budget places ahead of nearer bystanders; ENG-SIM's selection gives the nearest engaged NPCs places first when engaged NPCs exceed the budget.
 
-Assumption: Alerted doesn't engage, so a noise doesn't move an NPC up the selection.
+Alerted doesn't engage, so a noise doesn't move an NPC up the selection.
 
 ### Determinism and saves
 
@@ -269,7 +269,7 @@ A save holds, as persistent components on each NPC: its combat state; its known 
 
 Transient and rebuilt: attack slots, the chosen opponent, paths (ENG-PHYS, Determinism and saves), noise events, the reduced-NPC grid, and projectiles in flight, which a save drops (see Projectiles), so the release counter restarts after a load. Knockback in progress is transient too.
 
-Assumption: a known opponent that no longer exists after a load, for example because a mod was removed, is dropped with a warning, like a dropped cue (ENG-ANIM, Poses and the tick update).
+A known opponent that no longer exists after a load, for example because a mod was removed, is dropped with a warning, like a dropped cue (ENG-ANIM, Poses and the tick update).
 
 ### Content interface
 
@@ -304,7 +304,7 @@ The cooker rejects a weapon that allows a `swept` attack but has no hit shape, a
 
 ### Budget
 
-Combat runs in the AI and NPCs row of the per-tick budget (ENG-ARCH, Frame budget), which it shares with the rest of full simulation and with reduced simulation's 0.3 ms (ENG-SIM, Reduced simulation). Assumption: the split below, measured in the benchmark scene with 50 fully simulated NPCs perceiving, 10 of them fighting the player, and up to 20 projectiles in flight.
+Combat runs in the AI and NPCs row of the per-tick budget (ENG-ARCH, Frame budget), which it shares with the rest of full simulation and with reduced simulation's 0.3 ms (ENG-SIM, Reduced simulation). The split below is measured in the benchmark scene with 50 fully simulated NPCs perceiving, 10 of them fighting the player, and up to 20 projectiles in flight.
 
 | Work per tick | Budget |
 | --- | --- |

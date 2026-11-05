@@ -55,7 +55,7 @@ Tracy behind the profiling facade. It is the only option that shows CPU, GPU, al
 - Required: Tracy is built in on-demand mode, listening on localhost only and without UDP broadcast, and its crash-handler feature is off, so it doesn't compete with the crash helper (ADR-0032).
 - Required: GPU timings reach Tracy from render's existing timestamp queries, which core forwards to a Tracy GPU context. wgpu-profiler is not used, which avoids its pinned tracy-client version.
 - Required: the Tracy viewer version that matches the pinned client is recorded with the toolchain, so a developer installs the one that connects.
-- Assumption: allocation tracking is a second cargo feature, off by default even in profiling builds, because wrapping every allocation changes the timings being measured.
+- Allocation tracking is a second cargo feature, off by default even in profiling builds, because wrapping every allocation changes the timings being measured.
 - If Tracy's socket or build becomes a problem, puffin can replace it behind the facade without changing span sites, at the cost of allocation and context-switch data.
 
 ## References

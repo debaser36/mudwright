@@ -69,7 +69,7 @@ Player-facing screens use an own toolkit built on taffy for layout and parley fo
 - Harder: the engine owns its widgets, focus navigation, and glyph atlas. Text and layout upgrades need care, because parley and taffy change their APIs.
 - Required: taffy and parley are pinned and upgraded deliberately (ADR-0001), and none of their types appear in the toolkit's public API, so an upgrade or replacement changes only the toolkit.
 - Required: egui is used only by the editor crate and by debug overlays. Its draw output is converted into render's 2D draw list on the same path as the toolkit's (ENG-REN, Boundaries).
-- Assumption: egui is compiled only into development builds. A release build that shows a debug overlay draws it with the toolkit or with render's debug drawing.
+- Egui is compiled only into development builds. A release build that shows a debug overlay draws it with the toolkit or with render's debug drawing.
 - ENG-UI specifies the toolkit, text layout, and screens on this basis. The editor spec builds its panels on egui. This resolves ADR-0001's follow-up on the tools UI.
 
 ## References

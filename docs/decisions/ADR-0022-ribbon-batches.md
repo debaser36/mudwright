@@ -49,4 +49,4 @@ The ribbon batch. Trails are worth having for melee, which the engine's combat s
 
 - ENG-REN's render API gains the ribbon batch, with a limit of 8,192 ribbon points per frame; batches submitted last are dropped (ENG-REN-079). Ribbons are drawn in the transparent pass, sorted with transparent surfaces and particles, within that pass's budget, and they write the reactive mask (ENG-REN-080).
 - ENG-ANIM's trail part builds the strips from its effect instances and extracts them like particle batches.
-- Assumption: the 8,192-point limit; ribbons share the transparent pass's 1.7 ms.
+- The limit is 8,192 points; ribbons share the transparent pass's 1.7 ms.

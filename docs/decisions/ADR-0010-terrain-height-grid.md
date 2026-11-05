@@ -68,7 +68,7 @@ The cooker cuts the grid into tiles and generates one area per tile, so the norm
 
 A region's terrain is one height grid, loaded whole with the region, with a per-cell hole mask that removes terrain from both drawing and collision. A new terrain spec owns it, placed after physics and movement in the subsystem spec order.
 
-- **Height grid over meshes**: chosen by Nico in the ENG-WORLD interview. Assumption: the reason is compact ground with cheap collision and simple level of detail; confirm in review.
+- **Height grid over meshes**: chosen by Nico in the ENG-WORLD interview, for compact ground with cheap collision and simple level of detail.
 - **Whole grid over tiles**: no seams and no terrain streaming (rank 1). The memory cost is bounded by ADR-0004, and small regions pay almost nothing.
 - **Hole mask**: cellars and pit entrances need openings below ground level, and both physics candidates support cell-level holes.
 - **New spec**: terrain's source format, cooking, material layers, and level of detail serve both rendering and physics. Those two crates sit in one layer and can't depend on each other (ENG-ARCH, Crate layering), so neither can own a format the other reads.

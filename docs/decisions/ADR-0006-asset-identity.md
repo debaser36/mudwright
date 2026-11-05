@@ -43,7 +43,7 @@ An asset is identified by its **logical path**: its path under the content root,
 
 The deciding reason: only this option keeps text content readable and lets a mod replace an asset without any lookup. Its one real cost, renames, is a tooling problem that is caught at cook time, and a broken reference fails visibly instead of silently.
 
-Assumption: logical paths use only lower-case ASCII letters, digits, `_`, `-`, and `/`. Windows file systems ignore case and Linux file systems usually don't, so a mixed-case path could work on one OS and break on the other. The hash is XXH3.
+Logical paths use only lower-case ASCII letters, digits, `_`, `-`, and `/`. Windows file systems ignore case and Linux file systems usually don't, so a mixed-case path could work on one OS and break on the other. The hash is XXH3.
 
 ## Consequences
 

@@ -60,7 +60,7 @@ The deciding reason: Rust is the only candidate that is both stable and memory-s
 
 - Easier: memory-safe code by default, refactoring after a break, serializing content and saves with serde, and excluding the editor through cargo features (ENG-GOAL-017). Cargo replaces a hand-maintained build system.
 - Harder: build times, especially on Windows. The architecture doc has to keep incremental builds fast, for example by splitting the engine into crates.
-- Harder: graph-shaped data. Assumption: the architecture doc prefers handles and indices over long-lived references, and avoids async.
+- Harder: graph-shaped data. ENG-ARCH therefore prefers handles and indices over long-lived references (Data model), and avoids async (Threading).
 - Required: calls into C and C++ libraries stay behind small safe wrappers, and the architecture doc chooses a panic strategy (unwind or abort) that never unwinds across a foreign-function boundary.
 - Required: crate versions are pinned in `Cargo.lock` and upgraded deliberately, one major version at a time.
 - Required: the Rust toolchain is added to `flake.nix`, pinned to a specific stable version. How Windows builds are produced (native or cross-compiled) is decided in the platform spec.

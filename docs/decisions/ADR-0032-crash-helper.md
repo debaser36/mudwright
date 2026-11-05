@@ -58,10 +58,10 @@ Embark's crash-handling crates. They are the only option that is pure Rust, rele
 
 - Required: the game starts itself in a helper mode early in Boot, as ENG-ARCH already does for cook mode, and connects to it over a local socket. The helper mode does nothing else.
 - Required: the panic hook asks the helper for a minidump before the process aborts, on both platforms, so panics get a minidump too and the Windows fast-fail gap doesn't apply to them.
-- Required: allocation failures go through the same request before aborting. Assumption: the engine's global allocator wraps the system allocator and requests the dump when an allocation fails, because the standard library's allocation-error hook is unstable.
+- Required: allocation failures go through the same request before aborting. The engine's global allocator wraps the system allocator and requests the dump when an allocation fails, because the standard library's allocation-error hook is unstable.
 - Required: on Linux, the game names the helper with `PR_SET_PTRACER` after starting it.
 - Required: no other crate installs signal handlers or exception filters. Tracy's crash handler, for one, is disabled (ADR-0033).
-- Release builds keep their debug symbols outside the shipped files. Assumption: the build turns each release's debug information into Breakpad symbol files with dump_syms and keeps them per build version; reading a player's minidump needs the files of that version.
+- Release builds keep their debug symbols outside the shipped files. The build turns each release's debug information into Breakpad symbol files with dump_syms and keeps them per build version; reading a player's minidump needs the files of that version.
 - The pure-Rust crates build no native code, so ENG-ARCH-012 is unaffected. Their local sockets are inter-process, not network connections (ENG-DIAG-006).
 - If the Windows writer proves unreliable, Crashpad can replace the helper behind the same core API, at the cost of a C++ build.
 

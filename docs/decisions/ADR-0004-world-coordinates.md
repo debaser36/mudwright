@@ -56,7 +56,7 @@ World positions are f32, relative to the origin of the region they belong to. Ev
 
 The deciding reason: plain f32 vectors are the simplest scheme by far (rank 1), and ±4 km covers RPG worlds of the size the engine targets, within the documented limits of both physics candidates. A world larger than one region is split into several regions, each with its own origin.
 
-Assumption: the bound applies to the vertical axis too.
+The bound applies to the vertical axis too.
 
 ## Consequences
 

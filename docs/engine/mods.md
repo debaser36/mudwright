@@ -28,7 +28,7 @@ A mod is a content root (see the glossary) plus a **mod manifest**, and is insta
 
 Folders are what a modder works in and what download services deliver. An archive is one file that is easy to share by hand. Both cook the same: ENG-ASSET's byte-identical rule holds whichever form the sources come in.
 
-Assumption: the manifest is `mod.toml` at the root of the folder or archive. An archive may instead hold one top-level directory with the manifest in it, since that is what most tools produce when zipping a folder. Archives are read in place and never unpacked to disk.
+The manifest is `mod.toml` at the root of the folder or archive. An archive may instead hold one top-level directory with the manifest in it, since that is what most tools produce when zipping a folder. Archives are read in place and never unpacked to disk.
 
 The manifest is TOML (ADR-0008) and holds:
 
@@ -40,7 +40,7 @@ The manifest is TOML (ADR-0008) and holds:
 | `game_version` | The game version the mod was made for (see Mods across game updates). |
 | `requires` | The mod IDs this mod needs (see Mod list and load order). |
 
-Assumption: a mod ID is 1–64 characters of lower-case ASCII letters, digits, and underscores, starting with a letter, so it is safe as a file name and a PO file name (ENG-LOC, Translation files). `game` and `engine` are reserved, and a game may reserve more. `version` and `game_version` are free strings; the engine never orders them.
+A mod ID is 1–64 characters of lower-case ASCII letters, digits, and underscores, starting with a letter, so it is safe as a file name and a PO file name (ENG-LOC, Translation files). `game` and `engine` are reserved, and a game may reserve more. `version` and `game_version` are free strings; the engine never orders them.
 
 An archive mod is read-only: an editor session can't use it as its target root (ENG-EDIT, Content roots), and hot reload treats a change to the archive as a change to every file in it.
 
@@ -53,19 +53,19 @@ A player installs a mod by placing its folder or archive in a **mod directory**.
 
 Boot scans every mod directory once. Each folder holding a `mod.toml`, and each `.zip` file, is an installed mod. Anything else is ignored.
 
-Assumption: when two installed mods have the same mod ID, wherever they are, all of them are broken, and each one's error names every location, so the player sees which copies to remove. Picking one silently would make the active content depend on scan order.
+When two installed mods have the same mod ID, wherever they are, all of them are broken, and each one's error names every location, so the player sees which copies to remove. Picking one silently would make the active content depend on scan order.
 
 ### Mod list and load order
 
 The **mod list** is the player's stored list of installed mods in load order, each active or inactive. ENG-UI's mod list screen edits it, and changes take effect at the next start (ENG-UI-040).
 
-Assumption: the mod list is a TOML file in the user data directory, holding mod IDs in load order with their active flag. A listed mod that is no longer installed stays in the list, shown as missing, until the player removes it, so reinstalling it keeps its place. A newly found mod is inactive unless the game registers that new mods start active, for example for store subscriptions.
+The mod list is a TOML file in the user data directory, holding mod IDs in load order with their active flag. A listed mod that is no longer installed stays in the list, shown as missing, until the player removes it, so reinstalling it keeps its place. A newly found mod is inactive unless the game registers that new mods start active, for example for store subscriptions.
 
 A mod's `requires` field lists the mods it needs. At Boot, before cooking, the engine checks each active mod: every mod it requires must be installed, active, and earlier in the load order. A mod that fails this check is disabled, and its error names the missing or misplaced mod. The check runs in load order, so a mod whose requirement was disabled for this reason is disabled too, with an error naming that mod, as ENG-DATA does for references (ENG-DATA-010).
 
 The engine never rearranges the player's order. It only places a newly installed mod: after the last mod it requires, or at the end of the list if it requires none. Declared requirements make the error say which mod is needed, where the reference check alone could only name a missing entry (ENG-DATA-041). The cost is that a modder who forgets to declare a requirement gets only the reference check's less helpful error, which still disables the mod safely.
 
-Assumption: `requires` names mod IDs only, without version ranges. A required mod with a different version than the one the modder used is not detected; the reference check catches what breaks.
+A manifest's `requires` names mod IDs only, without version ranges. A required mod with a different version than the one the modder used is not detected; the reference check catches what breaks.
 
 ### Patches and conflicts
 
@@ -91,7 +91,7 @@ A **conflict** is two mods' changes to one entry whose field paths overlap, as A
 
 Assets are replaced whole (ENG-ASSET, Packages), so two mods that both provide one logical path conflict, and the report names the path. Translations conflict per key, and the later mod wins (ENG-LOC, Translation mods).
 
-Assumption: translation conflicts appear in the log only, not in the mod list, because a fan translation that overlaps another can cover thousands of keys. The mod list counts them per pair of mods instead.
+Translation conflicts appear in the log only, not in the mod list, because a fan translation that overlaps another can cover thousands of keys. The mod list counts them per pair of mods instead.
 
 ### Cooking mods
 
@@ -118,7 +118,7 @@ Mods can't run code (ENG-GOAL, Non-goals), but they are downloaded files read by
 - **Time**: a cook job can't be interrupted (ENG-CORE, Worker pool), so the limits are set so that one job within them finishes within the cook budget (see Budget).
 - **Fuzzing**: the archive reader, the TOML and dialogue parsers, the message parser (ADR-0030), and each asset kind's cook function have fuzz targets that CI runs.
 
-Assumption: an archive may hold at most 4 GiB uncompressed in total, 1 GiB per file, and 65,536 entries, with a per-file compression ratio of at most 1:200. A TOML table may nest at most 64 levels deep. Each asset kind's spec owns its limits; where it sets none, a source file may be at most 1 GiB.
+An archive may hold at most 4 GiB uncompressed in total, 1 GiB per file, and 65,536 entries, with a per-file compression ratio of at most 1:200. A TOML table may nest at most 64 levels deep. Each asset kind's spec owns its limits; where it sets none, a source file may be at most 1 GiB.
 
 ### Mods across game updates
 
@@ -160,7 +160,7 @@ The budgets assume up to 200 active mods holding 100,000 source files between th
 - **One cook job**: a single source file within the limits (see Untrusted mod content) cooks in at most 60 s, so skipping never waits on a job for long.
 - **Mod list**: the mod list screen stays responsive with 200 mods and 10,000 conflicts. It groups conflicts by pair of mods, with a count, and lists a pair's conflicts on demand (ENG-UI, Mod list).
 
-Assumption: on Windows, the check enumerates directories with calls that return each file's size and time with its name, so it needs no separate call per file. On Linux, it reads file metadata on several workers at once. The 10 s for data content assumes about 50,000 entries in total, which is unmeasured (ENG-DATA, Cooked form). Assets have no total cook budget: how long a texture takes to cook is up to its kind's spec, and the boot screen shows progress and lets the player skip.
+On Windows, the check enumerates directories with calls that return each file's size and time with its name, so it needs no separate call per file. On Linux, it reads file metadata on several workers at once. The 10 s for data content assumes about 50,000 entries in total, which is unmeasured (ENG-DATA, Cooked form). Assets have no total cook budget: how long a texture takes to cook is up to its kind's spec, and the boot screen shows progress and lets the player skip.
 
 ## Requirements
 

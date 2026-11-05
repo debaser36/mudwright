@@ -44,9 +44,9 @@ The toolkit is the engine's own, built on taffy for layout and parley for text (
 
 **Transitions**: a widget's look can change over time between states, such as fading in its focus highlight. Durations come from the theme. Transitions run on real frame time, not game time, so they run in Paused and other states without ticks.
 
-Assumption: the conversion from the toolkit's draw list to render's 2D draw list lives in the facade crate, next to the conversion of egui's output (ADR-0029, Consequences).
+The conversion from the toolkit's draw list to render's 2D draw list lives in the facade crate, next to the conversion of egui's output (ADR-0029, Consequences).
 
-Assumption: the widget set is panel (a box with an optional nine-slice background), label, image (a texture or a preview view), button, toggle, slider, cycle (steps through a list of values with left and right, instead of a drop-down, because it suits a gamepad), text field, scroll area, list, grid, tooltip, and input prompt (an action's binding glyph, ENG-PLAT, Devices). Lists and grids create widgets only for visible rows, so long inventories stay within the budget.
+The widget set is panel (a box with an optional nine-slice background), label, image (a texture or a preview view), button, toggle, slider, cycle (steps through a list of values with left and right, instead of a drop-down, because it suits a gamepad), text field, scroll area, list, grid, tooltip, and input prompt (an action's binding glyph, ENG-PLAT, Devices). Lists and grids create widgets only for visible rows, so long inventories stay within the budget.
 
 ### Text
 
@@ -66,7 +66,7 @@ ENG-UI owns text layout: fonts, shaping, line breaking, and the glyph cache. The
 
 **Inline markup**: text can embed an input prompt, such as the glyph of the confirm action's binding, and switch to another text style of the theme for a span. The localization spec defines placeholders for values, such as a count or a name, in translated text.
 
-Assumption: fonts cook as they are, without subsetting. Atlas pages are 1024×1024, and the atlas holds up to 16 pages (16 MiB). parley's dictionary-based breaking for Chinese, Japanese, and Korean stays off until a game needs those languages.
+Fonts cook as they are, without subsetting. Atlas pages are 1024×1024, and the atlas holds up to 16 pages (16 MiB). parley's dictionary-based breaking for Chinese, Japanese, and Korean stays off until a game needs those languages.
 
 ### Screens and focus
 
@@ -87,7 +87,7 @@ A **screen** is a Rust type that declares its widget tree in step 4, reading the
 
 **Pausing**: opening a pausing screen in Play requests Paused, and closing the last pausing screen requests Play again. A screen opened on top of the state's screens stays open through the transitions between Play and Paused; every other state transition closes it.
 
-Assumption: the rules for pausing, passing input, and closing opened screens on a state transition. A game that needs different pausing, such as a dialogue screen that pauses only some of the time, opens or requests states itself.
+A game that needs different pausing, such as a dialogue screen that pauses only some of the time, opens or requests states itself.
 
 ### Navigation
 
@@ -104,9 +104,9 @@ When a screen opens, focus goes to the widget the screen names as its default, o
 
 **Pointer and focus**: the last device used decides how focus shows. Moving the mouse shows the cursor, and hovering a focusable widget focuses it. Pressing a gamepad or keyboard input hides the cursor and shows the focus highlight. A screen has one focus whichever device is used, so switching devices never leaves two widgets highlighted. Clicking a widget activates it like confirm, and the scroll wheel scrolls the scroll area under the cursor.
 
-Sticks and the d-pad have no OS repeat, so the UI toolkit repeats their navigation itself (ENG-PLAT, From device input to action values). Assumption: a stick deflected past half its range, or a d-pad direction held, moves focus once, and moves it again after 0.4 s and then every 0.1 s while held, like key repeat. The nearest widget in a direction scores the distance along the direction plus twice the offset across it, and only widgets whose center lies ahead count.
+Sticks and the d-pad have no OS repeat, so the UI toolkit repeats their navigation itself (ENG-PLAT, From device input to action values). A stick deflected past half its range, or a d-pad direction held, moves focus once, and moves it again after 0.4 s and then every 0.1 s while held, like key repeat. The nearest widget in a direction scores the distance along the direction plus twice the offset across it, and only widgets whose center lies ahead count.
 
-Assumption: the engine has no on-screen keyboard. Every engine screen that has a text field gives it a default, such as a save's name, so play with a gamepad alone never requires typing.
+The engine has no on-screen keyboard. Every engine screen that has a text field gives it a default, such as a save's name, so play with a gamepad alone never requires typing.
 
 ### Scaling
 
@@ -118,7 +118,7 @@ So a screen looks the same at 1080p, 1440p, and 2160p in borderless fullscreen, 
 
 Text is shaped and rasterized at its final size in physical pixels, never scaled as a bitmap, and the 2D pass draws at the output size whatever the render scale (ENG-REN-067).
 
-Assumption: the UI scale setting ranges from 75 % to 150 % in steps of 5 %, with a default of 100 %. Engine screens are tested at aspect ratios from 16:10 to 21:9 at every step of the setting.
+The UI scale setting ranges from 75 % to 150 % in steps of 5 %, with a default of 100 %. Engine screens are tested at aspect ratios from 16:10 to 21:9 at every step of the setting.
 
 ### Settings mechanism
 
@@ -138,7 +138,7 @@ Assumption: the UI scale setting ranges from 75 % to 150 % in steps of 5 %, with
 
 **Storage**: settings and binding overrides are stored in one file in the user data directory (ENG-PLAT, File system paths), written when the settings screen closes and at exit, with an atomic replace. On start, a setting missing from the file takes its default. A value that is invalid, or a name no setting is registered under, is dropped with a warning, and the other settings load.
 
-Assumption: the file is TOML (ADR-0008), named `settings.toml`, with binding overrides in their own table. A setting's name is namespaced by its owner, such as `audio.volume.music`, as world-state variables are.
+The file is TOML (ADR-0008), named `settings.toml`, with binding overrides in their own table. A setting's name is namespaced by its owner, such as `audio.volume.music`, as world-state variables are.
 
 ### Themes
 
@@ -153,7 +153,7 @@ A screen names the widget style of each widget it declares; a widget without one
 
 The game registers which theme entry is active. A mod restyles screens by replacing that entry or by adding a style to it, as for any entry (ENG-GOAL, Mods). A theme is checked like other content: a widget kind without a `default` style, or a reference to a missing text style, font, image, or sound event, is invalid content.
 
-Assumption: the engine ships a plain built-in theme, used when the game registers none and as the fallback for an invalid theme (see Failures). Shared values are written in the theme entry only; one theme entry can't include another.
+The engine ships a plain built-in theme, used when the game registers none and as the fallback for an invalid theme (see Failures). Shared values are written in the theme entry only; one theme entry can't include another.
 
 ### Default screens
 
@@ -171,7 +171,7 @@ The settings screen is built from the settings registry (see Settings mechanism)
 
 The rebinding screen lists the actions of each action set that a game marks rebindable, with a primary and a secondary binding per device type (ENG-PLAT, Default bindings and overrides). Choosing a binding listens for the next pressed input. An input already bound in the same set is reported as a conflict, and the player either swaps the two bindings or cancels. Each action and the whole screen can be reset to the default bindings.
 
-Assumption: while listening, the Escape key and a gamepad's Start button cancel, and both stay bound to back and pause in every set, so a player can never rebind themselves out of the menus.
+While listening, the Escape key and a gamepad's Start button cancel, and both stay bound to back and pause in every set, so a player can never rebind themselves out of the menus.
 
 #### Save and load
 
@@ -195,7 +195,7 @@ The actions are use, equip or unequip, drop, and, in a transfer, move. A use tha
 
 Opening a container or a body shows a **transfer view**: the player's list and the other carrier's list side by side, with move and move all. A game adds columns to the rows and lines to the details panel through registered functions that return text for an item, such as weight or value, since the engine has neither (ENG-ENT).
 
-Assumption: moving a stack moves all of it; a separate action asks for a count with a slider.
+Moving a stack moves all of it; a separate action asks for a count with a slider.
 
 #### Mod list
 
@@ -224,13 +224,13 @@ The subtitle screen is an overlay that shows the subtitles of barks (ENG-DLG, Ba
 
 With conversation subtitles off, the dialogue screen still shows the speaker's name, if that setting is on, and the choices. A bark's subtitle shows only while its speaker is within the bark subtitle distance of the camera and in front of it. The distance is a game setting.
 
-Assumption: the bark subtitle distance defaults to 15 m. Text sizes are 28, 36, and 46 UI units. Several barks at once stack, newest at the bottom, up to 3.
+The bark subtitle distance defaults to 15 m. Text sizes are 28, 36, and 46 UI units. Several barks at once stack, newest at the bottom, up to 3.
 
 #### Notifications
 
 The notification screen is an overlay that shows short messages, such as "Journal updated" or "Received: 3 arrows". Engine code, game code, and the engine's `notify(text)` effect post them, with a text key and optional values. The effect puts the message in a transient queue in the world, which the overlay reads, since the world layer can't call screens (ENG-ARCH, Crate layering). Messages are transient: a save drops them.
 
-Assumption: up to 4 messages show at once, each for 4 s and then fading out over 0.5 s; further messages wait in order. A message posted in Paused shows at once, since overlays draw in every state.
+Up to 4 messages show at once, each for 4 s and then fading out over 0.5 s; further messages wait in order. A message posted in Paused shows at once, since overlays draw in every state.
 
 ### Hot reload
 
@@ -241,7 +241,7 @@ In development builds:
 - Images and sound events that a theme names are reloaded by their owners (ENG-REN, ENG-AUD).
 - Screen code is Rust and doesn't hot-reload.
 
-Assumption: the settings file isn't watched; changes to it made while the game runs are overwritten at the next write.
+The settings file isn't watched; changes to it made while the game runs are overwritten at the next write.
 
 ### Failures
 
@@ -255,7 +255,7 @@ Assumption: the settings file isn't watched; changes to it made while the game r
 | Two widgets in one frame have the same ID | The second gets no state of its own. Development builds log an error naming the screen and the ID. |
 | The settings file can't be read or parsed | All settings take their defaults, the file is kept beside the new one under another name, and a warning is logged. |
 
-Assumption: the engine compiles in one built-in font with Latin, Cyrillic, and Greek glyphs under the SIL Open Font License, used by the built-in theme and as the last fallback. A panic in screen code is handled like any panic (ENG-ARCH, Error handling and panics).
+The engine compiles in one built-in font with Latin, Cyrillic, and Greek glyphs under the SIL Open Font License, used by the built-in theme and as the last fallback. A panic in screen code is handled like any panic (ENG-ARCH, Error handling and panics).
 
 ### Budget
 
@@ -263,7 +263,7 @@ The UI update has 1.0 ms of main-thread time per frame (ENG-ARCH, Frame budget).
 
 A frame that rasterizes many new glyphs at once, after a UI scale or language change or when a screen is first opened, may exceed the budget; ordinary play stays within it.
 
-Assumption: the budget scene is the inventory's transfer view with 200 stacks on each side, over a game HUD of about 50 widgets, with 3 bark subtitles and 4 notifications showing. The glyph atlas uses at most 16 MiB of VRAM, inside render's VRAM budget.
+The budget scene is the inventory's transfer view with 200 stacks on each side, over a game HUD of about 50 widgets, with 3 bark subtitles and 4 notifications showing. The glyph atlas uses at most 16 MiB of VRAM, inside render's VRAM budget.
 
 ## Requirements
 

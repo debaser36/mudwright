@@ -50,7 +50,7 @@ Like other registries, the kind registry is complete after startup and never cha
 
 Render, audio, physics, and the UI toolkit sit above the assets crate (ENG-ARCH, Crate layering), so they register their kinds with it, and it never names their types.
 
-Assumption: a game can register its own asset kinds, in the same way as the engine. The cooker framework lives in the assets crate and reaches importers only through registered functions, so the crate needs no knowledge of glTF or PNG.
+A game can register its own asset kinds, in the same way as the engine. The cooker framework lives in the assets crate and reaches importers only through registered functions, so the crate needs no knowledge of glTF or PNG.
 
 ### Asset identity
 
@@ -65,7 +65,7 @@ A source file can hold several things that content wants to refer to, such as th
 
 The cooker normalizes names from source files: letters become lower case, and every character other than a lower-case ASCII letter, a digit, `_`, or `-` becomes `_`. `Armature|Idle` becomes `armature_idle`, so ordinary exports cook without renaming, and the check for names that normalize to the same sub-asset catches any clash. Something without a name in its source file can't be referred to on its own.
 
-Assumption: the cook function decides what the file-level asset holds, and loading it loads only what its dependency list names, so it can be empty.
+The cook function decides what the file-level asset holds, and loading it loads only what its dependency list names, so it can be empty.
 
 Transforms carry only uniform scale (ENG-CORE, Hierarchy). So when a cook function imports a glTF node whose scale isn't uniform, it bakes that scale into the vertices of the node's meshes, sets the node's scale to 1, and warns, naming the file and the node.
 
@@ -77,7 +77,7 @@ An optional **import rules file** in a directory sets rules for the files in tha
 
 This keeps new files free of extra work and lets one rule cover a whole asset pack, without any sidecar files, at the cost that a file's settings can come from anywhere above it. The cook cache key uses a file's resolved settings, not the rules file, so changing a rule re-cooks only the files whose settings actually change.
 
-Assumption: an import rules file uses the data content text format, named `import-rules` plus that format's extension. Patterns match the file name only, with `*` and `?` as wildcards. A rule that matches no file is a warning, not an error. The editor shows a file's resolved settings and which rule set each one.
+An import rules file uses the data content text format, named `import-rules` plus that format's extension. Patterns match the file name only, with `*` and `?` as wildcards. A rule that matches no file is a warning, not an error. The editor shows a file's resolved settings and which rule set each one.
 
 ### Packages
 
@@ -89,7 +89,7 @@ Grouping by addressable assets gives up placing an area's assets next to each ot
 
 The package format is cooked output: the engine's own build regenerates shipped packages, and mods ship as sources (ENG-GOAL, Mods). Changing the format therefore touches only the cooker and the reader, and old formats are never read.
 
-Assumption: a game ships a small number of packages. Cooked mods are packages in the cache directory (ENG-PLAT, File system paths). Packages also carry cooked data content, as entries the data content spec defines. Language-specific assets, such as voice clips, can sit in their own package, so a game can ship languages separately; the localization spec defines how they are named.
+A game ships a small number of packages. Cooked mods are packages in the cache directory (ENG-PLAT, File system paths). Packages also carry cooked data content, as entries the data content spec defines. Language-specific assets, such as voice clips, can sit in their own package, so a game can ship languages separately; the localization spec defines how they are named.
 
 ### Cooking
 
@@ -105,7 +105,7 @@ Cook functions are deterministic: the same inputs give identical bytes, so a kin
 
 The reference and dependency cycle checks work on the dependency lists stored with each result, so a cache hit doesn't skip them. They run in cook mode, in mod cooking, and, in development builds, each time a cached result is used.
 
-Assumption: a kind's cook version is bumped by hand whenever its cooked format or cook function changes, and the format version whenever the package or block format changes.
+A kind's cook version is bumped by hand whenever its cooked format or cook function changes, and the format version whenever the package or block format changes.
 
 ### Running from sources
 
@@ -115,7 +115,7 @@ Development builds therefore follow the same rules as release builds, use the sa
 
 Each source file is one cook job. One cook can take seconds and can't be split, so cook jobs occupy at most half of the workers at once, rounded down (see Background loading). A running cook job finishes at Exit, like any running job, so quitting can wait for it (ENG-CORE, Worker pool).
 
-Assumption: the engine scans the content root at startup to map logical paths to source files, and hashes a source file only if its size or modification time has changed since the last run. A cook job takes the priority of the load that needs it.
+The engine scans the content root at startup to map logical paths to source files, and hashes a source file only if its size or modification time has changed since the last run. A cook job takes the priority of the load that needs it.
 
 ### Lifetime and memory
 
@@ -129,9 +129,9 @@ An asset is unloaded when its last owning handle is dropped. What is in memory i
 
 Unloading happens in step 2 of the frame sequence (ENG-ARCH, Frame sequence). A load whose last handle is dropped before it finishes is discarded when its result arrives (ENG-CORE, Worker pool).
 
-Assumption: an owning handle counts on clone and drop, and counts only on the main thread, so jobs hold no owning handles and the count needs no atomics. A component may contain one: it stays plain data in that it has no behavior of its own, and despawning drops it. Render, audio, physics, and the UI toolkit don't depend on the ECS, so the world layer holds the owning handles and passes plain handles through their APIs. Saves store logical paths, never handles.
+An owning handle counts on clone and drop, and counts only on the main thread, so jobs hold no owning handles and the count needs no atomics. A component may contain one: it stays plain data in that it has no behavior of its own, and despawning drops it. Render, audio, physics, and the UI toolkit don't depend on the ECS, so the world layer holds the owning handles and passes plain handles through their APIs. Saves store logical paths, never handles.
 
-Assumption: the assets crate tracks memory per asset kind for the diagnostics view. The rendering spec keeps a GPU resource alive until the frames in flight that use it have finished.
+The assets crate tracks memory per asset kind for the diagnostics view. The rendering spec keeps a GPU resource alive until the frames in flight that use it have finished.
 
 ### Asset parts
 
@@ -144,13 +144,13 @@ The cook function decides how an asset splits into parts, and the table of conte
 | Texture | Low mip levels and metadata | One per higher mip level |
 | Most other kinds | Everything | None |
 
-Assumption: long audio, such as music, also uses detail parts: the audio subsystem requests each one as playback approaches it, so playback never needs the whole file in memory.
+Long audio, such as music, also uses detail parts: the audio subsystem requests each one as playback approaches it, so playback never needs the whole file in memory.
 
 Each subsystem hands over its own ordered wish list instead of single requests, and chooses its priority level. Textures use background, so detail never competes with what the player waits for. Long audio uses urgent, so music keeps playing during Hold.
 
 The worker pool runs jobs of one level in submission order and can't reorder them (ENG-CORE, Worker pool), so for each list the assets crate keeps only a few detail reads queued at a time and submits more from the current list. A new list therefore takes effect within a few jobs, even when the camera turns and most of the old list no longer matters.
 
-Assumption: a wish list has at most 8 reads submitted and not yet finished.
+A wish list has at most 8 reads submitted and not yet finished.
 
 ### Background loading
 
@@ -173,17 +173,15 @@ A **load group** is a set of assets requested together, such as everything an ar
 
 **Apply cost**: results are prepared on workers so that applying one is cheap. Applying results, each with its command buffer flush, is time-sliced at the slice ENG-ARCH sets per state and frame (ENG-ARCH, Frame sequence). No large copy or decode happens on the main thread.
 
-Assumption: files are read with plain blocking positional reads on workers. There are no memory-mapped packages, because a read error in a mapped file arrives as a fault instead of an error value, which works against ENG-GOAL-032. Blocks are compressed with zstd, and their checksum is XXH3. All of this is cooked output, so it can change without touching content.
+Files are read with plain blocking positional reads on workers. There are no memory-mapped packages, because a read error in a mapped file arrives as a fault instead of an error value, which works against ENG-GOAL-032. Blocks are compressed with zstd, and their checksum is XXH3. All of this is cooked output, so it can change without touching content.
 
 ### Streaming throughput
 
 The worker pool has no per-frame budget; its target is that streaming keeps up at the streaming traversal speed (ENG-ARCH, Frame budget).
 
-A disc of radius r moving at speed v replaces the fraction 2v/(πr) of itself per second. With the benchmark scene's 6.5 GB of loaded content, a radius of 300 m, and 12 m/s, that is about 165 MB/s of decompressed data if nothing is shared between areas. Sharing lowers this, and texture detail can lag behind without holding the player.
+A disc of radius r moving at speed v replaces the fraction 2v/(πr) of itself per second. With the benchmark scene's 6.5 GB of loaded content, a radius of 300 m, ENG-WORLD's default load distance, and 12 m/s, that is about 165 MB/s of decompressed data if nothing is shared between areas. Sharing lowers this, and texture detail can lag behind without holding the player.
 
 The target is 300 MB/s of decompressed data, sustained, on the reference machine. At 2:1 compression, that is 150 MB/s from a SATA SSD that delivers about 500 MB/s, which leaves room for other reads.
-
-Assumption: the 300 m radius, the 2:1 ratio, and the 300 MB/s target. The radius is a placeholder until the world and areas spec exists.
 
 ### Failure handling
 
@@ -215,7 +213,7 @@ If the new version fails to cook or load, the previous version stays active and 
 
 Hot reload is outside the frame budgets (ENG-ARCH, Frame budget), has no time budget of its own (ENG-GOAL, Tooling goals), and is excluded from reproducibility (ENG-ARCH-002). Reloading data content is the data content spec's job, and it shares the file watcher.
 
-Assumption: a deleted source file leaves the loaded version active and reports an error. The file watcher, and the swap path that uses it, are compiled out of release builds.
+A deleted source file leaves the loaded version active and reports an error. The file watcher, and the swap path that uses it, are compiled out of release builds.
 
 ## Requirements
 

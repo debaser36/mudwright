@@ -35,7 +35,7 @@ Regions connect at authored transition points, such as a mountain pass, a ship, 
 
 As the player approaches a transition point, the engine prefetches the far side, so that Hold is usually brief: the target region's terrain, and the assets of the areas that would be required at the target position. Prefetching only loads assets; no entity of the other region spawns until the crossing. The prefetch is released once the focus is past the prefetch distance plus the load set's margin. While it lasts, two regions' assets share memory, so the cooker's worst-case report includes it.
 
-Assumption: a transition point is a placed entity with a component that names its target region and a target entity there, plus a prefetch distance, default 100 m. The crossing itself is an effect. An NPC changes region only if an effect moves it; entities carried by the player go with the player.
+A transition point is a placed entity with a component that names its target region and a target entity there, plus a prefetch distance, default 100 m. The crossing itself is an effect. An NPC changes region only if an effect moves it; entities carried by the player go with the player.
 
 #### Leaving the bound
 
@@ -47,7 +47,7 @@ Every position in a region lies within the bound of ADR-0004, and content valida
 
 The cost is that a quest item lost to a physics bug is gone for good, though the log names it. Tracking a safe position for every moving entity, or leaving the rule to each game, would cost more than that rare case is worth.
 
-Assumption: the last safe position is sampled once per second while the player stands on the ground. The bound check runs in the post-tick phase, on entities whose world transform changed.
+The last safe position is sampled once per second while the player stands on the ground. The bound check runs in the post-tick phase, on entities whose world transform changed.
 
 ### Area model
 
@@ -59,13 +59,13 @@ Areas may overlap. The engine gives overlap no meaning: an area holds what it li
 
 The cooker reports each area's size and the worst-case set of areas loaded at any point in the region, against the memory budgets.
 
-Assumption: bounds are an axis-aligned box. The worst case is computed on a 10 m grid of positions at ground height, ignoring conditions, so variant areas count twice and the report errs high. Exceeding a budget is a warning, not an error, because hardware and settings may differ from the reference machine.
+Bounds are an axis-aligned box. The worst case is computed on a 10 m grid of positions at ground height, ignoring conditions, so variant areas count twice and the report errs high. Exceeding a budget is a warning, not an error, because hardware and settings may differ from the reference machine.
 
 ### Terrain
 
 A region's terrain is one height grid, loaded whole with the region (ADR-0010). Terrain belongs to the region and not to any area, so the ground exists wherever the region is loaded, and no area provides it. It counts as part of the surroundings the player needs, so a load failure in its collision ends in Main menu (ENG-ASSET-046). Its format and drawing belong to the terrain spec.
 
-Assumption: terrain is optional, so a region made only of meshes has none.
+Terrain is optional, so a region made only of meshes has none.
 
 ### Interiors
 
@@ -86,7 +86,7 @@ A place entry holds two lists:
 
 Spawning an area therefore stays cheap, whatever its object count, and nobody names 3,000 rocks. The cost is two concepts, and anything that must change, such as a breakable door, has to be an entity. Scenery can't be queried by conditions or changed by effects.
 
-Assumption: a place entry and its fields are:
+A place entry and its fields are:
 
 | Field | Meaning |
 | --- | --- |
@@ -98,7 +98,7 @@ Assumption: a place entry and its fields are:
 
 All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain, view distance, sky and weather defaults (ADR-0018), and default reverb (ADR-0027). Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. The world state and saves spec adds a placed-ID index to these tables.
 
-Assumption: the new-game start position and teleport targets are placed entities, used as markers. Naming a marker in a dropped place entry is a load failure (ENG-DATA, Validation and invalid content).
+The new-game start position and teleport targets are placed entities, used as markers. Naming a marker in a dropped place entry is a load failure (ENG-DATA, Validation and invalid content).
 
 #### Conditional areas
 
@@ -121,7 +121,7 @@ The **load set** is the set of areas loaded or loading. The world layer updates 
 
 The load set updates in the post-tick phase in states that run ticks, and once per frame, after step 2, in Loading, Hold, and Edit. Entering Loading or Edit computes it from the start position, so always-loaded areas and required areas load without a tick having run. Paused doesn't update it: the focus doesn't move, and work in progress finishes.
 
-Assumption: in states that run ticks, the update comes every 15 ticks and after any teleport. Distances are measured from the streaming focus, which is the player unless a game moves it, for example to a cutscene camera, and is the editor camera in Edit. The margin is 20 m.
+In states that run ticks, the update comes every 15 ticks and after any teleport. Distances are measured from the streaming focus, which is the player unless a game moves it, for example to a cutscene camera, and is the editor camera in Edit. The margin is 20 m.
 
 ### Spawning
 
@@ -138,7 +138,7 @@ An area's entities are those the area record assigns to it, except the ones in t
 - **Stored entities**: when an area loads, its load group also requests the assets of every entity the area record assigns to it from elsewhere, read from their defining entries. They are ready when the area's other assets are, so the area spawns as it would with a complete list.
 - **Run-time spawns**: an entity spawned during play, by `spawn_at` (ENG-ENT), a drop, or game code, spawns at once in the simulation and requests its own assets. Each subsystem attaches its part when the asset is ready: render its mesh instance, physics its collider from a collision asset. The simulation never waits for a disk read, so whether an entity exists in a tick doesn't depend on loading speed.
 
-Assumption: until its collider is ready, a loose object stays where it spawned and is not simulated, and an item can't be picked up before its mesh is drawn. A run-time spawn whose assets are already loaded, the usual case for items the player carries, attaches its parts in the frame it spawns.
+Until its collider is ready, a loose object stays where it spawned and is not simulated, and an item can't be picked up before its mesh is drawn. A run-time spawn whose assets are already loaded, the usual case for items the player carries, attaches its parts in the frame it spawns.
 
 Spawning is time-sliced like the rest of step 2, at the slice ENG-ARCH sets per state and frame, so wherever that slice is the 1.0 ms per-frame slice, a large area spawns over several frames (ENG-ARCH, Frame sequence). An area counts as loaded when its last entity has spawned.
 
@@ -165,7 +165,7 @@ Each persistent entity is in exactly one of these states, so a save taken while 
 | Stored | Not in the world, with state that differs from content, or moved elsewhere. |
 | Destroyed | In the destroyed record. |
 
-Assumption: one entity with its descendants is the smallest unit of a slice. The world state and saves spec defines what counts as changed state.
+One entity with its descendants is the smallest unit of a slice. The world state and saves spec defines what counts as changed state.
 
 ### Surroundings the player needs
 
@@ -191,7 +191,7 @@ A load failure is what ENG-LOOP defines. A required area whose data or no-placeh
 
 The Hold check runs in the post-tick phase of every tick, so Hold takes effect right after that tick (ENG-ARCH-030). It runs again at the start of render-extract in every frame with a world present, outside Edit, so a frame without ticks never draws unloaded surroundings (ENG-LOOP, Hold). It uses the area table and the load set as they stand, and doesn't wait for the next load-set update.
 
-Assumption: the lead is 3 s at the streaming traversal speed of 12 m/s, so 36 m.
+The lead is 3 s at the streaming traversal speed of 12 m/s, so 36 m.
 
 ### Beyond the loaded areas
 
@@ -247,7 +247,7 @@ Bounds and load distance take effect at the next load-set update. A changed cond
 
 A changed region entry applies its view distance, and its sky and weather defaults, at once. A changed terrain follows ENG-ASSET (Asset hot reload).
 
-Assumption: components are compared by their cooked bytes. An entity that takes its definition from another entry, such as a character, follows that kind's reload rules for changes to that entry.
+Components are compared by their cooked bytes. An entity that takes its definition from another entry, such as a character, follows that kind's reload rules for changes to that entry.
 
 ## Requirements
 
@@ -265,7 +265,7 @@ Assumption: components are compared by their cooked bytes. An entity that takes 
   - Accept: A test entity and a test scenery object placed at 4001 m on one axis are each reported as invalid content, naming the location, at cook time and at load time.
   - Refs: ADR-0004
 - **ENG-WORLD-007** (MUST): The test game includes a region that reaches the bound.
-  - Accept: A scripted 100 m walk and fight within 10 m of the bound never fires the bound rules. The walk's end position differs from the same script run at the region's origin, offset by the same distance, by at most 5 mm. Assumption: the distance and tolerance.
+  - Accept: A scripted 100 m walk and fight within 10 m of the bound never fires the bound rules. The walk's end position differs from the same script run at the region's origin, offset by the same distance, by at most 5 mm. The distance and tolerance are test sizes.
   - Refs: ADR-0004
 - **ENG-WORLD-008** (MUST): The cooker computes each area's bounds from its contents.
   - Accept: Moving one test entity 50 m past a test area's edge grows the area's cooked bounds to include the entity's whole bounding box, with no other change to the entry.

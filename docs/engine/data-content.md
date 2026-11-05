@@ -42,7 +42,7 @@ components = { game_weapon = { damage = 18 } }
 
 Every kind's TOML has four reserved keys that no schema can redefine: `id`, `replace` and `patch` (see Files and entries; ADR-0031), and `vars` (see World-state variables).
 
-Assumption: the file extension selects the source format: `.toml` for the general format, with the dialogue syntax's extension set by the dialogue and quests spec. Sources are TOML 1.1, whose multi-line inline tables ADR-0008 relies on. Cook and load read TOML through a tree API with a byte range per value, not through serde, so positions survive every value type (ADR-0008).
+The file extension selects the source format: `.toml` for the general format, with the dialogue syntax's extension set by the dialogue and quests spec. Sources are TOML 1.1, whose multi-line inline tables ADR-0008 relies on. Cook and load read TOML through a tree API with a byte range per value, not through serde, so positions survive every value type (ADR-0008).
 
 ### Files and entries
 
@@ -63,7 +63,7 @@ So neither an accidental clash nor a mistyped ID changes the game silently. The 
 
 An entry ID or sub-entry ID starts with a lower-case ASCII letter, continues with lower-case ASCII letters, digits, and `_`, and is not a keyword of the condition language. IDs appear bare in conditions, so unlike logical paths they can't contain `-`, which would read as subtraction.
 
-Assumption: every entry states its content kind, so one file can mix kinds.
+Every entry states its content kind, so one file can mix kinds.
 
 ### Content kinds
 
@@ -79,7 +79,7 @@ The kind registry is complete after startup and never changes afterward (ENG-ARC
 
 A **sub-entry** is an identified part of an entry that running state can point at, such as a quest step or a dialogue node. Its ID is unique within the entry, and a duplicate is invalid content. Other content refers to it by the entry ID, a `#`, and the sub-entry ID, as with sub-assets: `missing_smith#ask_around`. An owning spec defines any order among its sub-entries by ID, not by position in the file, so inserting a step never changes what a reference means.
 
-Assumption: player-visible text is a schema field type. An entry holds the default language inline, and its key derives from the kind, entry ID, sub-entry ID, and field (ENG-GOAL, Other capabilities); the localization spec defines the rest.
+Player-visible text is a schema field type. An entry holds the default language inline, and its key derives from the kind, entry ID, sub-entry ID, and field (ENG-GOAL, Other capabilities); the localization spec defines the rest.
 
 ### Default bindings
 
@@ -158,7 +158,7 @@ What happens to invalid content depends on where it is found:
 
 An entry dropped in this way is simply absent. The game runs without it, and this is not a load failure (ENG-LOOP, Hold) unless the surroundings the player needs depend on it, for example when a place entry itself was dropped.
 
-Assumption: an unknown field and an unknown content kind are errors, not warnings, because a misspelled optional field would otherwise silently do nothing.
+An unknown field and an unknown content kind are errors, not warnings, because a misspelled optional field would otherwise silently do nothing.
 
 ### Cooked form
 
@@ -170,7 +170,7 @@ A cooked entry stores a list of what it uses: entries, sub-entries, named condit
 
 Data content has no cook cache. Stages 2 to 6 depend on other entries and on signatures in game code, so a per-file cache could go stale silently. A development build parses and checks all data content at startup, on workers, and re-checks everything on each reload. A few thousand small entries should take milliseconds, but that is unmeasured, and a very large game may need a cache keyed on all of those inputs. A cooked mod is reused while the mod list, the mod sources, and the game build are unchanged, so a game update cooks mods again.
 
-Assumption: an entry's package key is the hash of its kind and entry ID, computed like an asset ID (ADR-0006), so a mod's replacement is a table-of-contents override and the cooker's collision check covers entries too. A kind's cook version is bumped by hand, as for asset kinds. Each kind declares whether its entries all load at Boot, such as items and quests, or load on demand, such as place entries.
+An entry's package key is the hash of its kind and entry ID, computed like an asset ID (ADR-0006), so a mod's replacement is a table-of-contents override and the cooker's collision check covers entries too. A kind's cook version is bumped by hand, as for asset kinds. Each kind declares whether its entries all load at Boot, such as items and quests, or load on demand, such as place entries.
 
 ### Hot reload
 
@@ -195,7 +195,7 @@ Edits are therefore visible at once, and only the running state an edit actually
 
 Hot reload is excluded from reproducibility (ENG-ARCH-002) and lies outside the frame budgets (ENG-ARCH, Frame budget).
 
-Assumption: the quiet period is 100 ms, which counts toward the 2 s budget.
+The quiet period is 100 ms, which counts toward the 2 s budget.
 
 ### Condition language
 
@@ -256,7 +256,7 @@ Entry names have no quotes, so conditions need no escaping inside TOML strings.
 
 A **named condition** is an entry of the engine's condition kind, used by its ID wherever a condition is expected. A cycle among named conditions is invalid content, which keeps termination true by construction (ADR-0003).
 
-Assumption: an expression nests at most 32 levels deep, counting parentheses, `not`, and unary minus. `and` and `or` evaluate from left to right and stop early. Query functions return finite floats.
+An expression nests at most 32 levels deep, counting parentheses, `not`, and unary minus. `and` and `or` evaluate from left to right and stop early. Query functions return finite floats.
 
 ### Effects in content
 
@@ -270,7 +270,7 @@ A call names a registered effect type (ADR-0003), and its parameter types resolv
 
 Effects are strings to TOML, so text editors don't highlight them, and the editor parses them to show a form.
 
-Assumption: an effect list has no branching. Whether a list runs is decided by a `when` condition on the part of the entry that holds it, which keeps effects a flat list.
+An effect list has no branching. Whether a list runs is decided by a `when` condition on the part of the entry that holds it, which keeps effects a flat list.
 
 ### World-state variables
 
@@ -290,7 +290,7 @@ Variables that belong to no single entry are declared in an entry of the engine'
 
 When hot reload removes a variable that nothing uses, its value is dropped, with a warning. A new variable starts at its default. A variable whose type changed resets to its default, with a warning. A removal or type change that breaks a use is an invalid edit, as for an entry that is still referred to (see Hot reload).
 
-Assumption: a variable has any value type except collection and entity (ADR-0013), so a reference variable always holds a valid entry; there is no null. Per-entity state belongs to the entities and inventories spec, not to variables.
+A variable has any value type except collection and entity (ADR-0013), so a reference variable always holds a valid entry; there is no null. Per-entity state belongs to the entities and inventories spec, not to variables.
 
 ## Requirements
 
@@ -336,7 +336,7 @@ Assumption: a variable has any value type except collection and entity (ADR-0013
 - **ENG-DATA-020** (MUST): A variable that hot reload removes or retypes, with no use broken, is dropped or reset with a warning, and the game keeps running.
   - Accept: Removing an unused test variable logs one warning, and changing another unused variable's type resets it to its default with one warning.
 - **ENG-DATA-021** (MUST): The TOML path, the dialogue syntax parser, and the condition and effect parser survive malformed input.
-  - Accept: A CI fuzz run of 1 hour against each of the three, including deep nesting, finds no panic and no stack overflow. Assumption: the run length.
+  - Accept: A CI fuzz run of 1 hour against each of the three, including deep nesting, finds no panic and no stack overflow. It runs nightly, not per commit.
   - Refs: ADR-0008, ENG-GOAL-032
 - **ENG-DATA-022** (MUST): The cooker reports a reference to a missing entry or sub-entry as invalid content.
   - Accept: Removing an item that a test quest refers to fails the next cook with an error naming the quest and the item. A reference to a sub-entry that doesn't exist fails in the same way.

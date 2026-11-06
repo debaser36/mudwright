@@ -78,7 +78,7 @@ A manifest's `requires` names mod IDs only, without version ranges. A required m
 
 ### Patches and conflicts
 
-A mod can add, replace, and patch entries of every content kind, the engine's and the game's, and add and replace assets of every asset kind. The engine has no per-kind restriction. A single-player game has nothing to protect from its players, and a modder would rather take a risk than be blocked. Which kinds a game documents and supports for modders is each game's decision.
+A mod can add, replace, and patch entries of every content kind, the engine's and the game's, and add and replace assets of every asset kind. The one exception is dialogue entries, which can be replaced but not patched, since the dialogue syntax has no patch form (ENG-DLG, Dialogue syntax). The engine has no other per-kind restriction. A single-player game has nothing to protect from its players, and a modder would rather take a risk than be blocked. Which kinds a game documents and supports for modders is each game's decision.
 
 A mod changes an earlier entry in one of two ways (ADR-0031):
 

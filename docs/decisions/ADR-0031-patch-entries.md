@@ -74,5 +74,5 @@ The rules:
 - ENG-DATA's cooked form must decode back into a field tree by the kind's schema, so the mod cooker can merge with the game's entries in a release build. Compiled conditions and effects need no decoding, since a patch only replaces them whole.
 - Each field of a merged entry keeps the content location it came from, so an error names the patch's file for a patched field, and the game's or an earlier mod's entry otherwise.
 - ENG-LOC: a patch's text fields belong to the mod's root, and the entry's other text fields keep the root and translations they had.
-- ENG-MOD defines the conflict report and its tests. The editor still creates replacing copies when it edits another root's entry (ENG-EDIT, Content roots); writing patches instead is a later change.
+- ENG-MOD defines the conflict report and its tests. The editor writes a patch when it edits an earlier root's entry, and a replacement only when an edit removes what a patch can't (ENG-EDIT, Content roots).
 - List operations stay possible as a later addition, through a new ADR.

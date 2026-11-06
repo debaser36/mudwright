@@ -3,7 +3,7 @@ id: ENG-DLG
 title: Dialogue and quests
 status: review
 summary: The dialogue and quest content kinds and their runtime: topics and the dialogue syntax, line tags, how conversations start, run, and end, how they engage and detain NPCs, barks, quest state, and the journal.
-depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-LOOP, ENG-DATA, ENG-ENT, ENG-SIM, ENG-SAVE, ADR-0003, ADR-0008, ADR-0013, ADR-0015]
+depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-LOOP, ENG-DATA, ENG-ENT, ENG-SIM, ENG-SAVE, ADR-0003, ADR-0008, ADR-0013, ADR-0015, ADR-0031]
 ---
 
 # Dialogue and quests
@@ -76,7 +76,7 @@ node grumble
 
 | Element | Meaning |
 | --- | --- |
-| `dialogue <id>` | Starts an entry; the lines below it belong to it. `dialogue <id> replace` is the replace marker (ENG-DATA, Files and entries). |
+| `dialogue <id>` | Starts an entry; the lines below it belong to it. `dialogue <id> replace` is the replace marker (ENG-DATA, Files and entries). The syntax has no patch marker (ADR-0031): a mod changes an existing dialogue entry only by replacing it, and adds topics through entries of its own (see Topics). |
 | `var <name> = <default>` | Declares one of the entry's variables, as `vars` does in TOML (ENG-DATA, World-state variables). Only directly after the `dialogue` line. |
 | `topic <id> for <character>` | A topic offered for that character entry. |
 | Topic header | Lines directly under `topic`: `when <condition>`, `menu "<text>"` (required), and the optional `opening`, `repeatable`, `per_entity`, `order <n>` (default 0), and `with <speakers>`. |
@@ -463,6 +463,9 @@ Game code reaches the same operations, and the journal query, through the world 
   - Accept: A test condition of each kind fails the cook with an error at the call.
 - **ENG-DLG-060** (MUST): Line text runs to the end of its line, less its tag, and only a line that starts with `//` is a comment.
   - Accept: A test line `speaker: see http://example.org // later` shows that whole text, and the tagging command appends its tag after `later`. A choice `"Say \"hi\""` shows `Say "hi"`.
+- **ENG-DLG-061** (MUST): A dialogue entry can be replaced but not patched.
+  - Accept: A test mod whose dialogue file starts an entry with `dialogue <id> patch` for a game dialogue entry is disabled with a syntax error naming that line. The same mod with `dialogue <id> replace` loads, and the game entry's topics are the mod's.
+  - Refs: ADR-0031
 
 ## Open questions
 

@@ -69,21 +69,23 @@ The attack's hit mode (ADR-0023) says what is tested in each tick of the window:
 | Hit mode | What is tested, every tick of the window |
 | --- | --- |
 | Attack volume | A box, capsule, or sphere placed relative to the attacker's transform, scaled by the weapon reach, by an overlap test. |
-| Swept weapon | The weapon's hit shape, cast from its socket's pose in the previous tick to its pose in this tick. |
+| Swept weapon | The weapon's hit shape, cast from its socket's pose in the previous tick to its pose in this tick. In the window's first tick, when the attacker has no previous tick's pose, such as an attack started in that tick, the shape is only overlap-tested at its current pose. |
 
 A `projectile` attack has no window; it releases its projectile at its cue's `release` clip event (see Projectiles). A `none` attack has no window and hits only through its area hit.
 
 An attack hits each entity at most once, however many ticks of the window it overlaps. A swept-weapon attacker must have its pose evaluated every tick, so starting a swept attack engages the attacker until the attack ends, whatever its combat state (see Engagement). The player and engaged NPCs get procedural adjustments at any distance from the camera (ADR-0023), so a sweep's path never depends on the camera.
 
-The window opens in the tick that sends `hit_start` and closes in the tick that sends `hit_end`, both included, or when the attack ends, whichever comes first.
+The window opens in the tick that sends `hit_start` and closes in the tick that sends `hit_end`, both included, or when the attack ends, whichever comes first. An attack has one window: a later `hit_start` in the same attack is ignored.
 
 Hit tests run after physics P6 and after the pose system, so they see this tick's positions and poses (ENG-ANIM, Poses and the tick update).
 
 ### Hit targets
 
-Attacks and projectiles hit a character's capsule, not its bones, so a target's pose is never read. A character entry names **body parts** as height bands on its capsule, such as `head` for the top 15 %, and the hit event names the band the hit point falls in. Loose objects can be hit too, as a whole.
+Attacks and projectiles hit a character's capsule, not its bones, so a target's pose is never read. A character entry names **body parts** as height bands on its capsule, such as `head` for the top 15 %, and the hit event names the band the hit point falls in. Loose objects can be hit too, as a whole, and a hit on one names the band `body`.
 
-A fully simulated character has its movement capsule in the physics world (ENG-PHYS, Character movement), and hit tests find it through queries. An NPC on the reduced update has none (ENG-PHYS, Triggers), yet can be in plain view (ENG-SIM, Reduced simulation). So every hit test also tests reduced NPCs, as capsules of their character entry's size at the positions of their last reduced update, which combat keeps in a coarse grid. Those positions are up to 250 ms old, about 0.35 m at walking pace, which is accepted. A reduced NPC that is hit is engaged (see Engagement), which moves it to full simulation by the next tick. So no live NPC in view is unhittable, except an inert one (see below).
+A fully simulated character has its movement capsule in the physics world (ENG-PHYS, Character movement), and hit tests find it through queries. An NPC on the reduced update has none (ENG-PHYS, Triggers), yet can be in plain view (ENG-SIM, Reduced simulation). So every hit test also tests reduced NPCs, as capsules of their character entry's size at the positions of their last reduced update, which combat keeps in a coarse grid. Those positions are up to 250 ms old, about 0.35 m at walking pace, which is accepted. A reduced NPC that is hit is engaged (see Engagement), which moves it to full simulation by the next tick, unless engaged NPCs nearer the player already fill the NPC budget (ENG-SIM, Selection for full simulation). So no live NPC in view is unhittable, except an inert one (see below).
+
+Combat adds the attacker as a known opponent of a hit NPC at once, whatever its simulation level, if the hostility check calls the attacker hostile to it, so a reduced NPC that is hit knows its attacker when it reaches full simulation. A knockback aimed at a reduced NPC is held and applied in the tick it enters full simulation, or dropped if it hasn't within 2 ticks.
 
 Hit tests ignore hostility: anything in an attack's path is hit, ally or bystander, and the game decides what a hit on a friend means. Each test excludes:
 
@@ -121,7 +123,7 @@ An attack sends at most one hit event per target, entities and world targets ali
 
 The engine provides a **knockback** operation, as a Rust call and an effect type: it adds an external velocity to a character's movement intent (ENG-PHYS, Character movement) that decays to zero, so the controller moves the character through the world as usual and it can't be pushed through a wall. The engine never knocks back on its own; a game calls it from its hit handling, so a blocked hit can push back less or not at all.
 
-The external velocity is added to whatever else moves the character in that tick: the intent's velocity, or a root-motion displacement (ENG-ANIM, Root motion), which otherwise replaces the intent's velocity. So a knockback during an attack lunge still pushes. Knockback on an NPC on the reduced update, which has no controller, is ignored.
+The external velocity is added to whatever else moves the character in that tick: the intent's velocity, or a root-motion displacement (ENG-ANIM, Root motion), which otherwise replaces the intent's velocity. So a knockback during an attack lunge still pushes. Knockback on an NPC on the reduced update, which has no controller, is held as Hit targets says.
 
 The velocity is horizontal and decays linearly over 0.3 s. A new knockback replaces one still running.
 
@@ -129,7 +131,7 @@ The velocity is horizontal and decays linearly over 0.3 s. A new knockback repla
 
 A **projectile** is a transient entity that combat moves itself, every tick, by its velocity, a gravity scale, and optional linear drag. It is not a physics body. Each tick, gravity times the gravity scale is added to the velocity, the velocity is reduced by the fraction `drag` times the tick length, and the position moves by the result, in that order, as the character controller integrates gravity (ENG-PHYS, Character movement). Each tick it shape-casts the segment from its old position to its new one against characters, loose objects, and the world layer (ENG-PHYS, Collision layers and queries), so it can't pass through a thin wall at any speed. The first thing the cast hits ends its flight with a hit event.
 
-A **projectile entry**, of the engine's `projectile` content kind, sets its speed, gravity scale, drag, radius (0 for a ray), its mesh and visual effects (ENG-ANIM, Visual effects), its longest flight time, what it leaves on impact, and optionally an area hit on impact (`impact_area`, with `hits_attacker`, see Area hits). A spell missile has a gravity scale of 0. Homing is a game system that steers the velocity before the projectile moves.
+A **projectile entry**, of the engine's `projectile` content kind, sets its speed, gravity scale, drag, radius (0 for a ray), its mesh and visual effects (ENG-ANIM, Visual effects), its longest flight time, what it leaves on impact, and optionally an area hit on impact (`impact_area`, with `hits_attacker`, see Area hits). An impact's area hit is centered on the contact point, moved out along the surface's normal by the projectile's radius. A spell missile has a gravity scale of 0. Homing is a game system that steers the velocity before the projectile moves.
 
 A projectile attack releases its projectile at its cue's `release` clip event, from a socket the attack names, toward the attacker's aim. It never hits its attacker.
 
@@ -139,7 +141,7 @@ The player's aim comes from the player-attack system (see Player attacks), and a
 
 ### Area hits
 
-An **area hit** hits everything within a sphere. A projectile entry can make one on impact, for a fireball, and an attack can make one at a clip event named in the attack entry, for a ground slam. Both are content, so a mod can add an area spell without code.
+An **area hit** hits everything within a sphere. A projectile entry can make one on impact, for a fireball, and an attack can make one at a clip event named in the attack entry, for a ground slam, centered on the bottom point of the attacker's capsule. Both are content, so a mod can add an area spell without code.
 
 - **Who is hit**: every character and loose object whose capsule or collider overlaps the sphere, and whose center has a line from the sphere's center unblocked by the world layer.
 - **The event**: one per target, marked as an area hit. Its hit point is the point of the target's capsule or collider nearest the sphere's center, its direction runs from the center to that point, its body part is the band of that point, and its distance is from the center to that point.
@@ -152,7 +154,7 @@ A target whose capsule or collider contains the center has a distance of 0.
 
 The engine's **player-attack system** turns bindings into the player's attacks (ENG-PLAT, Bindings): an attack and an alternate attack, aiming, and drawing or stowing the weapon. An attack entry says which of the two inputs starts it, and the system starts the matching attack of the wielded weapon, or of the player's character entry when nothing is wielded. While aiming, the aim point is where a ray from the camera through the screen center first hits (ENG-PHYS, Collision layers and queries), or the point 500 m along that ray if it hits nothing, such as the sky; projectile attacks fly toward it. Without aiming, they fly straight ahead of the player. When several attacks of the wielded weapon match an input, the first in the weapon's list that is available starts. Like the player-movement system, it is an ordinary engine system that a game can remove and replace, for example with directional swings or combos.
 
-The player-attack actions are `attack`, `attack_alt`, `aim`, and `draw`. A press during an attack is buffered once and starts the next attack when the current cue ends; there are no engine combos. Pressing attack with a weapon stowed draws it first.
+The player-attack actions are `attack`, `attack_alt`, `aim`, and `draw`. A press during an attack is buffered once: the buffer holds the last input pressed, and when the current cue ends it starts that input's matching attack if one is available and off cooldown, and is discarded otherwise. There are no engine combos. The aim ray ignores the player's own capsule. Pressing attack with a weapon stowed draws it first.
 
 ### Hostility
 
@@ -164,16 +166,16 @@ The check is asymmetric, so `hostile(a, b)` may differ from `hostile(b, a)`, for
 
 An NPC in full simulation (ENG-SIM, Simulation levels) perceives by two senses:
 
-- **Sight**: an entity is seen if it is within the NPC's sight distance and view cone, and a ray cast from the NPC's eyes to it is not blocked (ENG-PHYS, Collision layers and queries).
+- **Sight**: an entity is seen if it is within the NPC's sight distance and view cone, and a ray cast from the NPC's eyes to its capsule center, or its collider's center for a loose object, is not blocked (ENG-PHYS, Collision layers and queries).
 - **Noise**: a system sends a **noise event** with a point, a radius, and the entity that caused it, such as a clash of swords or a door forced open. Every perceiving NPC within the radius hears it, without a line of sight.
 
-What an NPC perceives feeds its combat AI: an entity it sees that the hostility check calls hostile becomes a **known opponent**, with its last known position. Being hit counts as seeing the attacker. A noise whose cause is hostile alerts a Calm NPC, moves an Alerted or Searching NPC's search point to the noise, and updates the cause's last known position if it is already a known opponent; it makes no new known opponent, since hearing doesn't locate exactly.
+What an NPC perceives feeds its combat AI: an entity it sees that the hostility check calls hostile becomes a **known opponent**, with its last known position. Being hit counts as seeing the attacker. A noise whose cause is hostile alerts a Calm NPC, moves an Alerted or Searching NPC's search point to the noise and restarts its search time, and updates the cause's last known position if it is already a known opponent; it makes no new known opponent, since hearing doesn't locate exactly. The engine sends no noise events on its own; game systems and the `noise` effect do.
 
 Known opponents are checked again at every sight check: one that is inert, destroyed, no longer live, or no longer hostile is dropped at once. So an NPC stops attacking a body as soon as a game marks it inert, and stops fighting someone the hostility check has forgiven. Light level, crouching, and gradual detection are not engine features; a game that wants stealth registers a **sight check** that replaces the engine's, and sends its own noise events.
 
 Only characters with a capsule are perceived, so an NPC on the reduced update is neither seen nor heard as a cause, until something engages it (see Engagement).
 
-Sight distance and view cone are character-entry fields with game and engine defaults, like the capsule size (ENG-PHYS, Character movement). NPCs outside full simulation perceive nothing. Each NPC checks sight every 4th tick, staggered across NPCs, and casts at most one ray per candidate it could see; noise is handled in the tick it is sent.
+Sight distance and view cone are character-entry fields with game and engine defaults, like the capsule size (ENG-PHYS, Character movement). NPCs outside full simulation perceive nothing. Each NPC checks sight every 4th tick, staggered across NPCs, and casts at most one ray per candidate it could see. Perception reads the noise events sent in the current and the previous tick, so a noise is heard within one tick of being sent, whichever system sends it.
 
 ### Combat AI
 
@@ -193,9 +195,11 @@ stateDiagram-v2
 | State | What the NPC does |
 | --- | --- |
 | Calm | Follows its routine; combat AI only listens to perception. |
-| Alerted | Walks to its search point, the latest hostile noise, and looks around. |
+| Alerted | Walks to its search point and looks around. |
 | Fighting | Chooses an opponent, wields a weapon, moves, and attacks (see below). |
-| Searching | Walks to its last opponent's last known position and looks around. |
+| Searching | Walks to its search point and looks around. |
+
+An NPC has one **search point**. A hostile noise sets it to the noise's point, and losing its last opponent sets it to that opponent's last known position. The search time starts when the NPC enters Alerted or Searching, and restarts at each hostile noise.
 
 From Calm or Alerted, an NPC that gains a known opponent stops where it is and turns in place to face it, and enters Fighting once its reaction time has passed, if it still knows an opponent then; otherwise it carries on as before. It loses an opponent when it hasn't perceived it for its memory time, or when the opponent is dropped (see Perception).
 
@@ -215,7 +219,7 @@ In Fighting, every tick:
 4. **Attack**: when it isn't attacking, it considers the available attacks of its wielded weapon and its character entry whose distance range fits and whose cooldown has passed. A melee attack also needs an attack slot. In each tick in which one fits, it starts one with probability 1 − (1 − `aggression`)^(tick length in seconds), chosen by the attacks' weights. Both draws use the simulation's random generator (ENG-ARCH, Reproducibility). It aims projectile attacks at the opponent's capsule center.
 5. **Flee**: a game may register a **flee check**; while it returns true, the NPC moves away from its opponent and starts no attack. Without one, NPCs never flee.
 
-**Attack slots** keep a fight readable: at most a set number of NPCs make melee attacks on one target at a time, and the rest wait at their preferred distance. An NPC holds a slot from choosing a melee attack until the attack ends (see Attacks). The limit is a game setting.
+**Attack slots** keep a fight readable: at most a set number of NPCs make melee attacks on one target at a time, and the rest wait at their preferred distance. An NPC holds a slot from choosing a melee attack until the attack ends (see Attacks). A freed slot goes to the NPC that has waited longest for one on that target, so every attacker gets its turn. The limit is a setting the game sets at registration.
 
 A **combat style**, an entry of the engine's `combat_style` content kind, tunes the behavior per kind of fighter, and a character entry names one:
 
@@ -244,7 +248,7 @@ Combat AI and the player-attack system use only the operations below, which the 
 | Attack slots | Acquire and release a slot on a target, and read who holds them. |
 | Perception | Read what an NPC perceived in this tick, and send noise events. |
 
-The engine's combat AI is three systems: **opponent tracking**, which applies perception to known opponents and combat states; **combat behavior**, which does the steps under Combat AI; and **weapon choice**. A game may remove any of them. Without opponent tracking, perception still fills each NPC's perceived list, but nothing turns it into known opponents unless the game does.
+The engine's combat AI is three systems: **opponent tracking**, which applies perception to known opponents and combat states; **combat behavior**, which does steps 1, 3, 4, and 5 under Combat AI; and **weapon choice**, which does step 2. A game may remove any of them. Without opponent tracking, perception still fills each NPC's perceived list, but nothing turns it into known opponents unless the game does.
 
 ### Engagement
 
@@ -263,7 +267,7 @@ Alerted doesn't engage, so a noise doesn't move an NPC up the selection.
 
 ### Determinism and saves
 
-Combat runs only in simulation ticks and reads nothing that depends on the frame rate or the camera (ADR-0023), so it is part of the reproducible simulation (ENG-ARCH-002). Its systems process NPCs in order of persistent ID and projectiles in the order they were released, by a counter that combat keeps, and every random choice uses the simulation's random generator.
+Combat runs only in simulation ticks and reads nothing that depends on the frame rate or the camera (ADR-0023), so it is part of the reproducible simulation (ENG-ARCH-002). Its systems process NPCs in order of persistent ID and projectiles in the order they were released, by a counter that combat keeps, and every random choice uses the simulation's random generator. Hit events of a tick are sent in a fixed order: melee attacks by attacker persistent ID, then projectiles by release counter; within one attack or projectile, direct hits on entities by target persistent ID, then world hits, then area hits by target persistent ID.
 
 A save holds, as persistent components on each NPC: its combat state; its known opponents, with their last known positions and the tick it last perceived each; its search point; the ticks left of its reaction time, search time, and weapon switch time; its attack cooldowns; and any attack in progress, with its window state and the entities and world targets it has already hit. A fight therefore continues after a load as it was, and a save in the middle of a swing doesn't let the swing hit the same target twice. On load, combat adds its engagement reason again wherever Engagement says it holds, since `Engaged` is transient.
 
@@ -300,11 +304,11 @@ Attacks, projectiles, and combat styles are data content and hot-reload (ENG-DAT
 | A combat style changes | NPCs using it use the new values from the next tick. |
 | An attack is removed | An attack of it in progress ends without further hits, with a warning. |
 
-The cooker rejects a weapon that allows a `swept` attack but has no hit shape, a `projectile` attack without a projectile entry, and a `volume` attack without a volume, naming the entry. An attack whose cue sends no `hit_start` at run time, for example in a clip set that lacks the event, never hits, and development builds log one warning per clip set and cue. An invalid attack, projectile, or combat style entry follows ENG-DATA's rule for invalid entries.
+The cooker rejects a weapon that allows a `swept` attack but has no hit shape, a character entry that lists a `swept` attack, since it has no weapon to sweep, a `projectile` attack without a projectile entry, and a `volume` attack without a volume, naming the entry. An attack whose cue sends no `hit_start`, `release`, or `area_event` that its hit mode or area hit needs at run time, for example in a clip set that lacks the event, never makes that hit, and development builds log one warning per clip set and cue. An invalid attack, projectile, or combat style entry follows ENG-DATA's rule for invalid entries.
 
 ### Budget
 
-Combat runs in the AI and NPCs row of the per-tick budget (ENG-ARCH, Frame budget), which it shares with the rest of full simulation and with reduced simulation's 0.3 ms (ENG-SIM, Reduced simulation). The split below is measured in the benchmark scene with 50 fully simulated NPCs perceiving, 10 of them fighting the player, and up to 20 projectiles in flight.
+Combat runs in the AI and NPCs row of the per-tick budget (ENG-ARCH, Frame budget), which it shares with the rest of full simulation and with reduced simulation's 0.3 ms (ENG-SIM, Reduced simulation). Assumption: the split below holds in the benchmark scene with 50 fully simulated NPCs perceiving, 10 of them fighting the player, and up to 20 projectiles in flight; ENG-CMB-036's benchmark capture confirms it.
 
 | Work per tick | Budget |
 | --- | --- |
@@ -320,6 +324,8 @@ This leaves 0.3 ms of the 1.5 ms for other full-simulation NPC work. Combat's ra
 Development builds can draw, through render's debug drawing (ENG-REN, Render API): each NPC's view cone, sight rays, and combat state; noise radii; attack volumes and swept shapes during their hit windows; projectile paths; area hits; and which NPCs hold attack slots on each target.
 
 ## Requirements
+
+Accepts that count ticks run at the default 60 ticks per second.
 
 - **ENG-CMB-001** (MUST): When an attack or projectile hits, the engine sends one hit event and applies no consequence beyond its own side effects listed in Hits.
   - Accept: A test volume attack hits a test NPC that already knows the attacker as an opponent; exactly one hit event is sent, and the NPC's components after the tick equal those before, except the attacker's last known position and the tick it was last perceived.
@@ -356,15 +362,15 @@ Development builds can draw, through render's debug drawing (ENG-REN, Render API
 - **ENG-CMB-016** (MUST): An NPC sees an entity only within its sight distance and view cone, with a clear line of sight.
   - Accept: A hostile test target placed inside the cone and distance in the open, outside the cone, beyond the distance, and inside both but behind a wall is perceived only in the first case, within 4 ticks.
 - **ENG-CMB-017** (MUST): A perceiving NPC within a noise's radius hears it without a line of sight; one outside doesn't.
-  - Accept: A noise of radius 10 m caused by a hostile entity, behind a wall from two test NPCs at 9 m and 11 m, makes the first Alerted in the tick it is sent, and leaves the second Calm.
+  - Accept: A noise of radius 10 m caused by a hostile entity, behind a wall from two test NPCs at 9 m and 11 m, makes the first Alerted within one tick of the tick it is sent, and leaves the second Calm.
 - **ENG-CMB-018** (MUST): Being hit counts as seeing the attacker.
   - Accept: A test NPC facing away from a hostile attacker it can't see enters Fighting against it after its reaction time, once hit.
 - **ENG-CMB-019** (MUST): No more NPCs make melee attacks on one target at a time than the attack slot limit.
-  - Accept: 10 test NPCs fight the player with a limit of 2 for 60 s; in no tick do more than 2 hold a melee attack on the player, and every one of the 10 attacks at least once.
+  - Accept: 10 test NPCs fight the player with a limit of 2 for 60 s; in no tick do more than 2 hold a melee attack on the player, and every one of the 10 attacks at least once, since freed slots go to the longest waiting.
 - **ENG-CMB-020** (MUST): An NPC's routine doesn't move it while it isn't Calm or has a known opponent, and it walks to its current period's position on returning to Calm.
   - Accept: A test NPC whose period changes during a fight stays in the fight; within 60 s of returning to Calm it is within 2 m of the new period's position.
-- **ENG-CMB-021** (MUST): Combat's engagement reason is on an NPC exactly while it is Fighting or Searching.
-  - Accept: A test NPC's `Engaged` holds the `combat` reason in every tick from entering Fighting until it returns to Calm, and in no tick while Calm or Alerted, except the one tick after a reduced NPC is hit.
+- **ENG-CMB-021** (MUST): Combat's engagement reason is on an NPC exactly while one of Engagement's four conditions holds.
+  - Accept: Each condition alone holds the `combat` reason, tested separately, and the reason is gone in the tick after it ends: a known opponent during the reaction time, Fighting or Searching, a swept attack, and a reduced NPC hit within the last 60 ticks. An Alerted test NPC with no known opponent doesn't hold it.
 - **ENG-CMB-022** (MUST): An NPC keeps its opponent until another is closer by the opponent margin.
   - Accept: Two hostile test targets whose distances to the NPC oscillate within 1 m of each other for 30 s never cause a change of opponent; moving one 3 m closer causes exactly one.
 - **ENG-CMB-023** (MUST): Combat AI starts only attacks whose distance range fits and whose cooldown has passed.
@@ -389,9 +395,9 @@ Development builds can draw, through render's debug drawing (ENG-REN, Render API
 - **ENG-CMB-032** (MUST): `calm` returns an NPC to Calm and makes it forget all opponents.
   - Accept: `calm` on a Fighting test NPC whose opponent is out of sight makes it Calm in that tick, with no known opponents, and it stays Calm for 10 s.
 - **ENG-CMB-033** (MUST): The cooker rejects an attack that lacks the data its hit mode needs.
-  - Accept: A test content set with a weapon that allows a swept attack but has no hit shape, a projectile attack without a projectile entry, and a volume attack without a volume fails to cook with three errors, each naming the entry.
-- **ENG-CMB-034** (MUST): An attack whose cue sends no `hit_start` never hits, and development builds log one warning per clip set and cue.
-  - Accept: A test NPC repeats such an attack 20 times against a target inside its volume; no hit event is sent, and the log holds exactly one warning naming the clip set and cue.
+  - Accept: A test content set with a weapon that allows a swept attack but has no hit shape, a character entry that lists a swept attack, a projectile attack without a projectile entry, and a volume attack without a volume fails to cook with four errors, each naming the entry.
+- **ENG-CMB-034** (MUST): An attack whose cue lacks the `hit_start`, `release`, or `area_event` it needs never makes that hit, and development builds log one warning per clip set and cue.
+  - Accept: A test NPC repeats such an attack 20 times against a target inside its volume; no hit event is sent, and the log holds exactly one warning naming the clip set and cue. A projectile attack whose cue lacks `release` releases nothing, with one warning.
 - **ENG-CMB-035** (MUST): A changed attack entry applies to an attack in progress from the next tick, within the hot-reload budget.
   - Accept: Enlarging a test attack's volume during a hit window, with a target just outside the old volume and inside the new one, hits the target within ENG-GOAL-008's budget, and doesn't hit targets already hit again.
 - **ENG-CMB-036** (SHOULD): Combat stays within its share of the AI and NPCs budget.
@@ -408,7 +414,7 @@ Development builds can draw, through render's debug drawing (ENG-REN, Render API
   - Accept: A test bow attack with 10 arrows carried leaves 9 after one attack, and the projectile's first position is within 1 cm of the socket in the tick that sends `release`, not earlier.
 - **ENG-CMB-042** (MUST): An attack whose cue is replaced ends at once: its window closes and its attack slot is released.
   - Accept: A test game requests a stagger cue on an NPC in the middle of a melee hit window; the window sends no hit after that tick, and another NPC waiting for the slot takes it within 1 s.
-- **ENG-CMB-043** (MUST): Hit tests and projectiles hit NPCs on the reduced update, and a hit moves such an NPC to full simulation by the next tick.
+- **ENG-CMB-043** (MUST): Hit tests and projectiles hit NPCs on the reduced update, and a hit moves such an NPC to full simulation by the next tick, unless engaged NPCs nearer the player fill the NPC budget.
   - Accept: In a crowd of 80 test NPCs with the NPC budget full, a projectile aimed at a visible reduced NPC 15 m away hits it, and that NPC is fully simulated in the next tick.
 - **ENG-CMB-044** (MUST): An attack sends at most one world hit event per world target, and a swept weapon tests nothing more after touching the world layer.
   - Accept: A test swept attack whose blade enters the terrain for 8 ticks of its window sends exactly one terrain hit event and no hit on a target placed in the blade's later path.
@@ -427,14 +433,14 @@ Development builds can draw, through render's debug drawing (ENG-REN, Render API
 - **ENG-CMB-051** (MUST): Ending combat removes only combat's engagement reason.
   - Accept: A test NPC in a conversation that also fights returns to Calm after `calm`; its `Engaged` still holds the conversation reason and it stays fully simulated until the conversation ends.
   - Refs: ENG-SIM
-- **ENG-CMB-052** (MUST): An Alerted NPC walks to the latest hostile noise, and a Searching NPC to its last opponent's last known position.
-  - Accept: A test NPC that hears a hostile noise 15 m away comes within 2 m of its point within 10 s; a test NPC whose opponent disappears around a corner comes within 2 m of the opponent's last known position within 10 s.
+- **ENG-CMB-052** (MUST): An Alerted or Searching NPC walks to its search point, which the latest hostile noise or the last opponent's last known position sets.
+  - Accept: A test NPC that hears a hostile noise 15 m away comes within 2 m of its point within 10 s; a test NPC whose opponent disappears around a corner comes within 2 m of the opponent's last known position within 10 s, and a hostile noise during that search sends it to the noise instead and restarts its search time.
 - **ENG-CMB-053** (MUST): While aiming, the player's projectile attacks fly toward the aim point, or toward a point 500 m along the camera ray if it hits nothing.
   - Accept: Aiming at a wall 30 m away, a test arrow with gravity scale 0 hits within 5 cm of the aim point; aiming at the sky, its direction is within 0.1° of the camera ray toward the 500 m point.
 - **ENG-CMB-054** (MUST): A player attack pressed during an attack is buffered once and starts when the current attack ends.
-  - Accept: Pressing attack 3 times during one test slash starts exactly one more slash, in the tick after the first ends.
+  - Accept: Pressing attack 3 times during one test slash starts exactly one more slash, in the tick after the first ends. Pressing attack and then alternate attack starts the alternate attack; a buffered attack still on cooldown when the slash ends is discarded.
 - **ENG-CMB-055** (MUST): The `noise` effect sends a noise event at the entity's position, caused by it.
-  - Accept: A `noise(entity, 8)` effect on a hostile test entity alerts a test NPC at 7 m and not one at 9 m.
+  - Accept: A `noise(entity, 8)` effect on a hostile test entity alerts a test NPC at 7 m within one tick, and not one at 9 m.
 - **ENG-CMB-056** (MUST): A changed projectile entry applies to projectiles in flight from the next tick.
   - Accept: Changing a test projectile entry's gravity scale from 1 to 0 makes the vertical speed of a projectile already in flight constant from the next tick.
 - **ENG-CMB-057** (MUST): Hostility is checked in each direction separately.

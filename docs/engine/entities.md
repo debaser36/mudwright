@@ -48,11 +48,13 @@ So one kind covers the smith and ten bandits, at the cost of one more rule to le
 
 The `unique` field is available on every defining kind. A unique entry must be placed exactly once, so effects can't spawn it, and no table of unique entities is needed at run time. A character who arrives late is placed in a conditional area (ENG-WORLD, Conditional areas).
 
-The `character` kind's own fields are name, body (the bare appearance), `items`, and notes, a text for the editor's character view that the cooker leaves out. The time and simulation spec adds the daily routine. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
+The `character` kind's own fields are name, body (the bare appearance), `items`, and notes, a text for the editor's character view that the cooker leaves out. ENG-SIM adds the daily routine and `pace`. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
 
 Defining kinds load at Boot (ENG-DATA, Cooked form).
 
-The game registers one unique character entry as the player's. It is the one unique entry that isn't placed: the engine spawns it when a new game starts, at the start position (ENG-WORLD, Place content kind). The bare name `player` in an entity parameter names it, so any other unique entry or bound name called `player` is invalid content (ENG-DATA, Condition language).
+The game registers one unique character entry as the player's. It is the one unique entry that isn't placed: the engine spawns it when a new game starts, at the start position (ENG-WORLD, Place content kind). The bare name `player` in an entity parameter names it.
+
+A unique entry's ID names its entity, so it must not mean anything else in an entity parameter: a unique entry whose ID equals another unique entry's ID in any defining kind, a bound name that a kind's logic binds, such as `user` and `item`, or `player`, is invalid content, and the error names both (ENG-DATA, Condition language).
 
 ### Per-entity state
 
@@ -75,13 +77,13 @@ Their code goes through one **entity access** of the world layer, which finds a 
 
 Each query function states what it returns for an absent entity (see Content interface). "Unknown" also reports the content error of ENG-ARCH-031.
 
-A pristine entity's definition is in its defining entry, which is in memory, or inline in its place entry, which may not be. Reading a place entry on demand would make the main thread wait for I/O, which ENG-ASSET-016 rules out for assets and the frame budget rules out here. So the cooker adds a **named-entity table** to the area tables: the definition, with its inline components and `items`, of every placed entity that a condition or effect names. It loads at Boot, the mod cooker rebuilds it, and it grows with what content names, not with the number of placed entities.
+A placed entity in an area that isn't active, because of its condition, or in a region that isn't loaded, behaves as pristine: `exists` is true, and reads and changes go through entity access like any other. A pristine entity's definition is in its defining entry, which is in memory, or inline in its place entry, which may not be. Reading a place entry on demand would make the main thread wait for I/O, which ENG-ASSET-016 rules out for assets and the frame budget rules out here. So the cooker adds a **named-entity table** to the area tables: the definition, with its inline components and `items`, of every placed entity that a condition or effect names. It loads at Boot, the mod cooker rebuilds it, and it grows with what content names, not with the number of placed entities.
 
 A not-loaded carrier's inventory must be found without scanning stored blocks. The **carried index** is a transient map from a carrier's persistent ID to the entities the area record says it carries, built on load and updated by each transfer. A carrier's inventory is that list plus the starting items in its definition, less any whose ID is in the destroyed record. Each of these then goes through entity access.
 
 The cost is one more cooked table, one more index, and a decode for each read of stored state, all of which count toward the content logic budget (ENG-ARCH, Frame budget).
 
-An entity value from a query function, such as `nearby_npcs()`, names a live entity. An effect queued with such a value can run after that entity's area has unloaded and left it pristine. If its definition then isn't in memory, the effect is dropped with a warning. This takes an effect outliving its area by chance, so it isn't worth holding every definition in memory.
+An entity value from a query function, such as `nearby_npcs()`, names a live entity. An effect queued with such a value can run after that entity's area has unloaded and left it pristine. If the entity then isn't in the named-entity table and has no defining entry, so its definition isn't in memory, the effect is dropped with a warning. This takes an effect outliving its area by chance, so it isn't worth holding every definition in memory.
 
 ### Items and stacks
 
@@ -91,7 +93,9 @@ An item is one persistent entity wherever it is (ADR-0012). A **stack** is one i
 
 The stack limit defaults to 1, so an item stacks only if its entry says so. A stack count is at least 1.
 
-A moved stack **merges** into a stack that its new carrier already has, if both come from the same entry, neither is equipped, and neither has a changed component other than its count and `Transform`. The receiving stack keeps its ID, and the moved stack is destroyed. What exceeds the stack limit stays a separate stack. A sword with changed durability therefore never merges away, and an item with a stack limit of 1 keeps its identity, which is what quest content relies on. Moving only part of a stack **splits** it: the moved part is a new spawned entity, and the rest keeps its ID.
+A moved stack **merges** into a stack that its new carrier already has, if both come from the same entry, neither is equipped, and neither has a changed component other than its count and `Transform`. The receiving stack keeps its ID, and the moved stack is destroyed. What exceeds the stack limit stays a separate stack. A sword with changed durability therefore never merges away, and an item with a stack limit of 1 keeps its identity, which is what quest content relies on. Moving only part of a stack **splits** it: the moved part is a new spawned entity, and the rest keeps its ID and its equipped mark. The moved part copies every component of the stack except its count and the equipped mark, so a changed component, such as durability, travels with it.
+
+A stack limit below 1 is invalid content, and so is a `consume` below 0 or above the item's stack limit.
 
 ### Item use
 
@@ -110,7 +114,7 @@ The use operation binds two entity values, `user` and `item`, so logic can name 
 
 A use is **unavailable** if the item has no use block, `user` doesn't carry the item at any level, `consume` exceeds the stack's count, or `when` is false. An unavailable use changes nothing, and the screen shows it as such.
 
-Otherwise, the operation queues the effects in order and queues the removal of `consume` as the list's last effect, so the effects still find `item`, even on the last one in a stack. It sends one event, so game systems can react. If the stack has shrunk by the time the removal runs, it removes what is left.
+Otherwise, the operation queues the effects in order and queues the removal of `consume` as the list's last effect, so the effects still find `item`, even on the last one in a stack. It sends one event, so game systems can react. If the stack has shrunk by the time the removal runs, it removes what is left. Availability counts the `consume` of uses of the same stack that are queued but not yet removed, so two uses of a last potion in one tick give one heal, and the second use is unavailable.
 
 The `when` field is optional, and `consume` defaults to 0.
 
@@ -118,7 +122,7 @@ The `when` field is optional, and `consume` defaults to 0.
 
 An **inventory** is the set of entities whose **carrier** is a given entity. It has no rows of its own (ADR-0012). The area record names a carried entity's carrier (ENG-WORLD, Area record), and while both are live, transient components hold the relation in both directions, as `Parent` and `Children` do (ENG-CORE, Component registry).
 
-Any persistent entity with the carrier component can carry, which every character has. A chest is a placed entity with that component, and a game can give it to anything but an item: an item carries only through `accepts`, so one with the carrier component in its `components` table is invalid content. Only items can be carried. The engine sets no limit on an inventory.
+Any persistent entity with the carrier component, registered as `carrier`, can carry, which every character has. A chest is a placed entity with that component, and a game can give it to anything but an item: an item carries only through `accepts`, so one with the carrier component in its `components` table is invalid content, and so is an `items` list on a placed entity whose definition has no carrier component. Only items can be carried. The engine sets no limit on an inventory.
 
 #### Container items
 
@@ -159,11 +163,22 @@ A placed entity's `items` add to its defining entry's. The same item entry in bo
 All movement goes through one **transfer** operation of the world layer: pickup, drop, and moving between carriers. It runs these steps:
 
 1. Checks the target's `accepts`, if the target is a container item.
-2. For a player's action, runs the **transfer check**, if the game registered one. It can refuse and give a reason to show.
-3. Removes any equipped mark (see Equipment).
+2. For a UI command, runs the **transfer check**, if the game registered one. It can refuse and give a reason to show.
+3. Removes the equipped mark of what moves: a whole stack loses its mark, and a split leaves the mark on the part that stays (see Items and stacks).
 4. Splits the stack if only part moves, updates the area record, and merges into the target's stacks.
 
-A player's action arrives as a UI command (ENG-ARCH, Logic in content). Effects skip the transfer check, so a quest reward is never lost. The cost is that a reward can put the player over a game's limit, which that game must handle.
+A player's action arrives as a UI command (ENG-ARCH, Logic in content). Only UI commands run the transfer check and the equip check; no effect does, including the effects of a use block that a UI command started, so a quest reward is never lost and the same effect behaves the same wherever it comes from. The cost is that a reward can put the player over a game's limit, which that game must handle.
+
+The engine's UI commands for items each call the operation that the matching effect calls, apart from the checks:
+
+| UI command | Operation |
+| --- | --- |
+| `pickup(stack, count)` | A transfer of up to `count` of a stack lying in the world to the player. |
+| `drop(stack, count)` | A transfer of up to `count` out of the player's inventory into the world. |
+| `move(stack, to, count)` | A transfer of up to `count` to another carrier or container item. |
+| `equip(stack, slot)` | Equips, through the equip check. |
+| `unequip(stack)` | Removes the equipped mark. |
+| `use(stack)` | The use operation, with the player as `user`. |
 
 A transfer works on a not-loaded carrier too, through entity access, so `move_items(smith, player, gold, 5)` works wherever the smith is.
 
@@ -173,9 +188,9 @@ Dropping places the item in the world in front of the carrier. From there, ENG-W
 
 A stored carrier's drop uses its stored `Transform`, and the item stays stored with the carrier's holder, so it is there when that area loads.
 
-The drop position is 0.5 m along the carrier's forward direction, at its center height, and the physics spec lets it fall.
+The drop position is 0.5 m along the forward direction of the nearest carrier up the chain that isn't an item, at its center height. It isn't checked for collision; the physics spec lets the item fall or settle.
 
-Destroying a carrier destroys what it carries, down the chain, matching ENG-SAVE's rule for a dropped carrier. Unloading a carrier stores what it carries with it. A game that wants the items to fall moves them first. A dead character isn't destroyed: its entity stays until game logic removes it, so its inventory stays lootable.
+Destroying a carrier destroys what it carries, down the chain, matching ENG-SAVE's rule for a dropped carrier. Unloading a carrier stores what it carries with it. A game that wants the items to fall moves them first. A character that game logic treats as dead isn't destroyed by the engine: its entity stays until game logic removes it, so its inventory stays lootable.
 
 ### Equipment
 
@@ -189,9 +204,11 @@ A character's clothing is starting items with `equipped` set (see Entity definit
 
 The cooker checks `equipped`: the item must list that slot, the row must give one stack, and two rows of a carrier can't fill one slot. The equip check doesn't run at spawn, because content has already said so.
 
+An equipped mark whose slot entry no longer exists, or whose item's `slots` no longer lists it, after a load, a hot reload, or a mod being disabled, is removed with one warning naming the item and the slot. Like other changes on load, this sends no event, and readers that derive from marks recompute from what remains.
+
 An equipped item's world presence comes back in worn form. The animation and effects spec defines how it attaches, and a slot entry names what that spec needs.
 
-A slot entry holds a name for the screens and the attachment fields that spec adds. The carrier of an equipped item is a character or anything else with the carrier component.
+A slot entry holds a name for the screens, which is required, and the attachment fields that spec adds. The carrier of an equipped item is a character or anything else with the carrier component.
 
 ### Content interface
 
@@ -218,7 +235,7 @@ A parameter's name gives its type: `item` is a reference to an item entry, `slot
 | `take_items(entity, item, count)` | Removes up to that many. Fewer is not an error. |
 | `move_items(from, to, item, count)` | A transfer of up to that many. |
 | `drop_item(stack)` | Drops one carried stack. |
-| `equip(stack, slot)` | Equips a carried item, through the equip check if a player's action caused it. |
+| `equip(stack, slot)` | Equips a carried item, with no equip check. |
 | `unequip(stack)` | Removes its equipped mark. |
 | `use_item(user, stack)` | Runs the use operation. |
 
@@ -268,9 +285,9 @@ The rules of ENG-SAVE (Changed content and mods) apply to items unchanged. An it
 - **ENG-ENT-014** (MUST): A moved stack merges into a matching stack of its new carrier, up to the stack limit, and the receiving stack keeps its ID.
   - Accept: Moving 20 of a test item, picked up from the world, to a carrier holding 10, with a stack limit of 50, leaves one stack of 30 with the receiving stack's ID. The moved stack's ID resolves to "gone".
 - **ENG-ENT-015** (MUST): Moving part of a stack leaves the rest as the same entity.
-  - Accept: Moving 5 of a stack of 20 leaves the original persistent ID with a count of 15, and a new entity with a count of 5.
-- **ENG-ENT-016** (MUST): A starting item with its carrier adds nothing to a save.
-  - Accept: A save made after 20 test NPCs with starting items have spawned, with nothing changed, holds no entity and no area record entry for those items.
+  - Accept: Moving 5 of a stack of 20 leaves the original persistent ID with a count of 15, and a new entity with a count of 5. With that stack equipped and a test component changed on it, the 15 keep the mark, and the 5 have no mark and the changed component's value.
+- **ENG-ENT-016** (MUST): A starting item of a placed carrier, while it stays with that carrier, adds nothing to a save.
+  - Accept: A save made after 20 placed test NPCs with starting items have spawned, with nothing changed, holds no entity and no area record entry for those items. An NPC spawned by `spawn_at` adds one area record entry per starting stack.
   - Refs: ADR-0012
 - **ENG-ENT-017** (MUST): A starting item's persistent ID is stable across cooks and independent of its position in the list.
   - Accept: Two cooks and two new games give equal IDs. Reordering the test `items` list leaves them unchanged. Listing one item entry twice is invalid content, reported with its position.
@@ -287,7 +304,7 @@ The rules of ENG-SAVE (Changed content and mods) apply to items unchanged. An it
 - **ENG-ENT-023** (MUST): Effects skip the transfer check.
   - Accept: With the same test check, `give_item` adds the item.
 - **ENG-ENT-024** (MUST): A carried entity has no world presence, and a dropped one has it again.
-  - Accept: A picked-up test item is no longer drawn and no longer collides. Dropped, it is drawn and collides, within 1 m horizontally of the carrier.
+  - Accept: A picked-up test item is no longer drawn and no longer collides. Dropped, it is drawn and collides, within 1 m horizontally of the carrier. A key dropped from the player's keyring lands within 1 m horizontally of the player.
 - **ENG-ENT-025** (MUST): Destroying a carrier destroys what it carries, down the chain.
   - Accept: Destroying a test chest that holds a keyring with a key resolves all three to "gone".
 - **ENG-ENT-026** (MUST): The use operation runs an item's effects in order, and only then removes the consumed count.
@@ -302,7 +319,7 @@ The rules of ENG-SAVE (Changed content and mods) apply to items unchanged. An it
   - Accept: Equipping a test item in the Paused state changes the serialized world state in that item's mark alone. Into a filled slot, it changes that mark and the displaced item's.
   - Refs: ENG-ARCH-022
 - **ENG-ENT-031** (MUST): A game's equip check can refuse equipping.
-  - Accept: With a test check that refuses every item, a UI command to equip changes no world state, and the screen receives the check's reason.
+  - Accept: With a test check that refuses every item, a UI command to equip changes no world state, and the screen receives the check's reason. The `equip` effect, and a use block run by a UI command whose effects equip or move an item, equip and move it despite a refusing equip check and transfer check.
 - **ENG-ENT-032** (MUST): A transfer of an equipped item removes its equipped mark.
   - Accept: Moving an equipped test sword to a chest leaves it with no equipped mark, and the slot empty.
 - **ENG-ENT-033** (MUST): A starting item with `equipped` set is equipped when its carrier first spawns.
@@ -336,27 +353,33 @@ The rules of ENG-SAVE (Changed content and mods) apply to items unchanged. An it
 - **ENG-ENT-045** (MUST): An effect holding an entity value whose entity has become pristine, with its definition not in memory, is dropped with a warning.
   - Accept: A test effect queued with a `nearby_npcs()` value applies after that entity's area has unloaded and left it pristine. World state doesn't change, and one warning names the entity.
 - **ENG-ENT-046** (MUST): A not-loaded carrier's inventory is read without scanning stored state.
-  - Accept: With 10,000 stored entities, `carried_items` on a stored test carrier with 5 items takes at most 50 µs on the reference machine.
+  - Accept: With 10,000 stored entities, `carried_items` on a stored test carrier with 5 items decodes at most 5 stored entries and visits no other entry of the stored table, as test counters show.
 - **ENG-ENT-047** (MUST): Dropping from a stored carrier leaves the item stored with that carrier's holder.
   - Accept: A test effect drops an item from a stored chest. No entity spawns, and when the area loads, the item lies beside the chest.
 - **ENG-ENT-048** (MUST): The cook fails if an item has no name or no mesh.
-  - Accept: A test item with no mesh fails the cook with an error naming the entry.
+  - Accept: A test item with no mesh fails the cook with an error naming the entry. So do a test slot with no name and a test character with no name or no body.
 - **ENG-ENT-049** (MUST): An unavailable use changes nothing.
-  - Accept: Each of these leaves world state unchanged: a test item with no use block, `when` false, `consume` above the stack's count, and a `user` that doesn't carry the item.
+  - Accept: Each of these leaves world state unchanged: a test item with no use block, `when` false, `consume` above the stack's count, and a `user` that doesn't carry the item. Two `use_item` effects on the last test potion of a stack, queued in one tick, run its effects once. A test item with `consume` above its stack limit, or a stack limit of 0, fails the cook.
 - **ENG-ENT-050** (MUST): Each successful use sends one event.
   - Accept: A test system reads one event per use, naming the user and the item.
 - **ENG-ENT-051** (MUST): Each change of an equipped mark sends one event, and spawning, unloading, and loading send none.
   - Accept: Equipping sends one event, equipping into a filled slot two, and moving or destroying an equipped item one each. Sent in Paused, they reach a test system once ticks resume (ENG-CORE, Events). Unloading and reloading the area, and saving and loading, send none.
 - **ENG-ENT-052** (MUST): Only items can be carried, and an item carries only through `accepts`.
-  - Accept: A test transfer of a non-item changes no world state and logs a warning. A test item with the carrier component in its `components` table is invalid content.
+  - Accept: A test transfer of a non-item changes no world state and logs a warning. A test item with the carrier component in its `components` table is invalid content, and so is a placed test entity without the carrier component that has an `items` list.
 - **ENG-ENT-053** (MUST): A count of 0 or less does nothing, and one effect makes at most 1,024 stacks.
   - Accept: `give_items` with a count of 0 and of -1 changes no world state and logs a warning each. With a count of 1,000,000 on a test item with a stack limit of 1, it makes 1,024 entities and logs one warning.
 - **ENG-ENT-054** (MUST): Removal and moves by item entry follow one fixed order.
   - Accept: With a test item on the top level, one in a container item, and one equipped, `take_items` removes the unequipped top-level stack first, then the equipped one, then the one in the container item.
 - **ENG-ENT-055** (MUST): The engine spawns the game's registered player entry when a new game starts, and the name `player` names it.
-  - Accept: A new test game has one entity from that entry, at the start position, and `carries(player, test_item)` reads it. A unique entry named `player` that isn't the registered one is invalid content.
+  - Accept: A new test game has one entity from that entry, at the start position, and `carries(player, test_item)` reads it. A unique entry named `player` that isn't the registered one is invalid content, and so are a unique test character and a unique test item that share an ID, and a unique test item with the ID `user`.
 - **ENG-ENT-056** (MUST): The cooker leaves a character's notes out of cooked content.
   - Accept: A test character's notes text doesn't appear in the cooked package, and it appears in the character view in a development build.
+- **ENG-ENT-057** (MUST): An equipped mark whose slot is gone, or that its item no longer fits, is removed on load, hot reload, and mod disable, with one warning and no event.
+  - Accept: A save with a sword equipped in a test mod's slot, loaded with the mod disabled, has the sword carried and unequipped, logs one warning naming the sword and the slot, and sends no equip event. Removing that slot from the sword's `slots` by hot reload does the same to a live equipped sword.
+- **ENG-ENT-058** (MUST): The engine's item UI commands call the same operations as the matching effects, with the transfer and equip checks.
+  - Accept: A `pickup` UI command for 5 of a stack of 20 arrows lying in the world gives the player a stack of 5 and leaves 15 lying; with a test transfer check that refuses it, nothing moves and the screen receives the reason.
+- **ENG-ENT-059** (MUST): A placed entity in an area that isn't active, or in a region that isn't loaded, behaves as pristine for queries and effects.
+  - Accept: A test chest in an area whose condition is false reads `exists` as true, and `give_items` on it, followed by setting the condition true and running the refresh effect, shows the items in the chest.
 
 ## Open questions
 

@@ -38,9 +38,9 @@ Stored state stays in memory, not in a temporary file. At the default warning si
 
 The saved hierarchy is a parent's persistent ID on the child, held like a component. `Parent` stays transient (ENG-CORE, Component registry), and loading rebuilds it and `Children`, attaching children in ascending persistent-ID order.
 
-`Transform` is local to the parent (ENG-CORE, Component registry), so a persistent entity whose parent has no persistent ID is saved detached, with its world transform as its `Transform`. It stays where it was and loses the relation. A child with no persistent ID isn't saved, as for any entity without one. A persistent child has its parent's holder, so a family stores and spawns as one unit (ENG-WORLD, Area record), and a parent is never missing when its child spawns. An entity with both a parent and a carrier follows its carrier, and its parent relation applies only while the parent is live.
+`Transform` is local to the parent (ENG-CORE, Component registry), so a persistent entity whose parent has no persistent ID is saved detached, with its world transform as its `Transform`. It stays where it was and loses the relation. A child with no persistent ID isn't saved, as for any entity without one. A persistent child has its parent's holder, so a family stores and spawns as one unit (ENG-WORLD, Area record), and a parent is never missing when its child spawns, except for a carried entity. An entity with both a parent and a carrier follows its carrier. Its parent relation is saved only when the parent is the carrier or one of the carrier's descendants, such as a hand of the character carrying it; otherwise it is saved detached at its world transform, like a child of a parent without a persistent ID, and the relation isn't restored.
 
-World state has no size limit. Everything a player leaves behind, such as dropped items or bodies, stays until game logic removes it, so an item is always where the player left it. A game that wants less clears it through its own effects. The cost is that a careless game can bloat its saves, so the engine logs the size of the serialized world state with each save, and warns once per load past a size the game sets.
+World state has no size limit. Everything a player leaves behind, such as dropped items or bodies, stays until game logic removes it, so an item is always where the player left it. A game that wants less clears it through its own effects. The cost is that a careless game can bloat its saves, so the engine logs the size of the serialized world state with each save, and warns once per process run, at the first save or load past a size the game sets.
 
 The default warning size is 64 MiB of uncompressed world state.
 
@@ -48,7 +48,7 @@ The default warning size is 64 MiB of uncompressed world state.
 
 A save holds what differs from content, per component. A component of a persistent entity is **changed** when its serialized bytes differ from what content defines for that entity. A save holds an entity's changed components, the components it gained at run time, and the names of the components it lost. Everything else comes from current content on load.
 
-So a patched definition reaches an existing save wherever the player's game didn't change that value. An NPC the player moved keeps its new position and takes a rebalanced health value from the patch. The cost is that pinning is per component: a component the game changed stays at its saved value whole, whatever later content says, so a patched field doesn't reach a component whose other field changed in play. Every saved component must also be compared with content.
+So a patched definition reaches an existing save wherever the player's game didn't change that value. An NPC the player moved keeps its new position and takes a rebalanced health value from the patch. The cost is that pinning is per component: a component the game changed stays at its saved value whole, whatever later content says, so a patched field doesn't reach a component whose other field changed in play. Every saved component must also be compared with content. Hot reload deliberately differs: there a changed definition overwrites the run-time value (ENG-WORLD, Hot reload), because a load must keep what the player did, while a hot reload applies the author's edit.
 
 An entity with no changed component is pristine (ENG-WORLD, Spawning) and adds nothing to a save.
 
@@ -56,7 +56,7 @@ An entity spawned from a content entry records that entry and is saved as a delt
 
 World-state variables are not deltas. A save holds every variable, so a patched default never changes the quest state of an existing save. A variable declared after the save starts at its default (ENG-DATA, World-state variables).
 
-A component is compared in the bytes its serialization functions produce, which cooked entries also use (ENG-WORLD, Hot reload). A component not written since its entity spawned needs no comparison, which change epochs show (ENG-CORE, Change detection).
+A component is compared in the bytes its serialization functions produce, which cooked entries also use (ENG-WORLD, Hot reload). A component not written since its entity spawned needs no comparison, which change epochs show (ENG-CORE, Change detection). The cooked definition bytes capture compares against are in memory while their entity is live: defining entries that load at Boot, and place entries, which stay loaded with their area, so capture reads no file.
 
 ### Area and destroyed records
 
@@ -72,7 +72,7 @@ The placed-ID index covers all regions and loads at Boot, because a reference ca
 
 ### Save files and slots
 
-The engine owns the set of save files, in the user data directory (ENG-PLAT, File system paths). A game decides when to save, and the engine decides where it goes. Saves belong to a **playthrough**: one new game and every save made from it. Loading a save continues that save's playthrough.
+The engine owns the set of save files, in the user data directory (ENG-PLAT, File system paths). A game decides when to save, and the engine decides where it goes. A **save slot** is where a save request goes: the quicksave, the autosave rotation, an existing manual save the player chose, or a new manual save, which is a slot of its own for each request. ENG-LOOP's one pending save per slot (ENG-LOOP, Save point) counts slots this way. Saves belong to a **playthrough**: one new game and every save made from it. Loading a save continues that save's playthrough.
 
 | Kind | Per playthrough | Rule |
 | --- | --- | --- |
@@ -82,11 +82,11 @@ The engine owns the set of save files, in the user data directory (ENG-PLAT, Fil
 
 Rotation by playthrough means that a new game's autosaves never replace those of another playthrough. Replacing the oldest uses the same atomic replace as any save, so the newest saves stay intact if a write fails. The cost is a playthrough ID in every save, and some slot policy in the engine.
 
-Each save holds a sequence number, one above the highest in its playthrough, and "oldest" means the lowest. Rotation therefore doesn't depend on the system clock. When a game lowers its autosave count, the next autosave that succeeds deletes the extra files, oldest first, so the count is a real limit.
+Each save holds a sequence number, one above the highest in its playthrough, assigned at capture, and "oldest" means the lowest. The file a save replaces, and the `n` of a new file's name, are chosen when its write starts. Rotation therefore doesn't depend on the system clock. When a game lowers its autosave count, the next autosave that succeeds deletes the extra files, oldest first, so the count is a real limit.
 
 A game reads the save list, and deletes from it, through the engine. A list entry comes from a file's header and listing, so listing saves reads no world state. A file's listing, not its path, says which playthrough it belongs to. A file whose header or listing can't be read, or that is newer or from another game, still gets an entry, marked invalid with the reason, so the player can see why it won't load and can delete it.
 
-The default autosave count is 3. A listing is at most 256 KiB, and a save past that loses its thumbnail, with a warning.
+The default autosave count is 3, and a count below 1 is a bug that panics at registration. A listing is at most 256 KiB, and a save past that loses its thumbnail, with a warning; the game's own value is limited to 16 KiB, and a larger one is a bug that panics. A thumbnail is the game's bytes with a format tag, which the engine stores and returns without interpreting.
 
 A file's path is `saves/<playthrough ID>/<name>` under the user data directory, where the name is `quick`, `auto-<n>`, or `manual-<n>`, with `n` the lowest free number. A file keeps its name when it is replaced, and only the listing holds the sequence number, so replacing a manual save stays atomic. A playthrough ID is 128 random bits from the OS, not from the simulation's random state. The listing holds the playthrough ID, the save's kind, its sequence number, the time it was made, the time played, the build version, a small value the game defines, and an optional thumbnail the game supplies. The playthrough ID and time played aren't part of world state, since neither affects the simulation.
 
@@ -114,7 +114,7 @@ All numbers are little-endian with a fixed width, so a save made on Windows load
 
 ### Capture and write
 
-**Capture** is the main-thread work at the save point (ENG-LOOP, Save point). It takes at most 10 ms on the reference machine, on the benchmark scene (ENG-GOAL, Benchmark scene). That can push one frame over its budget, to under 30 ms, which stays well short of a hitch.
+**Capture** is the main-thread work at the save point (ENG-LOOP, Save point). It takes at most 10 ms on the reference machine, on the benchmark scene (ENG-GOAL, Benchmark scene). That can push one frame over its budget, to under 30 ms, which stays short of the 50 ms hitch (ENG-GOAL, Measurement definitions).
 
 Meeting that budget means capture must not grow with everything the player has changed. Its work by part:
 
@@ -122,7 +122,7 @@ Meeting that budget means capture must not grow with everything the player has c
 | --- | --- |
 | Live entities | Serializes the components that changed. Grows with the loaded world only. |
 | Resources, including variables and the deferred-effect queue | Serializes them. Grows with declared variables and queued effects. |
-| Area record, destroyed record, and stored table | One flat memory copy each. |
+| Area record, destroyed record, and stored table | One flat memory copy each, which grows with them; ENG-SAVE-022 bounds it up to 1,000,000 entries. |
 | Stored blocks | Hands them to the writer without copying. |
 
 Stored state is held in memory in its serialized form, as immutable **stored blocks**. The **stored table** says, for each stored entity, which block and byte range hold its state, and its holder is in the table too.
@@ -130,21 +130,22 @@ Stored state is held in memory in its serialized form, as immutable **stored blo
 - Each slice of an unload serializes its families into a new block, and adds them to the table in the same step that despawns them. A slice of a spawn removes them from the table in the step that spawns them. So at every save point an entity is either live or in the table, never both and never neither, even mid-slice (ENG-WORLD-024). A save needs no special case for an area that is partly spawned or unloading.
 - A change to stored state writes a new block and repoints the table, and a write in progress keeps its own copy of the table, so it holds the state as captured.
 - Bytes the table no longer points at are dead. A worker job merges an area's blocks, and step 2 installs the result, repointing only the table entries that still point at the bytes it merged. So a change made during a merge wins, and the merge can't bring back old state.
+- A block's memory is freed only when nothing refers to it: not the current table, a write's table copy, a waiting capture, or an edit-mode snapshot. Each of these holds a counted reference to the blocks it uses, so a merge or a change during a write never frees bytes the write still reads.
 
 A merge runs once more than half of an area's stored bytes are dead.
 
-The **write** runs on a worker, and play continues during it (ENG-ARCH, Frame sequence). It sorts entities into their sections, compresses the body, and replaces the file. A capture made during a write waits in memory, as a queued urgent job, so Exit waits for it (ENG-LOOP, Exit). Writes run one at a time, in capture order. At most one capture of each kind but manual waits, and a newer one replaces it, so autosaves can't outrun the disk. Each manual save waits, because the player asked for that one.
+The **write** runs on a worker, and play continues during it (ENG-ARCH, Frame sequence). It sorts entities into their sections, compresses the body, and replaces the file. A capture made during a write waits in memory, as a queued urgent job, so Exit waits for it (ENG-LOOP, Exit). Writes run one at a time, in capture order. At most one capture of each kind but manual waits, and a newer one replaces it, so autosaves can't outrun the disk. Each manual save waits, because the player asked for that one, up to 4 waiting manual captures; a fifth is rejected with an error to the game, as a failed write is.
 
 The write has no time budget: nothing waits for it except a later save and quitting, so it gets a budget only if measurements show a need. Each save logs its capture time, write time, file size, and uncompressed world-state size.
 
 Writing replaces a file atomically (ENG-GOAL-013), in these steps:
 
-1. Write a temporary file in the same directory.
+1. Write a temporary file, `<name>.tmp`, in the same directory.
 2. Flush it to the disk.
 3. Rename it over the target, which the OS does atomically.
 4. On Linux, flush the directory, so the rename itself survives a power loss.
 
-A failed write removes the temporary file and reports an error to the game, naming the save and the cause, and the previous save stays intact (ENG-GOAL-034). A killed process leaves a temporary file behind, which is ignored and removed at the next start.
+A failed write removes the temporary file and reports an error to the game, naming the save and the cause, and the previous save stays intact (ENG-GOAL-034). A killed process leaves a temporary file behind. The save list skips files ending in `.tmp`, and Boot deletes them.
 
 On Windows, step 3 uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_WRITE_THROUGH`.
 
@@ -153,7 +154,7 @@ On Windows, step 3 uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` and `MOVE
 The save check is a worker job that the load screen starts, and only it creates a checked save (ENG-LOOP, Loading). It reads the whole file into memory and prepares it, in this order:
 
 1. **Verify**: the magic number and game ID match, neither version is newer than the build's, the game save version isn't older than the oldest supported, and the length, block count, and every checksum match.
-2. **Convert**: decompress the body, run migration, and match fields (see Versioning and migration).
+2. **Convert**: decompress the body, run migration, and match fields (see Versioning and migration). The data is checked for consistency as it is read, since checksums only catch accidents and a save can be shared or edited: a declared length or count larger than the file, a file block that decompresses past 1 MiB, a directory byte range outside its block, a persistent ID that appears twice, and a cycle among parents or carriers each fail the check with an error naming the problem.
 3. **Resolve**: check the result against current content (see Changed content and mods).
 4. **Compare mods**: the result carries any difference from the active mods, so the load screen can warn before the world is unloaded (ENG-GOAL-022).
 
@@ -200,7 +201,7 @@ A save may meet content that has changed since it was made. ENG-GOAL-022 warns t
 | Deferred effect | Its type or entry is gone | Dropped. The effects after it still run, in order. |
 | Active region | Its entry is gone | The check fails with an error naming the region. |
 
-Every result but the last logs a warning, one per row of this table per load, with a count and the first 10 IDs, so disabling a mod doesn't flood the log. Other running state ends as the kind that owns it defines.
+The rows apply in table order, and an entity is counted once, in the first row it matches. Every result but the last logs a warning, one per row of this table per load, with a count and the first 10 IDs, so disabling a mod doesn't flood the log. Other running state ends as the kind that owns it defines.
 
 Dropped state isn't carried along, so the running game and its next save hold no dead data. The save file that was loaded isn't touched, so re-enabling the mod and loading that file restores everything. The cost is that a save made after the load no longer has that state.
 
@@ -249,7 +250,7 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
 - **ENG-SAVE-003** (MUST): On load, a component the save holds keeps the saved value, even if content has changed since.
   - Accept: A test NPC's current health is changed at run time and the game saved. New values for both fields of that component in content, cooked again, leave both saved values after loading, including the maximum health the game never changed.
 - **ENG-SAVE-004** (MUST): Capture takes at most 10 ms of main-thread time on the reference machine.
-  - Accept: Over 100 saves spread across the benchmark scene's run, the longest capture measured by the per-phase timers is at most 10 ms.
+  - Accept: Over 100 saves spread across the benchmark scene's run, the longest capture measured by the per-phase timers is at most 10 ms, and an I/O counter shows no file read during any capture.
 - **ENG-SAVE-005** (MUST): A placed entity whose ID isn't in the placed-ID index is dropped on load with a logged warning, whether its area was loaded or not.
   - Accept: A save holds a live test mod NPC and one stored in an unloaded area. Loading it with the mod disabled logs one warning with a count of 2 and both IDs, neither is in the world or in world state, and references to them resolve to "unknown".
 - **ENG-SAVE-006** (MUST): The destroyed record holds placed IDs only.
@@ -288,16 +289,16 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
   - Refs: ENG-GOAL-013
   - Why: The kill test in ENG-GOAL-013 can't show power-loss safety.
 - **ENG-SAVE-020** (MUST): A temporary file left by a killed process is ignored by the save list and removed at the next start.
-  - Accept: A process killed during a write leaves a temporary file. After a restart, the list doesn't show it, and the file is gone.
+  - Accept: A process killed during a write leaves a `.tmp` file. After a restart, the list doesn't show it, and the file is gone.
 - **ENG-SAVE-021** (MUST): Loading one save twice, with the same input per tick and no streaming, gives identical runs.
-  - Accept: A test scene with the benchmark scene's NPCs and combat is saved, then loaded three times with the same scripted input, twice at a frame cap of 60 fps and once at 30 fps. After 3600 ticks, the serialized world state is identical in all three runs.
+  - Accept: A test scene with the benchmark scene's NPCs and combat is saved, then loaded three times with the same scripted input and with ENG-ARCH-002's precondition, every navmesh tile and other timing-dependent worker result applied before the first tick and none arriving during the run, twice at a frame cap of 60 fps and once at 30 fps. After 3600 ticks, the serialized world state is identical in all three runs.
   - Refs: ENG-ARCH-002
-- **ENG-SAVE-022** (MUST): Capture stays within its budget however much state is stored.
-  - Accept: ENG-SAVE-004's test, repeated with 100,000 spawned test entities in stored state, each with an area-record entry, still measures at most 10 ms.
+- **ENG-SAVE-022** (MUST): Capture stays within its budget with up to 1,000,000 area-record entries in stored state.
+  - Accept: ENG-SAVE-004's test, repeated with 100,000 and with 1,000,000 spawned test entities in stored state, each with an area-record entry, still measures at most 10 ms.
 - **ENG-SAVE-023** (MUST): Each save logs its capture time, write time, file size, and uncompressed world-state size.
   - Accept: One test save logs one line with all four values, and each is above zero.
-- **ENG-SAVE-024** (MUST): World state past the size a game sets logs one warning per load, and the game keeps running.
-  - Accept: With the size set to 1 MiB, a test save holding 2 MiB of world state logs one warning on load, naming both sizes.
+- **ENG-SAVE-024** (MUST): World state past the size a game sets logs one warning per process run, and the game keeps running.
+  - Accept: With the size set to 1 MiB, a test save holding 2 MiB of world state logs one warning on load, naming both sizes. In a new game that grows past 1 MiB, the first save past it logs one warning, and later saves log none. With no size set, the warning comes past 64 MiB.
 - **ENG-SAVE-025** (MUST): A save whose game ID differs from the build's fails the save check with a clear error.
   - Accept: A save from a second test game fails the check with an error naming both game IDs, and the world is unchanged.
 - **ENG-SAVE-026** (MUST): Loading a save never changes its file.
@@ -333,7 +334,7 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
 - **ENG-SAVE-039** (MUST): A saved reference variable whose entry is gone resets to its default with a warning.
   - Accept: A test variable that holds a mod's item, loaded with the mod disabled, holds its default, and one warning names it.
 - **ENG-SAVE-040** (MUST): A carried entity whose carrier is dropped on load is dropped with it.
-  - Accept: A game item carried by a test mod's NPC is gone after loading with the mod disabled, and a warning names it.
+  - Accept: A game item carried by a test mod's NPC is gone after loading with the mod disabled, and a warning names it. A starting item of a placed NPC of that mod is counted once, under the placed-entity row, not under the carried-entity row.
 - **ENG-SAVE-041** (MUST): A saved deferred effect refers to entities by persistent ID.
   - Accept: A deferred effect that names a test NPC is saved, and new entities take the NPC's old runtime slot before loading. After loading, the effect applies to that NPC.
 - **ENG-SAVE-042** (MUST): A deferred effect whose type's parameters changed, with no step, is dropped on load with a warning.
@@ -390,13 +391,13 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
   - Accept: A write made to fail by a test hook leaves the directory with only the previous save.
   - Refs: ENG-GOAL-034
 - **ENG-SAVE-063** (MUST): A file that can't be loaded still appears in the save list, marked invalid with the reason.
-  - Accept: Test files with a corrupted header, a corrupted listing, a newer version, and another game's ID each appear as invalid with a reason, and can be deleted through the engine.
+  - Accept: Test files with a corrupted header, a corrupted listing, a newer version, and another game's ID each appear as invalid with a reason, and can be deleted through the engine. A `.tmp` file doesn't appear.
 - **ENG-SAVE-064** (MUST): A destroyed-record entry whose ID isn't in the placed-ID index is removed on load.
   - Accept: A destroyed test mod entity, loaded with the mod disabled, leaves no entry in the destroyed record.
 - **ENG-SAVE-065** (MUST): A spawned entity whose entry is gone is dropped on load, and references to it resolve to "gone".
   - Accept: A test mod's item spawned in play and stored, loaded with the mod disabled, is not in world state, and a reference to it resolves to "gone".
 - **ENG-SAVE-066** (MUST): At most one capture of each kind but manual waits for a write, and a newer one replaces it.
-  - Accept: With a write stalled by a test hook, 10 autosaves leave one waiting, the last, and 3 manual saves all complete once the write ends.
+  - Accept: With a write stalled by a test hook, 10 autosaves leave one waiting, the last, and 3 manual saves all complete once the write ends. Two new manual saves requested in one frame give two files with distinct names. With 4 manual captures waiting, a fifth is rejected with an error.
 - **ENG-SAVE-067** (MUST): A checked save is freed when the load screen closes without requesting Loading.
   - Accept: Checking a 64 MiB test save and closing the load screen returns the memory counter to within 1 MiB of its value before the check.
 - **ENG-SAVE-068** (MUST): A save holds every world-state variable, and loading keeps its saved value even if its default has changed.
@@ -424,9 +425,14 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
 - **ENG-SAVE-077** (MUST): In a release build, a save check with the build and mods unchanged decodes no component.
   - Accept: Checking a test save in the build that made it, with the same mods, leaves a decode counter at zero.
 - **ENG-SAVE-078** (MUST): An entity with both a parent and a carrier follows its carrier.
-  - Accept: A test item carried by the player and parented to a test NPC stays with the player when the NPC's area unloads, and isn't stored.
+  - Accept: A test item carried by the player and parented to a test NPC stays with the player when the NPC's area unloads, and isn't stored. After a save and load, the item has no parent and keeps the world transform it had when saved.
 - **ENG-SAVE-079** (MUST): An effect's entity parameter accepts only a persistent ID.
   - Accept: A compile-fail test that passes a runtime entity ID to a test effect's entity parameter doesn't compile.
+- **ENG-SAVE-080** (MUST): A save whose checksums match but whose data is inconsistent fails the save check.
+  - Accept: Test saves with correct checksums and, one each, a declared length larger than the file, a file block that decompresses past 1 MiB, a directory byte range outside its block, one persistent ID in two sections, and a parent cycle each fail the check within 10 s with an error naming the problem, and the world is unchanged.
+  - Refs: ENG-GOAL-025
+- **ENG-SAVE-081** (MUST): A stored block's memory is freed only once no table, write, waiting capture, or snapshot refers to it.
+  - Accept: With a write slowed by a test hook, forcing a merge of a test area's stored blocks during the write gives a file that holds the captured state, and the stored-block memory returns to its level before the write within one frame after the write ends.
 
 ## Open questions
 

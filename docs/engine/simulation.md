@@ -21,7 +21,7 @@ A living world needs time that passes and NPCs whose days follow it, without sim
 
 ### Simulation levels
 
-Every NPC is at one of three levels:
+Every NPC is at one of three levels, unless it is inert, a state outside the levels:
 
 | Level | Applies to | What it does |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ The engine has no weeks, months, or seasons. A game adds its calendar as query f
 
 Rendering reads the time of day as a fraction of a day to draw the day-night cycle.
 
-A day has 24 clock hours by default, of 60 minutes. The default rate is 30, so a day lasts 48 real minutes. The game sets the day and time a new game starts at, by default day 1 at 08:00. Because the clock must not drift across frame rates (ENG-ARCH-002), it counts in integers: whole clock milliseconds, with the remainder of each tick carried to the next.
+A day has 24 clock hours by default, of 60 minutes. The default rate is 30, so a day lasts 48 real minutes. The game sets the day and time a new game starts at, by default day 1 at 08:00. Because the clock must not drift across frame rates (ENG-ARCH-002), it counts in integers: each tick adds the clock rate times 1,000 clock milliseconds, divided by the tick rate; the whole quotient advances the clock, and the remainder is carried to the next tick and saved with the clock.
 
 ### Daily routines
 
@@ -72,13 +72,21 @@ periods = [
 ]
 ```
 
-Each placement binds the roles to markers in a new `roles` field of its entity, so ten guards share one routine and each has their own post and bed. A role the routine names and the placement doesn't bind is invalid content. Two different character entries that want one routine must each hold a copy; a shared kind can be added later without changing existing content.
+Each placement binds the roles to markers in a new `roles` field of its entity, so ten guards share one routine and each has their own post and bed. A marker is named as a placed entity, `<place entry>#<name>`, or by its bare name when it is in the same place entry:
+
+```toml
+roles = { post = "gate_west", bed = "barracks#bunk_3", square = "market#stall_row" }
+```
+
+A role the routine names and the placement doesn't bind is invalid content. Two different character entries that want one routine must each hold a copy; a shared kind can be added later without changing existing content.
+
+The character entry may set `pace`, the NPC's walking speed in meters per second, which must be positive; the default is 1.4 m/s.
 
 A spawned NPC has no placement, so it has no roles. It ignores its entry's routine, and game code or AI drives it. Spawned reinforcements therefore keep no schedule, and a resident who arrives late is placed in a conditional area (ENG-ENT, Entity definitions).
 
 The NPC's **current plan** is the first whose condition holds. The **current period** is the latest one that has started today, or before the first start time, the plan's last period, so a day wraps around. A routine's result therefore depends only on the clock and on world state, as ADR-0014 requires.
 
-A live NPC's plan is rechecked at period changes and by the routine refresh effect, as with conditional areas (ENG-WORLD, Conditional areas). A quest step that changes a variable therefore doesn't turn an NPC around in front of the player mid-period unless it runs the refresh. An unloaded NPC has no plan between derivations: each one reads current world state, so a change reaches it at once, where nobody sees it. An NPC that spawns takes its plan from that derivation, and follows the live rule from then on.
+A live NPC's plan is rechecked at period changes, by the routine refresh effect, and when hot reload changes its entry (see Saves and hot reload), as with conditional areas (ENG-WORLD, Conditional areas). A quest step that changes a variable therefore doesn't turn an NPC around in front of the player mid-period unless it runs the refresh. An unloaded NPC has no plan between derivations: each one reads current world state, so a change reaches it at once, where nobody sees it. An NPC that spawns takes its plan from that derivation, and follows the live rule from then on.
 
 An NPC on its way walks. At its marker it does its period's activity, and one that spawns there starts it at once, with no walk.
 
@@ -103,11 +111,11 @@ The last row is a visible inconsistency: an NPC can be found behind a door that 
 
 Selection follows ENG-GOAL-028 and ENG-GOAL-035. It reruns a few times per second, and fills the NPC budget in this order:
 
-1. **Engaged NPCs**, wherever they are, take their places at once, by the next tick, from the farthest NPC that isn't engaged. If more are engaged than the budget allows, the nearest get places.
-2. **NPCs inside the radius** fill the remaining places, nearest first. To keep two NPCs at nearly equal distance from swapping, one already fully simulated keeps its place until a rival inside the radius is closer by the **selection margin**. "Nearest" therefore means nearest within the margin.
-3. **NPCs in the margin band**, further than the radius but within the radius plus the margin, keep their places only while no NPC inside the radius needs one. So an NPC walking along the radius with room in the budget doesn't flip between levels. An NPC enters full simulation only from inside the radius, and beyond the band it leaves.
+1. **Engaged NPCs**, wherever they are, take their places at once, from the farthest NPC that isn't engaged. If more are engaged than the budget allows, the nearest get places. Adding the first engagement reason to an NPC triggers a selection run at the next tick boundary that applies only this step, so an engaged NPC is fully simulated from the next tick.
+2. **NPCs inside the radius** fill the remaining places in order of their **rank**: their distance, less the **selection margin** for an NPC already fully simulated. One that is fully simulated therefore keeps its place until a rival inside the radius is closer by the margin, so two NPCs at nearly equal distance don't swap.
+3. **NPCs in the margin band**, further than the radius but within the radius plus the margin, rank after every NPC inside the radius, and only those already fully simulated keep their places, while places remain. So an NPC walking along the radius with room in the budget doesn't flip between levels. An NPC enters full simulation only from inside the radius, and beyond the band it leaves.
 
-An exact tie anywhere goes to the lower persistent ID. Inert NPCs never qualify.
+Distances for selection are 3D, from the player. An exact tie anywhere goes to the lower persistent ID. Inert NPCs never qualify.
 
 An NPC is **engaged** while the transient `Engaged` component on it holds at least one **engagement reason**, such as `conversation` or `combat`. Whatever engages an NPC adds its own reason and removes only that reason, so one engager never ends another's engagement: the dialogue and quests spec and the combat spec define when, and game code can add reasons of its own (ADR-0025).
 
@@ -119,7 +127,7 @@ An NPC can be loaded and visible yet outside full simulation, for example beyond
 
 Its route comes from the route graph (see Routes), and it ignores collision. So a reduced NPC can pass through another NPC or a closed door. The nearest NPCs are fully simulated, so it happens no closer than the last of them, which in a crowd can still be in plain view.
 
-An NPC updates at 4 Hz, staggered across ticks, with animation advanced from its speed. Reduced simulation shares the AI and NPCs budget (ENG-ARCH, Frame budget), with about 0.3 ms per tick for 200 NPCs. The walking pace is 1.4 m/s unless the character entry sets another.
+An NPC updates at 4 Hz, staggered across ticks, with animation advanced from its speed. Reduced simulation shares the AI and NPCs budget (ENG-ARCH, Frame budget), with about 0.3 ms per tick for 200 NPCs. The walking pace is the character entry's `pace` (see Daily routines).
 
 ### Unloaded NPCs
 
@@ -135,7 +143,7 @@ Derivation runs on the main thread, so it may read nothing that isn't in memory.
 
 A cooked **visitor list** on each area names the routine NPCs that can stand in it, or whose routes pass within its load distance. It is built with the routine table. Derivation runs on those NPCs, and on a stored NPC the area holds, except suspended and inert ones:
 
-- **At an area's spawn**: just before it spawns, the world layer derives each one, in the slices of spawning. An NPC that belongs elsewhere doesn't spawn. An NPC that belongs here is moved here with ENG-WORLD's operation for moving a stored entity, and spawns at its derived position.
+- **At an area's spawn**: just before it spawns, the world layer derives each one, in the slices of spawning. An NPC that belongs elsewhere doesn't spawn, and its holder and state stay unchanged, even when it is held by the spawning area and belongs in an unloaded one; the holder rule applies only to an NPC moved into a loaded area. An NPC that belongs here is moved here with ENG-WORLD's operation for moving a stored entity, and spawns at its derived position.
 - **While areas are loaded**: a rolling check derives the unloaded NPCs in loaded areas' visitor lists. An NPC whose derived position has come within the **arrival distance** of the focus, just past the region's view distance, spawns there and walks on under reduced simulation. Its holder follows ENG-WORLD's rules for a moving live entity. The player sees people walk into town at dawn.
 
 The view distance bounds what the player can see (ENG-WORLD, Beyond the loaded areas), so an arrival needs no line-of-sight test. The exception is an NPC whose route starts inside the view distance, in a sealed area with a short load distance. It appears at its route's start, in that area's doorway, which is the cost of the short distance.
@@ -144,7 +152,7 @@ A route stretch beyond every area's load distance is on no list, so a traveler t
 
 The cooker adds the visitors' assets to the area's asset list, so an arrival doesn't wait for assets, at the cost of memory for NPCs who aren't there at the moment. The cooker's worst-case report includes them.
 
-Query functions must answer alike for a loaded and an unloaded NPC (ENG-ENT, Entities that aren't loaded). So entity access returns the derived position when it reads the `Transform` of an unloaded NPC with a routine. Inside a plan's condition, a position query reads the stored position instead, so two NPCs' routines can't depend on each other in a cycle.
+Query functions must answer alike for a loaded and an unloaded NPC (ENG-ENT, Entities that aren't loaded). So entity access returns the derived position when it reads the `Transform` of an unloaded NPC with a routine. Inside a plan's condition, a position query reads the stored position instead, and `on_plan` is invalid content, so two NPCs' routines can't depend on each other in a cycle.
 
 A move makes a pristine NPC stored, with an entry in the area record, like any other move. An NPC near no area the player has been to stays pristine, so world state keeps growing with what the player changed (ENG-SAVE, Area and destroyed records).
 
@@ -165,13 +173,13 @@ An NPC doesn't change position at a switch, so no switch shows.
 
 Some NPCs must leave their routine for a while: during a conversation, or as a companion following the player. A plan can't express this, because a plan names places.
 
-An effect or game code **suspends** an NPC's routine, and another **releases** it. While suspended, the routine moves it no longer. Derivation skips it, so an unloaded suspended NPC stays where it was stored, and a game system or AI decides what it does. On release, it walks from where it is to its current period's position.
+An effect or game code **suspends** an NPC's routine, and another **releases** it. While suspended, the routine moves it no longer. Derivation skips it, so an unloaded suspended NPC stays where it was stored, and a game system or AI decides what it does. On release, a live NPC walks from where it is to its current period's marker, with full pathfinding if it is fully simulated and along the route graph if it is reduced. A stored NPC takes its derived position at its next derivation, with no walk.
 
 The engine never suspends a routine on its own. So whether a conversation holds an NPC against its routine stays each game's rule, and the dialogue and quests spec gives a game the means.
 
 The cost is that a forgotten release leaves an NPC stuck, so development builds warn about an NPC suspended longer than a set time.
 
-A suspended NPC stays eligible for full simulation, so a companion keeps its AI.
+A suspended NPC stays eligible for full simulation, so a companion keeps its AI. At reduced simulation it stands still, since it has no route to follow.
 
 Suspension is a persistent component, so it is saved. Suspending twice is the same as once, and releasing an NPC that isn't suspended does nothing. The warning comes after one in-game day.
 
@@ -190,7 +198,7 @@ The time skip effect jumps the clock forward, for sleeping, waiting, or travel t
 1. It runs as a deferred effect, at a tick boundary, like other effects (ENG-ARCH, Logic in content).
 2. Live NPCs that are not suspended, inert, or engaged are moved to their derived positions, as teleports. Those whose position lies in an unloaded area are stored there.
 3. The rolling check runs for every listed NPC at once.
-4. It sends one event with the time skipped, so game systems can catch up.
+4. It sends one `time_skipped` event with the time skipped, in the tick the clock moves, before the slices of steps 2 and 3 begin, so a game system reads the new clock and the old NPC positions and can catch up.
 
 A skip of no time does nothing. A skip that runs while another is settling waits until that one ends.
 
@@ -266,7 +274,7 @@ Loading a save spawns areas as usual, so a routine NPC that was live at the save
   - Accept: The cook fails with an error naming the placement and the role.
 - **ENG-SIM-009** (MUST): A routine whose last plan has a condition is invalid content.
   - Accept: The cook fails with an error naming the entry.
-- **ENG-SIM-010** (MUST): A live NPC's plan is rechecked at period changes and by the routine refresh, and at no other time, and every derivation reads current world state.
+- **ENG-SIM-010** (MUST): A live NPC's plan is rechecked at period changes, by the routine refresh, and on hot reload of its entry, and at no other time, and every derivation reads current world state.
   - Accept: Changing a variable a plan reads mid-period changes nothing for a live test NPC until the next period or a `refresh_routine`. For an unloaded test NPC, `on_plan` shows the new plan at once.
 - **ENG-SIM-011** (MUST): An NPC following its routine sets off at its period's start time.
   - Accept: A fully simulated test NPC starts walking within 1 s of the period's start, in real time.
@@ -277,7 +285,7 @@ Loading a save spawns areas as usual, so a routine NPC that was live at the save
 - **ENG-SIM-014** (MUST): An exact tie in selection goes to the lower persistent ID.
   - Accept: With 51 NPCs starting unselected and two at equal distance for 50th place, the lower ID is fully simulated, in each of 10 runs.
 - **ENG-SIM-015** (MUST): An engaged NPC gets full simulation by the next tick after it is engaged.
-  - Accept: With 50 NPCs fully simulated, engaging a reduced NPC gives it full simulation in the next tick, and exactly 50 remain.
+  - Accept: With 50 NPCs fully simulated, engaging a reduced NPC in the tick right after a periodic selection run gives it full simulation in the next tick, and exactly 50 remain.
 - **ENG-SIM-016** (MUST): With room in the budget, a fully simulated NPC leaves full simulation only once it is further than the radius plus the selection margin.
   - Accept: A test NPC oscillating ±1 m around the radius, with room in the budget, stays at full simulation over 60 s, and drops to reduced once it is 6 m past the radius.
 - **ENG-SIM-017** (MUST): A live NPC outside full simulation follows its routine along its route.
@@ -299,15 +307,15 @@ Loading a save spawns areas as usual, so a routine NPC that was live at the save
 - **ENG-SIM-025** (MUST): Reading the position of an unloaded NPC with a routine gives its derived position, except inside a plan's condition.
   - Accept: With no variable changed since the period started, a condition reading a test NPC's distance to a marker gives the same result, within 2 m, while the NPC is live and while unloaded at the same clock time. A plan's condition reading the position of an NPC whose plan reads its own terminates, and reads the stored position.
 - **ENG-SIM-026** (MUST): Derivation changes no world state for an NPC it hasn't moved into a loaded area.
-  - Accept: Saving after a full in-game day, with 100 test NPCs in areas the player never came near, adds no entry for them to the area record and no stored state.
+  - Accept: Saving after a full in-game day, with 100 test NPCs in areas the player never came near, adds no entry for them to the area record and no stored state. A stored test NPC held by area A whose derived position lies in unloaded area B leaves the area record unchanged when A spawns, and doesn't spawn.
 - **ENG-SIM-027** (MUST): The time skip moves the clock forward by the given time and sends one event with that time.
-  - Accept: `advance_clock(8, 0)` at 22:00 of day 3 gives 06:00 of day 4, and one event of 8 clock hours. `advance_clock(0, 90)` skips 90 clock minutes. `advance_clock(0, 0)` changes nothing and sends no event. A negative literal is invalid content, reported with its position. Two skips queued in one tick both apply, the second after the first has settled.
+  - Accept: `advance_clock(8, 0)` at 22:00 of day 3 gives 06:00 of day 4, and one event of 8 clock hours. `advance_clock(0, 90)` skips 90 clock minutes. `advance_clock(0, 0)` changes nothing and sends no event. A negative literal is invalid content, reported with its position. Two skips queued in one tick both apply, the second after the first has settled. A test system reading the event sees the new clock and the NPCs' positions from before the skip.
 - **ENG-SIM-028** (MUST): When a time skip has settled, live NPCs that are not suspended, inert, or engaged stand at their derived positions.
   - Accept: With four test NPCs in view, one plain, one suspended, one inert, and one engaged, 8 clock hours are skipped. When `time_skip_settling()` turns false, the first stands at its derived position and is marked as teleported, and the others haven't moved.
 - **ENG-SIM-029** (MUST): A suspended routine moves its NPC no longer, whether it is live or unloaded.
-  - Accept: A suspended test NPC, left unloaded over a full in-game day, is where it was stored when its area next spawns.
+  - Accept: A suspended test NPC, left unloaded over a full in-game day, is where it was stored when its area next spawns. A suspended live test NPC at reduced simulation, beyond the radius, doesn't move over a full in-game day.
 - **ENG-SIM-030** (MUST): A released NPC walks from where it is to its current period's position.
-  - Accept: A test NPC released 30 m off its route walks to its marker, with no teleported mark.
+  - Accept: A test NPC released 30 m off its route walks to its marker, with no teleported mark. A stored test NPC released while unloaded is at its derived position when its area next spawns.
 - **ENG-SIM-031** (MUST): Suspension survives a save and load.
   - Accept: `routine_suspended` gives the same result before and after a save and load.
 - **ENG-SIM-032** (SHOULD): Development builds warn about an NPC suspended for longer than one in-game day.
@@ -318,7 +326,7 @@ Loading a save spawns areas as usual, so a routine NPC that was live at the save
   - Accept: Editing a live test NPC's current period sends it to the new marker within 2 s of the save, and an unloaded one is found at the new position when its area next spawns. Binding a role of an NPC in an unloaded area to a marker in a loaded area puts it on that area's visitor list, and it arrives under ENG-SIM-024.
 - **ENG-SIM-035** (MUST): A route's result is deterministic for a pair of markers, and reading a point along it takes at most 5 µs on the reference machine.
   - Accept: The same two markers in two runs give equal routes, and equal points for equal distances along them. A benchmark of 10,000 reads averages at most 5 µs.
-- **ENG-SIM-036** (MUST): The cooker rejects invalid routines: an `at` that isn't `HH:MM` inside the day, two periods of a plan with one start time, a plan with no periods, a role's marker in another region than the placement, and an activity that doesn't exist.
+- **ENG-SIM-036** (MUST): The cooker rejects invalid routines: an `at` that isn't `HH:MM` inside the day, two periods of a plan with one start time, a plan with no periods, a role's marker in another region than the placement, an activity that doesn't exist, `on_plan` in a plan's condition, a role bound to no placed entity, and a `pace` that isn't positive.
   - Accept: Each case fails the cook with an error naming the entry and its position.
 - **ENG-SIM-037** (MUST): An NPC in another region than its markers stays where it is, with one warning.
   - Accept: A test NPC moved to another region by an effect isn't moved by its routine, and logs one warning naming it.

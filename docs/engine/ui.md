@@ -83,9 +83,11 @@ A **screen** is a Rust type that declares its widget tree in step 4, reading the
 
 **Input focus**: the topmost modal screen holds **input focus**. It alone moves its focus and receives pointer input. Screens below it still draw. Unless it passes input, the action sets of the screens below it and of the state are disabled while it is open, so opening the inventory stops the player walking. Without a modal screen, no screen holds input focus, and only action sets reach the screens and the simulation, as ENG-PLAT orders them.
 
-**Opening and closing**: screen code, game code, and effects request that a screen open or close. Requests take effect at the end of step 4, so a newly opened screen handles input from the next frame. The back action closes the topmost modal screen unless the screen handles it itself.
+**Opening and closing**: screen code, game code, and effects request that a screen open or close. Requests take effect at the end of step 4 of frame N. The screen's action sets are enabled, and those it blocks disabled, from frame N + 1 on, so a key held under it doesn't reach the screens below. It is first declared in step 4 of frame N + 1, its default focus is set at the end of that declaration, and its widgets take input from frame N + 2, since step 1 hits the previous frame's layout. The back action closes the topmost modal screen unless that screen declared, in the previous frame's step 4, that it handles back itself, as a rebinding screen does while it listens for an input.
 
-**Pausing**: opening a pausing screen in Play requests Paused, and closing the last pausing screen requests Play again. A screen opened on top of the state's screens stays open through the transitions between Play and Paused; every other state transition closes it.
+**Mouse capture**: opening a modal screen releases mouse capture and shows the OS cursor (ENG-PLAT, OS events). Closing the last modal screen requests capture again if capture was on when the first of them opened.
+
+**Pausing**: opening a pausing screen in Play requests Paused, and closing the last pausing screen requests Play again. A screen opened on top of the state's screens stays open through transitions among Play, Paused, and Hold, in any order, so a teleport during a conversation keeps the dialogue screen open through the Hold; every other state transition closes it.
 
 A game that needs different pausing, such as a dialogue screen that pauses only some of the time, opens or requests states itself.
 
@@ -95,7 +97,7 @@ Each screen has at most one **focused widget**. Only the screen that holds input
 
 **Menu actions**: the engine registers the actions that every screen uses, in a menu action set (ENG-PLAT, Bindings): navigate (a 2D axis), confirm, back, previous page, and next page. Games bind them in their default bindings like any action, so menus are rebindable. Navigate receives key repeat (ENG-PLAT, From device input to action values), so holding a direction scrolls through a list.
 
-**Spatial navigation**: a navigate input moves focus to the nearest focusable widget in that direction, measured between the widgets' rectangles in the previous frame's layout. A screen can override this:
+**Spatial navigation**: a navigate input moves focus to the nearest focusable widget in that direction, in the previous frame's layout. A navigate input's direction is its dominant axis. Only widgets whose center lies past the focused widget's leading edge in that direction count, and each scores the gap from the focused widget's leading edge to its own near edge along the direction, plus twice the offset between the two centers across it; the lowest score wins, and a tie goes to the earlier widget in tree order. A screen can override this:
 
 - **Explicit neighbor**: a widget names the widget that a direction leads to.
 - **Focus group**: a container whose children are navigated among themselves first. A group can wrap at its edges, as a row of an inventory grid does, and can remember its last focused child, so leaving and re-entering a tab bar returns to the same tab.
@@ -104,7 +106,7 @@ When a screen opens, focus goes to the widget the screen names as its default, o
 
 **Pointer and focus**: the last device used decides how focus shows. Moving the mouse shows the cursor, and hovering a focusable widget focuses it. Pressing a gamepad or keyboard input hides the cursor and shows the focus highlight. A screen has one focus whichever device is used, so switching devices never leaves two widgets highlighted. Clicking a widget activates it like confirm, and the scroll wheel scrolls the scroll area under the cursor.
 
-Sticks and the d-pad have no OS repeat, so the UI toolkit repeats their navigation itself (ENG-PLAT, From device input to action values). A stick deflected past half its range, or a d-pad direction held, moves focus once, and moves it again after 0.4 s and then every 0.1 s while held, like key repeat. The nearest widget in a direction scores the distance along the direction plus twice the offset across it, and only widgets whose center lies ahead count.
+Sticks and the d-pad have no OS repeat, so the UI toolkit repeats their navigation itself (ENG-PLAT, From device input to action values). A stick deflected past half its range, or a d-pad direction held, moves focus once, and moves it again after 0.4 s and then every 0.1 s while held, like key repeat.
 
 The engine has no on-screen keyboard. Every engine screen that has a text field gives it a default, such as a save's name, so play with a gamepad alone never requires typing.
 
@@ -134,7 +136,7 @@ The UI scale setting ranges from 75 % to 150 % in steps of 5 %, with a default o
 | UI (this spec) | UI scale, subtitle settings (see Subtitles) |
 | Localization | Language (ENG-GOAL-023), voice language (ENG-LOC, Voice clips and language packages) |
 
-**Applying**: a changed setting applies at once, so the player sees or hears its effect while still on the settings screen. A setting registered as **risky**, one that can leave the player unable to see or use the screen, asks for confirmation after the change and reverts to its previous value after 15 s without it. Window mode, display, and UI scale are risky.
+**Applying**: a changed setting applies at once, so the player sees or hears its effect while still on the settings screen. A setting registered as **risky**, one that can leave the player unable to see or use the screen, asks for confirmation after the change and reverts to its previous value after 15 s without it. Window mode, display, and UI scale are risky. The confirmation is a modal screen that only confirm or revert closes, and its 15 s run on real frame time, so they run in Paused too. Closing the settings screen, a state transition, or exit while it is open reverts the change before anything is written.
 
 **Storage**: settings and binding overrides are stored in one file in the user data directory (ENG-PLAT, File system paths), written when the settings screen closes and at exit, with an atomic replace. On start, a setting missing from the file takes its default. A value that is invalid, or a name no setting is registered under, is dropped with a warning, and the other settings load.
 
@@ -199,7 +201,7 @@ Moving a stack moves all of it; a separate action asks for a count with a slider
 
 #### Mod list
 
-The mod list shows the installed mods in load order: each one active or inactive, with its errors if it was disabled (ENG-DATA-033) and the conflicts it is part of (ENG-GOAL-021). The player turns mods on and off and moves them in the load order. Changes take effect at the next start, when Boot cooks the changed mods (ENG-LOOP, Built-in state lifecycles), and the screen offers to restart.
+The mod list shows the installed mods in load order: each one active or inactive, with its errors if it was disabled (ENG-DATA-033) and the conflicts it is part of (ENG-GOAL-021). The player turns mods on and off and moves them in the load order. Changes take effect at the next start, when Boot cooks the changed mods (ENG-LOOP, Built-in state lifecycles), and the screen offers to restart. It also shows what ENG-MOD requires of it: each mod's state for this run, such as skipped or broken (ENG-MOD-021), both versions next to a disabled mod's errors (ENG-MOD-007), and conflicts grouped by pair of mods with a count (ENG-MOD-035).
 
 #### Screens of the built-in states
 
@@ -222,13 +224,13 @@ The subtitle screen is an overlay that shows the subtitles of barks (ENG-DLG, Ba
 | Background opacity | 0 to 100 % | 50 % |
 | Speaker names | On, off | On |
 
-With conversation subtitles off, the dialogue screen still shows the speaker's name, if that setting is on, and the choices. A bark's subtitle shows only while its speaker is within the bark subtitle distance of the camera and in front of it. The distance is a game setting.
+With conversation subtitles off, the dialogue screen still shows the speaker's name, if that setting is on, and the choices, and a line without a clip in the current voice language still shows its text, since nothing else would carry it. A bark's subtitle shows only while its speaker is within the bark subtitle distance of the camera and in front of it, meaning the direction from the camera to the speaker makes an angle below 90° with the camera's forward direction. The distance is a game setting, set at registration.
 
-The bark subtitle distance defaults to 15 m. Text sizes are 28, 36, and 46 UI units. Several barks at once stack, newest at the bottom, up to 3.
+The bark subtitle distance defaults to 15 m. Text sizes are 28, 36, and 46 UI units; the text size setting overrides the size of the theme's subtitle text style. Several barks at once stack, newest at the bottom, up to 3; a fourth removes the oldest.
 
 #### Notifications
 
-The notification screen is an overlay that shows short messages, such as "Journal updated" or "Received: 3 arrows". Engine code, game code, and the engine's `notify(text)` effect post them, with a text key and optional values. The effect puts the message in a transient queue in the world, which the overlay reads, since the world layer can't call screens (ENG-ARCH, Crate layering). Messages are transient: a save drops them.
+The notification screen is an overlay that shows short messages, such as "Journal updated" or "Received: 3 arrows". Engine code, game code, and the engine's `notify(key, values)` effect post them, with a text key and optional passed values. The effect puts the message in a transient queue in the world, which the overlay reads, since the world layer can't call screens (ENG-ARCH, Crate layering). Messages are transient: a save drops them.
 
 Up to 4 messages show at once, each for 4 s and then fading out over 0.5 s; further messages wait in order. A message posted in Paused shows at once, since overlays draw in every state.
 
@@ -268,7 +270,7 @@ The budget scene is the inventory's transfer view with 200 stacks on each side, 
 ## Requirements
 
 - **ENG-UI-001** (MUST): Every default screen can be operated with a gamepad alone.
-  - Accept: A scripted run of the test game with only gamepad input starts a new game, equips an item in the inventory, picks a choice in a conversation, changes a volume and rebinds an action in the settings, saves, loads that save, and quits to the main menu, with no keyboard or mouse event.
+  - Accept: A scripted run of the test game with only gamepad input starts a new game, equips an item in the inventory, moves part of a stack in a transfer view with the count slider, picks a choice in a conversation, changes a volume and rebinds an action in the settings, disables a mod and moves another in the load order in the mod list, saves, loads that save and confirms the mod-difference prompt, and quits to the main menu, with no keyboard or mouse event.
 - **ENG-UI-002** (MUST): Every default screen can be operated with a keyboard alone.
   - Accept: The ENG-UI-001 run, scripted with only keyboard input, completes with no gamepad or mouse event.
 - **ENG-UI-003** (MUST): A game can register its own screen in place of any default screen, without changes to engine source.
@@ -283,18 +285,18 @@ The budget scene is the inventory's transfer view with 200 stacks on each side, 
   - Accept: In a test screen with a 3 × 3 grid of buttons and focus on the center, each of the four directions focuses the adjacent button. With an explicit neighbor set for right, right focuses that neighbor instead.
 - **ENG-UI-008** (MUST): A focus group that wraps moves focus from its last child to its first in the direction of travel.
   - Accept: In a wrapping test row of 5 buttons, right on the fifth focuses the first, and left on the first focuses the fifth.
-- **ENG-UI-009** (MUST): A screen has exactly one focused widget, shown by the cursor's hover after mouse input and by the focus highlight after gamepad or keyboard input.
+- **ENG-UI-009** (MUST): A screen has at most one focused widget, and exactly one whenever it has a focusable widget, shown by the cursor's hover after mouse input and by the focus highlight after gamepad or keyboard input.
   - Accept: On a test menu, moving the mouse over the second button and then pressing down on a gamepad shows the cursor hidden and the highlight on the third button in the next frame, with no other widget highlighted.
 - **ENG-UI-010** (MUST): A newly opened screen focuses the widget it names as its default.
-  - Accept: Opening the pause menu focuses resume, the default it names, in the frame it first draws.
+  - Accept: Opening the pause menu focuses resume, the default it names, at the end of its first declaration, so the frame it first draws shows resume focused.
 - **ENG-UI-011** (MUST): Only the topmost modal screen receives pointer and navigation input.
   - Accept: With a confirmation dialog open over the inventory, a click on an inventory row outside the dialog and a navigate input change neither the inventory's focus nor the world.
 - **ENG-UI-012** (MUST): A modal screen that doesn't pass input disables the action sets of the screens below it and of the state while it is open.
   - Accept: With a non-pausing test inventory open in Play, holding the forward input for 2 s moves the player 0 m. After closing it, the still-held input moves the player without a press edge.
 - **ENG-UI-013** (MUST): Opening a pausing screen in Play requests Paused, and closing the last pausing screen requests Play.
   - Accept: Opening the inventory as a pausing screen enters Paused at the start of the next frame; opening and closing a second pausing screen on top keeps Paused; closing the inventory then enters Play.
-- **ENG-UI-014** (MUST): A screen opened in a frame handles input from the next frame on.
-  - Accept: A confirm edge in the same frame as a request to open a test dialog doesn't activate the dialog's default button; a confirm edge in the next frame does.
+- **ENG-UI-014** (MUST): A screen opened in frame N masks the input below it from frame N + 1 and takes widget input from frame N + 2.
+  - Accept: A confirm edge in frame N, when a test dialog is requested, or in frame N + 1 doesn't activate the dialog's default button; a confirm edge in frame N + 2 does. A movement key held from frame N reaches no tick from frame N + 1 on.
 - **ENG-UI-015** (MUST): The UI scale is the window's height in physical pixels divided by 1080, times the UI scale setting, whatever the display's scale factor.
   - Accept: A test panel 100 UI units high measures 100 px at 1920×1080, 200 px at 3840×2160, and 150 px at 1920×1080 with the setting at 150 %. On a display with a scale factor of 1.5, it measures the same as at 1.0.
 - **ENG-UI-016** (MUST): Glyphs are rasterized at their final size in physical pixels.
@@ -320,7 +322,7 @@ The budget scene is the inventory's transfer view with 200 stacks on each side, 
 - **ENG-UI-026** (MUST): A changed setting applies before the settings screen closes.
   - Accept: Lowering the music volume by 50 % on the settings screen lowers the music bus by 6 ± 0.5 dB within 100 ms, with the screen still open.
 - **ENG-UI-027** (MUST): A risky setting reverts to its previous value 15 s after the change unless the player confirms it.
-  - Accept: Changing the window mode and giving no input restores the previous mode 15 ± 0.1 s later; confirming within 15 s keeps the new mode.
+  - Accept: Changing the window mode and giving no input restores the previous mode 15 ± 0.1 s later; confirming within 15 s keeps the new mode. Quitting the game 5 s after changing it leaves the previous mode in `settings.toml`.
 - **ENG-UI-028** (MUST): Player settings persist across restarts and are not part of saves.
   - Accept: Changing 3 settings, quitting, and restarting shows the 3 new values. Loading a save made before the changes keeps them.
 - **ENG-UI-029** (MUST): An invalid value or an unknown name in the settings file is dropped with a warning, and every other setting loads.
@@ -348,11 +350,17 @@ The budget scene is the inventory's transfer view with 200 stacks on each side, 
 - **ENG-UI-040** (MUST): Mod list changes take effect at the next start.
   - Accept: Turning off an active test mod and moving another up in the mod list changes nothing in the running game; after a restart, the first mod's content is gone and the order is the new one.
 - **ENG-UI-041** (MUST): A bark's subtitle shows only while its speaker is within the bark subtitle distance of the camera and in front of it.
-  - Accept: With a distance of 15 m, a test bark 10 m in front of the camera shows its subtitle; one 20 m in front and one 10 m behind don't.
+  - Accept: With a distance of 15 m, a test bark 10 m in front of the camera shows its subtitle; one 20 m in front and one 10 m behind don't. A fourth bark at once removes the oldest of the three shown.
 - **ENG-UI-042** (MUST): The `notify` effect shows its message in the notification overlay.
   - Accept: A test effect list with 6 `notify` effects shows 4 messages at once, and the other 2 after the first ones fade, in order.
 - **ENG-UI-043** (MUST): The UI update stays within 1.0 ms per frame in the budget scene.
   - Accept: On the reference machine, 60 s of navigating the budget scene with a gamepad, after its first frame, gives a 99th-percentile UI update time of at most 1.0 ms on the per-phase timers.
+- **ENG-UI-044** (MUST): A screen opened on top of the state's screens stays open through transitions among Play, Paused, and Hold.
+  - Accept: A test conversation whose effect teleports the player 2 km into an unloaded area keeps the dialogue screen open through the Hold, and the conversation continues after it; quitting to the main menu closes it.
+- **ENG-UI-045** (MUST): Spatial navigation moves focus to the candidate ahead with the lowest score: the gap along the direction plus twice the center offset across it.
+  - Accept: On a test screen with the focused button at the left, one candidate 100 units right and 60 units up and another 160 units right in line, pressing right focuses the second (score 160) over the first (score 220). A diagonal stick input mostly to the right acts as right.
+- **ENG-UI-046** (MUST): Opening a modal screen releases mouse capture, and closing the last one restores it if it was on.
+  - Accept: Opening the inventory during mouse-look shows a free OS cursor, and mouse-look deltas read 0; closing it captures the mouse again.
 
 ## Open questions
 

@@ -36,8 +36,8 @@ Dependency rules:
 
 - An engine crate depends only on engine crates in lower layers. Same-layer dependencies are not allowed. The rules cover every dependency kind, including dev- and build-dependencies.
 - No engine crate depends on a game crate.
-- The facade crate is alone in the top layer. It owns the main loop and depends on the editor crate only behind a cargo feature, so release builds can leave the editor out (ENG-GOAL-017).
-- Native code is wrapped once. A crate builds native code if it has a `links` key or a `cc` or `cmake` build-dependency. Each such crate is used by exactly one workspace crate, the wrapper, which exposes a safe API (ADR-0001). A third-party safe binding may sit between them. Pure Rust bindings to OS APIs, such as `windows-sys`, build no native code and are exempt.
+- The facade crate is alone in the top layer. It owns the main loop and depends on the editor crate only behind a cargo feature, so release builds can leave the editor out (ENG-GOAL-017). A game enables the editor only through an `editor` feature of its own that forwards to the facade's, off by default, and release builds build each game on its own (`-p <game>`), so feature unification across the workspace can't link the editor into a release binary (ENG-ARCH-046).
+- Native code is wrapped once. A crate builds native code if it has a `links` key or a build-dependency on a native build tool: `cc`, `cmake`, `cxx-build`, `nasm-rs`, or `autotools`. The allowlist file below holds that tool list, so a new build tool is one added line. Each such crate is used by exactly one workspace crate, the wrapper, which exposes a safe API (ADR-0001). A third-party safe binding may sit between them. Pure Rust bindings to OS APIs, such as `windows-sys`, build no native code and are exempt.
 - Render, audio, physics, and the UI toolkit do not depend on the ECS. The world layer extracts what they need, for example what to draw, and passes it through their APIs, so they can be built and tested without a world.
 - Games depend on the facade crate, plus any lower crates they need directly.
 
@@ -108,9 +108,9 @@ The ECS is written for Mudwright (ADR-0002) and lives in its own crate. This sec
 
 #### Entity identity
 
-Runtime entity IDs are reused after a despawn, and world streaming despawns whole areas. So some entities are **persistent entities**: besides its runtime ID, each has a **persistent ID**, and only persistent entities can be saved as entities or referenced across areas. A starting item has a persistent ID derived from its carrier from the start, but while it hasn't changed it has no runtime entity of its own or area-record entry, and is saved as part of its carrier's definition (ENG-ENT, ADR-0012). The spec that spawns an entity decides whether it is persistent, and makes persistent every entity it allows to be saved or referenced across areas: ENG-WORLD for placed entities, ENG-ENT for entities spawned from defining entries. An entity spawned without a persistent ID, such as a projectile, is transient: it isn't saved as an entity and can't be referenced across areas.
+Runtime entity IDs are reused after a despawn, and world streaming despawns whole areas. So some entities are **persistent entities**: besides its runtime ID, each has a **persistent ID**, and only persistent entities can be saved as entities or referenced across areas. A starting item of a placed carrier has a placed ID derived from its carrier's from the start, but while it hasn't changed it has no runtime entity of its own or area-record entry, and is saved as part of its carrier's definition (ENG-ENT, ADR-0012); a starting item of a carrier spawned during play has a spawned ID (ENG-ENT, Starting items). The spec that spawns an entity decides whether it is persistent, and makes persistent every entity it allows to be saved or referenced across areas: ENG-WORLD for placed entities, ENG-ENT for entities spawned from defining entries. An entity spawned without a persistent ID, such as a projectile, is transient: it isn't saved as an entity and can't be referenced across areas.
 
-- Entities placed by content get a persistent ID derived from their place entry and their name within it, and their starting items one derived from the carrier's (ENG-ENT, Starting items), so content and mods can name them. Names are unique within a place entry. The ID stays the same across loads and builds as long as the place entry and the name do.
+- Entities placed by content get a persistent ID derived from their place entry and their name within it, and the starting items of placed carriers one derived from the carrier's (ENG-ENT, Starting items), so content and mods can name them. Both are placed IDs. Names are unique within a place entry. The ID stays the same across loads and builds as long as the place entry and the name do.
 - Persistent entities spawned during play, including repeated spawns from one content definition, get a fresh persistent ID from a counter kept in world state.
 - The two kinds never collide: persistent IDs are 64-bit, and one bit marks which kind an ID is; ENG-WORLD derives the other 63 bits of placed IDs. Placed IDs are checked for collisions at cook and load time; a collision is reported as invalid content naming both entities.
 
@@ -276,7 +276,7 @@ Conditions and effects are compiled to a small tree form when content is cooked 
 The engine tells three kinds of failure apart:
 
 - **Errors** come from outside the code and can be recovered from: invalid content, corrupt assets, failed I/O, a missing translation. They are ordinary `Result` values and are reported as ENG-GOAL defines. Invalid content never ends the process (ENG-GOAL-032).
-- **Fatal environment errors** come from outside the code and leave the engine unable to run: no suitable GPU, a window that can't be created, a missing file the engine itself needs. They are `Result` values too. The engine shows a message naming the problem, in a native message box when no window exists (ENG-PLAT, File system paths), logs it, and exits cleanly with a non-zero exit code. They produce no crash report, because they are not bugs.
+- **Fatal environment errors** come from outside the code and leave the engine unable to run: no suitable GPU, a window that can't be created, a missing file the engine itself needs, or, during play, a lost GPU device. They are `Result` values too. The engine shows a message naming the problem, in a native message box when no window exists (ENG-PLAT, File system paths), logs it, and exits cleanly with a non-zero exit code. They produce no crash report, because they are not bugs. Unlike after a panic, the world state is sound, so one that happens in Play, or in Paused entered from Play, first writes an autosave at a tick boundary (ENG-REN-034); in any other state none is written.
 - **Panics** are bugs in engine or game code. The dev and release profiles, and any other profile that builds a runnable game, use `panic = "abort"`. A panic hook writes a crash report and then the process ends. A panic on any thread, including worker threads and the audio callback, ends the whole process the same way. Test profiles unwind, as Cargo requires; tests are not shipped.
 
 Abort removes the risk of unwinding across a foreign-function boundary (ADR-0001), so FFI wrappers need no unwind guards. No emergency save is written on a panic: the state of a process that hit a bug can't be trusted, and saving it could damage the save chain. The previous save stays intact (ENG-GOAL-013).
@@ -379,16 +379,14 @@ Each spec depends only on specs before it. What each spec covers is in its summa
 | 20 | Mods | ENG-MOD |
 | 21 | Diagnostics | ENG-DIAG |
 
-The data content spec answers what happens to invalid content, and ADR-0031 answers how fine-grained conflicts are.
-
-This rule also places time and simulation, and main loop and application states, world and areas, entities and inventories, and dialogue and quests. Each spec gets its ID when it is created. Logging, crash reports, and per-phase timers exist from the first spec onward, as part of the core crate.
+Logging, crash reports, and per-phase timers exist from the first spec onward, as part of the core crate.
 
 ## Requirements
 
 - **ENG-ARCH-001** (MUST): No engine crate depends on an engine crate in the same or a higher layer, or on a game crate.
   - Accept: A CI check reads each workspace crate's declaration and the dependencies from `cargo metadata`, of every kind, and finds no such dependency. A crate with neither a layer nor `kind = "game"` fails the check.
 - **ENG-ARCH-002** (MUST): With every timing-dependent worker result applied before the first tick and none arriving during the run, given the same starting state and the same scripted input per tick, the simulation produces the same world state at any frame rate at which no tick is dropped.
-  - Accept: With the dropped-tick count 0 in every run, a test scene with the benchmark scene's NPCs and combat but no streaming, with the test hook that applies every worker result the scene needs before tick 1, and with input and UI commands scripted by tick number through the test hook, is run with frame caps of 30 fps, 45 fps, 60 fps, and none. After 3600 ticks, the serialized world state, including the simulation's random state and the in-game clock, is byte-identical in all four runs, made with one build on one machine.
+  - Accept: With the dropped-tick count 0 in every run, and a test hook that stops ticking after tick 3600, so the frame that runs it runs no further tick and the world state is serialized at that frame's save point, a test scene with the benchmark scene's NPCs and combat but no streaming, with the test hook that applies every worker result the scene needs before tick 1, and with input and UI commands scripted by tick number through the test hook, is run with frame caps of 30 fps, 45 fps, 60 fps, and none. The serialized world state, including the simulation's random state and the in-game clock, is byte-identical in all four runs, made with one build on one machine.
 - **ENG-ARCH-003** (MUST): A frame runs at most the maximum number of ticks, and whole ticks beyond the maximum are dropped, while the fraction of a tick is kept.
   - Accept: With the maximum ticks per frame set to 4, the frame that measures an injected stall of 60.5 ticks runs exactly 4 ticks and leaves half a tick, ± 0.02 tick, in the accumulator. The next frame, at an injected 16.7 ms, runs exactly 1 tick and again leaves half a tick ± 0.02 tick.
 - **ENG-ARCH-004** (MUST): A Rust panic on any thread writes a crash report before the process exits.
@@ -410,7 +408,7 @@ This rule also places time and simulation, and main loop and application states,
 - **ENG-ARCH-011** (MUST): Every build profile that builds a runnable game aborts on panic.
   - Accept: A CI check finds `panic = "abort"` in the dev and release profiles and in every custom profile, and finds that every build command in the `justfile` and in CI that builds a runnable game uses one of those profiles.
 - **ENG-ARCH-012** (MUST): Every crate that builds native code is used by exactly one workspace wrapper crate, unless it is on the allowlist.
-  - Accept: A CI check over the resolved dependency graph of the release build, for the Linux and the Windows target each, finds that every crate with a `links` key or a `cc` or `cmake` build-dependency is a direct dependency of exactly one workspace crate, or of a single third-party binding that is itself a direct dependency of exactly one workspace crate, unless it is listed in the allowlist file.
+  - Accept: A CI check over the resolved dependency graph of the release build, for the Linux and the Windows target each, finds that every crate with a `links` key or a build-dependency on a native build tool in the allowlist file's tool list is a direct dependency of exactly one workspace crate, or of a single third-party binding that is itself a direct dependency of exactly one workspace crate, unless it is listed in the allowlist file.
 - **ENG-ARCH-013** (SHOULD): Rendering stays within its GPU budget.
   - Accept: GPU timer queries over the benchmark scene show a mean GPU frame time of at most the GPU budget in Frame budget.
 - **ENG-ARCH-014** (SHOULD): A frame that runs two simulation ticks takes at most 20 ms of main-thread time.
@@ -434,14 +432,14 @@ This rule also places time and simulation, and main loop and application states,
 - **ENG-ARCH-022** (MUST): In the Paused and Hold states, world state changes only through applied worker results and UI commands.
   - Accept: In the Paused state, with no streaming or hot reload in progress, 600 frames of menu navigation that issue no UI commands leave the serialized world state unchanged. Equipping one item in the paused inventory then changes only that item and the character's equipment. In Hold, 600 frames of the fade while an area streams in, with no UI commands, change the world state only by that area's spawned entities.
 - **ENG-ARCH-023** (RETIRED): Replaced by ENG-ARCH-024; effects no longer cascade within a tick, so there is no depth limit.
-- **ENG-ARCH-024** (MUST): Effects queued while effects are being applied take effect in the next tick, not the current one.
-  - Accept: A test entry whose effect re-queues itself is applied exactly once per tick over 600 ticks.
+- **ENG-ARCH-024** (MUST): Effects queued while effects are being applied are applied in the pre-tick phase of the next tick that runs, not the current one.
+  - Accept: A test entry whose effect re-queues itself is applied exactly once per tick over 600 ticks. A chain of two such effects started by a UI command in Paused applies its first step at once and its second in the first tick after resuming.
 - **ENG-ARCH-025** (MUST): A placed entity's persistent ID stays the same as long as its place entry and name do.
   - Accept: Cooking the test game twice, and with an unrelated entry added to the same place entry, gives every unchanged placed entity the same persistent ID. A save made with the first cook loads with the second, and references to placed entities still resolve.
 - **ENG-ARCH-026** (MUST): A frame time within the snapping tolerance of a whole number of ticks runs exactly that many ticks, except in a frame that moves the carry into the accumulator, and game time never drifts from real time by two ticks or more.
   - Accept: With an injected frame time of one tick ±0.1 ms, uniformly random per frame from a fixed seed, over 10,000 frames, every frame that runs other than one tick is one that moves the carry into the accumulator, and game time differs from real time by less than two ticks throughout. With an injected frame time of one tick + 0.1 ms, 60 ± 1 of 10,000 frames run two ticks, none runs zero, and the difference stays under two ticks. The jitter and frame counts are test sizes.
 - **ENG-ARCH-027** (MUST): A fatal environment error shows a message naming the problem and exits cleanly.
-  - Accept: Starting the test game with GPU adapter selection forced to fail, with an engine file it requires removed, and with window creation forced to fail, each shows a message naming the problem, exits with a non-zero code, and writes no crash report.
+  - Accept: Starting the test game with GPU adapter selection forced to fail, with an engine file it requires removed, and with window creation forced to fail, each shows a message naming the problem, exits with a non-zero code, and writes no crash report. The same holds for the device-loss test hook in Play and in the main menu, whose autosave ENG-REN-034 tests.
 - **ENG-ARCH-028** (MUST): Games can register application states, each declaring whether simulation ticks run.
   - Accept: The test game registers a cutscene state that runs ticks and routes input to a cutscene screen. While it is active, NPCs keep moving and no player input reaches a tick, including a movement key held from before the cutscene began.
 - **ENG-ARCH-029** (MUST): Every simulation tick in a frame sees the held input state read at the start of that frame.
@@ -482,6 +480,9 @@ This rule also places time and simulation, and main loop and application states,
 - **ENG-ARCH-045** (SHOULD): An incremental build of the test game after a one-line change in the world crate takes at most 10 s.
   - Accept: On the reference machine under Linux, in the dev shell with the `dev` profile, after a full build, changing one line inside a function body of the world crate and building the test game takes at most 10 s, median of 5 runs.
   - Why: The world crate holds most gameplay modules and changes most often; 10 s keeps the edit-and-run loop short for a part-time developer.
+- **ENG-ARCH-046** (MUST): A release build of a game links no editor code, whatever else the workspace builds.
+  - Accept: A CI check reads `cargo metadata` and finds the editor crate only as an optional dependency of the facade, enabled by the facade's `editor` feature, and finds that no game enables that feature by default. After `cargo build --workspace` with the test game's `editor` feature on, `cargo tree -p <game> -e normal` with default features shows no editor crate, for each shipped game.
+  - Refs: ENG-GOAL-017
 
 ## Open questions
 

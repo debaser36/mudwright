@@ -67,7 +67,7 @@ The budgets are verified on one reference machine:
 
 Every budget holds on both operating systems of the reference machine. SATA is the slow case for streaming and loading; NVMe only helps.
 
-Not verified: AMD and Intel GPUs and Mesa drivers. Hardware in the baseline class is expected to perform similarly. The 4-core, 8-thread CPU floor is approximated on the reference machine, whose CPU has 6 cores and 12 threads, by limiting the process to 4 cores and their 8 threads (ENG-GOAL-040).
+Not verified: AMD and Intel GPUs and Mesa drivers. Hardware in the baseline class is expected to perform similarly. The 4-core, 8-thread CPU floor is approximated on the reference machine, whose CPU has 6 cores and 12 threads, by limiting the process to 4 cores and their 8 threads (ENG-GOAL-040): two cores from each of the CPU's two core complexes, with their SMT siblings, the same set in every run.
 
 Supported OS versions are set in ENG-PLAT.
 
@@ -89,7 +89,7 @@ The hot-reload budget is measured on a build with the workspace's Cargo `dev` pr
 | Data content hot reload | ≤ 2 s per edit |
 | Fully simulated NPCs | 50 |
 | Streaming traversal speed | 12 m/s |
-| Hold after a teleport | ≤ 5 s per hold |
+| Hold | ≤ 5 s per hold |
 
 #### Benchmark scene
 
@@ -98,7 +98,7 @@ The budgets are measured on the benchmark scene. It belongs to the test game (EN
 - 50 fully simulated NPCs following their daily routines, all inside the default full-simulation radius (ENG-SIM).
 - Combat between the player character and 10 of those NPCs, with melee, projectiles, and visual effects.
 - Streaming in progress: the player character moves along a scripted path across the world at 6 m/s, about running speed, the typical case, with the camera following. Streaming follows the streaming focus, which is the player. ENG-GOAL-007 covers the 12 m/s worst case for streaming.
-- Enough loaded content to use at least 4 GB of RAM and 2.5 GB of VRAM.
+- Enough loaded content to use at least 4 GB of RAM and 2.5 GB of VRAM at peak, measured as Measurement definitions says. A run that stays below either floor is not a benchmark run.
 - A scripted, repeatable 5-minute run at default settings.
 
 The architecture doc may add to the scene but not weaken it.
@@ -118,7 +118,7 @@ The hold budget is half the save-load budget, since a hold loads only the surrou
 | Loading a save | After a reboot, from confirming the load to the first frame in which player input moves the character. Every measured run follows its own reboot, as for cold starts. |
 | Player held | The player is held while the application state is Hold; a test hook reports every entry into an application state. |
 | Unloaded area visible | A test hook checks every submitted frame for geometry of an area that isn't loaded and counts such frames. |
-| Hot reload | While the benchmark scene runs in a development build, from saving a source file to the moment the reloaded entry's new version is active, as a test hook reports. The frames the result waits in step 2 count. The development build doesn't need to hold the frame-rate budget. |
+| Hot reload | While the benchmark scene runs in a development build, from the moment the saved source file's write completes, as its modification time records, to the start of the first frame step that reads the reloaded entry's new version, as a test hook reports. The frames the result waits in the apply-worker-results step (ENG-ARCH, Frame sequence, step 2) count. The development build doesn't need to hold the frame-rate budget. |
 | Hitch | A frame that takes longer than 50 ms. |
 
 The streaming test world may be generated rather than handcrafted.
@@ -221,7 +221,7 @@ Budgets, the benchmark scene, and measurement definitions are in Performance bud
 - **ENG-GOAL-003** (MUST): The engine holds the frame-rate budget on the reference machine.
   - Accept: A run of the benchmark scene shows an average ≥ 60 fps, a 1% low ≥ 50 fps, a 95th-percentile frame time ≤ 16.7 ms, and no hitch.
 - **ENG-GOAL-004** (MUST): The engine stays within the RAM and VRAM budgets on the reference machine.
-  - Accept: During the ENG-GOAL-003 run, and during the ENG-GOAL-007 crossing, peak RAM ≤ 6 GB and peak VRAM ≤ 3.5 GB. The ENG-GOAL-003 run must also reach peak RAM ≥ 4 GB and peak VRAM ≥ 2.5 GB, or it doesn't count as a benchmark run.
+  - Accept: During the ENG-GOAL-003 run, and during the ENG-GOAL-007 crossing, peak RAM ≤ 6 GB and peak VRAM ≤ 3.5 GB.
 - **ENG-GOAL-005** (MUST): The engine starts to the main menu within the start budget on the reference machine.
   - Accept: Over 5 cold starts of the test game, the median start time ≤ 10 s, and no start takes more than 15 s.
 - **ENG-GOAL-006** (MUST): The engine loads a save within the load budget on the reference machine.
@@ -232,8 +232,8 @@ Budgets, the benchmark scene, and measurement definitions are in Performance bud
   - Accept: While the benchmark scene runs in a development build, for each content kind (dialogue, quest, character including its daily routine, item, place), each of 5 edits to an entry in its source file reloads it within 2 s, as the hot-reload measurement defines, and the change is in effect in game, without a restart.
 - **ENG-GOAL-009** (MUST): Data content is authored as human-readable text.
   - Accept: Every data content source file of the test game is UTF-8 text and opens and diffs as text in git.
-- **ENG-GOAL-010** (MUST): At cook time, invalid content produces an error that names the file, the location within it, the entry, and, for mod content, the mod.
-  - Accept: For each content kind, a test file with a malformed entry fails the cook with an error naming that file, location, and entry. The same file in a test mod also names the mod.
+- **ENG-GOAL-010** (MUST): At cook time, invalid content produces an error that names the file, the location within it, the entry when the error lies in one, and, for mod content, the mod.
+  - Accept: For each content kind, a test file with a malformed entry fails the cook with an error naming that file, location, and entry, and a test file with a syntax error outside any entry fails it with an error naming the file, line, and column. The same files in a test mod also name the mod.
 - **ENG-GOAL-011** (MUST): Mods replace existing content and add new content, applied in a load order.
   - Accept: A test mod that adds a new item and replaces an existing texture shows both in game.
 - **ENG-GOAL-012** (MUST): Every save records its format version, and the engine can migrate saves from older versions.
@@ -275,28 +275,28 @@ Budgets, the benchmark scene, and measurement definitions are in Performance bud
   - Accept: Replacing a texture and a glTF model on disk updates both in the running game without a restart.
   - Why: Authoring productivity (rank 2). No time budget, because asset sizes vary widely.
 - **ENG-GOAL-030** (MUST): Whenever the surroundings the player needs aren't loaded, such as above the streaming traversal speed or after a teleport within the world, the engine holds the player until they are.
-  - Accept: Teleporting the player 2 km within the ENG-GOAL-007 test world enters Hold and shows a fade or indicator, the player cannot move until the area is loaded, Hold ends within 5 s in each of 10 teleports, and the unloaded-area check counts no frame. Moving the player at a scripted 30 m/s across the ENG-GOAL-007 test world enters Hold each time the surroundings it needs aren't loaded, as the state-entry hook and the world layer's loading status agree, and enters it at least once, no hold lasts more than 5 s, and the unloaded-area check counts no frame.
-- **ENG-GOAL-031** (MUST): At load time, invalid content produces an error that names the file, the location within it, the entry, and, for mod content, the mod.
-  - Accept: For each content kind, a test file with a malformed entry, loaded from sources in a development build, yields an error naming that file, location, and entry. The same file in a test mod also names the mod.
+  - Accept: Right after a reboot, so the OS file cache is empty, teleporting the player 2 km within the ENG-GOAL-007 test world, to 10 distinct targets none of which has been loaded since the reboot, enters Hold and shows a fade or indicator, the player cannot move until the area is loaded, Hold ends within 5 s in each of the 10 teleports, the unloaded-area check counts no frame, and a test hook finds no tick that starts while the surroundings the player needs are missing. Moving the player at a scripted 30 m/s across the ENG-GOAL-007 test world enters Hold each time the surroundings it needs aren't loaded, as the state-entry hook and the world layer's loading status agree, and enters it at least once, no hold lasts more than 5 s, and the unloaded-area check counts no frame.
+- **ENG-GOAL-031** (MUST): At load time, invalid content produces an error that names the file, the location within it, the entry when the error lies in one, and, for mod content, the mod.
+  - Accept: For each content kind, a test file with a malformed entry, loaded from sources in a development build, yields an error naming that file, location, and entry, and a test file with a syntax error outside any entry yields one naming the file, line, and column. The same files in a test mod also name the mod.
 - **ENG-GOAL-032** (MUST): Invalid content, including corrupt assets, never crashes the engine.
   - Accept: The ENG-GOAL-010 and ENG-GOAL-031 test files, plus a truncated PNG, glTF, and audio file each, leave the process running and report an error naming the file. 1,000 truncations and bit flips per content kind and asset format, drawn from a fixed seed, each leave the process running, with each load attempt ending within 10 s; a mutated file that loads without error is accepted, since a bit flip can leave valid data, and one that fails reports an error naming the file.
 - **ENG-GOAL-033** (MUST): Release builds cook active mods from sources when the mod list changes, and reuse the cooked result otherwise.
   - Accept: Enabling a source-only test mod in a release build cooks it and shows its content; restarting without changes does not cook again.
 - **ENG-GOAL-034** (MUST): A failed save write reports an error and leaves the previous save intact.
   - Accept: Saving to a full disk and to a read-only directory each shows an error, and the previous save still loads.
-- **ENG-GOAL-035** (MUST): When fewer NPCs are inside the full-simulation radius than the NPC budget allows, all of them are fully simulated.
-  - Accept: With 30 NPCs inside the radius, all 30 are fully simulated.
+- **ENG-GOAL-035** (MUST): When fewer NPCs qualify for full simulation than the NPC budget allows, all of them are fully simulated.
+  - Accept: With 30 NPCs inside the radius and 2 more engaged in combat with the player from outside it, all 32 are fully simulated.
 - **ENG-GOAL-036** (MUST): The engine runs a session of about 2 hours without crashing.
-  - Accept: The benchmark scene, looped 24 times on the reference machine with a quicksave and a load of it in every loop, completes without a crash, with RAM and VRAM within budget, and with the process's RAM, sampled once per second (resident set size on Linux, working set on Windows), peaking in the last loop at most 5% above its peak in the second loop, and the same for VRAM from render's allocation total.
+  - Accept: The benchmark scene, looped 24 times on the reference machine, where one loop is the 5-minute scripted run, then a quicksave, then a load of that save that restarts the scripted run from the loaded state, completes without a crash, with RAM and VRAM within budget, and with the process's RAM, sampled once per second (resident set size on Linux, working set on Windows), peaking in the last loop at most 5% above its peak in the second loop, and the same for VRAM from render's allocation total.
   - Why: Robustness (rank 3). 24 loops of the 5-minute scene, with their saves and loads, last about 2 hours, the soak length, and 5% is the allowed growth. The first loop warms caches, so the second is the baseline.
 - **ENG-GOAL-037** (MUST): A game can set the NPC budget; it defaults to 50.
   - Accept: With the test game's NPC budget set to 30, 40 NPCs inside the radius give exactly 30 fully simulated. ENG-GOAL-028 covers the default.
 - **ENG-GOAL-038** (MUST): Whether a voiced dialogue line advances on its own after its clip or waits for input is a per-game setting.
   - Accept: With the setting on, a test line with a 4 s clip advances within 100 ms after the clip ends, without input. With it off, the same line is still shown 10 s after the clip ends, and advances on the next confirm input.
-- **ENG-GOAL-039** (MUST): Every capability goal is exercised by the test game.
-  - Accept: A coverage table in the test game maps every capability goal (World streaming, Mods, and each bullet of Other capabilities; Kept possible is excluded) to a test-game scene or test that exercises it, with no capability unmapped, and every mapped scene and test runs and passes.
+- **ENG-GOAL-039** (MUST): Every capability goal and tooling goal is exercised by the test game.
+  - Accept: A coverage table in the test game maps every capability goal (World streaming, Mods, and each bullet of Other capabilities; Kept possible is excluded) and every bullet of Tooling goals to a test-game scene or test that exercises it, and names the requirement IDs that scene or test checks. No goal is unmapped or maps to no requirement ID, and every mapped scene and test runs and passes.
 - **ENG-GOAL-040** (SHOULD): The frame-rate, RAM and VRAM, and streaming budgets hold with the CPU limited to 4 cores and 8 threads.
-  - Accept: On the reference machine, with the process's CPU affinity limited to 4 physical cores and their 8 threads, the ENG-GOAL-003 run and the ENG-GOAL-007 crossing meet the ENG-GOAL-003, ENG-GOAL-004, and ENG-GOAL-007 Accepts, and the results are recorded with the test results.
+  - Accept: On the reference machine, with the process's CPU affinity limited to the 4-core set in Platforms and hardware baseline, the ENG-GOAL-003 run and the ENG-GOAL-007 crossing meet the ENG-GOAL-003, ENG-GOAL-004, and ENG-GOAL-007 Accepts, and the results are recorded with the test results.
   - Why: The worker pool and streaming are where fewer cores hurt first; a miss is investigated and documented.
 
 ## Open questions

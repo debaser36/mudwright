@@ -33,7 +33,7 @@ A world consists of one or more regions. Exactly one region is loaded at a time,
 
 Regions connect at authored transition points, such as a mountain pass, a ship, or a cave. Crossing one is a teleport into the other region: the old region's areas unload, the new region's load, and the player waits in Hold until the surroundings they need are loaded (ENG-ARCH, Application states). This is a Hold, not a loading screen, so ENG-GOAL's seamless world holds with one short cut at each crossing.
 
-As the player approaches a transition point, the engine prefetches the far side, so that Hold is usually brief: the target region's terrain, and the assets of the areas that would be required at the target position. Prefetching only loads assets; no entity of the other region spawns until the crossing. The prefetch is released once the focus is past the prefetch distance plus the load set's margin. While it lasts, two regions' assets share memory, so the cooker's worst-case report includes it.
+As the player approaches a transition point, the engine prefetches the far side, so that Hold is usually brief: the target region's terrain, and the assets of the areas that would be required at the target position. The cooker records each transition point's target position in its region's area table, so the prefetch needs no entry of the other region. Prefetching only loads assets; no entity of the other region spawns until the crossing. One prefetch runs at a time, for the nearest transition point whose prefetch distance holds the focus; it loads at background priority and is raised to urgent on crossing, like the groups Hold waits for. The prefetch is released once the focus is past the prefetch distance plus the load set's margin. While it lasts, two regions' assets share memory, so the cooker's worst-case report includes it.
 
 A transition point is a placed entity with a component that names its target region and a target entity there, plus a prefetch distance, default 100 m. The crossing itself is an effect. An NPC changes region only if an effect moves it; entities carried by the player go with the player.
 
@@ -42,8 +42,8 @@ A transition point is a placed entity with a component that names its target reg
 Every position in a region lies within the bound of ADR-0004, and content validation rejects placements outside it. An entity can still leave at run time, for example by falling through the world after a physics bug.
 
 - The player returns to their last safe position, and a warning is logged. The return is an ordinary teleport, so it enters Hold if that position's surroundings have unloaded. The safe position starts at the spawn or arrival position after a load, a teleport, or a region crossing.
-- An out-of-bounds event reports the player first. A game's handler can mark it as handled, for example to kill the player, and the engine then doesn't return them.
-- Any other entity is despawned, with its descendants (ENG-CORE-017), and a warning names it. A persistent entity is recorded as destroyed, so it stays gone.
+- A game can register an out-of-bounds hook at startup. The bound check calls it for every entity that leaves the bound, the player first, with the entity, and the hook returns whether it handled the case, for example by killing the player. Only for an entity it didn't handle does the engine's rule here apply.
+- Any other entity is despawned, with its descendants (ENG-CORE-017), and a warning names it. A persistent entity is recorded as destroyed, so it stays gone. If the player is a descendant of that entity, such as a rider on a mount, the player is detached first and handled as the player.
 
 The cost is that a quest item lost to a physics bug is gone for good, though the log names it. Tracking a safe position for every moving entity, or leaving the rule to each game, would cost more than that rare case is worth.
 
@@ -59,7 +59,7 @@ Areas may overlap. The engine gives overlap no meaning: an area holds what it li
 
 The cooker reports each area's size and the worst-case set of areas loaded at any point in the region, against the memory budgets.
 
-Bounds are an axis-aligned box. The worst case is computed on a 10 m grid of positions at ground height, ignoring conditions, so variant areas count twice and the report errs high. Exceeding a budget is a warning, not an error, because hardware and settings may differ from the reference machine.
+Bounds are an axis-aligned box. The worst case is computed on a 10 m grid of positions at terrain height, or at the bottom of the region's content where it has no terrain, plus the center of every area's bounds, so dungeons below ground and upper floors are sampled too. It ignores conditions, so variant areas count twice and the report errs high. Exceeding a budget is a warning, not an error, because hardware and settings may differ from the reference machine.
 
 ### Terrain
 
@@ -96,7 +96,16 @@ A place entry and its fields are:
 | Scenery | A list of items, each a transform and one of: an asset with an optional maximum draw distance, a light, a decal, an interior volume (ADR-0018), or a sound emitter (ADR-0027). |
 | Entities | A sub-entry list (ENG-DATA), so the name is the sub-entry ID and other content refers to `village_square#smith_door`. Each has a transform, an optional parent named in the same entry, either a reference to an entry that defines it, such as a character or item, or components by registered name (ENG-ARCH-015), and optionally the items it starts with, which the entities and inventories spec defines. |
 
-All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind, which holds the region's terrain, view distance, sky and weather defaults (ADR-0018), and default reverb (ADR-0027). Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. The world state and saves spec adds a placed-ID index to these tables.
+All transforms are relative to the region's origin. A **region entry** is an entry of a separate content kind:
+
+| Field | Meaning |
+| --- | --- |
+| Terrain | Optional; the region's terrain source (ENG-TER). |
+| View distance | In meters, default 250, so that areas at the default load distance of 300 m meet the first authoring rule (see Surroundings the player needs). A value that isn't positive, or exceeds the bound of ADR-0004, is invalid content. |
+| Sky and weather defaults | As ADR-0018 and ENG-REN define them. |
+| Default reverb | As ADR-0027 and ENG-AUD define it. |
+
+Region entries load at Boot, and place entries load on demand (ENG-DATA, Cooked form). So that the engine can check distances without reading every place entry, the cooker builds an **area table** per region: each area's bounds, load distance, condition, and asset list. The mod cooker rebuilds it. ENG-SAVE adds a placed-ID index to these tables.
 
 The new-game start position and teleport targets are placed entities, used as markers. Naming a marker in a dropped place entry is a load failure (ENG-DATA, Validation and invalid content).
 
@@ -104,7 +113,7 @@ The new-game start position and teleport targets are placed entities, used as ma
 
 A place entry may have a condition, which makes an area's presence depend on world state (ENG-GOAL, World state: content reacts to player choices). A village that burns down is two overlapping areas with opposite conditions. This covers scenery too and needs no per-object logic, at the cost that a variant repeats whatever the two versions share, unless that goes in a third area.
 
-Conditions are checked only at safe moments: when a world loads, on entering a region, and by the **refresh effect**. An **active area** is one whose condition held at the last check, or that has none. Between checks, nothing about the set of active areas changes, whatever happens to world state, so the two versions of a village never appear together and walking never changes what a place contains.
+Conditions are checked only at safe moments: when a world loads, on entering a region, and by the **refresh effect**. A condition that names an entity reads it through entity access (ENG-ENT), which works whether the entity is spawned or not, so a check at world load, before any area has spawned, has a defined result. An **active area** is one whose condition held at the last check, or that has none. Between checks, nothing about the set of active areas changes, whatever happens to world state, so the two versions of a village never appear together and walking never changes what a place contains.
 
 A check that changes the result works like any other load-set change. An area that is no longer active unloads at once, and a newly active one enters the load set if it is wanted, with Hold covering any required area left missing. Far from the player, a refresh therefore shows nothing. Near the player, it fades through Hold if a required area is missing. A refresh that only removes an area needs no Hold, so a game covers that with its own fade.
 
@@ -121,7 +130,7 @@ The **load set** is the set of areas loaded or loading. The world layer updates 
 
 The load set updates in the post-tick phase in states that run ticks, and once per frame, after step 2, in Loading, Hold, and Edit. Entering Loading or Edit computes it from the start position, so always-loaded areas and required areas load without a tick having run. Paused doesn't update it: the focus doesn't move, and work in progress finishes.
 
-In states that run ticks, the update comes every 15 ticks and after any teleport. Distances are measured from the streaming focus, which is the player unless a game moves it, for example to a cutscene camera, and is the editor camera in Edit. The margin is 20 m.
+In states that run ticks, the update comes every 15 ticks and after any teleport. Distances are measured from the streaming focus, which is the player unless a game moves it, for example to a cutscene camera, and is the editor camera in Edit. A game moves it with the world layer's call that sets the focus to a position or an entity, or back to the player; the call counts as a teleport of the focus, so the load set updates and the Hold check measures from the new focus at once. The margin is 20 m.
 
 ### Spawning
 
@@ -140,7 +149,7 @@ An area's entities are those the area record assigns to it, except the ones in t
 
 Until its collider is ready, a loose object stays where it spawned and is not simulated, and an item can't be picked up before its mesh is drawn. A run-time spawn whose assets are already loaded, the usual case for items the player carries, attaches its parts in the frame it spawns.
 
-Spawning is time-sliced like the rest of step 2, at the slice ENG-ARCH sets per state and frame, so wherever that slice is the 1.0 ms per-frame slice, a large area spawns over several frames (ENG-ARCH, Frame sequence). An area counts as loaded when its last entity has spawned.
+Spawning is time-sliced like the rest of step 2, at the slice ENG-ARCH's step-2 slice table sets for the state, so in Play and Paused a large area spawns over several frames (ENG-ARCH, Frame sequence). An area counts as loaded once its last entity has spawned and every subsystem has finished its own per-area work in step 2, such as physics inserting the area's scenery colliders (ENG-PHYS, Physics crate and the world layer).
 
 Unloading reverses this: changed state is stored, the entities despawn, scenery is removed, and the load group is dropped. It runs in step 2 and is time-sliced too.
 
@@ -152,7 +161,7 @@ An area moves through these states:
 | Spawning | Its entities are spawning in slices. | Spawning stops, and what has spawned unloads. | Not applicable. |
 | Loaded | All of it is present. | It starts Unloading. | Not applicable. |
 | Unloading | Its entities are despawning in slices. | Not applicable. | Unloading finishes, then it loads again. |
-| Failed | Its data or a no-placeholder asset failed. | It is removed. | It loads again only once required, and a failure then is a load failure. |
+| Failed | Its data or a no-placeholder asset failed. | Not applicable: a failed area is out of the load set, though it can stay wanted. | It loads again only once required, and a failure then is a load failure. |
 
 A failed area drops its load group, which releases its assets, so loading it again reads them afresh even though ENG-ASSET keeps an asset failed until it unloads.
 
@@ -160,9 +169,9 @@ Each persistent entity is in exactly one of these states, so a save taken while 
 
 | State | Means |
 | --- | --- |
-| Pristine | Defined only by content, with no state of its own. A placed entity is here until it first spawns, and returns here if it despawns unchanged. |
+| Pristine | Placed entities only: defined only by content, with no state of its own. A placed entity is here until it first spawns, and returns here if it despawns unchanged. |
 | Live | Spawned in the world. Any stored state ended when it spawned. |
-| Stored | Not in the world, with state that differs from content, or moved elsewhere. |
+| Stored | Not in the world, with state that differs from content, or moved elsewhere. An entity spawned during play is stored whenever it isn't live, even unchanged, since its record is its only definition. |
 | Destroyed | In the destroyed record. |
 
 One entity with its descendants is the smallest unit of a slice. The world state and saves spec defines what counts as changed state.
@@ -216,7 +225,7 @@ World state records the **holder area** of each persistent entity (ENG-ARCH, Ent
 | Case | Holder area |
 | --- | --- |
 | Placed entity, never moved | Its place entry's area. |
-| Moving live entity | The nearest loaded area by distance to bounds. Always-loaded areas don't count, so a backdrop whose bounds span the region holds nothing. Standing inside several areas is a tie at distance 0. A tie keeps the current holder if it is one of them, and otherwise goes to the smallest entry ID. |
+| Moving live entity | The nearest loaded area, measured from the entity's position to the area's bounds. Always-loaded areas don't count, so a backdrop whose bounds span the region holds nothing. Standing inside several areas is a tie at distance 0. A tie keeps the current holder if it is one of them, and otherwise goes to the entry ID that sorts first, comparing the IDs' bytes. |
 | Live entity with no loaded area to go to | The region. It stays live while within the default load distance of the focus, and passes to a loaded area as soon as one exists. Beyond that distance, or when the region stops being active, it is stored, with the nearest area in the area table as its holder. |
 | Entity spawned during play | Set by the same rules at spawn. |
 | Stored entity moved by plausible simulation | The area the time and simulation spec sets, through an engine operation that moves a stored entity. If that area is loaded, the entity spawns there. |
@@ -224,7 +233,7 @@ World state records the **holder area** of each persistent entity (ENG-ARCH, Ent
 | Child of a persistent entity | Its parent's holder, so a family stores and spawns as one unit. An entity with both a parent and a carrier follows its carrier. |
 | Player | None. The player never unloads while a world is present. |
 
-The check runs for moving entities about once per second, and for all of an area's live entities just before it unloads, so nothing is stored merely because the periodic check hadn't reached it. Only loaded areas count, so an NPC isn't held by an unloaded cottage it walks past.
+A **moving entity** is a live persistent entity that isn't carried and has no persistent parent, whose position changed since its last check. A **loaded area** here is one in the Loaded state; Loading, Spawning, Unloading, and Failed areas don't count. The check runs for moving entities about once per second, and for all of an area's live entities just before it unloads, so nothing is stored merely because the periodic check hadn't reached it. Only loaded areas count, so an NPC isn't held by an unloaded cottage it walks past.
 
 An NPC following the player out of a village therefore passes to whichever loaded area is nearest, or to the region in open wilderness, and never vanishes beside the player. Overlap and gaps need no extra rules. The cost is a periodic distance check for each moving entity, and an NPC can despawn a little earlier or later than the eye expects, which stays out of sight as long as the authoring rules hold. A stored wilderness NPC also returns only when its holder area loads, even if the player passes closer to where it stood.
 
@@ -238,8 +247,8 @@ A changed place entry follows ENG-DATA (Hot reload). Its reload function rebuild
 | --- | --- |
 | No component changed | Nothing happens. |
 | Components changed | The new values apply to the entity, live or stored, and all its other state stays. Destroyed stays destroyed. |
-| Name removed | Despawned. Its running state ends with a warning. |
-| New name | Spawned, if the area is loaded. |
+| Name removed | Despawned if live, dropped from the stored state if stored. Its running state ends with a warning. Destroyed stays in the destroyed record. |
+| New name | Spawned, if the area is loaded; otherwise nothing happens until the area loads. |
 
 Moving a chest in the file therefore shows at once and keeps the chest's contents, and a killed NPC stays dead. An edit to a component that also changes at run time overwrites the run-time value, so moving an NPC's placed position moves the NPC.
 
@@ -256,9 +265,9 @@ Components are compared by their cooked bytes. An entity that takes its definiti
 - **ENG-WORLD-002** (MUST): Crossing a transition point holds the player in Hold, not Loading, until the target's surroundings are loaded.
   - Accept: Crossing in the test game enters Hold and returns to Play. Loading is never entered, and the world-state variables and the in-game clock are the same before and after.
 - **ENG-WORLD-003** (MUST): Approaching a transition point prefetches the far side's assets without spawning its entities.
-  - Accept: Inside the prefetch distance, an I/O counter shows the target region's terrain and required areas' assets loaded, while no entity of the target region exists. The Hold of a following crossing is shorter than one without the prefetch.
+  - Accept: Inside the prefetch distance, an I/O counter shows the target region's terrain and required areas' assets loaded, while no entity of the target region exists. With the prefetch complete before a following crossing, its Hold ends within 1 s of the crossing in the test region, a test size. Between two transition points whose prefetch distances overlap, only the nearer one's target is prefetched.
 - **ENG-WORLD-004** (MUST): A player who leaves the bound returns to their last safe position, unless a game overrides this through the event.
-  - Accept: Disabling the ground under the test player until they cross the bound puts them within 1 m of the last recorded on-ground sample, and logs one warning. Doing so right after a teleport puts them within 1 m of the arrival position. With a test handler that marks the event as handled, the player stays where the handler puts them.
+  - Accept: Disabling the ground under the test player until they cross the bound puts them within 1 m of the last recorded on-ground sample, and logs one warning. Doing so right after a teleport puts them within 1 m of the arrival position. With a test hook that reports the case as handled, the player stays where the hook puts them. A test player riding a test mount that falls through the world is detached and returned to the last safe position, and the mount is despawned.
 - **ENG-WORLD-005** (MUST): Any other entity that leaves the bound is despawned, and a persistent one is recorded as destroyed.
   - Accept: A test item dropped through the world despawns at the bound, with one warning naming it. Its persistent ID then resolves to "gone", and the item doesn't return when its area reloads.
 - **ENG-WORLD-006** (MUST): Content that places anything outside the bound is invalid content.
@@ -278,7 +287,7 @@ Components are compared by their cooked bytes. An entity that takes its definiti
   - Accept: A test mod adds a place entry overlapping an unchanged game area, and both areas' entities appear. Disabling the mod removes only the mod's entities.
   - Refs: ADR-0009
 - **ENG-WORLD-012** (MUST): The cooker reports each area's size and the worst-case loaded set in a region.
-  - Accept: The cook of a test region lists each area with its size, and the worst-case set of areas with its total. A test region whose worst case exceeds the RAM budget produces a warning naming the position.
+  - Accept: The cook of a test region lists each area with its size, and the worst-case set of areas with its total. A test region whose worst case exceeds the RAM budget produces a warning naming the position. A test dungeon area 60 m below a town, with a 40 m load distance, appears in the worst-case set of a position inside it.
 - **ENG-WORLD-013** (MUST): A region's terrain stays loaded until the region unloads.
   - Accept: A walk across the whole test region reads no terrain data after Hold ends, as an I/O counter shows, and the terrain is released after the next crossing.
   - Refs: ADR-0010
@@ -305,14 +314,14 @@ Components are compared by their cooked bytes. An entity that takes its definiti
   - Accept: Destroying a test entity, unloading its area, and loading it again doesn't spawn the entity, and resolving it reports "gone".
   - Refs: ENG-ARCH-017
 - **ENG-WORLD-024** (MUST): Every persistent entity is exactly one of pristine, live, stored, or destroyed.
-  - Accept: Saves taken in every frame of a partly spawned test area, with one entity in each state, each load to a world with every entity of the area present exactly once, or absent if destroyed, with its state at the time of the save.
+  - Accept: Saves taken in every frame of a partly spawned test area, with one entity in each state, each load to a world with every entity of the area present exactly once, or absent if destroyed, with its state at the time of the save. An unchanged entity spawned during play, whose area unloads, is stored, and returns when the area loads.
 - **ENG-WORLD-025** (MUST): Wherever ENG-ARCH's step-2 slice table gives the 1.0 ms per-frame slice, spawning and unloading an area are time-sliced at that slice (ENG-ARCH, Frame sequence).
   - Accept: A test area of 5,000 entities spawns over several frames, none of them a hitch, while ENG-ASSET-028 holds, in Play and in Paused. In Hold, the same area spawns in one pass.
 - **ENG-WORLD-026** (MUST): A placed entity's persistent ID is the XXH3-64 hash, with the default seed, of the UTF-8 string `<entry ID>#<name>`, with the top bit set.
   - Accept: A test computes the IDs of 1,000 entry and name pairs in Linux and Windows builds. Both match values computed independently by a reference XXH3 tool, and the top bit is set on each.
   - Refs: ENG-ARCH-025
 - **ENG-WORLD-027** (MUST): A moving persistent entity's holder area is the nearest loaded area that isn't always-loaded.
-  - Accept: A test NPC walks with the player from one area across a gap into another. Its holder changes while both are loaded, and the NPC is present throughout. An NPC walking past an unloaded test cottage keeps its holder. An NPC inside two overlapping areas, neither its holder, goes to the smaller entry ID on every run.
+  - Accept: A test NPC walks with the player from one area across a gap into another. Its holder changes while both are loaded, and the NPC is present throughout. An NPC walking past an unloaded test cottage keeps its holder. An NPC inside two overlapping areas, neither its holder, goes to the entry ID that sorts first on every run. An NPC next to an area that is still Spawning, Unloading, or Failed doesn't pass to it.
 - **ENG-WORLD-028** (MUST): An entity whose holder area unloads is stored, and it returns with that area, where it stood.
   - Accept: A test NPC stops at a position, its area unloads and reloads, and the NPC stands at that position with its state, resolving to "not loaded" in between.
   - Refs: ENG-ARCH-017
@@ -321,7 +330,7 @@ Components are compared by their cooked bytes. An entity that takes its definiti
 - **ENG-WORLD-030** (MUST): An entity carried by another follows its carrier, whatever area it came from.
   - Accept: A test item picked up in one area and carried to another stays with the player while its first area unloads. It isn't stored and doesn't respawn in that area.
 - **ENG-WORLD-031** (MUST): Hot reloading a place entry applies only the changed components, to live and stored entities alike, and keeps all other state.
-  - Accept: With two test NPCs, one of them killed, and a chest holding an item in one area, moving the chest in the file shows the new position within 2 s, and the chest still holds the item. The live NPC's state is unchanged, and the killed NPC stays dead after a change to its definition. Removing the live NPC's name despawns it and logs a warning.
+  - Accept: With two test NPCs, one of them killed, and a chest holding an item in one area, moving the chest in the file shows the new position within 2 s, and the chest still holds the item. The live NPC's state is unchanged, and the killed NPC stays dead after a change to its definition. Removing the live NPC's name despawns it and logs a warning. Removing the name of a stored NPC drops its stored state with a warning, and removing the killed NPC's name leaves its ID in the destroyed record.
   - Refs: ENG-GOAL-008, ENG-DATA-013, ENG-DATA-014
 - **ENG-WORLD-032** (MUST): Hot reloading a place entry updates its scenery in the running game.
   - Accept: Adding one rock to a loaded test area's scenery shows it within 2 s, collidable, without a restart.
@@ -351,6 +360,10 @@ Components are compared by their cooked bytes. An entity that takes its definiti
   - Accept: Approaching a transition point and turning back releases the prefetched terrain and assets, as the asset memory counter shows, and doesn't cross.
 - **ENG-WORLD-043** (MUST): An area's load group includes the assets of the stored entities its area record assigns to it from other areas.
   - Accept: A test NPC whose mesh is used by no other entry follows the player into a test area, is stored there, and the area unloads. When it loads again, the NPC's mesh is loaded before the area counts as loaded, and the NPC is drawn in the first frame it is spawned.
+- **ENG-WORLD-045** (MUST): Setting the streaming focus updates the load set and the Hold check from the new focus at once.
+  - Accept: Moving the focus to a position 1 km from the player starts loading the areas there within the frame of the call, and Hold is entered if their required areas aren't loaded. Setting it back to the player loads the player's surroundings the same way.
+- **ENG-WORLD-046** (MUST): A region entry whose view distance isn't positive, or exceeds the bound, is invalid content.
+  - Accept: Test region entries with view distances of 0 and 5,000 m are each reported as invalid content naming the entry, at cook time and at load time, and one without a view distance uses 250 m.
 - **ENG-WORLD-044** (MUST): A run-time spawn exists in the simulation from the tick that spawns it, whether or not its assets are loaded.
   - Accept: With asset reads delayed by 500 ms through a test hook, `spawn_at` of an entry whose assets aren't loaded makes the entity visible to a condition in the next tick; its mesh is drawn once the delayed read completes.
 

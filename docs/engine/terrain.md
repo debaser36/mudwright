@@ -3,7 +3,7 @@ id: ENG-TER
 title: Terrain
 status: review
 summary: The height grid of ADR-0010: source format, grid spacing, cooking, holes, material layers, drawing and level of detail, ground cover, collision, memory, budgets, hot reload, and failures.
-depends: [ENG-ARCH, ENG-ASSET, ENG-WORLD, ENG-REN, ENG-PHYS, ADR-0004, ADR-0007, ADR-0010]
+depends: [ENG-GOAL, ENG-ARCH, ENG-LOOP, ENG-ASSET, ENG-WORLD, ENG-REN, ENG-PHYS, ADR-0004, ADR-0007, ADR-0008, ADR-0010, ADR-0019, ADR-0020]
 ---
 
 # Terrain
@@ -15,7 +15,7 @@ Specifies a region's terrain: the one height grid per region that ADR-0010 chose
 ## Scope
 
 - In: the terrain source files and how they are authored, grid spacing and height precision, cooking, holes, material layers, drawing and level of detail, ground cover such as grass (handed over by ENG-REN, Materials), terrain collision, memory, loading and uploads, the terrain's share of the GPU budget, hot reload, and failures.
-- Out: sculpting and painting tools in edit mode (editor spec), which write the same source files; surface tags for footstep sounds (audio spec); water (ENG-PHYS, Water and swimming); procedural generation of terrain at run time; the region entry's other fields (ENG-WORLD).
+- Out: sculpting and painting tools in edit mode (editor spec), which write the same source files; what surface tags mean for sounds (ENG-AUD), though this spec defines the field that holds them; water (ENG-PHYS, Water and swimming); procedural generation of terrain at run time; the region entry's other fields (ENG-WORLD).
 
 ## Design
 
@@ -48,7 +48,7 @@ Terrain is authored as images in common formats, so any terrain or painting tool
 | Hole mask | 8-bit grayscale PNG, optional | One value per cell; nonzero is a hole. |
 | Weight images | RGBA PNG, 8 bits per channel, optional | Four terrain layers' weights per image, at the weight resolution (see Material layers). |
 
-The terrain source is the asset's source file, and the cook function reports the images as other files it read (ENG-ASSET, Cooking), so changing any of them re-cooks the terrain.
+The terrain source is the asset's source file, and the cook function reports the images, and the layers' base color and `orm` textures that it bakes into the color map, as other files it read (ENG-ASSET, Cooking), so changing any of them re-cooks the terrain.
 
 Images map onto the grid the same way in every file:
 
@@ -64,13 +64,29 @@ Images map onto the grid the same way in every file:
 | Origin | X and Z, in meters | The grid centered on the region's origin | The region-space position of the first sample; the whole grid lies within the region's bound. |
 | Spacing | Meters | 1 | From 0.5 to 4 (see Grid and precision). |
 | Hole mask | Logical path | No holes | The heightmap's size. |
-| Weight images | List of logical paths | None: everything is layer 0 | At most 4, each of the weight resolution's size. |
+| Weight images | List of logical paths | None: everything is layer 0 | At most 4, each the weight resolution's size: the grid's cells per side divided by 1, 2, or 4, plus 1, pixels per side. No channel beyond the last layer holds a nonzero weight. |
 | Weight resolution | Full, half, or quarter | Half | See Material layers. |
 | Layers | List of layer tables | Required | 1 to 16 entries; entry n is layer n. |
-| Far shading distance | Meters | 150 | See Drawing and level of detail. |
-| Cover distance | Meters | 60 | See Ground cover. |
+| Far shading distance | Meters | 150 | At least 60 (see Drawing and level of detail). |
+| Cover distance | Meters | 60 | From 0 to 200 (see Ground cover). |
 
-A layer table holds the layer's textures and tiling (see Material layers), its ground cover list (see Ground cover), and an optional surface tag for sounds (ENG-AUD, Sounds from animation, surfaces, and effects).
+A layer table:
+
+| Field | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `base_color`, `normal`, `orm` | Logical paths | Required | The layer's textures (see Material layers). |
+| `tiling` | Meters | Required | Positive: the size one repeat of the textures covers. |
+| `cover` | List of ground cover entries | None | At most 4 (see Ground cover). |
+| `surface` | Text | None | A surface tag for sounds (ENG-AUD, Sounds from animation, surfaces, and effects). |
+
+A ground cover entry:
+
+| Field | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `mesh` | Logical path | Required | A mesh of at most 200 triangles. |
+| `density` | Instances per square meter | Required | Above 0, at most 50. |
+| `size` | Minimum and maximum scale | 1 and 1 | Both above 0, minimum not above maximum. |
+| `min_weight` | 0 to 1 | 0.5 | The layer weight at which it starts to grow. |
 
 The terrain source uses the extension `.terrain` and the data content text format, like an import rules file (ENG-ASSET, Import settings).
 
@@ -92,7 +108,7 @@ Heights are stored as 16-bit values over the terrain's height range, so a 1,000 
 
 The ground's look comes from up to 16 **terrain layers** per region, such as grass, dirt, rock, and road. Each layer is a ground material that tiles across the terrain. Painted **weight images** say how strongly each layer covers each point; terrain tools export them directly as weight or splat masks.
 
-The terrain source sets the **weight resolution**: full, half, or quarter of the grid's cells per side, with a default of half, so at 1 m spacing there is one weight point every 2 m. A side's 32-cell multiple makes each of these a whole number of cells. Shading interpolates between weight points, so borders between layers stay soft. A large region saves memory, and a small one can paint at full detail.
+The terrain source sets the **weight resolution**: full, half, or quarter of the grid's cells per side, with a default of half, so at 1 m spacing there is one **weight point**, one pixel of the weight images, every 2 m. A side's 32-cell multiple makes each of these a whole number of cells. Shading interpolates between weight points, so borders between layers stay soft. A large region saves memory, and a small one can paint at full detail.
 
 | Weight resolution | Weight points per side, largest grid | VRAM |
 | --- | --- | --- |
@@ -124,7 +140,7 @@ Terrain uses the engine's lighting function like any material (ENG-REN, Material
 
 Terrain is drawn out to the region's view distance and no farther, like everything else, and fog hides its edge (ENG-WORLD, Beyond the loaded areas). Its heights are in memory out to the region's edge, but areas beyond the view distance aren't loaded, so ground drawn there would be bare. Distant mountains stay ordinary always-loaded areas.
 
-Near ground blends its terrain layers. Beyond the **far shading distance**, set by the terrain source, terrain shades from a **color map** alone: a low-resolution color and roughness texture of the blended layers, which the cooker bakes. Distant ground then costs one texture sample per pixel instead of about twelve, and the layers' tiling doesn't repeat visibly across hillsides. The two blend over the last 30 m before the far shading distance, so the change isn't visible as a line.
+Near ground blends its terrain layers. Beyond the **far shading distance**, set by the terrain source, terrain shades from a **color map** alone: a low-resolution color and roughness texture of the blended layers, which the cooker bakes: each texel is the mean base color and roughness of each layer's textures, weighted by the layers' blended weights there. Distant ground then costs one texture sample per pixel instead of about twelve, and the layers' tiling doesn't repeat visibly across hillsides. The two blend over the last 30 m before the far shading distance, so the change isn't visible as a line.
 
 The cooker stores each quadtree node's minimum and maximum height for culling. Normals are computed in the shader from neighboring heights, so no normal texture is stored. Shadow cascades draw terrain one level coarser than the main view. The color map has one texel per 2 m, is block-compressed, and is a texture sub-asset of the terrain, so it streams its mip levels like any texture (ADR-0007).
 
@@ -134,7 +150,7 @@ A terrain layer can name up to four kinds of **ground cover**: small meshes such
 
 - Placement is a function of position, the layer weights, and the cover distance, never of what happened in earlier frames: a tuft stays where it is as the camera moves and reappears in the same place when the camera returns.
 - Ground cover grows within a **cover distance** from the camera, set by the terrain source, and thins out toward its edge instead of ending in a line. The draw distance scale setting shortens it (ENG-REN, Graphics settings).
-- At most 200,000 instances are scattered per frame. Beyond that, the scatter thins from the cover distance inward, so ground cover near the camera stays dense and the cost has a fixed bound, as particles do (ENG-REN, Render API).
+- At most 200,000 instances are scattered per frame. Beyond that, the scatter lowers its effective cover distance for that frame until the count fits, thinning toward the new edge as usual, so ground cover near the camera stays dense and the cost has a fixed bound, as particles do (ENG-REN, Render API).
 - Ground cover meshes are vegetation (ENG-REN, Materials), so they sway in the wind.
 - Ground cover has no collision, isn't an entity, and can't be cut, trampled, or picked. Nothing grows in hole cells.
 
@@ -142,7 +158,7 @@ Ground cover grows wherever its layer is painted, including under buildings, so 
 
 The scatter is a compute pass in render's pass sequence, after skinning and before the shadow pass, and the ground cover is drawn in the prepass and opaque shading passes (ENG-REN, Frame and passes).
 
-Ground cover receives shadows but doesn't cast them. Over the cap, the scatter lowers its effective cover distance for that frame until the count fits.
+Ground cover receives shadows but doesn't cast them.
 
 ### Collision
 
@@ -172,7 +188,7 @@ The loaded asset hands its data over and keeps only what nobody else holds: phys
 
 The terrain's VRAM counts with the base parts of textures in render's VRAM budget, so it shrinks the texture pool (ENG-REN, Texture residency and VRAM), and render never coarsens it. Layer textures and ground cover meshes count like any other texture and mesh, outside this table.
 
-While a terrain loads, its render data waits in RAM until it is uploaded, and the cooked 16-bit heights, which are also the height texture's data, exist next to the height field being built from them. A loading maximum-size terrain therefore holds at most about 570 MB of RAM. While the engine prefetches the far side of a transition point (ENG-WORLD, Regions and region travel), the prefetched terrain stays in that loading form until the crossing, next to the active terrain, so terrain then holds at most about 910 MB of RAM. The cooker's worst-case report includes both.
+While a terrain loads, its render data waits in RAM until it is uploaded, and the cooked 16-bit heights, which are also the height texture's data, exist next to the height field being built from them. A loading maximum-size terrain therefore holds at most about 570 MB of RAM. While the engine prefetches the far side of a transition point (ENG-WORLD, Regions and region travel), the prefetched terrain holds only its cooked data, about 250 MB, next to the active terrain's 337 MB, since its height field is built only once its region is active. At the crossing, the old region's terrain is released before the new one's height field job runs, so terrain holds at most about 590 MB of RAM at any point of a crossing. The cooker's worst-case report includes both.
 
 Memory scales with the number of samples, so a 2 × 2 km region at 1 m costs one sixteenth of this.
 
@@ -181,7 +197,7 @@ The physics height field is built on workers from the loaded heights and then ha
 1. Block jobs expand the 16-bit heights into the 32-bit matrix that parry takes, one stored block each, within ENG-ASSET's job length.
 2. One **height field job** passes the matrix to parry's constructor and marks the hole cells. The constructor scans every height for the bounds and allocates a status per cell in one call, which can't be split from outside the library (ADR-0019); for a maximum-size grid it takes tens of milliseconds.
 
-The height field job is therefore exempt from the job length, like cook jobs and navmesh tile jobs, and counts with them toward the limit that keeps one worker free for urgent loads (ENG-PHYS, Navigation). It runs only when a region becomes active, which happens only in Loading or Hold, when no ticks run.
+The height field job is therefore exempt from the job length, like cook jobs and navmesh tile jobs, and counts with them toward the limit that keeps one worker free for urgent loads (ENG-PHYS, Navigation). It runs when a region becomes active, which happens only in Loading or Hold, when no ticks run, and in development builds on a hot reload, during Play. There the same two stages run on workers under the same limit, and the old height field stays in use until the new one is swapped in at step 2.
 
 Heights are stored as 16-bit values in the cooked asset and expanded to 32-bit floats for physics, as parry stores them (ADR-0010). Stored blocks decompress straight into their final buffers, one block at a time (ENG-ASSET, Background loading), so decompression adds no full-size buffer. The hole mask is uploaded as packed bits in an integer texture, since the GPU has no one-bit format.
 
@@ -196,7 +212,7 @@ Render uploads the terrain's GPU data in chunks, with a cap per frame, through i
 
 A region becomes active only in Loading or Hold (ENG-WORLD, Regions and region travel), where no ticks run, so a crossing is not lengthened noticeably. The terrain counts as loaded, for the surroundings the player needs (ENG-WORLD, Terrain), once its upload is complete and physics holds its height field.
 
-The 4 MB cap keeps a hot-reload upload within the Uploads pass's 0.5 ms (ENG-REN, GPU budget).
+Assumption: the 4 MB cap keeps a hot-reload upload, with the other uploads of the frame, within the Uploads pass's 0.5 ms (ENG-REN, GPU budget); the ENG-TER-021 hot reload, with the Uploads timer at most 0.5 ms in 99 % of its frames, confirms it.
 
 ### Budget
 
@@ -212,7 +228,7 @@ Terrain is drawn within the shadow, prepass, and opaque shading budgets of ENG-R
 
 The terrain's and ground cover's draws inside these passes are timed with their own timestamp queries (ADR-0016), so their shares show in the per-phase timers separately from the rest of each pass.
 
-The numbers in this table are tuned with ENG-REN's once the benchmark scene runs. The ground cover scatter pass and the ground cover's prepass draws count against Opaque shading, so ENG-REN's table needs no row of their own. Timestamp queries inside passes are an optional wgpu feature, which the reference GPU's Vulkan driver is assumed to support. The benchmark scene's region has terrain at 1 m spacing of at least 4 × 4 km, with at least 8 layers and ground cover along its camera path.
+The numbers in this table are tuned with ENG-REN's once the benchmark scene runs. The ground cover scatter pass and the ground cover's prepass draws count against Opaque shading, so ENG-REN's table needs no row of their own. Timestamp queries inside passes are an optional wgpu feature, which the reference GPU's Vulkan driver is assumed to support. The benchmark scene's region has terrain at 1 m spacing of at least 4 × 4 km, with at least 8 layers and ground cover along its camera path, dense enough on one stretch that the uncapped scatter would exceed 200,000 instances.
 
 ### Hot reload
 
@@ -226,7 +242,7 @@ The terrain asset has no placeholder, since ground without collision would drop 
 
 A failed layer texture, color map, or ground cover mesh is an ordinary failed asset: it shows its kind's placeholder, and play goes on (ENG-ASSET, Failure handling).
 
-The cooker rejects, as invalid content, a terrain that breaks a rule in the field table or in Grid and precision: a heightmap that isn't a 16-bit grayscale PNG, a spacing or grid size outside its rules, a grid or height range outside the region's bound, an inverted height range, a hole mask or weight image of the wrong size, more than four weight images, and no layers or more than 16. Each error names the terrain source and, where one is at fault, the image (ENG-GOAL, Tooling goals).
+The cooker rejects, as invalid content, a terrain that breaks a rule in the field table or in Grid and precision: a heightmap that isn't a 16-bit grayscale PNG, a spacing or grid size outside its rules, a grid or height range outside the region's bound, an inverted height range, a hole mask or weight image of the wrong size, more than four weight images, a nonzero weight for a layer that doesn't exist, no layers or more than 16, a layer or ground cover field outside its rule, more than four ground cover entries in a layer, a far shading or cover distance outside its range, a path that resolves to no asset, and a source file that doesn't parse. Each error names the terrain source and, where one is at fault, the image (ENG-GOAL, Tooling goals).
 
 ## Requirements
 
@@ -241,19 +257,19 @@ The cooker rejects, as invalid content, a terrain that breaks a rule in the fiel
 - **ENG-TER-005** (MUST): A terrain has at most 16 terrain layers.
   - Accept: A test terrain with 16 layers cooks; one with 17 fails the cook with an error naming the terrain source.
 - **ENG-TER-006** (MUST): At each weight point, the cooked terrain keeps the four strongest layer weights, renormalized to sum to 1, with the lower layer index winning a tie.
-  - Accept: A test point painted with five layers at weights 0.3, 0.25, 0.2, 0.15, and 0.1 cooks to the first four layers, with weights matching 0.3, 0.25, 0.2, and 0.15 divided by 0.9, within 1/255 each. A point with five layers at 0.2 each cooks to layers 0 to 3.
+  - Accept: A test point painted with five layers at weights 0.3, 0.25, 0.2, 0.15, and 0.1 cooks to the first four layers, with weights matching 0.3, 0.25, 0.2, and 0.15 divided by 0.9, within 2/255 each, since the fourth is the rest to 1. A point with five layers at 0.2 each cooks to layers 0 to 3.
 - **ENG-TER-007** (MUST): The weight resolution is set per terrain as full, half, or quarter of the grid's cells per side, with a default of half.
   - Accept: A 1,025-sample test terrain cooks with 1,025, 513, and 257 weight points per side for full, half, and quarter, and with 513 when unset.
 - **ENG-TER-008** (MUST): Terrain blocks drawn at different levels of detail meet without gaps.
   - Accept: On a test terrain at 1 m spacing with heights from fractal noise of 50 m amplitude, a red clear color, no sky, and the camera pitched down so that terrain fills the view, a 60 s camera path at 12 m/s shows no red pixel in any frame.
-- **ENG-TER-009** (SHOULD): Changing levels of detail moves no drawn terrain vertex abruptly.
+- **ENG-TER-009** (MUST): Changing levels of detail moves no drawn terrain vertex abruptly.
   - Accept: On the test terrain of ENG-TER-008, along a camera path at 12 m/s at 60 fps, no drawn terrain vertex moves more than 5 cm between consecutive frames, measured from a debug capture of vertex positions.
 - **ENG-TER-010** (MUST): Where the finest level of detail is drawn unblended, the drawn terrain and its collision match.
   - Accept: On the test terrain of ENG-TER-008, for 100 random points within 40 cells of the camera, including points inside cells away from any sample, the depth of the drawn surface and a ray cast hit along the same view ray agree within 1 cm.
-- **ENG-TER-011** (MUST): Terrain isn't drawn beyond the region's view distance.
+- **ENG-TER-011** (MUST): No terrain block that lies wholly beyond the region's view distance is drawn.
   - Accept: In a test region with a 500 m view distance and no fog, a top-down debug capture from the camera's position shows no terrain block whose nearest point is more than 500 m away.
 - **ENG-TER-012** (RETIRED): Duplicates ENG-WORLD-013, which owns the rule that a region's terrain stays loaded until the region unloads.
-- **ENG-TER-013** (MUST): Beyond the far shading distance, terrain shades from the color map alone.
+- **ENG-TER-013** (MUST): Beyond the far shading distance, terrain shades from the color map alone, blending to it over the last 30 m before that distance.
   - Accept: A shading-path debug view of a test terrain with a 150 m far shading distance shows layer shading only within 150 m and color-map shading only beyond 120 m.
 - **ENG-TER-014** (MUST): Ground cover placement is a function of position, layer weights, and the cover distance, never of earlier frames.
   - Accept: Capturing a test patch of grass, moving the camera 500 m away and back to the same pose, and capturing again gives two images identical in the ground cover's pixels, with wind strength 0.
@@ -269,7 +285,7 @@ The cooker rejects, as invalid content, a terrain that breaks a rule in the fiel
 - **ENG-TER-020** (MUST): A failed layer texture, color map, or ground cover mesh shows its kind's placeholder, and play goes on.
   - Accept: Deleting a test layer's base color texture shows the checkerboard on that layer's ground, while the player stays in Play and keeps standing on the terrain.
 - **ENG-TER-021** (MUST): In development builds, an edited terrain image applies without a restart.
-  - Accept: With the player standing on flat test ground, raising a 2 m mound beneath them in the heightmap and saving the file shows the mound, with the player standing on top, without leaving Play.
+  - Accept: With the player standing on flat test ground, raising a 2 m mound beneath them in the heightmap of a 1,025-sample test terrain and saving the file shows the mound within 5 s, with the player standing on top, without leaving Play. Changing a layer's base color texture changes the color map's color for that layer within 5 s.
 - **ENG-TER-022** (MUST): An active maximum-size terrain stays within its memory table.
   - Accept: A test terrain of 8,001 × 8,001 samples at half weight resolution, once its region is active, adds at most 355 MB of RAM to the process and at most 250 MB to render's counted VRAM, excluding layer textures and ground cover meshes.
 - **ENG-TER-023** (MUST): Terrain and ground cover stay within their budget shares.
@@ -279,23 +295,23 @@ The cooker rejects, as invalid content, a terrain that breaks a rule in the fiel
 - **ENG-TER-025** (MUST): No ground cover grows in hole cells.
   - Accept: A debug count of scattered instances over a test hole of 8 × 8 cells, painted with a grass layer, finds none inside the hole.
 - **ENG-TER-026** (MUST): A kind of ground cover grows only where its layer's weight reaches the kind's minimum weight.
-  - Accept: On a test patch painted with a grass layer at 0.4 and a kind with a minimum of 0.5, a debug count finds no instances of that kind.
+  - Accept: On a test patch painted with a grass layer at 0.4 and layer 1 at 0.6, with a grass kind whose minimum is 0.5, a debug count finds no instances of that kind.
 - **ENG-TER-027** (MUST): Terrain receives decals.
   - Accept: A test decal over a test terrain changes the terrain's pixels inside its box and no pixel outside it.
 - **ENG-TER-028** (MUST): The cooker rejects a terrain that breaks a rule of its field table or of Grid and precision, with an error naming the terrain source and, where one is at fault, the image.
-  - Accept: One test terrain per rule (an 8-bit heightmap, an inverted height range, a hole mask and a weight image each one pixel too wide, five weight images, and no layers) each fails the cook, and each error names the source and the faulty image.
+  - Accept: One test terrain per rule (an 8-bit heightmap, an inverted height range, a hole mask and a weight image each one pixel too wide, five weight images, no layers, two weight images with 5 layers and a nonzero weight in layer 7's channel, five ground cover entries in a layer, a ground cover mesh of 300 triangles, a far shading distance of 40 m, and a cover distance of 250 m) each fails the cook, and each error names the source and, where one is at fault, the faulty image.
 - **ENG-TER-029** (MUST): Channel k of weight image i holds the weights of layer 4 × i + k.
   - Accept: A test terrain with two weight images, painted solid in the second image's blue channel only, reports layer 6 for a ray cast hit.
 - **ENG-TER-030** (MUST): A point whose weights are all zero, and every point of a terrain without weight images, is layer 0 alone.
   - Accept: A test terrain without weight images, and a test patch painted with all weights zero, each report layer 0 for ray cast hits and shade identically to a patch painted fully with layer 0.
 - **ENG-TER-031** (MUST): Terrain uploads stay within their cap per frame: 64 MB in Loading and Hold, 4 MB in other states.
   - Accept: Loading a maximum-size test terrain in Hold, and hot reloading it in Play, shows in a per-frame upload log no frame above 64 MB and 4 MB of terrain uploads respectively.
-- **ENG-TER-032** (MUST): At most 200,000 ground cover instances are scattered per frame, and the excess is thinned from the cover distance inward.
-  - Accept: A test terrain with a density that would scatter 400,000 instances within the cover distance scatters at most 200,000, as a debug count shows, and every instance within 20 m of the camera that the uncapped scatter places is still present.
-- **ENG-TER-033** (MUST): A loading maximum-size terrain holds at most 600 MB of RAM, and a prefetched one next to an active one at most 960 MB in all.
-  - Accept: Memory tracking per asset kind (ENG-ASSET, Lifetime and memory) shows peaks of at most 600 MB while a test terrain of 8,001 × 8,001 samples loads, and at most 960 MB while a second one is prefetched next to it.
+- **ENG-TER-032** (MUST): At most 200,000 ground cover instances are scattered per frame, by lowering the effective cover distance for that frame.
+  - Accept: A test terrain with a density that would scatter 400,000 instances within the cover distance scatters at most 200,000, as a debug count shows, every instance within 20 m of the camera that the uncapped scatter places is still present, and no instance lies beyond the frame's effective cover distance.
+- **ENG-TER-033** (MUST): A loading maximum-size terrain holds at most 600 MB of RAM, and terrain holds at most 640 MB through a prefetch and crossing between two maximum-size terrains.
+  - Accept: Memory tracking per asset kind (ENG-ASSET, Lifetime and memory) shows a peak of at most 600 MB while a test terrain of 8,001 × 8,001 samples loads, and at most 640 MB sampled every frame from the start of a prefetch of a second one through the end of the Hold after crossing to it.
 - **ENG-TER-034** (MUST): Building the physics height field holds a worker beyond ENG-ASSET's job length only in its one constructor job.
-  - Accept: A per-job log of activating a region with an 8,001 × 8,001 test terrain shows every height-expansion job at or below 5 ms, exactly one height field job above it, and that job running only in Loading or Hold.
+  - Accept: A per-job log of activating a region with an 8,001 × 8,001 test terrain shows every height-expansion job at or below 5 ms, exactly one height field job above it, and that job running only in Loading or Hold. A hot reload of that terrain during Play shows the same jobs and no main-thread frame step longer than 5 ms from the swap.
   - Refs: ENG-ASSET-026, ENG-PHYS-060
 
 ## Open questions

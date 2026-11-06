@@ -73,7 +73,7 @@ Transforms carry only uniform scale (ENG-CORE, Hierarchy). So when a cook functi
 
 Import settings control how a source file is cooked, such as marking a texture as a normal map or capping its resolution. Each asset kind defines which settings exist and their defaults, so a file with no settings at all still cooks.
 
-An optional **import rules file** in a directory sets rules for the files in that directory and its subdirectories, selected by name patterns such as `*_n.png`. A rule in a closer directory overrides one further up, and within one file, a later rule overrides an earlier one. Rules apply within their content root, so a mod's sources use only the mod's own rules files. Release builds hold no shipped rules files, and development builds behave the same way so that their cooks match.
+An optional **import rules file** in a directory sets rules for the files in that directory and its subdirectories, selected by name patterns such as `*_n.png`. Rules merge per setting: a rule in a closer directory overrides one further up, and within one file a later rule overrides an earlier one, but only in the settings it names, so the others keep the value from the rule further up or earlier. Rules apply within their content root, so a mod's sources use only the mod's own rules files. Packages don't contain rules files; the cooker reads rules from sources in every caller.
 
 This keeps new files free of extra work and lets one rule cover a whole asset pack, without any sidecar files, at the cost that a file's settings can come from anywhere above it. The cook cache key uses a file's resolved settings, not the rules file, so changing a rule re-cooks only the files whose settings actually change.
 
@@ -83,13 +83,13 @@ An import rules file uses the data content text format, named `import-rules` plu
 
 A **package** is an archive file of cooked assets with a table of contents. Assets are addressable: the engine reads any one asset by its ID, without reading the rest of the package. A package groups assets for shipping, not for loading. An area is a list of asset IDs, not a package (the world and areas spec defines the list), and an asset shared by several areas is stored once.
 
-Packages form a stack: the shipped packages first, then cooked mods in load order. When two packages hold the same asset ID, the later one wins, so replacing an asset is a table-of-contents override. A package that holds a source file also hides every sub-asset of that file listed by earlier packages, so a replacement with fewer sub-assets never mixes old and new ones.
+Packages form a stack: the shipped packages first, then cooked mods in load order. When two packages hold the same asset ID, the later one wins, so replacing an asset is a table-of-contents override. A package that holds a file-level asset also hides every sub-asset of that file listed by earlier packages, so a replacement with fewer sub-assets never mixes old and new ones. A replacement must have the replaced asset's kind: mod cooking reports a mod asset whose ID matches an earlier package's asset of another kind, such as a sound replacing a texture, as invalid content naming both, and the mod's asset is left out.
 
 Grouping by addressable assets gives up placing an area's assets next to each other for sequential reads. On the SSD baseline (ENG-GOAL) that costs little.
 
 The package format is cooked output: the engine's own build regenerates shipped packages, and mods ship as sources (ENG-GOAL, Mods). Changing the format therefore touches only the cooker and the reader, and old formats are never read.
 
-A game ships a small number of packages. Cooked mods are packages in the cache directory (ENG-PLAT, File system paths). Packages also carry cooked data content, as entries the data content spec defines. Language-specific assets, such as voice clips, can sit in their own package, so a game can ship languages separately; the localization spec defines how they are named.
+A game ships a small number of packages and declares each one required or optional. Voice packages are optional (ENG-LOC, Packages); the others are typically required. Cooked mods are packages in the cache directory (ENG-PLAT, File system paths). Packages also carry cooked data content, as entries the data content spec defines. Language-specific assets, such as voice clips, can sit in their own package, so a game can ship languages separately; the localization spec defines how they are named.
 
 ### Cooking
 
@@ -105,13 +105,13 @@ Cook functions are deterministic: the same inputs give identical bytes, so a kin
 
 The reference and dependency cycle checks work on the dependency lists stored with each result, so a cache hit doesn't skip them. They run in cook mode, in mod cooking, and, in development builds, each time a cached result is used.
 
-A kind's cook version is bumped by hand whenever its cooked format or cook function changes, and the format version whenever the package or block format changes.
+A kind's cook version is bumped by hand whenever its cooked format or cook function changes, and the format version whenever the package or block format changes. A forgotten bump leaves stale results in the cook cache, so cook mode, which builds the packages that ship, never reads the cache: it cooks every asset from its sources.
 
 ### Running from sources
 
 A development build cooks on demand instead of decoding sources directly. To load an asset, a job resolves the logical path to a source file, computes the cache key, and loads the cached result, so hashing never touches the main thread. On a miss, a worker cooks the asset first. Until the result exists, the asset is not ready, exactly as if it were still being read from disk. A cook counts as loading, so Loading and Hold wait for it, as they do for any other load.
 
-Development builds therefore follow the same rules as release builds, use the same formats and loaders, and match their memory use, so budgets can be checked during development. Kinds without a safe stand-in, such as collision meshes, are never missing when play starts. The cost is a slow first run after a large change, such as a fresh clone, with progress shown on the loading screen.
+Development builds therefore follow the same rules as release builds, use the same formats and loaders, and match their memory use, so budgets can be checked during development. Kinds without a safe stand-in, such as collision meshes, are never missing when play starts, because the surroundings check doesn't let play start while such an asset is still being cooked or has failed (ENG-ASSET-025, ENG-ASSET-046). The cost is a slow first run after a large change, such as a fresh clone, with progress shown on the loading screen.
 
 Each source file is one cook job. One cook can take seconds and can't be split, so cook jobs occupy at most half of the workers at once, rounded down (see Background loading). A running cook job finishes at Exit, like any running job, so quitting can wait for it (ENG-CORE, Worker pool).
 
@@ -154,18 +154,19 @@ A wish list has at most 8 reads submitted and not yet finished.
 
 ### Background loading
 
-Loading an asset runs through these stages. Only the last one touches the main thread.
+Loading an asset runs through these stages. Only applying results touches the main thread.
 
-1. **Read**: a job reads the asset's stored bytes.
-2. **Verify and decompress**: the job checks the bytes against their checksum and decompresses them.
-3. **Load function**: a job turns the bytes into the kind's prepared value.
-4. **Apply**: step 2 of the frame sequence makes the result available, and the asset becomes ready.
+1. **Read, verify, and decompress**: one job per stored block reads it, checks its checksum, and decompresses it.
+2. **Load function**: when the last block of an asset's base part, or of a detail part, is applied in step 2, its apply function submits the load-function job, or the several jobs a long load function is split into.
+3. **Apply**: step 2 of the frame sequence makes the result available, and the asset becomes ready.
 
-An asset is **ready** when its base part and the base parts of all its dependencies are loaded, so a mesh never appears before its material does. Until then, the owning subsystem uses the kind's placeholder. A failed asset counts as ready on its placeholder, so anything that depends on it becomes ready too (see Failure handling).
+A job can't submit another (ENG-CORE, Worker pool), so every hop from one stage to the next goes through one step 2: an asset needs at least two frames from its first read to being ready, and a load function split into several sequential jobs adds one frame per job.
+
+An asset is **ready** when its base part and the base parts of all its dependencies are loaded, so a mesh never appears before its material does. Until then, the owning subsystem uses the kind's placeholder. A failed asset of a kind with a placeholder counts as ready on its placeholder, so anything that depends on it becomes ready too (see Failure handling). A failed asset of a kind with none is **failed**, not ready, and so is every asset that depends on it, directly or through other dependencies, each reported with the error of the asset that failed first.
 
 Detail parts never count toward readiness, so Loading and Hold wait for base parts only. Load times stay short, and readiness doesn't depend on the renderer. Textures look blurry for a moment after each load or teleport and then sharpen. A game that wants to wait longer in Loading registers a ready gate (ENG-LOOP, Loading).
 
-A **load group** is a set of assets requested together, such as everything an area needs. It reports how many assets are ready out of the total, which is what the world layer's loading status for Loading and Hold is built from (ENG-LOOP, Hold and Loading). Whether surroundings count as loaded is the world's decision; the group only reports facts. A group's priority can change: when Hold is entered, the world layer raises the group the player waits for to urgent, which cancels its queued jobs and resubmits them as urgent (ENG-CORE, Worker pool). A load group holds an owning handle to each of its assets, so dropping the group releases them.
+A **load group** is a set of assets requested together, such as everything an area needs. It reports how many assets are ready out of the total, which is what the world layer's loading status for Loading and Hold is built from (ENG-LOOP, Hold and Loading). Whether surroundings count as loaded is the world's decision; the group only reports facts. A group keeps at most twice the worker count of its jobs submitted and unfinished, and submits the rest as earlier ones finish, so a raised group's jobs never bury an urgent job submitted after them by more than that many. A group's priority can change: when Hold is entered, the world layer raises the group the player waits for to urgent, which cancels its queued jobs and resubmits them as urgent (ENG-CORE, Worker pool). A load group holds an owning handle to each of its assets, so dropping the group releases them.
 
 **Priority**: a load runs at the highest priority requested so far, and every stage inherits it. When a more urgent request arrives for an asset that is already loading, its queued jobs are cancelled and resubmitted at that level, as when a group is raised.
 
@@ -183,15 +184,17 @@ A disc of radius r moving at speed v replaces the fraction 2v/(πr) of itself pe
 
 The target is 300 MB/s of decompressed data, sustained, on the reference machine. At 2:1 compression, that is 150 MB/s from a SATA SSD that delivers about 500 MB/s, which leaves room for other reads.
 
+Assumption: the test game's cooked content compresses at about 2:1 with zstd, and a 1 MiB block job stays within the 5 ms job length at the 99.9th percentile while every worker reads at once. ENG-ASSET-026 and ENG-ASSET-027 confirm both on the reference machine; if the job length fails, the block size drops to 256 KiB, which is cooked output and touches no content.
+
 ### Failure handling
 
 A failed asset never crashes the engine (ENG-GOAL-032), and one with a placeholder doesn't interrupt play. In every build, an asset that can't be cooked, can't be read, fails its checksum, or fails its load function is reported, and the owning subsystem uses the kind's placeholder. One bad texture, in a mod or a damaged install, costs one checkered object. A request for an asset that doesn't exist fails in the same way, for example a logical path from a mod that is no longer active.
 
 - **Placeholders**: a placeholder is built into the executable, so it can't fail to load. The spec that owns the kind defines what it is: a checkered texture, silence. A kind declares that it has none when a stand-in would be unsafe: a collision mesh with no collision would drop the player through the world.
 - **Reporting**: the error names the asset through a content location (ENG-CORE) and is logged once per asset.
-- **Load failures**: a failed asset with a placeholder doesn't stop Loading or Hold. It counts as finished in its load group, and is not a load failure (ENG-LOOP, Loading). A failed asset of a kind with no placeholder also counts as finished, but its load group reports it as such, and it is a load failure if the surroundings the player needs depend on it. Whether they do is the world's decision.
+- **Load failures**: a failed asset with a placeholder doesn't stop Loading or Hold. It counts as finished in its load group, and is not a load failure (ENG-LOOP, Loading). A failed asset of a kind with no placeholder, and every asset failed through it, also counts as finished, but its load group reports it as failed, and it is a load failure if the surroundings the player needs depend on it. Whether they do is the world's decision.
 - **Data content**: reading a data content entry from a package returns any error to the caller, with no placeholder. Damage to an area's own data, which the world needs in order to load the area at all, is a load failure.
-- **Packages**: a shipped package that is missing, or whose table of contents fails its checksum or has another format version, is a fatal environment error (ENG-ARCH, Error handling and panics). A cooked mod package with the same damage is cache data, so the engine discards it and cooks the mod again.
+- **Packages**: a required shipped package that is missing, or whose table of contents fails its checksum or has another format version, is a fatal environment error (ENG-ARCH, Error handling and panics). An optional package that is missing is skipped without a report (ENG-LOC, Packages); one with the same damage is skipped as if missing, with one error naming it. A cooked mod package with the same damage is cache data, so the engine discards it and cooks the mod again.
 - **Detail parts**: a detail part that fails leaves the asset at the detail it already has, and is reported in the same way.
 
 In release builds, a failure is permanent for that asset until it unloads. The engine doesn't retry, since failures indicate a damaged file. In development builds, a failed asset with owning handles counts as loaded for hot reload, so fixing its source file retries it.
@@ -237,7 +240,7 @@ A deleted source file leaves the loaded version active and reports an error. The
 - **ENG-ASSET-007** (MUST): An asset that several areas use is stored once in the packages.
   - Accept: A cook of two test areas that share a texture holds one table-of-contents entry for it, and the package's size grows by one copy of it.
 - **ENG-ASSET-008** (MUST): When two packages hold the same asset ID, the engine loads the asset from the later package in the stack, and a package that holds a source file hides every sub-asset of that file in earlier packages.
-  - Accept: With a test mod that replaces one texture, that texture loads from the mod's package and every other asset loads from the shipped packages. Without the mod, the original texture loads. With a test mod that replaces `models/orc` without `idle`, a request for `models/orc#idle` fails as an asset that doesn't exist.
+  - Accept: With a test mod that replaces one texture, that texture loads from the mod's package and every other asset loads from the shipped packages. Without the mod, the original texture loads. With a test mod that replaces `models/orc` without `idle`, a request for `models/orc#idle` fails as an asset that doesn't exist. A test mod whose sound has a shipped texture's logical path is reported as invalid content naming both, and the texture still loads.
 - **ENG-ASSET-009** (MUST): All three callers of the cooker produce identical cooked bytes for the same inputs.
   - Accept: For every asset in the test game, the bytes in a cook-mode package, a development cook cache, and a test mod's cooked package are identical.
 - **ENG-ASSET-010** (MUST): A development build cooks an asset on demand when the cook cache has no result for it.
@@ -261,7 +264,7 @@ A deleted source file leaves the loaded version active and reports an error. The
 - **ENG-ASSET-019** (MUST): A subsystem loads and releases detail parts one at a time while the asset stays loaded.
   - Accept: Loading the top detail part of a test texture reads only that part. Releasing it frees that part's memory, and the base part stays usable.
 - **ENG-ASSET-020** (MUST): A new detail wish list replaces the old one within a bounded number of reads.
-  - Accept: With a wish list of 1,000 parts in progress, a new list's first part starts within 8 more reads.
+  - Accept: With a wish list of 1,000 parts in progress and no other background jobs queued, a new list's first part starts within 8 more reads, and a per-job log never shows more than 8 of one list's reads submitted and unfinished.
   - Refs: ADR-0007
 - **ENG-ASSET-021** (MUST): A failed asset of a kind with a placeholder is replaced by that placeholder and reported, in every build.
   - Accept: With a truncated texture source in a development build and a corrupted texture in a release build's package, the object shows the placeholder, one error names the asset, and the game keeps running.
@@ -276,8 +279,8 @@ A deleted source file leaves the loaded version active and reports an error. The
 - **ENG-ASSET-026** (MUST): At the 99.9th percentile, a job that reads, decompresses, or runs a load function takes at most 5 ms on the reference machine.
   - Accept: In a benchmark scene run, a per-job log shows a 99.9th percentile of at most 5 ms for each of these job types.
 - **ENG-ASSET-027** (MUST): Streaming sustains 300 MB/s of decompressed data on the reference machine.
-  - Accept: A generated test world with a load that needs 300 MB/s runs for 60 s from a SATA SSD with an empty OS file cache. Hold is never entered, the bytes requested but not yet loaded never exceed 300 MB, and no hitch occurs.
-- **ENG-ASSET-028** (MUST): In states that run ticks, step 2 of the frame sequence, which applies asset results, takes at most 1.0 ms in 99 % of frames.
+  - Accept: A generated test world with a load that needs 300 MB/s runs for 60 s from a SATA SSD with an empty OS file cache. Hold is never entered, the bytes requested but not yet loaded never exceed 1 s of streaming at the target, 300 MB, and no hitch occurs.
+- **ENG-ASSET-028** (MUST): In states that run ticks, step 2 of the frame sequence, which applies asset results, takes at most the per-frame slice of ENG-ARCH's step-2 slice table in 99 % of frames.
   - Accept: Per-phase timers show this over a benchmark scene run.
 - **ENG-ASSET-029** (MUST): Loading and Hold don't wait for detail parts.
   - Accept: With a read delay of 10 s injected on every detail part, teleporting the player ends Hold as soon as the base parts are loaded, and the area shows its low mip levels.
@@ -309,21 +312,21 @@ A deleted source file leaves the loaded version active and reports an error. The
 - **ENG-ASSET-042** (MUST): The cooker reports a dependency cycle as invalid content.
   - Accept: Two test assets that depend on each other fail the cook with an error naming both.
 - **ENG-ASSET-043** (MUST): A load runs at the highest priority requested so far, in every stage.
-  - Accept: With a test asset's read queued at background, an urgent request for it makes all its remaining jobs run at urgent, as a per-job log shows.
+  - Accept: With a test asset's read queued at background, an urgent request for it makes all its remaining jobs, those queued and those not yet submitted, run at urgent, as a per-job log shows.
 - **ENG-ASSET-044** (MUST): A load group keeps its assets loaded until it is dropped.
   - Accept: With no other handles, a test group's assets stay loaded until the group is dropped, and their memory is released by the end of the next frame's step 2.
 - **ENG-ASSET-045** (MUST): Each subsystem chooses the priority level of its own detail wish list, and each list has its own read limit.
   - Accept: During a Hold with urgent area jobs queued and a texture wish list of 1,000 parts in progress, a test track streamed at urgent plays without a gap.
 - **ENG-ASSET-046** (MUST): A failed asset of a kind with no placeholder is a load failure if the surroundings the player needs depend on it.
-  - Accept: Teleporting into a test area with a corrupted collision mesh under the player ends in Main menu with an error naming the file, and the process keeps running.
+  - Accept: Teleporting into a test area with a corrupted collision mesh under the player ends in Main menu with an error naming the file, and the process keeps running. A test asset that depends on a test asset that depends on the corrupted collision mesh reports failed, not ready, with an error naming the collision mesh's file.
 - **ENG-ASSET-047** (MUST): A failed read of a data content entry returns the error to its caller and uses no placeholder.
   - Accept: Reading a corrupted test entry from a package returns an error naming the entry.
 - **ENG-ASSET-048** (MUST): In a development build, a changed source file of a failed asset with owning handles retries that asset. Release builds never retry.
   - Accept: With a truncated test texture showing its placeholder during Play, saving a valid version replaces the placeholder, and handles held before the change stay valid. In a release build, a corrupted asset with live handles is read once, as an I/O counter shows.
 - **ENG-ASSET-049** (MUST): Cook jobs occupy at most half of the workers at once, rounded down.
   - Accept: With an empty cook cache and 4 workers, a per-job log of the test game's first start never shows more than 2 cook jobs running at once.
-- **ENG-ASSET-050** (MUST): A missing or damaged shipped package is a fatal environment error.
-  - Accept: Starting a release build with one shipped package removed, and again with another's table of contents corrupted, shows a message naming the package each time and exits with a non-zero code.
+- **ENG-ASSET-050** (MUST): A missing or damaged required shipped package is a fatal environment error; a missing or damaged optional one is skipped.
+  - Accept: Starting a release build with one required shipped package removed, and again with another's table of contents corrupted, shows a message naming the package each time and exits with a non-zero code. With an optional test package's table of contents corrupted, the game starts, and one error names the package.
 - **ENG-ASSET-051** (MUST): A damaged cooked mod package is cooked again.
   - Accept: Corrupting a cooked test mod's table of contents makes the next start cook the mod again and show its content.
 - **ENG-ASSET-052** (MUST): A request for an asset that doesn't exist is a failed asset.
@@ -336,6 +339,10 @@ A deleted source file leaves the loaded version active and reports an error. The
   - Accept: In a development build, a shipped rule doesn't change the cook of a test mod's matching file, and a rule in the mod doesn't change the cook of a shipped file.
 - **ENG-ASSET-056** (MUST): A glTF node scale that isn't uniform is baked into the node's mesh vertices at cook time, with a warning naming the file and the node.
   - Accept: A test glTF whose node is scaled (1, 2, 1) cooks with one warning naming the file and the node; the cooked mesh's bounds are twice as tall as the source mesh's, and the node's imported transform has scale 1.
+- **ENG-ASSET-057** (MUST): Cook mode cooks every asset from its sources and never reads the cook cache.
+  - Accept: A cook-mode run with a cook cache filled with altered results for every asset gives packages byte-identical to a run with an empty cache.
+- **ENG-ASSET-058** (MUST): Import rules that set different settings for one file both apply.
+  - Accept: A root rule that caps a test texture at 512 pixels and a rule in its directory that marks it as a normal map give a cooked texture that is both capped at 512 pixels and a normal map.
 
 ## Open questions
 

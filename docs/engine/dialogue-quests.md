@@ -62,12 +62,12 @@ topic ask_work for smith
   speaker: Watch out for the foreman.            #line:t2n8wd
 
 topic bring_ring for smith
-  with old_mine#foreman as foreman
+  with smithy#wife as wife
   when quest_at(missing_smith#found_ring)
   menu "I found this ring."                     #line:z6b1kq
 
   speaker: That's his. Where is he?              #line:e5u7mh
-  foreman: He's alive. Barely.                   #line:w3c9fj
+  wife: Tell me he's alive.                      #line:w3c9fj
 
 node grumble
   speaker: Nobody helps anybody anymore.         #line:x4r6pd
@@ -79,7 +79,7 @@ node grumble
 | `dialogue <id>` | Starts an entry; the lines below it belong to it. `dialogue <id> replace` is the replace marker (ENG-DATA, Files and entries). |
 | `var <name> = <default>` | Declares one of the entry's variables, as `vars` does in TOML (ENG-DATA, World-state variables). Only directly after the `dialogue` line. |
 | `topic <id> for <character>` | A topic offered for that character entry. |
-| Topic header | Lines directly under `topic`: `when <condition>`, `menu "<text>"` (required), and the optional `opening`, `repeatable`, `per_entity`, `order <n>`, and `with <speakers>`. |
+| Topic header | Lines directly under `topic`: `when <condition>`, `menu "<text>"` (required), and the optional `opening`, `repeatable`, `per_entity`, `order <n>` (default 0), and `with <speakers>`. |
 | `node <id>` | A jump target within the entry. |
 | `<label>: <text>` | A line. The label is `speaker`, `player`, or an extra speaker's label. |
 | `choice "<text>"` | A player choice, with its own indented body. An optional `when <condition>` hides it while the condition doesn't hold; adding `shown` shows it disabled instead. |
@@ -93,20 +93,20 @@ node grumble
 - Reaching the end of a topic, or of a node, ends the topic, and the conversation returns to the topic menu.
 - A jump reaches a node of the same entry and doesn't return.
 
-**Extra speakers** in `with` are a unique entry, whose label is its entry ID, or a placed entity `<place entry>#<name>`, whose label is `<name>`. `as <label>` sets another label. Two speakers with one label in a topic, or a label `speaker` or `player`, are invalid content.
+**Extra speakers** in `with` are a unique entry, whose label is its entry ID, or a placed entity `<place entry>#<name>`, whose label is `<name>`. `as <label>` sets another label. Two speakers with one label in a topic, a label `speaker` or `player`, an extra speaker that isn't a character, and an extra speaker that is the topic's own character are invalid content. Extra speakers must stand near the conversation owner to be present (see Participants), so they are people the owner lives or works with.
 
 Conditions and effects go through the same parser as in TOML (ENG-DATA, Condition language), so an error inside one points at its position in the dialogue file.
 
-Indentation is significant, so a choice's reply stays next to it and short branches need no labels. The cost is that mixing tabs and spaces in the indentation of one block is a syntax error, reported with its position.
+Indentation is significant, so a choice's reply stays next to it and short branches need no labels. A file indents with one character, tabs or spaces, fixed by its first indented line; a line indented with the other is a syntax error, reported with its line and column.
 
-The file extension is `.dlg`, and a file can hold several `dialogue` entries. A comment starts with `//`. Line text is a message that may read message globals but no passed values (ADR-0030). A choice's text appears only in the menu; a topic that wants the player character to say it writes a `player:` line.
+The file extension is `.dlg`, and a file can hold several `dialogue` entries. A comment is a line whose first non-blank characters are `//`; there are no comments at the end of a line, so line text runs to the end of the line, less its tag, and may contain `//`. In the quoted text of `choice` and `menu`, `\"` stands for a quote and `\\` for a backslash. Line text is a message that may read message globals but no passed values (ADR-0030). A choice's text appears only in the menu; a topic that wants the player character to say it writes a `player:` line.
 
 ### The dialogue kind
 
 The `dialogue` kind registers, beyond the syntax above (ENG-DATA, Content kinds):
 
 - Sub-entries: topics and nodes, which share one ID space within the entry.
-- Its check function: every `for` names a character entry; every jump names a node of the entry; every label is defined; `told` names a shared topic and `told_by` a per-entity one; every node a `say` names is a valid bark (see Barks).
+- Its check function: every `for` names a character entry; every jump names a node of the entry; every label is defined; `told` names a shared topic and `told_by` a per-entity one. The `say` effect type's parameter check, which runs wherever a `say` appears, in any kind, checks that its node is a valid bark (see Barks).
 - Its reload function: a running conversation resolves its position (see Saves and hot reload), and told marks for removed topics are dropped with a warning.
 
 Dialogue entries load at Boot, like items and quests, so a conversation never waits for its content.
@@ -115,7 +115,7 @@ Dialogue entries load at Boot, like items and quests, so a conversation never wa
 
 Every **taggable element**, a line, a `choice`, or a `menu`, has a **line tag**, its stable ID, which ADR-0008 requires. Authors write them without tags, and the **tagging command** of the game binary appends a tag to each untagged one in the dialogue sources. A tag never changes after that, so an element keeps its translations and voice clips through edits to its text, reordering, and moves to another entry or file.
 
-The command appends one space and the tag, `#line:` and six random lower-case letters and digits, before the line's end, and changes nothing else. So it needs no lossless tree of the dialogue syntax (ADR-0008, Consequences). A development build accepts untagged elements and warns about each one. Cook mode and the mod cook reject them as invalid content, because an untagged element can't be translated or voiced, so a mod with one is disabled (ENG-DATA, Validation and invalid content).
+The command appends one space and the tag, `#line:` and six random lower-case letters and digits, before the line's end, and changes nothing else. It draws again for any tag already used in the content root or earlier in the same run, so it never makes a duplicate. So it needs no lossless tree of the dialogue syntax (ADR-0008, Consequences). A development build accepts untagged elements and warns about each one. Cook mode and the mod cook reject them as invalid content, because an untagged element can't be translated or voiced, so a mod with one is disabled (ENG-DATA, Validation and invalid content).
 
 Translations and voice clips are found by tag and language, so no line names its clip. Taggable elements are therefore the exception to ENG-DATA's assumption that a text's key derives from its kind, entry, sub-entry, and field: their key is the tag. Text in TOML kinds, such as journal text, keeps the derived key. Per-language extra data, such as a phoneme track for lip sync, can be found the same way (ENG-ARCH, Kept-possible checklist).
 
@@ -153,7 +153,7 @@ A conversation belongs to one NPC, its **conversation owner**, whose topics form
 
 Every participant is engaged (ENG-SIM, Selection for full simulation) while it takes part. The owner takes part from the start, and an extra speaker from the start of the first topic that names it until the conversation ends.
 
-Distances are measured between the player's entity and each participant's `Transform`.
+Distances are 3D, measured between the player's entity and each participant's `Transform`.
 
 ### Detaining NPCs
 
@@ -171,11 +171,11 @@ Each step, the runtime runs elements until it reaches a **wait point**:
 
 - A line being shown.
 - A choice group or the topic menu, waiting for a pick.
-- A `do`: the runtime queues the effects of consecutive `do` elements and stops. They are applied at the end of the phase, and the runtime continues after them in its next step.
+- A `do`: the runtime queues the effects of consecutive `do` elements and stops. In states that run ticks, they are applied at the end of the pre-tick phase; in other states, at the end of the UI update in which the runtime stepped, like the effects of UI commands applied there (ENG-ARCH, Logic in content). Effects that those effects queue are deferred as usual, and in states without ticks wait for them. The runtime continues after the run in its next step.
 
-So every condition, whether a menu's, a choice's, or an `if`, is evaluated when the runtime reaches it, after every effect before it has been applied: `do asked = true` followed by `if asked` takes the branch. A run of `do` costs one tick of latency.
+So every condition, whether a menu's, a choice's, or an `if`, is evaluated when the runtime reaches it, after every effect before it has been applied: `do asked = true` followed by `if asked` takes the branch. A run of `do` costs one step of latency: one tick, or one frame where no ticks run.
 
-**Pacing**: a line with a voice clip for the current language lasts at least as long as the clip (ENG-GOAL-016). A line without one lasts its reading time when it advances on its own (ENG-GOAL-026). After that, the line advance setting decides whether it waits for the player. A line's time, whether its clip's cooked length or its reading time, is real time, measured by the platform's monotonic clock, so the clock rate doesn't change it. It counts only in frames that run ticks, so Paused and Hold freeze it together with the line's clip (ENG-AUD, Application states). The skip command ends the current line at once, stopping its clip, and the runtime continues.
+**Pacing**: a line with a voice clip for the current language lasts at least as long as the clip (ENG-GOAL-016). A line without one lasts its reading time when it advances on its own: a base time plus a time per Unicode scalar value of the line's formatted text in the current language. After that, the line advance setting decides whether it waits for the player. A line's time, whether its clip's cooked length or its reading time, is real time, measured by the platform's monotonic clock, so the clock rate doesn't change it. It counts in frames that run ticks, and in other frames outside Hold while the dialogue screen is the top screen (ENG-UI, Screen stack), so a pausing dialogue screen doesn't stop its own lines. A screen opened over it, such as a pause menu, and Hold freeze the line, and the runtime pauses and resumes the line's clip with it, so the two stay in sync (ENG-AUD, Application states). The skip command ends the current line at once, stopping its clip, and the runtime continues.
 
 ### Ending a conversation
 
@@ -194,7 +194,7 @@ Combat, damage, and similar events end a conversation only through game code or 
 
 A **bark** is a line an NPC speaks outside a conversation, such as calling out to the player in passing. The `say(npc, dialogue#node)` effect plays a node's lines as a bark, with their subtitles and voice clips in the world, and no menu, engagement, or detention. Barks reuse line tags, so they are translated and voiced like other lines.
 
-A node that a `say` names has only `speaker` lines and `if` blocks: no choices, jumps, other labels, or `do`. The dialogue kind's check function checks this.
+A node that a `say` names has only `speaker` lines and `if` blocks: no choices, jumps, other labels, or `do`. In a bark, the bound name `speaker` holds the barking NPC, so its `if` conditions can name it.
 
 A bark always advances on its own: each line lasts its clip, or its reading time if it has none, whatever the line advance setting is, because no one is there to advance it.
 
@@ -263,13 +263,13 @@ A quest changes step in two ways:
 
 Entering a step queues its effects, by either way. Quest logic can therefore sit in the quest, with dialogue only setting steps where a conversation decides them. The cost is the per-tick check, which grows with the started quests' step transitions and runs within the content logic budget (ENG-ARCH, Frame budget).
 
-A step's transitions are tried in list order, and the first whose condition holds is taken. A quest takes at most one step transition per tick, and none in a tick in which an effect already set its step. So a chain of steps whose conditions all hold advances one step per tick and can't loop within one, as with effect cascades (ENG-ARCH, Logic in content).
+A step's transitions are tried in list order, and the first whose condition holds is taken. A quest takes at most one step transition per tick, and none in a tick in which an effect already set its step. The quest records the tick in which an effect last set its step, where effects applied from the start of a tick's pre-tick phase to the end of its post-tick phase belong to that tick, and the check skips a quest whose recorded tick is the current one. Setting a quest to the step it is already at does nothing and logs a debug entry, so it queues no effects and adds no journal entry. So a chain of steps whose conditions all hold advances one step per tick and can't loop within one, as with effect cascades (ENG-ARCH, Logic in content).
 
 The check is one system in the tick phase.
 
 ### Journal
 
-When a quest enters a step with journal text, the engine adds a **journal entry** that records the quest, the step, and the in-game time, not the text. The text is read from the current content when shown, so it follows the current language and hot reload. Entering the same step again adds another entry. The journal query lists entries in the order they were added, for the journal screen that the UI spec defines.
+When a quest enters a step with journal text, the engine adds a **journal entry** that records the quest, the step, and the in-game time, not the text. The text is read from the current content when shown, so it follows the current language and hot reload. Entering the same step again, after leaving it, adds another entry. The **journal query** returns the entries in the order they were added, each with its quest, step, and in-game time, for the journal screen that ENG-UI defines.
 
 The journal is a world-state resource. It grows by one entry per step with journal text that a quest enters.
 
@@ -285,7 +285,7 @@ The conversation, the told set, quest states, and the journal are world-state re
 
 Saves are serialized at the save point (ENG-LOOP, Save point), after the tick, and so after the runtime's step and the effects it queued. A saved conversation is therefore always at a wait point. Its position is saved as:
 
-- The topic or node, by ID.
+- The topic or node, by ID, or that the conversation is at the topic menu, which needs nothing more. An opening topic is saved like any other topic.
 - The path of the current element within it, with a fingerprint of the topic or node's cooked form.
 - The tag of the current line, or of the first choice of the current group, where the wait point has one.
 
@@ -303,7 +303,7 @@ When a quest's current step no longer exists, on load or reload:
 - A started quest returns to not started, with a warning. This is what ending a quest's running state means (ENG-DATA, Hot reload).
 - A finished quest stays finished, with no known outcome: `quest_at` is false for every step. So a patch or mod update that removes an end step can't make a one-off quest run again.
 
-Told marks and journal entries for topics and steps that no longer exist are dropped, with a warning each.
+Told marks and journal entries for topics and steps that no longer exist are dropped, with a warning each. So are marks of the wrong kind, left when a topic changes between shared and per-entity. Per-entity marks on a stored NPC are ignored on read once their topic is gone or changed kind, and dropped, with one warning per topic, when the NPC's marks are next written or loaded, so no stored block is scanned.
 
 ### Queries and effects
 
@@ -337,7 +337,7 @@ Game code reaches the same operations, and the journal query, through the world 
   - Accept: A test `.dlg` file with two dialogue entries cooks and loads, and both entries and their topics and nodes can be read by ID.
   - Refs: ADR-0008
 - **ENG-DLG-002** (MUST): The topic menu lists exactly the topics offered for the owner's character entry whose conditions hold and that are not told or are repeatable, in `order`, entry ID, and topic ID order, followed by the leave choice.
-  - Accept: A test NPC with five topics from two entries, one with a false condition, one told, one told and repeatable, and two new with `order` 5 and no `order`, shows the repeatable topic and the two new topics in the stated order and then the leave choice, identically on 10 runs.
+  - Accept: A test NPC has five topics: in entry `a`, `a_new` with no `order` and `a_five` with `order 5`; in entry `b`, `b_rep`, told and repeatable with no `order`, `b_false` with a false condition, and `b_told`, told. The menu shows `a_new`, `b_rep`, `a_five`, then the leave choice, identically on 10 runs.
   - Refs: ADR-0015
 - **ENG-DLG-003** (MUST): A dialogue entry adds a topic to an existing character without replacing any entry.
   - Accept: A test mod with a new dialogue entry holding a topic for a game character, with no replace marker, loads without a conflict, and the topic appears in that character's menu.
@@ -351,13 +351,13 @@ Game code reaches the same operations, and the journal query, through the world 
 - **ENG-DLG-007** (MUST): A choice whose condition doesn't hold is hidden, unless it is marked shown, in which case it is shown as disabled and can't be picked.
   - Accept: A test group of three choices, two with false conditions and one of those marked shown, presents the true choice and the marked one, disabled; a UI command picking the disabled one is ignored.
 - **ENG-DLG-008** (MUST): The tagging command appends one space and a tag to each untagged taggable element and changes nothing else in the file.
-  - Accept: On a test file with CRLF line ends holding an untagged line, choice, and menu, and two tagged lines, the command adds three distinct tags; removing each added space and tag restores the original bytes. A second run changes no file.
+  - Accept: On a test file with CRLF line ends holding an untagged line, choice, and menu, and two tagged lines, the command adds three distinct tags; removing each added space and tag restores the original bytes. A second run changes no file. With the tag source seeded through a test hook to draw an existing tag first, the command writes a different, unused tag.
 - **ENG-DLG-009** (MUST): A development build accepts an untagged taggable element with a warning, and cook mode and the mod cook reject it.
   - Accept: A test file with one untagged line loads in a development build, the line plays, and one warning names its position. Cook mode fails with an error at that position, and a test mod holding the same file is disabled with that error.
 - **ENG-DLG-010** (MUST): Two taggable elements with the same tag in one content root are invalid content.
   - Accept: Copying a tagged line into another test file fails the cook with an error naming both positions.
-- **ENG-DLG-011** (MUST): Mixing tabs and spaces in the indentation of one block is a syntax error with a position, not a panic.
-  - Accept: A test file with a choice body indented by a tab under a block indented by spaces reports one syntax error at that line and column.
+- **ENG-DLG-011** (MUST): A line indented with another character than the file's first indented line is a syntax error with a position, not a panic.
+  - Accept: A test file whose first indented line uses spaces, with a later choice body indented by a tab, reports one syntax error at that line and column.
 - **ENG-DLG-012** (MUST): `start_conversation` does nothing while a conversation runs, or when the NPC is not live, inert, or farther than the conversation distance from the player.
   - Accept: Running the effect for a second test NPC during a conversation leaves the conversation and its participants unchanged. With none running, running it for a stored NPC, an inert NPC, and an NPC 6 m away with a 5 m distance starts nothing, and each logs one debug entry.
 - **ENG-DLG-013** (MUST): Every participant is engaged while it takes part in the conversation, and stops being engaged when the conversation ends.
@@ -371,7 +371,7 @@ Game code reaches the same operations, and the journal query, through the world 
   - Accept: After a conversation with a test NPC whose routine is suspended, the NPC is still suspended and doesn't walk to its period position.
   - Refs: ENG-SIM
 - **ENG-DLG-017** (MUST): A conversation runs both when the dialogue screen pauses ticks and when it doesn't.
-  - Accept: A test topic with one effect completes in the test game once with a pausing and once with a non-pausing dialogue screen, and the effect is applied both times.
+  - Accept: A test topic with one effect completes in the test game once with a pausing and once with a non-pausing dialogue screen, and the effect is applied both times. With a pausing dialogue screen and the advance setting, a 4 s voiced line plays its clip and advances after 4 s ± one frame; opening a pause menu over it for 10 s freezes line and clip together.
 - **ENG-DLG-018** (MUST): A condition the runtime reaches after a `do` sees that effect applied.
   - Accept: A test topic with `do asked = true` followed by `if asked` takes the branch, in Play and in Paused.
 - **ENG-DLG-019** (MUST): A line without a voice clip that advances on its own lasts its reading time, in real time.
@@ -402,7 +402,7 @@ Game code reaches the same operations, and the journal query, through the world 
 - **ENG-DLG-030** (MUST): The told set and per-entity told marks survive a save and load.
   - Accept: After telling a shared topic and a per-entity topic, saving and loading gives the same answers to `told` and `told_by`.
 - **ENG-DLG-031** (MUST): Loading a save drops told marks and journal entries that refer to content that no longer exists, with a warning each.
-  - Accept: Loading a test save after removing a told topic and a step with a journal entry drops the mark and the entry and logs two warnings.
+  - Accept: Loading a test save after removing a told topic and a step with a journal entry drops the mark and the entry and logs two warnings. Removing a told topic by hot reload drops its mark with a warning. Changing a told shared topic to per-entity makes it offered again by every NPC, and drops the shared mark with a warning.
   - Refs: ENG-SAVE
 - **ENG-DLG-032** (MUST): `say` plays a node's lines as a bark without engaging or detaining the NPC.
   - Accept: `say` on a test NPC plays the node's two lines with their subtitles, and the NPC never has `Engaged` or detention.
@@ -446,7 +446,7 @@ Game code reaches the same operations, and the journal query, through the world 
 - **ENG-DLG-051** (MUST): Entering a step queues the step's effects, whether a `set_step` or a step transition entered it.
   - Accept: A test step with `give_item(letter)`, entered once by `set_step` and once by a step transition in a second run, gives the letter once in each run.
 - **ENG-DLG-052** (MUST): A quest whose step an effect set in a tick takes no step transition in that tick.
-  - Accept: `set_step` to a test step whose step transition holds leaves the quest at that step for the rest of the tick, and it advances in the next tick.
+  - Accept: `set_step` to a test step whose step transition holds leaves the quest at that step for the rest of the tick, and it advances in the next tick, both when a topic's `do` sets it in pre-tick and when a tick-phase effect sets it. `set_step` twice to a step that gives one item and has journal text gives one item and adds one journal entry.
 - **ENG-DLG-053** (MUST): Entering a step with journal text again adds another entry, and the journal lists entries in the order they were added.
   - Accept: A test quest that enters steps A, B, and A again lists three entries, in the order A, B, A.
 - **ENG-DLG-054** (MUST): Setting a step of a finished repeatable quest starts it again, removes its journal entries, and keeps its variables.
@@ -461,6 +461,8 @@ Game code reaches the same operations, and the journal query, through the world 
   - Accept: After starting one test quest, finishing another, and adding three journal entries, saving and loading gives the same answers to `quest_at`, `quest_started`, and `quest_finished`, and the same journal.
 - **ENG-DLG-059** (MUST): Using `told` on a per-entity topic, or `told_by` on a shared one, is invalid content.
   - Accept: A test condition of each kind fails the cook with an error at the call.
+- **ENG-DLG-060** (MUST): Line text runs to the end of its line, less its tag, and only a line that starts with `//` is a comment.
+  - Accept: A test line `speaker: see http://example.org // later` shows that whole text, and the tagging command appends its tag after `later`. A choice `"Say \"hi\""` shows `Say "hi"`.
 
 ## Open questions
 

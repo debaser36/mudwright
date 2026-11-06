@@ -61,7 +61,7 @@ Patch entries alongside replacement. The deciding reason is ENG-GOAL's promise t
 
 The rules:
 
-- **Marker**: `patch = true`, a fourth reserved key beside `id`, `replace`, and `vars` (ENG-DATA, Text format). An entry with both `patch` and `replace` is invalid content.
+- **Marker**: `patch = true`, a fourth reserved key beside `id`, `replace`, and `vars` (ENG-DATA, Source formats). An entry with both `patch` and `replace` is invalid content.
 - **Target**: like a replacement, a patch applies to the entry as it stands after all content before the mod in load order, including earlier mods' replacements and patches. A patch whose kind and ID match no such entry is invalid content, as for a replacement.
 - **Merge**: a table field merges key by key, recursively. A list that holds sub-entries (ENG-DATA, Content kinds) merges by sub-entry ID: a sub-entry with an existing ID merges into it by these same rules, and one with a new ID is added. Every other value, including scalars, plain arrays, conditions, and effects, replaces the earlier value whole.
 - **No removal**: a patch can't remove a field, a table key, or a sub-entry. Removal needs a replacement.

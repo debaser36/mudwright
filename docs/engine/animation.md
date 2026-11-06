@@ -3,7 +3,7 @@ id: ENG-ANIM
 title: Animation and effects
 status: review
 summary: Skeletons and animation clips, poses and the tick update, animation logic and blending, root motion, clip events, worn items on a skeleton, activities, procedural adjustments, ragdolls, visual effects and particle simulation, hot reload, failures, and the animation budget.
-depends: [ENG-ARCH, ENG-CORE, ENG-ASSET, ENG-DATA, ENG-SAVE, ENG-ENT, ENG-SIM, ENG-DLG, ENG-REN, ENG-PHYS, ADR-0021, ADR-0022]
+depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-ASSET, ENG-DATA, ENG-SAVE, ENG-ENT, ENG-SIM, ENG-DLG, ENG-REN, ENG-PHYS, ADR-0021, ADR-0022, ADR-0023]
 ---
 
 # Animation and effects
@@ -14,7 +14,7 @@ Specifies how characters and other skinned objects move their skeletons, and how
 
 ## Scope
 
-- In: skeleton and animation clip asset kinds and their cooking; poses and the per-tick update; animation logic and blending; root motion; events in clips; how worn items attach to a skeleton (ENG-ENT, Equipment); the activity content kind (ENG-SIM, Daily routines); animation for NPCs outside full simulation; procedural adjustments; ragdolls (ENG-PHYS, Rigid bodies); effect definitions, emitters, and particle simulation; streaming, hot reload, failures; the animation budget.
+- In: skeletons, which mesh assets hold, and the animation clip asset kind and its cooking; poses and the per-tick update; animation logic and blending; root motion; events in clips; how worn items attach to a skeleton (ENG-ENT, Equipment); the activity content kind (ENG-SIM, Daily routines); animation for NPCs outside full simulation; procedural adjustments; ragdolls (ENG-PHYS, Rigid bodies); effect definitions, emitters, and particle simulation; streaming, hot reload, failures; the animation budget.
 - Out: skinning and drawing particles and ribbons (ENG-REN, ADR-0022); hit detection, projectiles, combat AI, and knockback (combat spec); sound played from clip events (audio spec); lip sync (kept possible, ENG-ARCH, Kept-possible checklist); stats, damage, and combat rules (each game).
 
 ## Design
@@ -25,7 +25,7 @@ A **skeleton** is the bone hierarchy and bind pose of a skinned mesh, which the 
 
 Clips match skeletons **by bone name**. A clip plays on any skeleton that has the bones it animates: rotations come from the clip, and bone lengths from the target skeleton's bind pose, so one humanoid clip set serves tall, short, and broad characters. The root bone's translation is scaled by the ratio of the two skeletons' root heights, so a short character's steps are short. Characters whose proportions differ a lot need their own clips, or hands and feet miss their contacts.
 
-A clip set names the skeleton it is for. The cooker checks every clip in the set against that skeleton, and the set against the skeleton of every character entry that names it, by the same rule. Bones a clip animates that the skeleton lacks are skipped; a clip that shares no bones with the skeleton, or lacks its root bone, fails the check.
+A clip set names the skeleton it is for by naming a mesh asset, whose skeleton is the reference. The cooker checks every clip in the set against that skeleton, and the set against the skeleton of every character entry that names it, by the same rule. Bones a clip animates that the skeleton lacks are skipped; a clip that shares no bones with the skeleton, or lacks its root bone, fails the check. At run time, a clip set applied to a skeleton the cooker never saw, such as one a game spawns from code, gets the same check when its clips bind; if it fails, the animator holds the bind pose and one error names the clip set and the mesh.
 
 A clip's tracks bind to the skeleton's bones once per clip and skeleton pair, when both are loaded. The cooked clip is resampled to 30 Hz, with quantized rotations and with constant tracks stored once.
 
@@ -40,7 +40,7 @@ Playback is cheap, because it only advances times and weights, scans for events,
 
 Playback time advances by the tick length times the playback rate, never by frame time, and any random choice, such as an activity's variations, uses the simulation's random generator (ENG-ARCH, Reproducibility). Playback is therefore part of the deterministic simulation, which clip events that drive gameplay need (see Clip events). Poses, sockets, and adjustments are visual: they depend on the camera and are not world state. Gameplay that reads a bone or socket position, such as a weapon's hit detection, reads it only from an animator whose pose is evaluated every tick, which the player's and engaged NPCs' are; the combat spec engages any NPC whose bones it reads.
 
-The animator is saved with its entity (ENG-SAVE): the cue, time, and weight of each layer; during a crossfade, also the outgoing cue and its time; and the activity's phase and the time left to its next variation (see Activities). A load resumes every animation where it was, so a character halfway through sitting down keeps sitting down. Poses are not saved; the first tick after a load computes them, and render shows that pose without interpolating from an earlier one, as after a teleport (ENG-REN-059).
+The animator is saved with its entity (ENG-SAVE): for each layer, every cue with a weight above zero, at most 4 per layer, each with its time and weight; and the activity's phase and the time left to its next variation (see Activities). A load resumes every animation where it was, so a character halfway through sitting down keeps sitting down. Poses are not saved; the first tick after a load computes them, and render shows that pose without interpolating from an earlier one, as after a teleport (ENG-REN-059).
 
 A saved cue that the clip set no longer has, after a content change or with a mod removed, is dropped from its layer, which waits for the next request, and one warning is logged. Look-at targets are transient: the systems that set them set them again after a load.
 
@@ -64,7 +64,8 @@ A system requests cues on a layer every tick it wants them, and playback resolve
 - Requesting the cue that is already playing, with the same weights, changes nothing: it doesn't restart the cue or its crossfade. A system restarts a cue only by asking for a restart.
 - A layer with no request in a tick keeps playing what it played.
 - A cue that doesn't loop holds its last frame when it ends and sends a **cue-finished** event with the entity, layer, and cue (ENG-CORE, Events). The requesting system decides what comes next, which is how activities move from `enter` to `loop`.
-- A new cue requested during a crossfade crossfades from the current blended pose.
+- A new cue requested during a crossfade starts a fresh crossfade from the weighted set of cues still playing, which keep advancing while they fade out. A layer holds at most 4 cues with a weight above zero; a request that would make a fifth drops the one with the lowest weight.
+- A priority is an integer, and the engine names its defaults as constants: low, medium, and high. A system that wants a cue to keep a layer requests it in every tick, since a layer with a higher-priority request on the next tick changes to that cue.
 - A requested cue that the clip set lacks keeps the layer's current cue playing, and logs one warning per clip set and cue in a development build.
 
 #### Engine cues
@@ -73,7 +74,7 @@ The engine's systems request these cues, and every clip set of a character shoul
 
 | System | Cues | Use |
 | --- | --- | --- |
-| Locomotion | `idle`, `walk`, `run` | Below the start speed, `idle`. Above it, `walk` and `run` blend by speed between their authored speeds; `walk` alone below its authored speed, and `run` alone above. |
+| Locomotion | `idle`, `walk`, `run` | Below the start speed, `idle`. Above it, `walk` and `run` blend by speed between their authored speeds, with `run`'s weight rising linearly from 0 at `walk`'s authored speed to 1 at `run`'s; `walk` alone below its authored speed, and `run` alone above. Both play at one rate: the speed divided by the authored speed interpolated with the same weights, within the clamp below. |
 | Locomotion | `crouch_idle`, `crouch_walk` | While the movement intent crouches. |
 | Locomotion | `swim_idle`, `swim` | While the character swims (ENG-PHYS, Water and swimming). |
 | Locomotion | `fall` | While the character is airborne. |
@@ -94,6 +95,8 @@ Root motion replaces the intent's velocity, so movement input doesn't move the c
 A system that plays a root-motion cue on an NPC sets the NPC's intent itself, so it clears the navigation target first (ENG-PHYS, Physics crate and the world layer), and the crowd can't overwrite the displacement. Activities do this before `enter` (see Activities).
 
 Only the base layer's root motion moves the character; root motion on other layers is discarded. Root motion is horizontal translation and rotation about the vertical axis; vertical root movement, as in a jump, is shown in the pose but doesn't move the capsule.
+
+An NPC on the reduced update has no character controller and ignores collision (ENG-SIM, Reduced simulation). Its playback applies a cue's root displacement directly to its transform, at its 4 Hz step, and an activity's alignment moves it straight onto its marker's position and facing over the 1 s alignment timeout. A switch between full and reduced simulation keeps each layer's cues, times, and the activity's phase, so a switch in the middle of `enter` continues it; the switch shows no teleported mark (ENG-SIM, Switching levels).
 
 ### Clip events
 
@@ -133,7 +136,9 @@ The engine registers the query function `is_wielded(stack)` and the effect types
 
 The cooker checks that every socket a slot names exists on the skeleton of every character entry whose starting items put an item in that slot, and that every `hides` name is a part of the carrier's mesh. A socket that is still missing at run time, for example on a skeleton a game spawns from code, draws the item at the skeleton's root, with one warning per skeleton and socket.
 
-An attached item's worn form is world presence (ENG-ENT, Inventories and carrying), so it is transient and visual. Its transform is set from the socket's pose every tick and interpolated in render-extract like any other transform (ENG-ARCH-021), while skinning blends the carrier's bones on the GPU (ENG-REN-059). The two can differ by the chord of the hand's arc in one tick, about 3 mm at a sword swing's speed.
+An attached item's worn form is world presence (ENG-ENT, Inventories and carrying), so it is transient and visual. Its transform is set from the socket's pose every tick and interpolated in render-extract like any other transform (ENG-ARCH-021), while skinning blends the carrier's bones on the GPU (ENG-REN-059). The two can differ by the sagitta of the hand's arc in one tick. Assumption: about 3 mm at a sword swing's speed, which a capture of the test game's fastest swing confirms.
+
+A wield mark on an item without an equipped mark, as when ENG-ENT removes a stale equipped mark on load, is removed with one warning naming the item.
 
 ### Activities
 
@@ -162,8 +167,8 @@ Evaluating every pose in view every tick would cost too much, so pose evaluation
 | Animator | Pose evaluated | Layers | Adjustments |
 | --- | --- | --- | --- |
 | Player, and engaged NPCs | Every tick, in view or not | All | At any distance (ADR-0023) |
+| Other fully simulated NPCs, near | Every tick, in view or not | All | Within the adjustment distance |
 | Out of view | Not at all | — | No |
-| Other fully simulated NPCs, near | Every tick | All | Within the adjustment distance |
 | Other fully simulated NPCs, far | Every 2nd or 4th tick, by distance | All | No |
 | NPCs on the reduced update (ENG-SIM, Reduced simulation) | At 4 Hz, with that update, which also advances their playback | Base only | No |
 
@@ -173,9 +178,9 @@ An animator that comes into view, or moves to a faster rate, is evaluated in its
 
 The **adjustment distance**, inside which look-at and foot placement run, is the near distance.
 
-An animator is **in view** if render drew its instance in any view in the previous frame: the main view, a shadow cascade, or a preview view (ENG-REN, Render API). So a character outside the frustum whose shadow falls into it still animates, and so does a character shown on an inventory screen.
+An animator is **in view** if render's report for the previous frame lists its instance as drawn in any view: the main view, a shadow cascade, or a preview view (ENG-REN, Render API). So a character outside the frustum whose shadow falls into it still animates, and so does a character shown on an inventory screen. Near animators are evaluated in view or not, so a stale pose can show only beyond the near distance, for at most one tick and one frame after the animator enters view.
 
-The near distance is 20 m, every 2nd tick to 40 m, and every 4th tick beyond. Interpolating a pose costs about a fifth of evaluating one.
+The near distance is 20 m, every 2nd tick to 40 m, and every 4th tick beyond. Assumption: interpolating a pose costs about a fifth of evaluating one; the ENG-ANIM-021 capture confirms it, with the split of the Budget table.
 
 ### Procedural adjustments
 
@@ -186,7 +191,7 @@ Two adjustments correct the pose after the clips are blended, for the player and
 
 Hand IK is not provided; a game can add an adjustment of its own.
 
-Look-at turns the chain at most 360° per second, easing in and out within that cap, so a new target up to 120° away is faced within 0.5 s.
+Look-at turns the chain at most 360° per second, easing in and out within that cap, so a new target within the limits and up to 120° from the head's current direction is faced within 0.5 s.
 
 Look-at limits are 70° of yaw and 40° of pitch in total, spread across the chain; beyond them, the head returns to rest, at the same speed. Foot placement corrects up to 0.4 m and fades out while the character runs or is airborne. The bones each adjustment uses are named in the clip set.
 
@@ -213,7 +218,7 @@ Effects are visual only. They never change world state and aren't saved, and the
 
 Rain and snow are looping effects attached to the camera, emitting in a box around it. A weather system, which belongs to the game (ENG-REN, Sky and weather), sets their rate.
 
-Particles don't collide. A particle below the terrain height at its position, or inside an interior volume (ADR-0018), is removed, so it doesn't rain indoors. Effects farther than their draw distance, 60 m unless the entry says otherwise, don't simulate; looping ones resume when nearer, and a one-shot that starts beyond it is discarded. An effect's lights count against render's lights in view like any other local light. A decal part's ray cast reads the physics state of the last tick. Emitter spawn rates halve beyond 30 m. Within render's limit of 65,536 particles (ENG-REN, Render API), each instance takes at most 4,096; an emitter at that cap spawns no more until some expire. An entity's looping visual effects come from its entry's `visual_effects` field (see Worn items).
+Particles don't collide. A particle below the terrain height at its position, or inside an interior volume (ADR-0018), is removed, so it doesn't rain indoors. Effects farther than their draw distance, 60 m unless the entry says otherwise, don't simulate; looping ones resume when nearer, and a one-shot that starts beyond it is discarded. An effect's lights count against render's lights in view like any other local light. A decal part's ray cast reads the physics state of the last tick. Emitter spawn rates halve beyond 30 m. Within render's limit of 65,536 particles (ENG-REN, Render API), each instance takes at most 4,096; an emitter at that cap spawns no more until some expire. Effects submit their particle batches nearest to the camera first, and effects attached to the camera, such as rain, last; once a frame's live particles reach 60,000, emitters spawn no more that frame, so render's limit drops nothing near the player. An entity's looping visual effects come from its entry's `visual_effects` field (see Worn items).
 
 A trail part records the position of its socket or origin every frame and builds a strip from the points of its last `length` seconds, which it extracts as a ribbon batch (ADR-0022). A trail can be switched on and off while its instance plays, so a sword's trail shows only during a swing, for example between two clip events.
 
@@ -233,7 +238,7 @@ Clip sets, activities, and visual effects are data content and hot-reload (ENG-D
 
 A clip that fails to load, or is invalid, is replaced by the clip placeholder, which holds the skeleton's bind pose, and the error names the clip's file and sub-asset (ENG-ASSET, Failure handling). A character whose clips all failed therefore stands in its bind pose instead of vanishing. An invalid clip set, activity, or visual effect follows ENG-DATA's rule for invalid entries.
 
-The clip placeholder is a 1 s looping clip that holds the bind pose.
+The clip placeholder holds the bind pose and is 1 s long. The cue's settings still come from the clip set: a looping cue loops it, and a non-looping one sends cue-finished after 1 s, with no root displacement and no clip events, so an activity's `enter` backed by a failed clip still reaches `loop`.
 
 ### Budget
 
@@ -257,7 +262,7 @@ Foot placement's ray casts count here, not against physics.
   - Accept: A test character plays a root-motion lunge authored to cover 2.0 m on open ground, once with no crossfade and once with a 0.2 s crossfade from `idle`, and ends within 2 cm of 2.0 m from its start both times. Facing a wall 1.0 m away, it stops at the wall without passing into it.
   - Refs: ADR-0021
 - **ENG-ANIM-002** (MUST): The locomotion system scales an in-place walk or run clip's playback rate to the character's actual horizontal speed in the previous tick, within the clamp on rate scaling.
-  - Accept: A test character walking at 0.7, 1.4, and 2.1 m/s on a clip authored at 1.4 m/s plays it at 0.5, 1.0, and 1.5 times its rate, within 2 %, and a planted foot moves less than 2 cm over the ground while it is planted.
+  - Accept: A test character walking at 0.7, 1.4, and 2.1 m/s on a clip authored at 1.4 m/s plays it at 0.5, 1.0, and 1.5 times its rate, within 2 %, and a planted foot moves less than 2 cm over the ground while it is planted. With `run` authored at 4.0 m/s, at 2.7 m/s the two blend at equal weight, play at 1.0 times their rates within 2 %, and a planted foot moves less than 2 cm.
 - **ENG-ANIM-003** (MUST): A cue requested on a layer crossfades linearly from the layer's previous cue over the requested duration.
   - Accept: Requesting `run` with a 0.2 s crossfade while `walk` plays gives `run` a weight of k/12, within 0.01, in the k-th tick of the 12 ticks at 60 ticks per second.
   - Refs: ADR-0021
@@ -270,7 +275,7 @@ Foot placement's ray casts count here, not against physics.
 - **ENG-ANIM-007** (MUST): A clip plays on any skeleton that has the bones it animates, by bone name, keeping the target skeleton's bone lengths.
   - Accept: One walk clip plays on two test skeletons with the same bone names, one 1.6 m and one 2.0 m tall. On each, every bone's distance to its parent stays within 1 mm of that skeleton's bind pose in every tick, and the taller character's stride is longer by 25 % ± 2 %.
 - **ENG-ANIM-008** (MUST): A save holds every saved entity's animator, and a load resumes each layer's cues at their saved times and weights.
-  - Accept: A test NPC is saved 0.4 s into a 1.0 s `sit_down` cue, 50 % through a crossfade. After loading, its pose in the first tick matches the pose of an unsaved run at the same tick within 1 mm per bone, and it reaches the loop at the same tick as the unsaved run.
+  - Accept: A test NPC is saved 0.4 s into a 1.0 s `sit_down` cue, 50 % through a crossfade. After loading, its pose in the first tick matches the pose of an unsaved run at the same tick within 1 mm per bone, and it reaches the loop at the same tick as the unsaved run. The same holds for a save taken just after a third cue interrupted that crossfade at 50 %.
   - Refs: ENG-SAVE
 - **ENG-ANIM-009** (MUST): An equipped item sits at its slot's stowed socket, and at its wielded socket while it has the wield mark.
   - Accept: A test character equips a sword and plays a walk; the sword stays within 1 mm of the hip socket in every tick. After `wield`, it stays within 1 mm of the hand socket; after `stow`, it is back at the hip.
@@ -295,7 +300,7 @@ Foot placement's ray casts count here, not against physics.
   - Accept: A test sword tip moving at 20 m/s with a 0.2 s trail produces a ribbon whose points span the tip's positions of the last 0.2 s within one frame's movement, with no gap between consecutive points, at 30 fps and at 144 fps.
   - Refs: ADR-0022
 - **ENG-ANIM-019** (MUST): A clip that fails to load or is invalid plays as the bind pose, with an error naming its file and sub-asset.
-  - Accept: A test character whose `walk` clip is a corrupt glTF animation stands in its bind pose while walking, and the log holds one error naming the file and `walk`'s sub-asset.
+  - Accept: A test character whose `walk` clip is a corrupt glTF animation stands in its bind pose while walking, and the log holds one error naming the file and `walk`'s sub-asset. A test NPC whose activity's non-looping `enter` clip is corrupt reaches `loop` within 1 s plus one tick.
 - **ENG-ANIM-020** (MUST): A hot-reloaded clip set keeps every animator's cues by name and plays the new clips from the next tick.
   - Accept: With a test NPC in its seated loop, the clip set's seated clip is swapped in the source. Within the hot-reload budget of 2 s (ENG-GOAL), the NPC plays the new clip at the same cue time, without leaving the activity.
 - **ENG-ANIM-021** (SHOULD): Animation stays within its 1.3 ms per tick on the benchmark scene.
@@ -316,14 +321,14 @@ Foot placement's ray casts count here, not against physics.
   - Accept: Locomotion requests `walk` every tick for 10 s on a test character; the cue's time rises steadily through every loop, and its weight stays 1 after the first crossfade.
   - Refs: ADR-0021
 - **ENG-ANIM-028** (MUST): Of several requests on one layer in one tick, the highest priority wins, and on a tie, the system later in the tick order.
-  - Accept: A test character walks while a high-priority system requests `attack` on the base layer for one tick; `attack` plays, whichever system runs first. Two equal-priority requests in one tick play the later system's cue.
+  - Accept: A test character walks while a high-priority system requests `attack` on the base layer in every tick for 1 s; `attack` plays throughout, whichever system runs first, and `walk` returns in the tick after the requests stop. Two equal-priority requests in one tick play the later system's cue.
   - Refs: ADR-0021
 - **ENG-ANIM-029** (MUST): A cue that doesn't loop holds its last frame when it ends and sends one cue-finished event.
   - Accept: A test 1.0 s `wave` cue played at 60 ticks per second sends one cue-finished event in tick 60, and the pose in ticks 61–120 equals its last frame within 1 mm per bone.
 - **ENG-ANIM-030** (MUST): An animator whose pose is evaluated every 2nd or 4th tick, or on the reduced update, sends an interpolated tick pose on every tick between evaluations.
   - Accept: A test NPC walking 30 m from the camera at every 4th tick, and one on the reduced update, each send a tick pose in every tick, and their hand bones move by equal steps within 10 % between consecutive ticks of one interval.
 - **ENG-ANIM-031** (MUST): An animator that comes into view sends its next pose as a teleported pose.
-  - Accept: A test NPC that walks for 10 s out of view and then enters it is drawn in its current pose in the first frame it is in view, with no frame blending from the pose it had when it left view.
+  - Accept: A test NPC 30 m away that walks for 10 s out of view and then enters it shows its old pose for at most one tick and one frame, then its current pose as a teleported pose, with no frame blending from the pose it had when it left view. A test NPC 10 m away shows its current pose in the first frame it is in view.
 - **ENG-ANIM-032** (MUST): An NPC whose activity's `enter` is a root-motion cue moves by that cue, and navigation doesn't move it while the cue plays.
   - Accept: A test NPC with a navigation target walks to its bench, whose `sit_down` cue moves it 0.4 m; it ends within 2 cm of the clip's end position relative to the marker, and the crowd sets no intent for it during the cue.
 - **ENG-ANIM-033** (MUST): The cooker rejects a clip set whose clips fail the bone check against the skeleton of a character entry that names it.
@@ -346,8 +351,8 @@ Foot placement's ray casts count here, not against physics.
   - Accept: A test character's clip set lacks `swim`; the cook succeeds with one warning naming the character entry, the clip set, and `swim`.
 - **ENG-ANIM-042** (MUST): An attached item stays within 5 mm of its socket on the skinned carrier in every frame, not only at ticks.
   - Accept: At 144 fps with 60 ticks per second, a test sword wielded during a swing whose hand moves at 6 m/s stays within 5 mm of the skinned hand's socket position in every frame.
-- **ENG-ANIM-043** (MUST): Look-at faces a new target up to 120° away within 0.5 s, and returns the head to rest for a target outside its limits.
-  - Accept: With a target moved instantly from 60° left to 60° right, the head points within 2° of the target 0.5 s later; with the target moved behind the character, the head is back at rest within 0.5 s.
+- **ENG-ANIM-043** (MUST): Look-at faces a new target within its limits and up to 120° from the head's direction within 0.5 s, and returns the head to rest for a target outside its limits.
+  - Accept: With a target moved instantly from 60° left to 60° right, the head points within 2° of the target 0.5 s later; with the target moved behind the character, the head is back at rest within 0.5 s. A target 100° to the side leaves the chain's total yaw at no more than 70°.
 - **ENG-ANIM-044** (MUST): The player's root-motion cue turns the character toward the input direction at no more than the clip's steer rate.
   - Accept: During a test dodge with a steer rate of 90° per second, input held 90° to the side turns the player by 45° ± 2° over 0.5 s; with a steer rate of 0, it doesn't turn.
 - **ENG-ANIM-045** (MUST): A layer with a bone mask changes only the bones in its mask.
@@ -359,11 +364,19 @@ Foot placement's ray casts count here, not against physics.
 - **ENG-ANIM-048** (MUST): A clip set that extends another uses its own clips for the cues it overrides and the base set's clips for all others.
   - Accept: A test orc set extending a humanoid set overrides `walk`; an orc plays the orc `walk` and the humanoid `idle`, and a change to the humanoid `idle` reaches the orc on hot reload.
 - **ENG-ANIM-049** (MUST): An effect instance spawns no particle beyond 4,096 live particles.
-  - Accept: A test emitter with a rate of 10,000 particles per second and a 2 s lifetime never has more than 4,096 live particles in 600 frames.
-- **ENG-ANIM-050** (MUST): NPCs on the reduced update advance their playback with that update, including root motion and cue-finished events, and send no clip events.
-  - Accept: A test NPC on the reduced update reaches its bench and goes from `sit_down` to the seated loop at the same clock time, within 250 ms, as one in full simulation, ends within 2 cm of the same position, and sends no `foot_left` events on its way.
+  - Accept: A test emitter with a rate of 10,000 particles per second and a 2 s lifetime never has more than 4,096 live particles in 600 frames. With 20 such instances at different distances, live particles stay at or below 60,000, and the instance nearest the camera keeps 4,096.
+- **ENG-ANIM-050** (MUST): NPCs on the reduced update advance their playback with that update, including root motion applied to their transform and cue-finished events, and send no clip events.
+  - Accept: A test NPC on the reduced update reaches its bench and goes from `sit_down` to the seated loop at the same clock time, within 250 ms, as one in full simulation, ends within 2 cm of the same position, and sends no `foot_left` events on its way. A test NPC switched from full to reduced simulation halfway through `sit_down`, and one switched the other way, each finish the cue and reach the loop within 2 cm of that position.
 - **ENG-ANIM-051** (MUST): An animator whose instance render drew in a shadow cascade or a preview view in the previous frame counts as in view.
   - Accept: A test NPC outside the main frustum whose shadow falls into view, and a test character shown in a preview view, each send a new tick pose every tick it is due.
+- **ENG-ANIM-052** (MUST): A clip set whose clips fail the bone check against a skeleton at run time leaves the animator in its bind pose, with one error.
+  - Accept: A test game system that spawns an entity with a mesh whose bones share none with its clip set's skeleton shows the bind pose and logs one error naming the clip set and the mesh.
+- **ENG-ANIM-053** (MUST): Effects advance by at most 0.1 s per frame, and emitters beyond 30 m spawn at half their rate.
+  - Accept: A frame stalled for 1 s by a test hook moves a test emitter's particles by at most their motion over 0.1 s. A test emitter of 100 particles per second at 40 m spawns 50 ± 5 per second.
+- **ENG-ANIM-054** (MUST): `stop_visual_effect` stops only the named entity's looping instances of the named effect.
+  - Accept: With a test entity playing two looping effects and a second entity playing one of them, stopping that effect on the first entity ends only its instance of it.
+- **ENG-ANIM-055** (MUST): A wield mark on an item without an equipped mark is removed on load with one warning.
+  - Accept: Loading a test save whose wielded sword's slot comes from a disabled mod leaves the sword unequipped and not wielded, and logs one warning naming it.
 
 ## Open questions
 

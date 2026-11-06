@@ -36,7 +36,7 @@ The Phase 3 milestones decide the order in which they are built.
 
 ### Content roots
 
-Each editor session writes to one **target root**, a content root given when the editor starts, normally the game's. Content from every other active root is shown and can be selected, but is read-only. Editing an entry from another root writes a patch entry for it in the target root (ADR-0031), holding only the fields the target root changes; later edits to the same entry extend that patch. The editor never writes outside the target root.
+Each editor session writes to one **target root**, a content root given when the editor starts, normally the game's. The target root keeps its place in the load order: the game's root comes first, and a mod's root takes its place in the mod list, or comes last when the list doesn't hold it. Content from every other active root is shown and can be selected, but is read-only. An entry from a root before the target in load order can be edited through a patch or a copy; an entry from a root after it has no edit or copy command, since a patch or replacement in the target root would load before the entry it changes, which is invalid content (ENG-DATA, Files and entries). Editing an entry from an earlier root writes a patch entry for it in the target root (ADR-0031), holding only the fields the target root changes; later edits to the same entry extend that patch. The editor never writes outside the target root.
 
 Patches survive game updates to the fields they don't touch and combine with other mods' patches, which a whole copy would not. The inspector therefore shows the merged entry, marks each field that the target root's patch sets, and offers to revert a marked field, which removes it from the patch. A patch with no fields left is deleted.
 
@@ -71,19 +71,23 @@ During a commit in progress, such as dragging a handle, the editor previews the 
 
 Because every edit goes through hot reload, an edit in the editor and the same edit by hand have the same result, during edit and during a play test alike (ENG-ARCH-019).
 
+A commit that writes several files, as a rename does, writes them one by one, each atomically. If a write fails, the editor writes the before content back to the files it already wrote, so the commit leaves no file changed, and reports the file that failed. A process that dies in the middle of such a commit leaves some files written and the history step unrecorded; the next start's validation reports any references it broke.
+
+Numbers are written as the shortest decimal text that reads back as the same value, so a handle's commit and a hand edit of the same value give the same text.
+
 A field checks what it can before it commits, such as its schema type and the syntax of a condition, and refuses invalid input in place. Errors that depend on other entries, such as a reference to a missing entry, are written and reported through hot reload like any invalid hand edit: the entry keeps its previous version, and the problems list shows the error.
 
 The file is re-read before each commit, so a hand edit made since the last commit is never overwritten.
 
 ### Undo
 
-Undo and redo walk the editor's own history of commits. A history step records the content of each file it changed, before and after.
+Undo and redo walk the editor's own history of commits. A history step records, for each file it changed, the content before and after, or for an image, the changed rectangle before and after and the file's hash after the step.
 
-- Undoing a step writes its before content back, as a commit of its own.
-- If a file has changed since the step, by hand or by another tool, that step can't be undone; the editor says which file changed, and older steps stay reachable only past it.
+- Undoing a step writes its before content back, as a commit of its own. A new commit drops every step that could be redone.
+- The history is a stack. If any file of the next step to undo has changed since that step, by hand or by another tool, the step can't be undone; the editor names the file, and every older step stays blocked behind it until the player discards the history up to that step.
 - The history lasts for the editor session and survives play tests. Edits made during a play test are in it too.
 
-The history holds the last 1,000 steps.
+The history holds the last 1,000 steps; a commit beyond that drops the oldest.
 
 ### Rewriting sources
 
@@ -99,7 +103,7 @@ A new entry is appended at the end of the file chosen for it, after a blank line
 
 ### Renames
 
-A rename changes the ID of an entry or sub-entry, the name of a placed entity, or the logical path of an asset, and rewrites every reference to it in the target root's sources:
+A rename changes the ID of an entry or sub-entry, the name of a placed entity, or the logical path of an asset, and rewrites every reference to it in the target root's sources. Only what the target root declares can be renamed; the command is disabled, with a message, for anything another root declares.
 
 | Renamed | Rewritten |
 | --- | --- |
@@ -174,7 +178,7 @@ The workspace lists quests and dialogue entries, creates new ones from templates
 - Beside it, a **flow graph** generated from the parsed entry shows topics, nodes, choices, and jumps. It is read-only: clicking an element moves the text pane to it.
 - Commands for a new dialogue entry, topic, node, or choice insert a text template at the caret.
 
-The editor therefore never restructures dialogue it didn't write, and the dialogue parser needs no lossless tree (ADR-0008, Consequences). The text pane's content is the file's content, and a commit writes it whole.
+The editor therefore never restructures dialogue it didn't write, and the dialogue parser needs no lossless tree (ADR-0008, Consequences). The text pane's content is the file's content, and a commit writes it whole. The pane remembers the file content it was opened or last committed from. If the file on disk differs at a commit, because of a hand edit or another tool, the commit is refused, and the pane offers to reload the file, dropping its own changes, or to commit its text over the file as a new step; so ENG-EDIT-004's promise holds for the text pane too.
 
 **Quests** are TOML (ADR-0008), so the workspace edits them like any entry: forms for the quest and its steps, and a step graph that shows which step leads to which. Unlike the dialogue flow graph, the step graph edits: adding a step or a link between steps is a commit.
 
@@ -202,7 +206,7 @@ The terrain tools edit the source files of the region's terrain (ENG-TER, Source
 | Paint a terrain layer | The weight images, adding one if the layer has none |
 | Cut and fill holes | The hole mask, created if the terrain has none |
 
-One stroke is one commit, written when the mouse button is released. Since terrain hot reload re-cooks the whole terrain and may take seconds (ENG-TER, Hot reload), the editor previews each stroke at once in drawing and collision, and keeps the preview until the re-cooked terrain replaces it.
+One stroke is one commit, written when the mouse button is released. Since terrain hot reload re-cooks the whole terrain and may take seconds (ENG-TER, Hot reload), the editor previews each stroke at once in drawing and collision, and keeps the preview until the re-cooked terrain replaces it. A re-cook replaces the preview only if it includes the latest stroke; otherwise the preview stays, and a re-cook with every stroke so far follows.
 
 An undo step for an image holds the changed rectangle of pixels, before and after, rather than the whole file.
 
@@ -215,7 +219,7 @@ A play test starts in one of two ways:
 - **From the camera** (default): the player is placed on the ground below the editor camera, facing the camera's direction.
 - **From the new-game start**: the player is placed at the new-game start marker (ENG-WORLD, Place content kind).
 
-The snapshot holds the edited world as it is, with the player where the edited world has it (ENG-LOOP, Save point). The editor queues the player's placement as a UI command after the snapshot, so it applies in the play test's first tick, and leaving play returns the player to where it was. The editor requests Play only once the surroundings at the start position are loaded, and shows that it is waiting until then (ENG-LOOP, Edit).
+The snapshot holds the edited world as it is, with the player where the edited world has it (ENG-LOOP, Save point). The editor queues the player's placement as a UI command after the snapshot, so it applies in the play test's first tick, and leaving play returns the player to where it was. The editor requests Play only once the surroundings at the start position are loaded, and shows that it is waiting until then, with a command that cancels the start (ENG-LOOP, Edit).
 
 During a play test, the game runs in the viewport through the game's camera, and the panels stay open around it:
 
@@ -224,7 +228,7 @@ During a play test, the game runs in the viewport through the game's camera, and
 - A key toggles whether mouse and keyboard go to the game or to the panels. While the game has them, the panels take no input, and input reaches the simulation as in Play (ENG-ARCH-018). Another key hides the panels, so the viewport fills the window.
 - A key stops the play test from any state of it (ENG-LOOP, Edit).
 
-The ground is found by a ray straight down from the camera against loaded collision. If it hits nothing within 1,000 m, the play test doesn't start, and the editor says why. During a play test, an entity is selected by clicking it while the panels have input; the selection then follows the live entity.
+From the camera, the editor first waits for the surroundings the player needs at the camera's horizontal position to load, then finds the ground by a ray straight down from the camera, taking its first hit. Only if it hits nothing within 1,000 m once they are loaded does the play test not start, and the editor says why. During a play test, an entity is selected by clicking it while the panels have input; the selection then follows the live entity.
 
 ### Opening the editor
 
@@ -278,7 +282,7 @@ A busy area is the test game's densest area, with 50 NPCs in view and the routin
 - **ENG-EDIT-008** (MUST): A failed write leaves the world and the history unchanged and names the file.
   - Accept: A commit to a read-only file reports an error naming it, the world shows the previous state, and the history's length is unchanged.
 - **ENG-EDIT-009** (MUST): The editor writes content only inside its target root.
-  - Accept: With the game's root as target and a test mod's root active, editing a field of an entry of the mod creates a patch entry in the target root, and every file in the mod's root has its previous hash.
+  - Accept: With a test mod's root as target, editing a field of a game entry creates a patch entry in the mod's root, and every file in the game's root has its previous hash. With the game's root as target and a test mod active, a mod entry offers no edit or copy command.
 - **ENG-EDIT-010** (MUST): A rename rewrites every reference to the renamed thing in the target root's sources as one commit.
   - Accept: Renaming a test entry ID referenced from a TOML field, a condition, an effect, a dialogue file, and a PO file's derived key, then cooking, reports no errors. One undo restores every touched file byte-identically.
 - **ENG-EDIT-011** (MUST): A rename changes only the byte ranges of the renamed declaration and its references.
@@ -290,7 +294,7 @@ A busy area is the test game's densest area, with 50 NPCs in view and the routin
 - **ENG-EDIT-014** (MUST): A play test starts at the editor clock's time, with NPCs at their derived positions.
   - Accept: With the editor clock at 22:00, the first tick of a play test has the clock at 22:00, and the test NPC of ENG-EDIT-013 is at its derived position.
 - **ENG-EDIT-015** (MUST): A play test started from the camera places the player on the ground below the editor camera, and one started from the new-game start places it at the start marker.
-  - Accept: In each case, the player's position in the first tick is within 0.1 m of the expected point.
+  - Accept: In each case, the player's position at the start of the first tick, before its movement, is within 0.1 m of the expected point.
 - **ENG-EDIT-016** (MUST): Leaving a play test returns the player to its position in the edit-mode world.
   - Accept: After a play test started from the camera, the player entity in Edit is at its placed position.
 - **ENG-EDIT-017** (MUST): During a play test, mouse and keyboard input goes either to the game or to the panels, never to both.
@@ -321,9 +325,17 @@ A busy area is the test game's densest area, with 50 NPCs in view and the routin
 - **ENG-EDIT-029** (MUST): An edit that removes a field, table key, or sub-entry from a foreign entry asks before replacing the patch with a copy of the merged entry.
   - Accept: Removing a sub-entry of a patched game item shows a confirmation; confirming writes a replacement holding the merged entry without that sub-entry, and cancelling leaves the patch unchanged.
 - **ENG-EDIT-030** (MUST): The editor requests Play for a play test only once the surroundings the player needs at the start position are loaded.
-  - Accept: Starting a play test from a camera above an unloaded area shows that the editor is waiting, enters no Play until the area is loaded, and then enters Play with the player at the start position.
+  - Accept: Starting a play test from a camera above an unloaded area shows that the editor is waiting, enters no Play until the area is loaded, and then enters Play with the player on the ground below the camera. Cancelling while it waits leaves Edit as it was.
 - **ENG-EDIT-031** (MUST): Dragging a period boundary on the routine timeline changes the later period's start time in the source file.
   - Accept: In a test character's plan with periods starting at 08:00 and 12:00, dragging the boundary to 13:00 writes `13:00` as the second period's start, hot-reloads the character, and adds one history step, which undo reverts to 12:00. Dragging it before 08:00 stops at the first period's start plus one snap step.
+- **ENG-EDIT-032** (MUST): A commit that writes several files changes either all of them or none.
+  - Accept: Renaming a test entry referenced from 5 files, with the third made read-only by a test hook, reports the read-only file, and all 5 files are byte-identical to before.
+- **ENG-EDIT-033** (MUST): The text pane refuses a commit when its file changed on disk since the pane read it.
+  - Accept: With a dialogue file open in the text pane, a hand edit saved to the file and then a keystroke in the pane lead to no write after 500 ms; the pane offers reload or overwrite, and reloading shows the hand edit.
+- **ENG-EDIT-034** (MUST): The history holds the last 1,000 steps, and a new commit drops the steps that could be redone.
+  - Accept: After 1,001 commits, 1,000 undos succeed and the 1,001st reports nothing left. After two undos and a new commit, redo reports nothing to redo.
+- **ENG-EDIT-035** (MUST): A rename to an ID that already exists, or that breaks the ID rule, is refused, and so is a rename of something another root declares.
+  - Accept: Renaming a test item to an existing item's ID, and to `Iron-Sword`, each write nothing and name the reason. With a test mod as target, the rename command on a game entry is disabled.
 
 ## Open questions
 

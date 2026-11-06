@@ -3,7 +3,7 @@ id: ENG-DATA
 title: Data content
 status: review
 summary: The data content framework: the text format, files and entries, content kinds and their registration, references, validation and the fate of invalid content, cooked form, hot reload, the condition language, and world-state variables.
-depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-PLAT, ENG-LOOP, ENG-ASSET, ADR-0003, ADR-0006, ADR-0008]
+depends: [ENG-GOAL, ENG-ARCH, ENG-CORE, ENG-PLAT, ENG-LOOP, ENG-ASSET, ADR-0003, ADR-0006, ADR-0008, ADR-0013, ADR-0031]
 ---
 
 # Data content
@@ -15,7 +15,7 @@ Data content holds what a game is made of besides code and media: dialogue, ques
 ## Scope
 
 - In: the text format, files and entries, content kinds and their registration, references between entries and to assets, validation and the fate of invalid content, the cooked form of entries, hot reload of data content and what happens to running state, the condition language, how content names effects, world-state variables (declaration, types, namespaces), and the default-bindings content kind.
-- Out: the fields of each content kind (the specs that own the kind, such as world and areas, or dialogue and quests), except default bindings; storing variables and the state of unloaded areas in saves (world state and saves spec); mod conflicts and patches (ENG-MOD); localization keys, fallback, and the exchange format (localization spec); asset kinds and packages (ENG-ASSET).
+- Out: the fields of each content kind (the specs that own the kind, such as ENG-WORLD or ENG-DLG), except default bindings; storing variables and the state of unloaded areas in saves (ENG-SAVE); mod conflicts and the patch rules (ENG-MOD, ADR-0031); localization keys, fallback, and the exchange format (ENG-LOC); asset kinds and packages (ENG-ASSET).
 
 ## Design
 
@@ -24,7 +24,7 @@ Data content holds what a game is made of besides code and media: dialogue, ques
 Data content is written in two source formats (ADR-0008):
 
 - The **general format** is TOML, used by every content kind except dialogue.
-- The **dialogue syntax** is a screenplay-like format for dialogue entries. The dialogue and quests spec defines it.
+- The **dialogue syntax** is a screenplay-like format for dialogue entries. ENG-DLG defines it.
 
 Both end in the same place: each file yields entries with content locations (ENG-CORE), which pass through the same validation, cooking, and hot reload. Conditions and effects are written the same way in both and go through one parser, so an author learns the condition language once. Nothing after parsing depends on the source format.
 
@@ -42,7 +42,7 @@ components = { game_weapon = { damage = 18 } }
 
 Every kind's TOML has four reserved keys that no schema can redefine: `id`, `replace` and `patch` (see Files and entries; ADR-0031), and `vars` (see World-state variables).
 
-The file extension selects the source format: `.toml` for the general format, with the dialogue syntax's extension set by the dialogue and quests spec. Sources are TOML 1.1, whose multi-line inline tables ADR-0008 relies on. Cook and load read TOML through a tree API with a byte range per value, not through serde, so positions survive every value type (ADR-0008).
+The file extension selects the source format: `.toml` for the general format, with the dialogue syntax's extension set by ENG-DLG. Sources are TOML 1.1, whose multi-line inline tables ADR-0008 relies on. Cook and load read TOML through a tree API with a byte range per value, not through serde, so positions survive every value type (ADR-0008).
 
 ### Files and entries
 
@@ -59,6 +59,8 @@ A mod replaces an earlier entry by declaring the same content kind and entry ID,
 | Has this entry | The entry is replaced. If another mod replaces it too, that is a conflict (ENG-GOAL-021). | Invalid content: an accidental clash. |
 | Lacks this entry | Invalid content: nothing to replace, usually a mistyped ID. | The entry is added. |
 
+A patch, an entry with `patch = true`, follows the replace marker's row: it needs an earlier entry to merge into, and one for an entry the earlier content lacks is invalid content (ADR-0031).
+
 So neither an accidental clash nor a mistyped ID changes the game silently. The cost is one line per replaced entry, and a mod fails with an error if the game later adds or removes an ID it depends on. Two mods that each add an entry with the same ID are a clash, not a conflict: the later mod is invalid content, not the winner under ENG-GOAL-021, because neither meant to change the other's entry.
 
 An entry ID or sub-entry ID starts with a lower-case ASCII letter, continues with lower-case ASCII letters, digits, and `_`, and is not a keyword of the condition language. IDs appear bare in conditions, so unlike logical paths they can't contain `-`, which would read as subtraction.
@@ -70,16 +72,32 @@ Every entry states its content kind, so one file can mix kinds.
 A **content kind** is registered at startup by the engine or the game, like an asset kind (ENG-ASSET, Asset kinds). This spec defines what every kind has in common; the spec that owns a kind defines its fields. Each kind registers:
 
 - Its name, which is also its TOML array name.
-- Its **schema**: each field's name, type, and whether it is required.
+- Its **schema**: each field's name, type from the closed set below, and whether it is required.
 - Which of its lists hold sub-entries (see below).
 - A **check function** for rules the schema can't express, such as a quest step that names a step that doesn't exist.
 - A **reload function**, which applies a new definition to running state (see Hot reload).
 
 The kind registry is complete after startup and never changes afterward (ENG-ARCH, Threading).
 
-A **sub-entry** is an identified part of an entry that running state can point at, such as a quest step or a dialogue node. Its ID is unique within the entry, and a duplicate is invalid content. Other content refers to it by the entry ID, a `#`, and the sub-entry ID, as with sub-assets: `missing_smith#ask_around`. An owning spec defines any order among its sub-entries by ID, not by position in the file, so inserting a step never changes what a reference means.
+A **sub-entry** is an identified part of an entry that running state can point at, such as a quest step or a dialogue node. Its ID is its `id` key, reserved in sub-entries as in entries, and is unique within the entry, and a duplicate is invalid content. Other content refers to it by the entry ID, a `#`, and the sub-entry ID, as with sub-assets: `missing_smith#ask_around`. An owning spec defines any order among its sub-entries by ID, not by position in the file, so inserting a step never changes what a reference means.
 
-Player-visible text is a schema field type. An entry holds the default language inline, and its key derives from the kind, entry ID, sub-entry ID, and field (ENG-GOAL, Other capabilities); the localization spec defines the rest.
+Schema field types form a closed set, which the editor's generic inspector (ENG-EDIT) and the patch merge (ADR-0031) rely on:
+
+| Type | TOML form | Checked in stage |
+| --- | --- | --- |
+| Boolean, integer, float | TOML boolean, integer, float | Schema |
+| Text | String, not player-visible, such as a debug name | Schema |
+| Player-visible text | String in the default language | Schema |
+| Entry reference of a kind | String holding an entry ID | References |
+| Sub-entry reference of a kind | String `<entry ID>#<sub-entry ID>` | References |
+| Asset path | String holding a logical path | References, against ENG-ASSET's packages |
+| Condition | String in the condition language | Logic |
+| Effect list | Array of strings, one effect each | Logic |
+| List | Array of one element type; a list of sub-entries is an array of tables | Schema |
+| Table | Inline or standard table with its own fields | Schema |
+| Map | Table whose keys are names the kind's check function validates, such as `actions` in `bindings` | Schema and Kind |
+
+Player-visible text holds the default language inline, and its key derives from the kind, entry ID, sub-entry ID, and field (ENG-GOAL, Other capabilities); ENG-LOC defines the rest.
 
 ### Default bindings
 
@@ -109,11 +127,11 @@ A binding names one source:
 | --- | --- |
 | A key | `key`, `match` (`position` or `label`), and for `label` a fallback `position` |
 | A key group | `keys`, with `negative` and `positive` for a 1D axis, or `up`, `down`, `left`, and `right` for a 2D axis, and `match` as for a key |
-| Mouse | `mouse_button`, `wheel` (`up` or `down` as a button, or the wheel's axes), or `mouse_motion` |
-| Gamepad | `button`, `trigger`, `stick`, or one stick's `axis`, named after SDL's standard gamepad layout |
-| Joystick | `guid`, and one of `axis`, `button`, or `hat` with its direction, by index |
+| Mouse | `mouse_button` (`left`, `right`, `middle`, `x1`, `x2`); `wheel`: `up` or `down` as a button, or `x` or `y` as an axis; or `mouse_motion = true` |
+| Gamepad | `button` (SDL's standard layout names, such as `south` or `left_shoulder`); `trigger` (`left` or `right`); `stick` (`left` or `right`); or `axis` (`left_x`, `left_y`, `right_x`, `right_y`) |
+| Joystick | `guid`, and one of `axis` or `button`, each an index from 0, or `hat`, an index from 0, with `direction` (`up`, `down`, `left`, or `right`) |
 
-Analog sources add the tuning fields `dead_zone`, `curve` (`linear` or `squared`), and, when bound to a button action, `press` and `release`. Missing tuning fields take ENG-PLAT's defaults. Keys are named as SDL names them.
+Analog sources add the tuning fields `dead_zone`, `press`, and `release`, floats from 0 to 1, and `curve` (`linear` or `squared`); `press` and `release` only when bound to a button action. Missing tuning fields take ENG-PLAT's defaults. A `position` names a key by SDL's scancode name, such as `W` or `Left Shift`, and a `label` key by SDL's key name; both are only names in the content, which the platform crate maps, so no SDL type leaves it.
 
 The check function reports invalid content, naming the file, line, entry, and action, when an entry ID names no registered action set, an action isn't in that set, a source doesn't fit the action's value type (such as a key group on a button action), a device type has more than two bindings, one input is bound twice within the set or in both slots of one action (ENG-PLAT-021), or a source is a key combination (ENG-PLAT-039).
 
@@ -135,7 +153,7 @@ Validation runs the same stages wherever content is parsed:
 
 1. **Parse**: TOML or dialogue syntax. A syntax error makes the whole file unusable, since nothing after it can be trusted.
 2. **Schema**: every field exists, has the right type, and no required field is missing.
-3. **Index**: all active entries are collected with their variables, which gives later stages the names and types of everything. Duplicate IDs and replace markers are checked here.
+3. **Index**: all active entries are collected with their variables, which gives later stages the names and types of everything. Duplicate IDs, replace markers, and patch markers are checked here, and each patch is merged into the entry before it in load order (ADR-0031), so the later stages check the merged entry.
 4. **Logic**: conditions and effects compile, and their names and types check against the index and the registries (ENG-ARCH-009).
 5. **Kind**: the kind's check function.
 6. **References**: references between entries, and cycles among named conditions.
@@ -168,7 +186,9 @@ A use of a named condition stays a reference in cooked form, so a mod that repla
 
 A cooked entry stores a list of what it uses: entries, sub-entries, named conditions, and variables with their types. Release builds have no game sources, so the mod cooker runs stages 3 to 6 against these lists for the game's entries, which lets it notice a mod that breaks one.
 
-Data content has no cook cache. Stages 2 to 6 depend on other entries and on signatures in game code, so a per-file cache could go stale silently. A development build parses and checks all data content at startup, on workers, and re-checks everything on each reload. A few thousand small entries should take milliseconds, but that is unmeasured, and a very large game may need a cache keyed on all of those inputs. A cooked mod is reused while the mod list, the mod sources, and the game build are unchanged, so a game update cooks mods again.
+A cooked entry's field values also decode back into a field tree by its kind's schema, so the mod cooker can merge a patch into a shipped entry in a release build (ADR-0031). Compiled conditions and effects keep their source text for this, since a patch replaces them whole.
+
+Data content has no cook cache. Stages 2 to 6 depend on other entries and on signatures in game code, so a per-file cache could go stale silently. A development build parses and checks all data content at startup, on workers, and re-checks everything on each reload. Assumption: parsing and checking the test game's data content takes under 500 ms on the reference machine, so a full re-check fits the hot-reload budget; ENG-GOAL-008's measurements confirm it, and a game that misses it needs a cache keyed on all of those inputs. A cooked mod is reused while the mod list, the mod sources, and the game build are unchanged, so a game update cooks mods again.
 
 An entry's package key is the hash of its kind and entry ID, computed like an asset ID (ADR-0006), so a mod's replacement is a table-of-contents override and the cooker's collision check covers entries too. A kind's cook version is bumped by hand, as for asset kinds. Each kind declares whether its entries all load at Boot, such as items and quests, or load on demand, such as place entries.
 
@@ -176,9 +196,11 @@ An entry's package key is the hash of its kind and entry ID, computed like an as
 
 Development builds reload changed data content while running (ENG-GOAL-008), through the file watcher shared with assets (ENG-ASSET, Asset hot reload):
 
-1. The watcher reports changed files. Changes are collected into a **reload batch** until none has arrived for a short quiet period.
+1. The watcher reports changed files. Changes are collected into a **reload batch**, which closes 100 ms after its last change, or 500 ms after its first change if changes keep arriving, such as from a formatter or a branch checkout. Both times count toward the 2 s budget.
 2. A job parses the batch, together with any files that failed in an earlier batch, and validates the result against all active content.
-3. Step 2 of the frame sequence replaces the changed entries and calls each kind's reload function.
+3. Step 2 of the frame sequence applies the batch's result as one unit, never split across frames: it replaces the changed entries and calls each kind's reload function, so content never sees half a batch.
+
+A development tool may hand changed files to hot reload as a batch of their own, without the quiet period; the watcher's later event for a file whose content equals what was just applied is then ignored.
 
 Batches and retries make a move between files one change: an entry written to a new file and removed from the old one in the same batch counts as moved, with no absence and no duplicate. Saving the two files seconds apart is two batches. The entry is then removed by the first and returns with the second, so its running state ends, which is accepted because it only happens in development builds. Pasting first and removing second avoids this: the paste fails as a duplicate, and the retry succeeds once the original is gone.
 
@@ -191,11 +213,9 @@ An entry removed from its file is removed from the game, unless other active con
 - If the entry and sub-entry it points at still exist, it continues from there, under the new definition.
 - If either is gone, that running state ends, and a warning names it. The spec that owns the kind defines what ending means, for example a quest returning to not started.
 
-Edits are therefore visible at once, and only the running state an edit actually removed is lost. The cost is that kinds need sub-entries, and an author may have to restart a quest after removing its current step. Restoring a play-test snapshot resolves it against current content by this same rule (ENG-ARCH, Edit mode). The world state and saves spec applies the same rule when a save refers to content that is no longer there, such as an entry of a disabled mod.
+Edits are therefore visible at once, and only the running state an edit actually removed is lost. The cost is that kinds need sub-entries, and an author may have to restart a quest after removing its current step. Restoring a play-test snapshot resolves it against current content by this same rule (ENG-ARCH, Edit mode). ENG-SAVE applies the same rule when a save refers to content that is no longer there, such as an entry of a disabled mod.
 
 Hot reload is excluded from reproducibility (ENG-ARCH-002) and lies outside the frame budgets (ENG-ARCH, Frame budget).
-
-The quiet period is 100 ms, which counts toward the 2 s budget.
 
 ### Condition language
 
@@ -222,9 +242,9 @@ call       = ident "(" [ expr { "," expr } ] ")"
 quantifier = ( "any" | "all" | "count" ) "(" ident "in" call ":" expr ")"
 ```
 
-The keywords are `and`, `or`, `not`, `any`, `all`, `count`, `in`, `true`, and `false`. Comparisons don't chain: `a < b < c` is a syntax error. A float has digits on both sides of its point. There is no multiplication, division, or modulo: offsets such as `hour() >= start + 2` read naturally, and anything more goes through a query function, which keeps the language from growing (ADR-0003).
+The keywords are `and`, `or`, `not`, `any`, `all`, `count`, `in`, `true`, and `false`. Comparisons don't chain: `a < b < c` is a syntax error. An `ident` follows the entry-ID rule (see Files and entries), and so do variable names. An `integer` is decimal digits, and one outside the 64-bit signed range is invalid content. A `float` is digits, a point, and digits, with no exponent. An `asset_path` is a quoted logical path (see References). There is no multiplication, division, or modulo: offsets such as `hour() >= start + 2` read naturally, and anything more goes through a query function, which keeps the language from growing (ADR-0003).
 
-Value types are boolean, 64-bit integer, float, reference to an entry of a given kind, entity (ADR-0013), and collection of these. There is no string type.
+Value types are boolean, 64-bit integer, float, reference to an entry of a given kind, reference to a sub-entry of a given kind, entity (ADR-0013), and collection of these. There is no string type. A sub-entry reference can be a call argument and an operand of `==` and `!=`, but no variable holds one.
 
 | Operator | Operands | Result |
 | --- | --- | --- |
@@ -235,7 +255,7 @@ Value types are boolean, 64-bit integer, float, reference to an entry of a given
 | `any`, `all` | A collection and a boolean body | Boolean |
 | `count` | A collection and a boolean body | Integer |
 
-An integer literal converts to float where a float is expected. No other conversion exists, so a float variable and an integer variable can't be compared.
+An integer literal converts to float where a float parameter is expected, and where the other operand of `+`, `-`, or a comparison is a float, so `1 + 2.5` and `2 > 1.5` are floats. No other conversion exists, so a float variable and an integer variable can't be compared.
 
 **Numbers can't fail.** Integer overflow saturates, a float result that isn't finite clamps to the largest finite value of its sign, and TOML's `inf` and `nan` are rejected in content, because content must never be able to cause a panic or produce an undefined result (ENG-GOAL-032).
 
@@ -248,15 +268,15 @@ An integer literal converts to float where a float is expected. No other convers
 - Elsewhere, a bare name is a quantifier's bound name, a name the entry's kind binds for its logic (ADR-0013), a variable of the current entry, or a named condition.
 - A name with dots is a variable's full name (see World-state variables).
 
-A bare name that could mean two things is invalid content, so nothing shadows anything and an author renames rather than memorizes an order. An unknown name is reported with its position.
+A bare name that could mean two things is invalid content, so nothing shadows anything and an author renames rather than memorizes an order. The check runs again whenever the content before a mod changes, so a game update that adds a named condition with the name of a mod's variable disables that mod with an error naming both. An unknown name is reported with its position.
 
-**Quantifiers** run over a finite collection that a query function returns, for example `any(n in nearby_npcs(): is_hostile(n))`. The bound name has the collection's element type and exists only in the body. A quantifier's body contains no other quantifier, also not through a named condition, so a quantifier costs one scan of its collection, which keeps conditions affordable within the content logic budget (ENG-ARCH, Frame budget). A check across two collections is a query function.
+**Quantifiers** run over a finite collection that a query function returns, for example `any(n in nearby_npcs(): is_hostile(n))`. The bound name has the collection's element type and exists only in the body. A quantifier contains no other quantifier, in its body or in the arguments of its collection call, also not through a named condition, so a quantifier costs one scan of its collection, which keeps conditions affordable within the content logic budget (ENG-ARCH, Frame budget). A check across two collections is a query function.
 
 Entry names have no quotes, so conditions need no escaping inside TOML strings.
 
 A **named condition** is an entry of the engine's condition kind, used by its ID wherever a condition is expected. A cycle among named conditions is invalid content, which keeps termination true by construction (ADR-0003).
 
-An expression nests at most 32 levels deep, counting parentheses, `not`, and unary minus. `and` and `or` evaluate from left to right and stop early. Query functions return finite floats.
+An expression nests at most 32 levels deep, counting parentheses, `not`, and unary minus. `and` and `or` evaluate from left to right and stop early. A query function that returns a float that isn't finite has it clamped at the call, like a float result, and one error names the function, once per process run.
 
 ### Effects in content
 
@@ -290,7 +310,7 @@ Variables that belong to no single entry are declared in an entry of the engine'
 
 When hot reload removes a variable that nothing uses, its value is dropped, with a warning. A new variable starts at its default. A variable whose type changed resets to its default, with a warning. A removal or type change that breaks a use is an invalid edit, as for an entry that is still referred to (see Hot reload).
 
-A variable has any value type except collection and entity (ADR-0013), so a reference variable always holds a valid entry; there is no null. Per-entity state belongs to the entities and inventories spec, not to variables.
+A variable has any value type except collection, entity (ADR-0013), and sub-entry reference, so a reference variable always holds a valid entry; there is no null. A variable's default is content that refers to its entry, so removing that entry is an invalid edit; a variable's current value isn't, so when hot reload removes the entry a reference variable holds, the variable resets to its default, with one warning naming the variable and the entry. Per-entity state belongs to ENG-ENT, not to variables.
 
 ## Requirements
 
@@ -356,7 +376,7 @@ A variable has any value type except collection and entity (ADR-0013), so a refe
 - **ENG-DATA-029** (MUST): Integer arithmetic in content saturates.
   - Accept: A test condition and a test effect that add 1 to the largest integer yield the largest integer, and subtracting 1 from the smallest yields the smallest. The game keeps running.
 - **ENG-DATA-030** (MUST): Hot reload treats changes within the quiet period as one batch, so an entry moved between files in one batch keeps its running state.
-  - Accept: A script moves a test quest at step `ask_around` to another file, writing both files within 50 ms. The quest stays at that step, and no error is reported.
+  - Accept: A script moves a test quest at step `ask_around` to another file, writing both files within 50 ms. The quest stays at that step, and no error is reported. A script that writes a test file every 50 ms for 2 s gives batches that each close 500 ms after their first change, and a test observer that reads two entries changed together in every write never sees one changed without the other.
 - **ENG-DATA-031** (MUST): The cooker reports a field of the wrong type as invalid content.
   - Accept: A test entry with a text value in an integer field fails the cook with an error naming the file, line and column, and entry.
 - **ENG-DATA-032** (MUST): The cooker reports a missing required field as invalid content.
@@ -368,7 +388,7 @@ A variable has any value type except collection and entity (ADR-0013), so a refe
 - **ENG-DATA-035** (MUST): On hot reload, a syntax error keeps the previous version of every entry in the file.
   - Accept: Adding a syntax error to a test file of 2 entries, and editing both, leaves both unchanged, with one error giving the position.
 - **ENG-DATA-036** (MUST): Float arithmetic in content yields finite results, and content can't hold a non-finite float.
-  - Accept: Adding the largest float to itself yields the largest float. A test entry with `inf` or `nan` in a float field or variable default fails the cook.
+  - Accept: Adding the largest float to itself yields the largest float. A test entry with `inf` or `nan` in a float field or variable default fails the cook. A test query function that returns infinity yields the largest float in a condition and logs one error naming the function.
 - **ENG-DATA-037** (MUST): The cooker reports two sub-entries with one ID in one entry as invalid content.
   - Accept: A test quest with two steps of one ID fails the cook with an error naming both locations.
 - **ENG-DATA-038** (MUST): When two mods add an entry with one kind and ID, the later mod is invalid content.
@@ -387,7 +407,7 @@ A variable has any value type except collection and entity (ADR-0013), so a refe
 - **ENG-DATA-044** (MUST): Expressions parse with the grammar's precedence.
   - Accept: `a or b and c` evaluates as `a or (b and c)`, `not a == b` as `not (a == b)`, and `1 + 2 < 4` as `(1 + 2) < 4`. `a < b < c` fails the cook with a syntax error.
 - **ENG-DATA-045** (MUST): The cooker reports an entry or sub-entry ID that breaks the naming rule as invalid content.
-  - Accept: Test entries with the IDs `iron-sword`, `1st_sword`, `Sword`, and `any` each fail the cook with an error naming the ID.
+  - Accept: Test entries with the IDs `iron-sword`, `1st_sword`, `Sword`, and `any` each fail the cook with an error naming the ID, and so do a test variable named `any` and a condition with the literal `9223372036854775808`.
 - **ENG-DATA-046** (MUST): The cooker reports a bare name with two possible meanings as invalid content.
   - Accept: A test quest with a variable and a named condition of the same name, used bare in a condition, fails the cook with an error naming both.
 - **ENG-DATA-047** (MUST): Registering a schema that redefines a reserved key panics at startup, naming the kind and the key.
@@ -409,9 +429,14 @@ A variable has any value type except collection and entity (ADR-0013), so a refe
 - **ENG-DATA-055** (MUST): Every variable declared in a `vars` table gets its type from its default, or from `ref` for a reference.
   - Accept: A test entry declaring a boolean, an integer, a float, and a reference to an item, with defaults, gives each its type, and a reference default that names no item fails the cook.
 - **ENG-DATA-056** (MUST): A `bindings` entry that names an unregistered action set or action, binds a source that doesn't fit the action's value type, or holds more than two bindings for one device type is reported as invalid content.
-  - Accept: Three test bindings files, each with one of these faults, fail the cook with an error naming the file, the line, the entry, and the action; the same files loaded from sources in a development build report the same errors.
+  - Accept: Three test bindings files, each with one of these faults, fail the cook with an error naming the file, the line, the entry, and the action; the same files loaded from sources in a development build report the same errors. Two more files, one binding one input twice within a set and one binding a key combination, fail the same way.
 - **ENG-DATA-057** (MUST): A mod can change one action's bindings for one device type without replacing its set's entry.
   - Accept: A test mod that patches `actions.jump.gamepad` of the test game's `on_foot` entry changes jump's gamepad binding, and every other binding of the set stays as the base content has it.
+- **ENG-DATA-058** (MUST): A release build's mod cooker merges a patch into a shipped entry from its cooked form.
+  - Accept: In a release build with no game sources, a test mod that patches one field of a shipped item shows that field changed in game and every other field of the item unchanged.
+  - Refs: ADR-0031
+- **ENG-DATA-059** (MUST): When hot reload removes the entry a reference variable holds, the variable resets to its default with one warning.
+  - Accept: With a test variable whose default is `letter` set to a test item `map`, removing `map` from its file makes the variable read `letter`, and one warning names the variable and `map`.
 
 ## Open questions
 

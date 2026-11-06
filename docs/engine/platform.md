@@ -27,11 +27,13 @@ The window exposes its native handles (Win32, X11, or Wayland) so the rendering 
 
 SDL is linked dynamically and its shared library ships next to the executable on both OSes, as SDL recommends. On Linux it is built in the same glibc-floor environment as the release build. On Windows the SDL binary comes either from a source build with the cross toolchain or from SDL's official prebuilt Windows package (ADR-0005). CI and release builds use the same SDL binary, so the build that is tested is the one that ships (ENG-PLAT-063).
 
-The SDL version is pinned, and the Windows SDL binary is chosen once, when the Windows build is first set up: the source build if it works with the cross toolchain, otherwise the prebuilt package. The choice and the binary's SHA-256 are recorded in the repository.
+The SDL version is pinned, and the Windows SDL binary is chosen once, when the Windows build is first set up: the source build if it works with the cross toolchain, otherwise the prebuilt package. The choice is recorded in the repository.
+
+Each SDL binary, the Windows DLL and the Linux shared library, is built or downloaded once per pinned SDL version and stored as a versioned build artifact, with its SHA-256 recorded in the repository. CI, the day-to-day cross build, and release builds fetch that artifact and verify its hash; none of them rebuilds SDL. Changing the SDL pin is the only event that changes a recorded hash.
 
 ### Window and display
 
-The engine has one window. On Linux it runs natively on both display servers: Wayland where a Wayland session is available, X11 otherwise. If the Wayland connection fails, the engine tries X11 before reporting that no display server is reachable. It doesn't depend on XWayland, which blurs fractional scaling and has quirks with mouse capture.
+The engine has one window. The game registers its title, the game's name in every language, and its icon, next to `<Game>` (see File system paths). On the first start, with no saved window settings, it opens in windowed mode at 1280×720, centered on the primary display and shrunk to fit as below. A windowed window can't be resized below 640×360. On Linux it runs natively on both display servers: Wayland where a Wayland session is available, X11 otherwise. If the Wayland connection fails, the engine tries X11 before reporting that no display server is reachable. It doesn't depend on XWayland, which blurs fractional scaling and has quirks with mouse capture.
 
 Window modes:
 
@@ -56,11 +58,11 @@ On GNOME's Wayland session, the frame of a window in windowed mode comes from li
 
 The platform crate reads all pending OS events in step 1 of the frame sequence (ENG-ARCH) and turns them into engine events. Besides input, these are window events: close requested, resized, moved to another display, scale factor changed, focus gained or lost, minimized, and restored.
 
-**Close requests**, from the window's close button or the OS shortcut such as Alt+F4, emit a close-request event. A game may handle it, for example by asking whether to quit without saving. Without a handler, the engine requests the Exit transition (ENG-ARCH, Application states), which finishes a save in progress first. The handler answers each close request by requesting Exit or by dismissing it; until it does, the request counts as being handled. A second close request while a game's handler is still handling the first, that is, read in a later or the same frame's events before the handler answered, requests Exit regardless of the handler, so a broken confirmation never traps the player. The handler is called in every state except Boot and Exit. In Boot, a close request requests Exit at once, since no game screen can confirm yet; a close request received in Exit is handled as ENG-LOOP defines: ignored in Exit's first 2 s, so a double-click never abandons a save, and ending the process at once after that (ENG-LOOP, Exit). The OS's own quit requests, SIGTERM and SIGINT on Linux and logoff or shutdown on Windows, are not close requests: they skip the game's handler and request Exit at once, so a confirmation never stalls an OS shutdown. Exit then waits for a save in progress without a time limit (ENG-LOOP, Exit); an OS that kills the process during that wait leaves the previous save intact (ENG-GOAL-013).
+**Close requests**, from the window's close button or the OS shortcut such as Alt+F4, emit a close-request event. A game may handle it, for example by asking whether to quit without saving. Without a handler, the engine requests the Exit transition (ENG-ARCH, Application states), which finishes a save in progress first. The handler answers each close request by requesting Exit or by dismissing it; until it does, the request counts as being handled. A second close request while a game's handler is still handling the first, that is, read in a later or the same frame's events before the handler answered, requests Exit regardless of the handler, so a broken confirmation never traps the player. The handler is called in every state except Boot and Exit. In Boot, a close request requests Exit at once, since no game screen can confirm yet; a close request received in Exit is handled as ENG-LOOP defines: ignored in Exit's first 2 s, so a double-click never abandons a save, and ending the process at once after that (ENG-LOOP, Exit). The OS's own quit requests, SIGTERM and SIGINT on Linux and logoff or shutdown on Windows, are not close requests: they skip the game's handler and request Exit at once, so a confirmation never stalls an OS shutdown. One received in Exit is handled like a close request received in Exit (ENG-LOOP, Exit). Exit then waits for a save in progress without a time limit (ENG-LOOP, Exit); an OS that kills the process during that wait leaves the previous save intact (ENG-GOAL-013).
 
 **Focus loss** is handled the same way in every application state:
 
-- Held state is cleared: every key and button counts as released, and sticks and triggers as centered. No edge events are generated for this, so losing focus never triggers an action. When focus returns, held state is read fresh: an input still held reads as held, without a press edge.
+- Held state is cleared: every key and button counts as released, and sticks and triggers as centered. No edge events are generated for this, so losing focus never triggers an action. When focus returns, held state is read fresh: an input still held reads as held, without a press edge, and its later release gives no release edge.
 - Mouse capture is released, and the cursor is shown. It isn't taken again by itself when focus returns; the game requests capture again, for example when its pause screen closes.
 - A focus-lost event is emitted. Whether it pauses the game is each game's decision; a game typically opens a pausing screen. The test game pauses.
 - Gamepads and joysticks don't drive actions while the window is unfocused, consistent with held state being cleared; SDL's background input hint stays off.
@@ -93,7 +95,7 @@ Captured motion is raw, without the OS's pointer acceleration, and fractional wh
 - Rumble on the two main motors, low-frequency and high-frequency, each with a strength from 0 to 1 and a duration.
 - Gyroscope readings, on pads that have one, as angular velocity in degrees per second, calibrated by SDL, on SDL's sensor axes.
 
-Devices connected before start emit a connect event each in the first frame, like devices connected later. A new rumble request replaces the pad's active rumble, a request at strength 0 on both motors stops it, and rumble stops on focus loss, on disconnect, and when Exit is entered.
+Devices connected before start emit a connect event each in the first frame, like devices connected later. A new rumble request replaces the pad's active rumble, a request at strength 0 on both motors stops it, and rumble stops on focus loss, on disconnect, and when Exit is entered. A rumble request made while the window is unfocused or hidden is ignored.
 
 Gyroscope readings can be bound to a 2D delta action, as the rotation about the pad's yaw and pitch axes since the last tick, in degrees, tuned by sensitivity and invert like mouse motion. Like every input, they reach the simulation only as action values (ENG-PLAT-016).
 
@@ -128,7 +130,7 @@ Raw device input reaches only these readers: the UI toolkit's pointer input, tex
 | --- | --- | --- |
 | Stick or joystick axis, −1 to 1 | As read | The positive half; the negative half reads 0. A binding can map the full range onto 0 to 1 instead, as for a throttle that rests at −1. |
 | Trigger, 0 to 1 | As read, so only the positive half is reached | As read |
-| Keys | Two opposing keys: −1, 0, or 1 | One key, which reads 1 while held |
+| Keys | Two opposing keys: −1, 0, or 1 | One key, which reads 1 while held; a binding of two keys to a 0-to-1 action is invalid content |
 
 Mouse motion is in raw device counts, independent of the display's scale factor and of OS pointer acceleration, and wheel motion in steps. Outside mouse capture, mouse 2D deltas read zero, since the cursor then belongs to the UI. Wheel deltas are exempt, since the UI consumes the wheel events it handles. Each action has exactly one value type. Looking with the mouse and with a stick are therefore two actions, a 2D delta and a 2D axis, which the game combines into camera motion.
 
@@ -136,7 +138,7 @@ Mouse motion is in raw device counts, independent of the display's scale factor 
 
 **Action sets** group actions by situation, such as on foot, dialogue, or menu. Sets are registered in code with their name and their actions, as actions are, and each action belongs to exactly one set; content only binds them. Each application state and each screen declares which sets it enables. An input may be bound in several sets, but only once within a set; the rebinding screen reports a conflict within a set.
 
-Enabled sets are ordered: sets enabled by screens come before sets enabled by the application state, and among screens the one on top comes first. A state or screen that enables several sets lists them in priority order, and that order decides among them. An input bound in several enabled sets drives only the action in the first of them. This is ENG-ARCH's rule that the UI handles input first, applied to actions: in step 1, screens handle the edges of their actions, and an edge consumed by a screen never reaches the simulation (ENG-ARCH-018).
+Enabled sets are ordered: sets enabled by screens come before sets enabled by the application state, and among screens the one on top comes first. A set that both a screen and the application state enable takes the highest place among its enablers. The screen handles its edges in step 1 like any other: an edge the screen consumes reaches no tick, and one it doesn't consume goes to the next tick, since the state enables the set too. Held state reaches ticks either way, so an input whose press the screen consumed reads as held without a press edge. A state or screen that enables several sets lists them in priority order, and that order decides among them. An input bound in several enabled sets drives only the action in the first of them. This is ENG-ARCH's rule that the UI handles input first, applied to actions: in step 1, screens handle the edges of their actions, and an edge consumed by a screen never reaches the simulation (ENG-ARCH-018).
 
 When a set is disabled while one of its inputs is held, its actions read as released, without a release edge, just as on focus loss. When a set is enabled while one of its inputs is held, the action reads as held without a press edge, and when that input goes up, it reads released without a release edge. Opening or closing a screen therefore never fires an action by itself, and a press consumed by a screen never sends its release elsewhere.
 
@@ -163,7 +165,7 @@ Patterns such as tap versus hold or double taps are game code built on the held 
 
 #### Default bindings and overrides
 
-**Default bindings** are data content, so they can be tuned and hot-reloaded without rebuilding. Each keyboard binding states whether it matches the key's position (scancode) or its label (keycode): movement keys typically match by position, so they work on any layout, and mnemonic keys, such as I for inventory, by label. A label binding also names a position; when the active layout has no key with that label, as with a Latin letter on a Russian or Greek layout, the binding falls back to that position. A binding to a generic joystick names the device's GUID and the axis, button, or hat index. Default bindings are an engine content kind, `bindings`, defined in ENG-DATA (Default bindings); an entry binds the actions of one action set, and mods change it like any other content.
+**Default bindings** are data content, so they can be tuned and hot-reloaded without rebuilding. Each keyboard binding states whether it matches the key's position (scancode) or its label (keycode): movement keys typically match by position, so they work on any layout, and mnemonic keys, such as I for inventory, by label. A label binding also names a position; when the active layout has no key with that label, as with a Latin letter on a Russian or Greek layout, the binding falls back to that position. Label bindings are resolved again within one frame of a keyboard-layout change, and the crate reports the current label of the key any keyboard binding resolves to, so prompts show the key the player has to press. A binding to a generic joystick names the device's GUID and the axis, button, or hat index. Default bindings are an engine content kind, `bindings`, defined in ENG-DATA (Default bindings); an entry binds the actions of one action set, and mods change it like any other content.
 
 **Player overrides** are stored with the settings in the user data directory, and an invalid one is dropped with a warning (ENG-UI, Storage). They replace the default binding of an action without changing the content. A rebound key keeps the match kind of the binding it replaces, and a label binding takes the rebound key's position as its fallback. An override replaces one slot, the primary or the secondary binding of one device type, and can set it to unbound, which differs from having no override. On load, an override that names an action no longer registered is dropped with a warning. An override that conflicts within a set with a default binding added later, by a game update or a mod, keeps the player's binding and unbinds the conflicting default, with a warning.
 
@@ -212,7 +214,7 @@ The engine distinguishes four locations:
 1. Find the user data directory: the `--user-data` option if given, otherwise the portable folder or the OS default. Find the cache directory: a `cache` folder inside the user data directory if the option is given, otherwise the portable folder or the OS default.
 2. Create either directory if it is absent; this is the only write before the lock. Whether the user data directory can be written is tested by taking the lock in step 3, so a second instance writes nothing. A directory that can't be created is a fatal environment error naming the folder (ENG-ARCH, Error handling and panics).
 3. Lock the user data directory (see Single instance). A lock file that can't be created is a fatal environment error naming the folder.
-4. Pass the resolved user data and cache directories to the core crate's logging and crash reporting (ENG-CORE), which then opens the log file. Log lines from earlier steps are kept in memory and written to the file at this point.
+4. Pass the resolved user data and cache directories to the core crate's logging and crash reporting (ENG-CORE), which then opens the log file. Log lines from earlier steps are kept in memory and written to the file at this point. A start that fails in step 2 or 3 opens no log file, and its lines reach standard error only.
 
 The `--user-data <path>` command-line option sets the user data directory for one run, in every build, since it is not a test hook, for tests and for several builds side by side; it overrides portable mode, and the cache directory then defaults to a `cache` folder inside it, so side-by-side instances never share cooked mods. Players can't move the directories from the game; portable mode covers a game kept on another drive. A relative `--user-data` path is resolved against the working directory. An option without its value, or with a value outside its range, is a fatal environment error naming the option.
 
@@ -256,7 +258,7 @@ The **system-library allowlist** lists every library a Linux release build may t
 
 The C++ libraries the engine builds, such as Recast and Detour (ADR-0020) and meshoptimizer (ENG-REN), link the C++ standard library statically, with its symbols hidden, and no `libstdc++` is bundled or taken from the system by the executable. A bundled `libstdc++` older than the system's would break Mesa's Vulkan drivers, which load the system's own.
 
-SDL is built so that it loads every audio back end at run time, not only PipeWire; ADR-0028 confirmed this for the PipeWire driver.
+SDL is built so that it loads every audio back end at run time, not only PipeWire; ADR-0028 confirmed this for the PipeWire driver. Its sndio audio back end and its libusb-based HIDAPI back end are disabled at build time, so SDL loads no library outside the allowlist's rows.
 
 The floor is glibc 2.31 (the Ubuntu 20.04 generation), the oldest glibc still common: it covers Ubuntu 20.04 and newer, Debian 11 and newer, and SteamOS, while an older floor costs support from current Rust toolchains and dependencies. RHEL 8 and its derivatives, at glibc 2.28, are knowingly excluded. The release build is made in a pinned container image with that glibc, or with a cross linker that targets that glibc version; which of the two is an implementation choice.
 
@@ -274,7 +276,7 @@ How the Windows build is produced:
 | SDL fails to initialize, or no display server is reachable | A fatal environment error naming the cause (ENG-ARCH-027). |
 | The window can't be created | A fatal environment error naming the cause. |
 | A user data or cache directory, or the lock file, can't be created | A fatal environment error naming the folder (see File system paths). |
-| A gamepad mapping file is malformed | Its errors are logged with the file and line, and SDL's database stays in use. |
+| A gamepad mapping file is malformed | Its errors are logged with the file and line; its valid lines and SDL's database stay in use. |
 | A gamepad mapping file can't be read | Logged with the file, and handled as a missing file. |
 | SDL's gamepad or joystick subsystem fails to initialize | Logged; the game runs with keyboard and mouse only. |
 | The compositor refuses borderless fullscreen | The window stays in its previous mode, and a warning is logged. |
@@ -282,6 +284,8 @@ How the Windows build is produced:
 ### Testing
 
 The platform crate has a test double below the mapping layer, a test hook like the others (ENG-ARCH, Reproducibility). It injects device events (key presses, axis values, button presses, connects and disconnects, sensor readings) and records the rumble and sensor calls that would reach SDL. Tests of the mapping from device input to actions, and the Accept lines of this spec that name a test double, use it.
+
+Accepts that inject input at the device level use uinput on Linux and `SendInput` on Windows.
 
 CI runs tests that need a real window under a virtual display: Xvfb for X11 and a headless Wayland compositor on Linux, the runner's desktop session on Windows.
 
@@ -303,7 +307,7 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-005** (MUST): The engine offers a windowed mode and a borderless fullscreen mode, switchable at run time without restarting.
   - Accept: In the test game, switching between the two modes in settings takes effect within 1 s, with no restart and no change to the display's resolution, on Windows, Wayland, and X11. Switching back to windowed restores the last windowed size on all three, and the position on Windows and X11.
 - **ENG-PLAT-006** (MUST): When the window loses focus, all held input is released without generating edge events, mouse capture is released, a focus-lost event is emitted, and gamepads and joysticks drive no action until focus returns.
-  - Accept: In the test game, holding W and the right mouse button, then switching to another application, stops the movement and the aiming within one frame, no release action fires, the cursor is free, and the test game's pause screen opens. A gamepad button pressed while the window is unfocused drives no action.
+  - Accept: In the test game, holding W and the right mouse button, then switching to another application, stops the movement and the aiming within one frame, no release action fires, the cursor is free, and the test game's pause screen opens. A gamepad button pressed while the window is unfocused drives no action. Holding W through losing and regaining focus, then releasing it, gives no tick a press or release edge for it.
 - **ENG-PLAT-007** (MUST): While the window is hidden, the engine renders nothing and runs at most at the hidden frame cap; in a game that doesn't pause on focus loss, the simulation keeps real-time speed.
   - Accept: With a build of the test game that doesn't pause on focus loss, minimizing it in Play for 60 s, on Windows, X11, and GNOME 45 or later on Wayland, where the window counts as hidden through occlusion, gives a mean of at most 20.2 frames per second over the 60 s and no frame interval under 45 ms in a timing capture, no presented frames, and no GPU work submitted by render. The in-game clock advances 60 s ± 0.5 s, and a save started before minimizing completes.
 - **ENG-PLAT-008** (MUST): Keyboard and mouse, all connected gamepads, and all connected generic joysticks drive the player at the same time, without a device selection step.
@@ -327,11 +331,11 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
 - **ENG-PLAT-017** (MUST): Default bindings are data content and can be hot-reloaded in a development build.
   - Accept: Changing the default binding of jump from Space to J in the test game's bindings file while it runs makes J jump within 2 s, without restarting.
 - **ENG-PLAT-018** (MUST): Each keyboard binding matches the key either by position or by label, as the binding states, and a label binding falls back to its position when the active layout lacks the label.
-  - Accept: With the OS layout switched from QWERTY to AZERTY, a position-matched binding to QWERTY's Q is triggered by the key labeled A, and a label-matched binding to Q by the key labeled Q. With a Russian layout, the label-matched binding to Q is triggered by the key in QWERTY's Q position.
+  - Accept: With the OS layout switched from QWERTY to AZERTY while the game runs, a position-matched binding to QWERTY's Q is triggered by the key labeled A, and a label-matched binding to Q by the key labeled Q, without a restart, and the reported label of the position-matched binding's key changes from Q to A. With a Russian layout, the label-matched binding to Q is triggered by the key in QWERTY's Q position.
 - **ENG-PLAT-019** (MUST): Player overrides of bindings persist across restarts and leave the default bindings content unchanged.
   - Accept: Rebinding jump to J in the test game, restarting, and pressing J jumps; the bindings content files are byte-identical before and after.
 - **ENG-PLAT-020** (MUST): Actions belong to action sets that application states and screens enable, and an input bound in several enabled sets drives only the action in the first set: screens' sets before the application state's, the top screen's first.
-  - Accept: In the test game, E bound to interact in the on-foot set and to the first reply in the dialogue screen's set starts a conversation while walking. With the dialogue screen open, E picks the first reply, and no tick receives an interact edge from that press. With Play enabling two sets that both bind F, F drives the action in the set Play lists first.
+  - Accept: In the test game, E bound to interact in the on-foot set and to the first reply in the dialogue screen's set starts a conversation while walking. With the dialogue screen open, E picks the first reply, and no tick receives an interact edge from that press. With Play enabling two sets that both bind F, F drives the action in the set Play lists first. With a non-pausing test screen and Play both enabling the on-foot set, a jump press the screen consumes reaches no tick, and one it doesn't consume reaches exactly one tick.
 - **ENG-PLAT-021** (MUST): Binding one input to two actions in the same action set is reported as a conflict.
   - Accept: Rebinding attack to E in the on-foot set of the test game, where E is bound to interact, shows a conflict naming both actions; a default bindings file with the same duplicate fails validation with the file and line.
 - **ENG-PLAT-022** (MUST): Each action accepts up to two bindings per device type.
@@ -385,13 +389,13 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
   - Accept: Starting the test game on Linux with `WAYLAND_DISPLAY` and `DISPLAY` both unset, and with window creation made to fail by a test hook, each writes a message naming the cause to standard error, exits with a non-zero code, and writes no crash report; the window-creation case also shows it in a native message box.
   - Refs: ENG-ARCH-027
 - **ENG-PLAT-047** (MUST): The OS's quit requests skip the game's close handler and request Exit.
-  - Accept: With the test game's confirmation handler, SIGTERM and SIGINT in Play on Linux, and logging off Windows with the game in Play, each end the game without showing the confirmation.
+  - Accept: With the test game's confirmation handler, SIGTERM and SIGINT in Play on Linux, and logging off Windows with the game in Play, each end the game without showing the confirmation. A SIGTERM 0.5 s into an Exit whose save write is stalled by a test hook is ignored, as a close request would be.
 - **ENG-PLAT-048** (MUST): The window mode, display, size, and position are restored on the next start, where the display server allows it.
   - Accept: On Windows and X11, a 1280×720 window on the second display, quit and restarted, opens at the same mode, display, size, and position; on Wayland, the same mode and size. With the second display disconnected before the restart, the window opens on the primary display.
 - **ENG-PLAT-049** (MUST): A gamepad mapping in the player's mapping file replaces the game's mapping for that device, which replaces SDL's built-in one.
   - Accept: Through the test double, a test pad's GUID mapped differently in SDL's database, the game's file, and the player's file uses the player's mapping; without the player's file, the game's. A release build of the test game, run with a test pad that only the game's shipped file maps, recognizes it as a gamepad.
 - **ENG-PLAT-050** (MUST): A gamepad's rumble stops on focus loss, on its disconnect, and on entering Exit.
-  - Accept: For each of the three events during a 10 s rumble, the test double records a stop call within one frame.
+  - Accept: For each of the three events during a 10 s rumble, the test double records a stop call within one frame. A rumble request made while the window is unfocused records no call.
 - **ENG-PLAT-051** (MUST): A user data or cache directory, or a lock file, that can't be created is a fatal environment error naming the folder.
   - Accept: Starting the test game with `--user-data` pointing into a read-only directory shows a message naming the folder, exits with a non-zero code, and writes no crash report.
   - Refs: ENG-ARCH-027
@@ -420,6 +424,10 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
   - Accept: With the test game's confirmation handler, a close request during a Boot with a changed mod list exits within 1 s, without showing the confirmation.
 - **ENG-PLAT-063** (MUST): The release builds ship the same SDL binaries that CI tests.
   - Accept: The SHA-256 of the SDL DLL in the Windows release package equals that of the DLL in the CI build that produced it and the one recorded in the repository, and the same holds for the SDL shared library in the Linux release package.
+- **ENG-PLAT-064** (MUST): On a first start without saved window settings, the window opens in windowed mode at 1280×720, centered on the primary display, with the title the game registers, and a windowed window can't be resized below 640×360.
+  - Accept: On Windows and X11, with no settings file, the test game opens a 1280×720 window centered on a 1920×1080 primary display, titled with the test game's registered title. Dragging its edge toward a smaller size stops at 640×360.
+- **ENG-PLAT-065** (MUST): A malformed or unreadable gamepad mapping file, and a gamepad or joystick subsystem that fails to initialize, are logged and leave the game running.
+  - Accept: A game mapping file with one malformed line logs an error naming the file and line, and its valid lines and SDL's database stay in use. A player mapping file made unreadable by a test hook logs one error naming the file. With the gamepad subsystem's initialization forced to fail through the test double, an error is logged and the test game reaches Play with keyboard and mouse.
 
 ## Open questions
 

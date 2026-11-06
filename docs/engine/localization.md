@@ -21,11 +21,13 @@ Makes every player-visible string translatable from the first version of the eng
 
 ### Languages
 
-A language is an entry of the engine's `language` content kind. It holds the language's BCP 47 tag, such as `en`, `de`, or `ru`, and its name in itself, such as "Deutsch", for the language setting's list. Its plural categories come from the Unicode CLDR by tag (see Message syntax). Because languages are content, a mod can add one (see Translation mods).
+A language is an entry of the engine's `language` content kind. It holds the language's BCP 47 tag in its `tag` field, such as `en`, `de`, or `de-AT`, so a tag with `-` needs no entry ID with one, and its name in itself, such as "Deutsch", for the language setting's list. Its plural categories come from the Unicode CLDR by tag (see Message syntax). Because languages are content, a mod can add one (see Translation mods).
 
 The game registers its **default language**: the language that inline text in its content and its code strings is written in. Every other language is a translation of it.
 
-The engine bundles CLDR plural rules for all languages, which costs a few kilobytes. On first start, the language setting takes the OS's preferred language if a declared language matches its tag, and the default language otherwise.
+The engine bundles CLDR plural rules for all languages, which costs a few kilobytes. A tag CLDR has no rules for uses the single category `other`, with one warning. Two language entries with the same tag are invalid content naming both.
+
+On first start, the language setting takes the OS's preferred language if a declared language matches it, and the default language otherwise. A declared tag matches if it equals the OS's tag, or else if it equals the OS tag's primary language subtag, so an OS set to `de-DE` matches a declared `de`.
 
 ### Text keys
 
@@ -35,7 +37,9 @@ A **text key** names one message across all languages. Keys are scoped by the co
 | --- | --- |
 | A text field of a TOML entry | Derived from kind, entry ID, sub-entry ID, and field (ENG-DATA, Content kinds), such as `quest.missing_smith.ask_around.journal` |
 | A taggable element in dialogue | Its line tag (ENG-DLG, Line tags and voice) |
-| A string that engine or game code shows | The ID of an entry of the engine's `text` content kind, which holds one message, such as `text.settings_title` |
+| A string that engine or game code shows | `text.` and the ID of an entry of the engine's `text` content kind, which holds one message, such as `text.settings_title` for the entry `settings_title` |
+
+A text field inside a list of sub-entries has the sub-entry's ID in its key, as the derived key above shows. A player-visible text field inside a plain list or a map, which has no ID to key it by, is invalid content.
 
 Code never holds player-visible text, only keys, so the `text` kind gives code strings the same path through validation, export, and translation as any other text.
 
@@ -56,13 +60,26 @@ A translation may use plurals and selects that its default-language message does
 Plurals and selects read two kinds of values:
 
 - **Passed values**, which the code or content showing the message passes, such as `{count}` and `{item}`.
-- **Message globals**, a small set of named values the game registers, readable by every message without being passed, such as the player character's grammatical gender. Each has a type, a number or one of a fixed list of names, and a function that reads its current value from world state when a message is formatted.
+- **Message globals**, at most 16 named values the game registers, readable by every message without being passed, such as the player character's grammatical gender. Each has a type, a number or one of a fixed list of names, and a function, registered through the world layer, that reads its current value from world state when a message is formatted; the content crate's formatter calls it through that registry and never sees the world. A dialogue line is formatted once, when it starts, so a global that changes during the line doesn't change it; other messages are formatted each frame they are shown.
 
-A translation may use the passed values its default-language message uses, plus any message global. The cooker checks this, and a translation that names a value nobody passes is dropped (see Failures). World-state variables can't be read directly, so renaming a variable never breaks a translation.
+Only `text` entries declare passed values (see Failures), and only code and the `notify` effect pass them (ENG-UI, Notifications). Every other text, a TOML text field or a dialogue line, reads message globals only. A translation may use the passed values its default-language message uses, plus any message global. The cooker checks this, and a translation that names a value nobody passes is dropped (see Failures). World-state variables can't be read directly, so renaming a variable never breaks a translation.
 
 The syntax is ICU MessageFormat 1 (ADR-0030): `{count, plural, one {# arrow} other {# arrows}}` and `{player_gender, select, feminine {…} other {…}}`. A dialogue line is a message too, but no caller passes it values, so it reads only message globals (ADR-0030, Consequences).
 
 The engine registers no message globals itself.
+
+The engine accepts this subset of ICU MessageFormat 1:
+
+| Syntax | Accepted |
+| --- | --- |
+| `{name}` | A placeholder. A number is formatted with the language's CLDR decimal and grouping separators, and so is `#` in a plural. |
+| `{name, plural, …}` | With CLDR categories and exact matches such as `=0`; `other` is required. |
+| `{name, select, …}` | With any form names; `other` is required. |
+| Nesting | Plurals and selects nest up to 4 levels deep. |
+| Apostrophe | ICU's default "double optional" rule: `'` quotes only before `{`, `}`, or `#`, and `''` is one apostrophe, so "Don't" needs no escaping, and `'{'` is a literal brace (ADR-0030). |
+| `selectordinal`, `offset`, and the `number`, `date`, `time`, and other formatters | Not accepted: invalid content, reported with the position. |
+
+ENG-UI's inline markup (ENG-UI, Text) is parsed from the formatted message, after placeholders are filled, and uses no braces, so markup and message syntax never meet.
 
 ### Translation files
 
@@ -82,11 +99,11 @@ The root name of a game is `game`, and of a mod its mod ID. A translation of a k
 
 ### Exchange format
 
-The game binary has an **export command**, like the tagging command (ENG-DLG, Line tags and voice). For every declared language and every content root, it refreshes the PO file from the current default-language messages:
+The game binary has an **export command**, like the tagging command (ENG-DLG, Line tags and voice). It takes one content root, the game's or a mod's, and refreshes that root's PO files, under that root, from its current default-language messages: one per language the root declares or already ships a file for, except the default language, which has no translations. For a game root, it also refreshes `engine` root files, including for the default language when that isn't English. Each file is written atomically, a second export with no change writes identical bytes, and translator comments, flags, and translations of unchanged keys are kept:
 
 - A new key gets an entry with an empty `msgstr`.
 - A key whose default-language message changed gets its new `msgid` and the stale mark (see Stale translations).
-- A removed key's entry becomes obsolete (`#~`), so a translation is kept if the text returns.
+- A removed key's entry becomes obsolete (`#~`), so a translation is kept if the text returns: an obsolete entry whose key returns is revived. The cooker ignores obsolete entries.
 - It also writes a template per root (`lang/<root name>.pot`) with every key and an empty `msgstr`, for starting a new language.
 
 Import is placing a translated PO file back into the content root; a development build hot-reloads it like any other content (see Hot reload). ENG-GOAL-015's round trip needs nothing more.
@@ -103,9 +120,9 @@ A voice clip that is playing when the language or the voice language changes pla
 
 ### Stale translations
 
-A translation file keeps, with each translation, the default-language message it was made from (see Translation files). When that message changes, the translation becomes a **stale translation**: it still shows, so a typo fix never drops a language back to the default. A development build warns about each stale translation once, and an export marks it for review.
+A translation file keeps, with each translation, the default-language message it was made from (see Translation files). A translation is a **stale translation** when that `msgid` differs from the current default-language message, or when its entry carries the fuzzy flag: it still shows, so a typo fix never drops a language back to the default. A development build warns about each stale translation once, and an export marks it for review.
 
-The export marks a stale translation with gettext's fuzzy flag and keeps the previous message beside the new one, so a translator sees what changed. A translation stays stale until a translator clears the flag.
+The export marks a stale translation with gettext's fuzzy flag and keeps the previous message beside the new one, so a translator sees what changed; an entry with an empty `msgstr` gets no flag, since there is nothing to review. After the export, the flag alone keeps the translation stale, until a translator clears it.
 
 ### Voice clips and language packages
 
@@ -113,11 +130,11 @@ Voice clips are the only assets that differ by language. Every other asset is th
 
 A dialogue line's clip for a language is the sound asset at the logical path `voice/<language tag>/<root name>/<line tag>`, such as `voice/de/game/k3x9qa`. No table maps lines to clips: a recording studio delivers files named by line tag, which the export's template lists. A voice mod replaces a clip by shipping an asset at the same path. A line whose clip doesn't exist has none (ENG-GOAL-026).
 
-**Voice language**: the clip comes from the **voice language**, a player setting that localization registers beside the language setting, not from the text language. A player can therefore read English subtitles while hearing German voices, which matters for a game that voices only some of its languages. The setting lists the declared languages whose voice package is installed, plus "same as text". "Same as text" is the default: it uses the text language when its voice package is installed, and otherwise the first declared language whose package is, in declaration order. With no voice package installed, lines play no clip.
+**Voice language**: the clip comes from the **voice language**, a player setting that localization registers beside the language setting, not from the text language. A player can therefore read English subtitles while hearing German voices, which matters for a game that voices only some of its languages. The setting lists the declared languages whose voice package is installed, plus "same as text". A language's voice package counts as installed when any active package, the game's or a mod's, holds an asset under `voice/<language tag>/`. "Same as text" is the default: it uses the text language when its voice package is installed, and otherwise the first declared language whose package is, in declaration order. With no voice package installed, lines play no clip.
 
 **Packages**: every language's translations cook into the game's main package. Each language's voice clips cook into a **voice package** of their own (ENG-ASSET, Packages), which a store can offer as a separate download. Unlike other shipped packages, a voice package is optional: when it is missing, its lines play no clip and show their subtitles, and that is not an error. The language list never depends on which voice packages are installed.
 
-A line's clip is a streamed sound asset (ENG-AUD). The voice package of a language is named `voice-<language tag>`.
+A line's clip is a streamed sound asset (ENG-AUD). The voice package a game ships for a language is named `voice-<language tag>`; a mod's clips come in its own cooked package.
 
 ### Translation mods
 
@@ -138,7 +155,8 @@ No localization failure ends the process or stops play (ENG-GOAL-032).
 | A key missing in the default language | The key is shown, and an error naming it is logged once (ENG-GOAL-024). |
 | A message missing in the current language | The default language's message shows. Not an error. |
 | An invalid translation: a syntax error, an unknown value, or a plural category the language doesn't have | Reported with its file position and treated as missing, in every build. Cook mode fails if the translation is in the game's own files. |
-| A PO file that can't be parsed, or whose `Language` header doesn't match its path | Every translation in it is treated as missing, with one error naming the file and position. Cook mode fails for the game's own files. |
+| A PO file that can't be parsed, or whose `Language` header doesn't match its path, compared without regard to case and with `_` read as `-` | Every translation in it is treated as missing, with one error naming the file and position. Cook mode fails for the game's own files. |
+| A language's table over 16 MiB | Cook mode fails for the game's own files; in a mod, that language's translations from the mod are treated as missing, with one error. |
 | A PO file for a language tag no language entry declares | Skipped with one warning. |
 | A translation of a key its root doesn't have | Skipped with one warning per file. |
 | A stale translation | Shown; a development build warns once per translation. |
@@ -151,7 +169,7 @@ A `text` entry declares the passed values its message takes, so the cooker can c
 
 ### Budget
 
-Only the current language's table and the default language's table are in memory. A language switch loads the new table on a worker (ENG-ASSET, Background loading) and applies it in step 2 of the frame after it arrives; until then, the previous language shows.
+Only the current language's table and the default language's table are in memory, apart from a switch. A language's table is merged at load from the per-root tables of every active package, in load order. A language switch loads the new table on a worker (ENG-ASSET, Background loading) and applies it in step 2 of the frame after it arrives, freeing the previous one then; until then, the previous language shows.
 
 Formatting runs on the main thread inside the UI update's budget (ENG-UI, Budget), since screens are rebuilt every frame. A message without plurals or selects is stored pre-split into text and placeholders, so formatting it is a copy.
 
@@ -159,8 +177,8 @@ A language's table takes at most 16 MiB, which fits about a million words of Cyr
 
 ## Requirements
 
-- **ENG-LOC-001** (MUST): Engine code and the screens it ships show player-visible text only through text keys.
-  - Accept: In a test language that prefixes every message with `@`, a scripted visit of every default screen of ENG-UI shows no string without the prefix.
+- **ENG-LOC-001** (MUST): Engine code and the screens it ships show player-visible text only through text keys, except names that aren't messages: each language's name in itself, mod names and descriptions, save names, version numbers, and key names the OS supplies.
+  - Accept: In a test language that prefixes every message with `@`, a scripted visit of every default screen of ENG-UI shows no string without the prefix, other than those exceptions.
   - Refs: ENG-GOAL-023
 - **ENG-LOC-002** (MUST): A message is found by its content root and its text key, so equal keys in different roots never clash.
   - Accept: A test game and a test mod each have a `text` entry `greeting` with different messages and German translations. In German, each shows its own translation.
@@ -173,18 +191,18 @@ A language's table takes at most 16 MiB, which fits about a million words of Cyr
 - **ENG-LOC-006** (MUST): A translation that names a value its default-language message doesn't use and that isn't a message global is reported with its file position and treated as missing.
   - Accept: A test PO file with one such translation logs one error naming the file and line, and that message shows in the default language while the file's other translations show.
 - **ENG-LOC-007** (MUST): A dialogue line may read message globals, and a dialogue line that names any other value is invalid content.
-  - Accept: A test line that selects on a test message global shows the form for its value. A test line that names `{count}` fails the cook with an error at its position.
+  - Accept: A test line that selects on a test message global shows the form for its value. A test line that names `{count}` fails the cook with an error at its position, and so does an item description that names `{count}`.
   - Refs: ADR-0030
 - **ENG-LOC-008** (MUST): Translations are read from the PO file `lang/<language tag>/<root name>.po` and found by `msgctxt`, not by `msgid`.
   - Accept: Two test keys with the same English message have different German translations in `lang/de/game.po`, and each shows its own.
   - Refs: ADR-0030
 - **ENG-LOC-009** (MUST): The export command adds new keys with an empty translation, marks changed messages fuzzy with their previous message, and makes removed keys obsolete.
-  - Accept: After adding one text, changing one, and removing one in a test game, an export changes exactly those three entries of each language's PO file in the stated way.
+  - Accept: After adding one text, changing one, and removing one in a test game, an export changes exactly those three entries of each language's PO file in the stated way. A second export changes no byte. Restoring the removed text and exporting again revives its translation.
 - **ENG-LOC-010** (MUST): Exported PO files and templates are valid for GNU gettext.
   - Accept: `msgfmt --check` reports no error for every file an export of the test game writes.
   - Refs: ENG-GOAL-015
 - **ENG-LOC-011** (MUST): A stale translation still shows, and a development build warns once about it.
-  - Accept: After changing a test message's English text, its German translation still shows in German, and 60 s of showing it log one warning naming the key.
+  - Accept: After changing a test message's English text, its German translation still shows in German, and 60 s of showing it log one warning naming the key. After an export, the translation still shows and still warns once in a new run; after the fuzzy flag is cleared, it doesn't warn.
 - **ENG-LOC-012** (MUST): A language switch applies within 0.5 s, without a restart.
   - Accept: On the reference machine, switching from English to a test language with a 10 MiB table changes every visible string within 0.5 s.
   - Refs: ENG-GOAL-023
@@ -198,8 +216,7 @@ A language's table takes at most 16 MiB, which fits about a million words of Cyr
   - Accept: A test PO file with three translations of removed keys logs one warning naming the file, and its other translations show.
 - **ENG-LOC-017** (MUST): Cook mode fails on an invalid translation in the game's own files.
   - Accept: Cook mode on a test game with one ICU syntax error in `lang/de/game.po` exits with a non-zero code and an error naming the file and line.
-- **ENG-LOC-018** (MUST): A dialogue line plays the clip at `voice/<language tag>/<root name>/<line tag>` for the current language.
-  - Accept: A test line with clips at `voice/en/game/<tag>` and `voice/de/game/<tag>` plays the English clip in English and the German clip in German.
+- **ENG-LOC-018** (RETIRED): Duplicated ENG-LOC-024, which owns which language's clip a line plays.
 - **ENG-LOC-019** (MUST): A missing voice package is not an error, and its language's lines show their subtitles only.
   - Accept: With the German voice package removed, the test game starts and logs no error or warning about it, and a German test line shows its subtitle without a clip.
 - **ENG-LOC-020** (MUST): A missing passed value shows as its placeholder name and logs one error.
@@ -207,13 +224,19 @@ A language's table takes at most 16 MiB, which fits about a million words of Cyr
 - **ENG-LOC-021** (MUST): In a development build, a changed PO file applies without a restart.
   - Accept: Saving one changed German translation in the test game shows it on screen within 1 s.
 - **ENG-LOC-022** (SHOULD): On first start, the language setting takes the OS's preferred language if a declared language matches it.
-  - Accept: With the OS set to German and `de` declared, a first start shows German; with the OS set to French, it shows the default language.
+  - Accept: With the OS set to German (`de-DE`) and `de` declared, a first start shows German; with the OS set to French, it shows the default language.
 - **ENG-LOC-023** (MUST): Formatting the messages of ENG-UI's budget scene stays within 0.1 ms of main-thread time per frame.
   - Accept: On the reference machine, the per-phase timer for formatting shows at most 0.1 ms in the 99th percentile frame over 60 s of the budget scene.
 - **ENG-LOC-024** (MUST): Dialogue lines play the clips of the voice language, which a player can set apart from the text language.
   - Accept: With English text and German voice set, and both voice packages installed, a test line shows its English subtitle and plays `voice/de/game/<tag>`. Setting the voice language to English plays the English clip from the next line on.
 - **ENG-LOC-025** (MUST): "Same as text" uses the text language's voice package when installed, and otherwise the first declared language whose voice package is installed.
-  - Accept: In a test game declaring German then English, with only the German voice package installed, English text with the voice language on "same as text" plays German clips. After the English package is installed, it plays English clips.
+  - Accept: In a test game declaring German then English, with only the German voice package installed, English text with the voice language on "same as text" plays German clips. After the English package is installed, it plays English clips. A test mod that ships clips under `voice/pl/` makes Polish appear in the voice language list.
+- **ENG-LOC-026** (MUST): Messages accept exactly the ICU subset of Message syntax, and anything outside it is invalid content with a position.
+  - Accept: Test messages with an exact `=0` plural form, a select nested 4 levels deep, `Don't`, and `'{'` format as written; a plural without `other`, a 5-level nesting, a `selectordinal`, and a `{count, number}` each fail the cook with an error at the position.
+- **ENG-LOC-027** (MUST): Numbers in messages are formatted with the current language's decimal and grouping separators.
+  - Accept: A test message `{gold} gold` with 12345.5 passed shows `12,345.5 gold` in English and `12.345,5 gold` in German.
+- **ENG-LOC-028** (MUST): A PO file that can't be parsed, whose header doesn't match its path, or that a declared language doesn't cover is handled as Failures says.
+  - Accept: A test PO file with a truncated entry, one at `lang/de-at/game.po` with the header `de_AT` and `de-AT` declared, and one at `lang/xx/game.po` with no `xx` language: the first logs one error and shows the default language, the second loads, and the third is skipped with one warning.
 
 ## Open questions
 

@@ -66,7 +66,7 @@ Each character has a **movement intent** component: a desired horizontal velocit
 
 The intent's form keeps root motion and knockback possible: a displacement in place of a velocity, or an external velocity added to it. The animation and effects spec and the combat spec decide whether to use them.
 
-Frame step 2 has one shared budget of 1.0 ms in 99 % of frames (ENG-ASSET-028), which physics work shares with spawning and asset results. Physics designs against a target of 0.5 ms of it: up to 0.3 ms inserting or removing scenery colliders, and up to 0.2 ms gathering tile input and adding finished tiles. ENG-ASSET-028 stays the binding limit. A large area's colliders therefore arrive over several frames, at least 50 per frame, so an area of 3,000 colliders is in within 60 frames. The area counts as loaded only once all of them are in.
+Frame step 2 has one shared budget of 1.0 ms in 99 % of frames (ENG-ASSET-028), which physics work shares with spawning and asset results. Physics designs against a target of 0.5 ms of it: up to 0.3 ms inserting or removing scenery colliders, and up to 0.2 ms gathering tile input and adding finished tiles. ENG-ASSET-028 stays the binding limit. A large area's colliders therefore arrive over several frames, at least 50 per frame, so an area of 3,000 colliders is in within 60 frames. The area counts as loaded only once all of them are in (ENG-WORLD, Spawning).
 
 ### Rigid bodies
 
@@ -86,6 +86,8 @@ Collision comes from the same glTF files as render meshes. The cooker turns each
 
 - **Authored**: a glTF file may contain collision meshes, marked by name prefix: `UCX_` for a convex hull, `UTM_` for a triangle mesh. When it has any, they are the collision and the render mesh is ignored for collision.
 - **Generated**: without authored collision, the cooker generates it from the render mesh: a triangle mesh for scenery and other static or kinematic bodies, and a convex hull for loose objects.
+
+A collider takes the uniform scale of its entity's or scenery item's world transform when it is created, and a later change of that scale recreates it. A primitive (see below) is the bounding box, sphere, or capsule of its node's mesh, in the node's space. A file may mix `UTM_` and `UCX_` nodes only where it is used for a static or kinematic body.
 
 Asset packs therefore collide without extra work, and an author who needs a simpler shape, such as a fence that shouldn't snag characters on every plank, adds one to the file.
 
@@ -138,9 +140,9 @@ Gravity is integrated once per tick with semi-implicit Euler, so a test computes
 
 #### Overlap and push-out
 
-A capsule can come to overlap solid geometry or another character without moving into it: a teleport onto an occupied spot, an NPC that enters full simulation in a doorway or inside another NPC after walking through it under reduced simulation, or a hot-reloaded collider. Whenever the controller finds its capsule overlapping at the start of a move, it first pushes the capsule out along the shortest way, at most 2 m/s, before applying the intent. When two characters overlap, each covers half the distance, each at most 2 m/s. So overlapping characters separate within a second, and nothing pops visibly.
+A capsule can come to overlap solid geometry or another character without moving into it: a teleport onto an occupied spot, an NPC that enters full simulation in a doorway or inside another NPC after walking through it under reduced simulation, or a hot-reloaded collider. Whenever the controller finds its capsule overlapping at the start of a move, it first pushes the capsule out along the shortest way, at most 2 m/s, before applying the intent. When two characters overlap, each covers half the distance, each at most 2 m/s. Two capsules whose axes coincide, which have no shortest way, separate along the region's x axis: the one with the higher persistent ID toward +x. So overlapping characters separate within a second, and nothing pops visibly.
 
-A capsule that can't get free within 2 s, for example inside a closed room's wall, is moved to the nearest navmesh point, with the teleported mark (ENG-ARCH, Main loop and timing), and a warning names it.
+A capsule that can't get free within 2 s, for example inside a closed room's wall, is moved to the nearest navmesh point within 10 m, with the teleported mark (ENG-ARCH, Main loop and timing), and a warning names it. Where none is within 10 m, for example because the tile isn't built yet, the player goes to their last safe position (ENG-WORLD, Leaving the bound), an NPC with a routine to its derived position (ENG-SIM, Unloaded NPCs), and any other NPC stays where it is, with the warning.
 
 #### Characters meeting characters
 
@@ -154,7 +156,7 @@ A **water body** is an entity in a place entry with a water component: a shape, 
 
 Swim depth is measured from the lowest point of the standing capsule to the surface, so crouching doesn't change it. A swimming character moves by the intent's horizontal velocity and its vertical axis, and floats with the top of its capsule a little above the surface; it can't rise higher. It stops swimming only when its feet touch walkable ground and the depth there is below the swim depth, so it never flickers between swimming and walking. Loose objects lighter than the water they displace float.
 
-A character swims once the surface is above 70 % of its standing capsule height. A swimmer floats with its capsule top 0.2 m above the surface. Walking speed falls linearly with depth, to half speed at the swim depth. A loose object's density comes from its collision asset's volume and its mass, and one less dense than water floats at the surface.
+A character swims once the surface is above 70 % of its standing capsule height. A swimmer floats with its capsule top 0.2 m above the surface, and has no way to climb out over an edge higher than its step height. Leaving water is therefore an authoring rule: a water body needs a slope or steps that reach within step height of the shore wherever a swimmer should get out. Walking speed falls linearly with depth, to half speed at the swim depth. A loose object's density comes from its collision asset's volume and its mass, and one less dense than water floats at the surface.
 
 #### Pushing loose objects
 
@@ -164,14 +166,14 @@ The push limit is 80 kg by default, and a game may change it.
 
 #### Moving platforms
 
-A **moving platform** is an entity with a kinematic body that code or an effect moves, such as a lift, a ferry, or a drawbridge. A character standing on one moves with it, including the platform's rotation, and NPCs ride it as the player does. The engine has no vehicles that the player steers. Code moves a platform before P1, so in P3 a rider takes the platform's pose for the current tick, with no lag.
+A **moving platform** is an entity with a kinematic body that code or an effect moves, such as a lift, a ferry, or a drawbridge. A character standing on one moves with it, including the platform's rotation, and NPCs ride it as the player does. The engine has no vehicles that the player steers. Code and effects give a platform a **target pose** for each tick, before P1. In P1, the engine sweeps the platform from its current pose toward the target and applies the part it reaches, so in P3 a rider takes the platform's pose for the current tick, with no lag.
 
 A platform that meets a character or loose object it doesn't carry acts by its **blocked mode**:
 
 | Blocked mode | What the platform does |
 | --- | --- |
-| Stop (default) | It halts while blocked and goes on once clear. The code or effect moving it sees a blocked state. Nothing is ever crushed or embedded. |
-| Crush | It moves on and pushes what it meets along. When a character or loose object is pinned between the platform and something solid, the engine sends a **crushed** event naming the platform and the pinned entity, and the two stop colliding until they separate. |
+| Stop (default) | The P1 sweep stops at the first pose where it would touch a character or loose object it doesn't carry, and the platform reports a blocked state in that tick to the code or effect moving it. It goes on once clear. Nothing is ever crushed or embedded. |
+| Crush | It moves to its target. In P3, each character it touches is moved by the platform's actual displacement, beyond the push-out limit, and the solver pushes loose objects. When that displacement can't be applied because something solid is in the way, the engine sends a **crushed** event naming the platform and the pinned entity, and the two stop colliding until they separate. |
 
 The engine has no health (ENG-ENT, Engine and game), so a crush has no consequence of its own: the game's handler of the crushed event decides, for example killing the NPC. A lift that crushes is therefore content plus one game handler.
 
@@ -186,6 +188,8 @@ A loose object must never fall through a floor that isn't there yet, or has just
 - A loose object spawns and loads held. It is released, and wakes, once every area containing its position counts as loaded, which means all their scenery colliders are in.
 - When an area starts unloading, every loose object in its bounds that belongs to another, still-loaded area is held again, before any collider is removed. It stays held until the area is loaded again.
 - A held object that something collides with acts as a static body.
+
+Characters other than the player are held the same way: a held character takes no gravity and no movement intent and stays where it is, as an obstacle, until every area containing its position counts as loaded. The player needs no such rule, since Hold covers it. An area that isn't active never loads, so it holds nothing.
 
 Sleep state isn't saved, so held release is what wakes loose objects after a load. An object resting on the floor doesn't move when it is released.
 
@@ -242,23 +246,24 @@ Each tile has an **input version**, which goes up whenever its inputs in the til
 - an area that overlaps it finishes loading, or starts unloading;
 - a static entity's collider spawns, despawns, or moves, for example a barricade an effect removes;
 - a water body's surface height changes, or a water body spawns or despawns;
-- a hot reload changes a collision asset used there.
+- a hot reload changes a collision asset used there;
+- a navigation link that starts in it spawns, despawns, or moves.
 
 A tile that overlaps an area whose scenery or entities are still being inserted is pending: it isn't built until the area counts as loaded, so a large area costs one build per tile, not one per frame of insertion. Its last built version, if any, stays in use meanwhile.
 
 A changed version requests a rebuild. A finished tile whose version is no longer current is discarded, and its newer build replaces it. When a tile is replaced, every NPC whose path crosses it plans its path again, within the per-tick plan limit (see Local avoidance). Doors and moving platforms don't change the version, since they are left out of tile building.
 
-Tiles are 25.6 m square, with 0.2 m cells and a 1 m border. The navigation radius is the full-simulation radius plus 20 m (ENG-SIM, Selection for full simulation), and a tile is dropped 10 m beyond it. Gathering one tile's input takes at most 0.1 ms, and adding a finished tile to the navmesh at most 0.1 ms. Both are counted against frame step 2's budget (see Physics crate and the world layer), not against the tick. A tile build takes at most 45 ms on one worker, to be measured. The full-simulation radius is 40 m by default (ENG-SIM), so NPC invokers stand up to 40 m away and want tiles up to 100 m from the player. A 200 m square touches at most 9 tiles per axis, so at most 9 × 9 = 81 tiles. At the streaming traversal speed of 12 m/s (ENG-GOAL), the player crosses a tile row every 2.1 s, which wants at most 9 new tiles: about 4.3 tiles per second, or 0.2 s of one worker's time per second.
+Tiles are 25.6 m square, with 0.2 m cells and a 1 m border. The navigation radius is the full-simulation radius plus 20 m (ENG-SIM, Selection for full simulation), and a tile is dropped 10 m beyond it. An invoker farther from the player than the full-simulation radius plus the selection margin, such as an engaged NPC far away, wants only the tile it stands in and the 8 around it. Gathering one tile's input and adding a finished tile to the navmesh are counted against frame step 2's budget (see Physics crate and the world layer), not against the tick. Assumption: gathering one tile's input takes at most 0.1 ms, adding one at most 0.1 ms, and a build at most 45 ms on one worker of the reference machine; ENG-PHYS-062's spawning test confirms them with a per-job log. With the default radius of 40 m and the 5 m margin, NPC invokers near the player stand up to 45 m away and want tiles up to 105 m from the player. A 210 m square touches at most 10 tiles per axis, so at most 10 × 10 = 100 tiles, plus 9 for each far invoker. At the streaming traversal speed of 12 m/s (ENG-GOAL), the player crosses a tile row every 2.1 s, which wants at most 9 new tiles: about 4.3 tiles per second, or 0.2 s of one worker's time per second.
 
 #### Tile jobs and the worker pool
 
 A tile build is far longer than ENG-ASSET's job length limit (ENG-ASSET, Background loading), so tile jobs are exempt from it, like cook jobs. Cook jobs already occupy at most half of the workers (ENG-ASSET, Running from sources). Tile jobs, cook jobs, and terrain height field jobs (ENG-TER, Cooked form and memory) together occupy at most one fewer worker than the pool has, so an urgent load always finds a free worker within one job length: 5 ms (ENG-ASSET-026). Tile jobs run below every load priority, and the tiles nearest an invoker are built first.
 
-At most 4 tile jobs run at once, and fewer on a pool with 4 or fewer workers. After a teleport, the player's own radius of 60 m wants a 120 m square, at most 6 × 6 = 36 tiles, which 4 workers build in 36 / 4 × 45 ms ≈ 0.4 s, while Hold waits for the surroundings anyway.
+At most 4 tile jobs run at once, and fewer on a pool with 4 or fewer workers, within the one-fewer-worker limit above. After a teleport, the player's own radius of 60 m wants a 120 m square, at most 6 × 6 = 36 tiles, which the reference machine's 4 tile jobs build in 36 / 4 × 45 ms ≈ 0.4 s, and 3 on a 4-worker pool in about 0.54 s, while Hold waits for the surroundings anyway.
 
 #### Navigation links
 
-Authors add **navigation links** in place entries where generation can't infer a connection, such as a jump down from a ledge or a gap to step over. A link is a component on an entity with two end points and a kind; the engine's kinds are walk and jump, and a game registers more, such as a ladder, with the movement that crosses it. A link joins the tiles at its ends when both are built.
+Authors add **navigation links** in place entries where generation can't infer a connection, such as a jump down from a ledge or a gap to step over. A link is a component on an entity with two end points and a kind; the engine's kinds are walk and jump, and a game registers more, such as a ladder, with the movement that crosses it. A link joins the tiles at its ends when both are built. A link is two-way unless its `bidirectional` field is false. Crossing it, an NPC is steered by the crowd to the link's start, the link kind's movement carries it to the end, and the crowd then takes over again; for the engine's walk kind, that movement is the character controller walking straight to the end.
 
 #### Route graph
 
@@ -268,7 +273,7 @@ Because the resolution and inputs are the same, two points connected on the run-
 
 The cook cache keeps the route graph per tile, keyed by the tile's inputs, so a changed area rebuilds only the tiles it overlaps. The mod cooker rebuilds the tiles under every area a mod adds or changes, then the routes that cross them, together with the area tables (ENG-SIM, Saves and hot reload).
 
-The route graph of an 8 × 8 km region takes at most 64 MB, and cooking it with an empty cache takes at most 10 minutes on the reference machine. Both are to be measured. Because walls of all variants count, a route may detour around a building that only one variant has. A fully simulated NPC's walked path stays within 3 m of its route, measured as the largest distance from any point of the walked path to the route's polyline, except where a variant's wall, a locked door, or a change made by an effect forces it elsewhere. Avoidance stays within that distance.
+Assumption: the route graph of an 8 × 8 km region takes at most 64 MB, and cooking it with an empty cache takes at most 10 minutes on the reference machine; a cook of the test game's largest region, scaled to 8 × 8 km, confirms both. Because walls of all variants count, a route may detour around a building that only one variant has. A fully simulated NPC's walked path stays within 3 m of its route, measured as the largest distance from any point of the walked path to the route's polyline, except where a variant's wall, a locked door, or a change made by an effect forces it elsewhere. Avoidance stays within that distance.
 
 #### Doors
 
@@ -281,7 +286,7 @@ A door is an entity with the engine's door component and a kinematic collider fr
 | Opening | A box in the entity's space that covers the door's opening; the doorway and the navmesh polygons marked as a door are derived from it. |
 | Open transform | The door's pose when open, relative to its closed pose, which the engine snaps to when no game animates the swing. |
 
-Its collider is left out of tile building, so the opening is walkable. The navmesh polygons in the opening are marked as a door. Their passability follows the locked flag, and changing it needs no rebuild.
+Its collider is left out of tile building, so the opening is walkable. The navmesh polygons in the opening are marked as a door. Their passability follows whether the door is effectively locked (see below), updated on every change of the door's state or locked flag, with no rebuild.
 
 | State | Collider | Next state |
 | --- | --- | --- |
@@ -290,13 +295,15 @@ Its collider is left out of tile building, so the opening is walkable. The navme
 | Open | Clear of the opening | Closing, on a close request |
 | Closing | Moving, kinematic | Closed, as for opening. If a character or loose object is in the doorway, the door goes back to Opening. |
 
+A request in a state it doesn't change is a no-op: an open request in Opening or Open, and a close request in Closing or Closed. An open request in Closing reverses the door to Opening, and a close request in Opening reverses it to Closing.
+
 Anything may send an open or close request: an NPC, an effect, or a game system acting for the player. An open request to an effectively locked door is rejected: the door stays Closed, and the engine sends a **door locked** event naming the door and the requester, so the game can show a message or start lockpicking. An accepted request sends a swing event. A game handles it by animating the door's transform and reporting when the swing is done. A game declares at registration whether it animates doors. One that doesn't, such as a test, gets the door snapped to its open transform or closed pose in the same tick. A swing not reported done within the **maximum swing time** is completed by the engine, which snaps the door and logs a warning, so a missing report never leaves an NPC waiting. A door saved while Opening or Closing loads in the state it was moving to, Open or Closed. The engine owns the states and the NPC behavior; the game owns only how the swing looks.
 
 A door is **effectively locked** when its locked flag is set and its state is Closed. Setting the flag on a door in any other state locks it once it next closes; until then it stays passable, to any NPC. An NPC already in the doorway therefore always finishes passing.
 
 | Door | Path through it | What an NPC does |
 | --- | --- | --- |
-| Not effectively locked | Passable | At a closed door, sends an open request unless one is pending, waits until the door is open, then walks through. It closes the door only if it opened it, once the doorway is clear and no other NPC's path crosses the doorway within 3 m. |
+| Not effectively locked | Passable | At a closed door, sends an open request unless one is pending, waits until the door is open, then walks through. It closes the door only if it opened it, once the doorway is clear and no other NPC whose path crosses the doorway is within 3 m of the doorway's center. |
 | Effectively locked | Blocked | Paths around it. If no other way exists, waits as ENG-SIM-033 says. |
 
 The route graph ignores door state (ENG-SIM, Routes), so only fully simulated NPCs see locks. The door's state and locked flag are saved components. How a door gets unlocked, by key, lockpick, or quest, is the game's.
@@ -313,9 +320,9 @@ Fully simulated NPCs predict each other's and the player's movement over the nex
 
 Only an NPC with a navigation target is steered by the crowd. A fully simulated NPC without one, standing at its marker or driven by its AI, keeps its own intent and is an obstacle to the others, like the player.
 
-A navigating NPC blocked by a standing NPC, for example in a doorway or a narrow corridor, asks it to **step aside**. Unless the standing NPC is engaged (ENG-SIM, Selection for full simulation), it walks to the nearest free spot beside the blocked path, waits until the other has passed, and returns. The player is never asked. A navigating NPC blocked by the player or an engaged NPC waits, and after 3 s plans a path that treats the blocker as an obstacle; with no other way, it waits as ENG-SIM-033 says.
+A navigating NPC is **blocked** while it moves toward its next path point at less than 0.1 m/s and another character stands within 1 m ahead of it on its path. One blocked by a standing NPC, for example in a doorway or a narrow corridor, asks it to **step aside**. Unless the standing NPC is engaged (ENG-SIM, Selection for full simulation), it walks to the nearest free spot beside the blocked path, waits until the other has passed, and returns. Stepping aside is engine navigation, so for an NPC whose AI sets its intent, it replaces that intent until the NPC is back. With no free spot, the blocked NPC waits as ENG-SIM-033 says. The player is never asked. A navigating NPC blocked by the player or an engaged NPC waits, and after 3 s plans a path that treats the blocker as an obstacle; with no other way, it waits as ENG-SIM-033 says. Two navigating NPCs that block each other for 3 s, such as head-on in a corridor, resolve it as for a standing NPC: the one with the higher persistent ID steps aside.
 
-An NPC asks a blocker to step aside after being blocked for 1 s, and the free spot is at most 2 m from the path. Avoidance uses DetourCrowd's velocity sampling (ADR-0020). Each fully simulated NPC is a crowd agent with its own capsule radius, and the player is an agent the crowd sees but doesn't steer. The crowd's output velocity becomes the NPC's movement intent, and the character controller then moves it, so collision always has the last word. An NPC leaving full simulation leaves the crowd. The crowd holds at most 50 agents, the NPC budget (ENG-GOAL). A path is planned when an NPC's target changes, its path crosses a replaced tile, or a tile it waits for arrives, at most 10 plans per tick. Others queue for the next tick, and the queue runs in order of persistent ID.
+An NPC asks a blocker to step aside after being blocked for 1 s, and the free spot is at most 2 m from the path. Avoidance uses DetourCrowd's velocity sampling (ADR-0020). Each fully simulated NPC is a crowd agent with its own capsule radius, and the player is an agent the crowd sees but doesn't steer. The crowd's output velocity becomes the NPC's movement intent, and the character controller then moves it, so collision always has the last word. An NPC leaving full simulation leaves the crowd. The crowd holds at most as many agents as the NPC budget (ENG-GOAL), plus the player. A path is planned when an NPC's target changes, its path crosses a replaced tile, or a tile it waits for arrives, at most 10 plans per tick. Others queue for the next tick, and the queue runs in order of persistent ID.
 
 ### Determinism and saves
 
@@ -431,7 +438,7 @@ Development builds can draw colliders by layer, the navmesh and its links, each 
 - **ENG-PHYS-034** (MUST): A save holds the velocities of awake loose objects and each character's vertical speed and movement state.
   - Accept: A save made while a test crate slides across flat ice-like ground without turning, and the player is mid-jump, then loaded, continues the slide and the jump: after 30 ticks, positions match a run without the save and load within 1 cm.
 - **ENG-PHYS-035** (MUST): Adding or removing an area's static colliders is time-sliced at a bounded cost per frame.
-  - Accept: In the benchmark scene, test areas of 3,000 scenery colliders each spawn and despawn during the run. Collider insertion and removal take at most 0.3 ms in any frame, and all physics work in frame step 2 at most 0.5 ms in 99 % of frames.
+  - Accept: In the benchmark scene, test areas of 3,000 scenery colliders each spawn and despawn during the run. Collider insertion and removal take at most 0.3 ms in any frame.
 - **ENG-PHYS-036** (MUST): A hot-reloaded collision asset replaces the colliders of every scenery item and entity that uses it.
   - Accept: In a development build, editing a test rock's collision mesh changes the collision of all 20 placed instances within 2 s of saving the file, and a character standing inside the new shape is pushed out.
   - Refs: ENG-GOAL-029
@@ -473,7 +480,7 @@ Development builds can draw colliders by layer, the navmesh and its links, each 
 - **ENG-PHYS-054** (MUST): A swimming character moves vertically by its intent's vertical axis, and floats no higher than the float height.
   - Accept: In a 5 m deep test pool, a character whose capsule top is 3 m below the surface, holding the vertical axis at full up, reaches the float height, capsule top 0.2 m above the surface, within 2.2 s, and stays there within 2 cm while the axis is held.
 - **ENG-PHYS-055** (MUST): A loose object less dense than water floats at the surface.
-  - Accept: A test crate of 0.5 g/cm³ dropped into a test pool comes to rest at the surface. One of 2 g/cm³ sinks to the bottom.
+  - Accept: A test crate of 0.5 g/cm³ dropped into a test pool comes to rest at the surface within 5 s. One of 2 g/cm³ sinks to the bottom within 5 s.
 - **ENG-PHYS-056** (MUST): A save holds each door's state and locked flag.
   - Accept: A save made with a test door open and its locked flag set, then loaded, has the door open with the flag set, and it is effectively locked once it next closes.
 - **ENG-PHYS-057** (MUST): A door is effectively locked only when its locked flag is set and it is Closed.
@@ -513,15 +520,15 @@ Development builds can draw colliders by layer, the navmesh and its links, each 
 - **ENG-PHYS-074** (MUST): Walking, running, crouched, and swimming speeds match the character's settings.
   - Accept: With engine defaults, held intents give steady speeds of 1.4, 5.0, 1.0, and 1.5 m/s ± 1 %, walking, running, crouched, and swimming.
 - **ENG-PHYS-075** (MUST): A door has at most one open request per open cycle, and an NPC closes a door only if it opened it and no other NPC's path crosses the doorway within 3 m.
-  - Accept: Two test NPCs reaching a closed door 1 s apart cause one open request. The first doesn't close the door while the second is within 3 m of the doorway, and the door is never closed while either capsule is in the doorway.
+  - Accept: Two test NPCs reaching a closed door 1 s apart cause one open request. The first doesn't close the door while the second is within 3 m of the doorway's center, and the door is never closed while either capsule is in the doorway. An NPC arriving while the door is Closing reverses it to Opening with its open request and passes.
 - **ENG-PHYS-076** (MUST): An inert NPC has no solid capsule.
   - Accept: A test NPC marked inert in a 1 m corridor doesn't stop the player or a navigating NPC from walking through the corridor.
 - **ENG-PHYS-077** (MUST): A standing NPC that blocks a navigating NPC's path steps aside, unless it is engaged or the player.
   - Accept: A navigating test NPC meets a standing NPC in a 1 m corridor with a 2 m alcove: the standing NPC moves into the alcove within 2 s, the other passes, and the standing NPC returns to its spot. An engaged standing NPC doesn't move, and the navigating NPC re-plans or waits.
 - **ENG-PHYS-078** (MUST): A platform in stop mode halts while a character or loose object it doesn't carry blocks it, and reports a blocked state.
-  - Accept: A test lift descending onto a crate stops before any overlap, reports blocked, and continues within 1 tick after the crate is removed.
+  - Accept: A test lift whose target pose descends at 4 m/s onto a crate stops at the pose where it touches the crate, without overlap, reports blocked in that tick, and continues within 1 tick after the crate is removed.
 - **ENG-PHYS-079** (MUST): A platform in crush mode sends a crushed event for each entity pinned against something solid, and stops colliding with it until they separate.
-  - Accept: A test lift in crush mode descending onto a standing NPC sends one crushed event naming the lift and the NPC, reaches the bottom without stopping, and the NPC is not teleported by push-out.
+  - Accept: A test lift in crush mode descending at 4 m/s onto a standing NPC moves the NPC down with it, sends one crushed event naming the lift and the NPC when the NPC meets the floor, reaches the bottom without stopping, and the NPC is not teleported by push-out.
 - **ENG-PHYS-080** (MUST): At most 200 loose objects are awake at once; beyond that, the ones farthest from the player sleep first.
   - Accept: Spilling 1,000 test items near the player leaves at most 200 awake in every tick, and every item more than 30 m away sleeps once the count is reached.
 - **ENG-PHYS-081** (MUST): A trigger evaluates its condition only when an entity's overlap starts.
@@ -545,11 +552,18 @@ Development builds can draw colliders by layer, the navmesh and its links, each 
 - **ENG-PHYS-090** (MUST): An open request to an effectively locked door is rejected with a door locked event.
   - Accept: The player's open request to a closed, locked test door leaves it Closed and sends one door locked event naming the door and the player.
 - **ENG-PHYS-091** (MUST): A capsule that can't get free of an overlap within 2 s is moved to the nearest navmesh point with the teleported mark.
-  - Accept: A test NPC placed with its capsule wholly inside a wall is, 2 s later, standing at the nearest navmesh point, marked as teleported, and one warning names it.
+  - Accept: A test NPC placed with its capsule wholly inside a wall is, 2 s later, standing at the nearest navmesh point, marked as teleported, and one warning names it. With no navmesh within 10 m, a test NPC with a routine goes to its derived position instead. Two test NPCs placed at one position separate along the x axis, the one with the higher persistent ID toward +x.
 - **ENG-PHYS-092** (MUST): A navigating NPC blocked by the player or an engaged NPC for 3 s plans a path around the blocker.
   - Accept: The player standing still in a test NPC's way in a 4 m street makes the NPC plan around them 3 s after it first stops, and it reaches its target. In a 1 m corridor with no other way, it waits as ENG-SIM-033's test requires.
 - **ENG-PHYS-093** (MUST): NPCs don't plan paths onto moving platforms.
   - Accept: A test NPC whose target lies across a river crossed only by a ferry platform gets no path to it and waits as ENG-SIM-033's test requires.
+- **ENG-PHYS-094** (SHOULD): All physics work in frame step 2 takes at most 0.5 ms in 99 % of frames.
+  - Accept: In the ENG-PHYS-035 run, the per-phase timers show physics' share of frame step 2 at most 0.5 ms in 99 % of frames.
+  - Why: The share leaves the rest of the 1.0 ms slice to spawning and asset results; ENG-ASSET-028 stays the binding limit.
+- **ENG-PHYS-095** (MUST): A character other than the player is held, with no gravity and no intent, while an area containing its position isn't loaded.
+  - Accept: A fully simulated test NPC spawned with a test area of 3,000 scenery colliders stays within 1 cm of its spawn position until the area counts as loaded, then walks. An NPC standing on another area's floor when that area starts unloading doesn't fall.
+- **ENG-PHYS-096** (MUST): Two navigating NPCs that block each other for 3 s resolve it by the one with the higher persistent ID stepping aside.
+  - Accept: Two test NPCs walking head-on in a 1 m corridor with a 2 m alcove pass each other within 10 s, and the one with the higher persistent ID is the one that used the alcove.
 
 ## Open questions
 

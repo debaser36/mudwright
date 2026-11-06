@@ -56,7 +56,9 @@ The mixer pans to stereo, 5.1, and 7.1, matching the device's layout; stereo als
 
 The crate's own code on the audio thread never allocates, locks, or waits: sound data reaches it as shared, immutable buffers that the main thread keeps alive until the audio thread reports it has released them. SDL's internal locking around the stream it calls back from is outside the crate's control and outside this rule.
 
-**Queue overflow**: the command queue holds 1024 commands. Once it is three quarters full, the world layer drops new plays, lowest priority first, and logs a warning; stop, pause, volume, and move commands are never dropped and use the last quarter. Filling the whole queue is a bug: a debug assertion in development builds, an error in the log in release builds.
+**Queue overflow**: the command queue holds 1024 commands. In step 6, the world layer ranks the frame's pending sound event plays by priority and enqueues only those that fit below three quarters of the queue, dropping the rest with one warning per frame. Plays of music, ambience beds, and voice-over, and stop, pause, volume, and move commands, are never dropped and may use the last quarter. A dropped play returns an invalid voice handle, and every operation on one does nothing. Filling the whole queue is a bug: a debug assertion in development builds, an error in the log in release builds.
+
+The status queue holds 4096 reports. Position reports are dropped while it is three quarters full; reports that a voice ended or that a sound buffer was released use the last quarter and are never dropped, so the main thread always learns when it may free a buffer.
 
 The command and status queues are fixed-capacity, lock-free, single-producer single-consumer queues. Mixing is in 32-bit float at the device's sample rate.
 
@@ -89,7 +91,7 @@ A sound event has these fields:
 | `limit` | Optional: at most this many instances at once, and whether a new play replaces the oldest or is dropped. |
 | `loop` | Whether it loops until stopped. A sound emitter's mode overrides it (see Ambience). |
 
-**Pick rule**: each play picks one sound at random by weight from the sounds other than the one played last, and from all of them on the first play or when there is only one. Sounds that failed to load are left out while another is available.
+**Pick rule**: each play picks one sound at random, by the weights of the sounds other than the one played last, and from all of them on the first play or when there is only one. So an event of two sounds alternates whatever their weights, and weights matter from three sounds on. Sounds that failed to load are left out while another is available.
 
 The cooker checks every sound event reference in content: in clip sets, effects, surface sounds, and sound emitters. Code names sound events by ID at run time, so an unknown ID there plays nothing and logs one error per ID.
 
@@ -103,18 +105,18 @@ A **voice** is one playing instance of a sound. Playing a sound event returns a 
 
 The mixer renders at most 64 voices, called **real** voices. Eight of them are reserved, so they never compete with sound events: two for music, so a crossfade has both tracks; two for ambience beds; and four for voice-over. Music, ambience beds, and voice-over are never made virtual.
 
-Sound events compete for the other 56. When more want to play, the world layer keeps the highest-ranked ones real, by priority and then by audible volume, and makes the rest **virtual**: a virtual voice keeps its playback time running but isn't mixed, and becomes real again, at its current position, when it ranks high enough. A virtual one-shot that ends while virtual is simply gone. **Audible volume** is a voice's gain after its sound event's volume, attenuation, occlusion, and bus volumes; a voice beyond its maximum distance has none, and is virtual at once.
+Sound events compete for the other 56. When more want to play, the world layer keeps the highest-ranked ones real, by priority and then by audible volume, and makes the rest **virtual**: the world layer advances a virtual voice's playback time by real time, it isn't mixed, and it becomes real again, at its current position, when it ranks high enough. A virtual voice keeps its last occlusion value for ranking, since occlusion rays are cast only for real voices. A voice of a streamed sound isn't made virtual: it is stopped instead and counts as ended, so it holds no detail parts. Beyond 512 virtual voices, the lowest-ranked is dropped. A virtual one-shot that ends while virtual is simply gone. **Audible volume** is a voice's gain after its sound event's volume, attenuation, occlusion, and bus volumes; a voice beyond its maximum distance has none, and is virtual at once.
 
-A sound event can also limit its own instances, so that 20 arrows hitting at once don't play 20 impacts: beyond its limit, a new play replaces the oldest instance or is dropped, as the entry says.
+A sound event can also limit its own instances, real and virtual together, so that 20 arrows hitting at once don't play 20 impacts: beyond its limit, a new play replaces the oldest instance or is dropped, as the entry says.
 
-There are 64 real voices and 8 reserved, and up to 512 virtual ones, at default settings. A fifth voice-over clip at once, such as many barks in a crowd, cuts off the oldest bark. Starts, stops, and volume changes ramp over a few milliseconds so they never click.
+There are 64 real voices and 8 reserved, and up to 512 virtual ones, at default settings. Starts, stops, and volume changes ramp over 5 ms so they never click.
 
 ### Spatial sound
 
 Positional sounds have three effects, all computed per voice from the listener and the emitter:
 
 - **Attenuation**: within the minimum distance, the voice plays at full level. Beyond it, the gain falls as minimum distance divided by distance, and over the last 20% of the range up to the maximum distance it also fades linearly to zero, so the voice is silent at the maximum without a jump.
-- **Panning**: the voice is placed by direction in the output's channel layout, with constant total power, between the two speakers nearest its direction. The center and LFE channels get no positional sound.
+- **Panning**: the voice is placed by direction in the output's channel layout, with constant total power, between the two speakers adjacent to its direction, at the ITU angles: ±30° in stereo; ±30° and ±110° in 5.1; ±30°, ±90°, and ±150° in 7.1. In stereo, a direction behind the listener is folded onto the front arc. The center and LFE channels get no positional sound.
 - **Occlusion**: when geometry lies between the listener and the emitter, the voice is quieter and muffled by a low-pass filter. This matters because interiors are in place (ENG-WORLD, Interiors), so the next room or the street outside plays from where it is.
 
 Occlusion uses physics ray queries (ENG-PHYS, Collision layers and queries), issued by the world layer and passed to the audio crate as a per-voice occlusion value, so the audio crate stays free of physics. The ray tests only the World layer: terrain, scenery, and static and kinematic entities such as doors. Characters, loose objects, and water don't occlude, and the emitter's own entity is excluded from the ray. A ray is blocked or clear, and the voice's occlusion value moves toward 1 or 0 over 0.2 s, so it doesn't click when a ray flips. Fully occluded means 9 dB quieter and a low-pass at 1 kHz.
@@ -125,7 +127,16 @@ The listener follows the active camera's position and orientation. Occlusion is 
 
 Every positional voice sends part of its signal to one shared reverb, whose preset depends on where the listener is (ADR-0027). An interior volume can name a **reverb preset**, such as a small room, a hall, or a cave; outside every volume, the region entry's default applies. When the listener moves between them, the old preset fades into the new one.
 
-Presets are a small fixed set built into the engine, chosen by name, with a wet level that the volume can scale. The innermost volume containing the listener wins where volumes overlap, matching the rule for lighting (ENG-REN, Lighting). Reverb follows the listener only: a sound inside a hall heard from the street outside gets the street's reverb, muffled by occlusion.
+Presets are a fixed set built into the engine, chosen by name, with a wet level that the volume can scale. An unknown preset name is invalid content.
+
+| Preset | Decay time | Default wet level |
+| --- | --- | --- |
+| `none` | 0 s, no reverb | — |
+| `small_room` | 0.4 s | −12 dB |
+| `hall` | 1.8 s | −8 dB |
+| `cave` | 3.5 s | −6 dB |
+
+A region entry without a default reverb uses `none`. The innermost volume containing the listener wins where volumes overlap, matching the rule for lighting (ENG-REN, Lighting). Reverb follows the listener only: a sound inside a hall heard from the street outside gets the street's reverb, muffled by occlusion.
 
 ### Mixer and buses
 
@@ -143,7 +154,7 @@ Each bus, and the master bus, has a player volume setting, which the settings sc
 
 **Ducking**: while a voice-over voice is audible, the music and ambience buses are lowered, and they return when none is. A paused voice, or a bark beyond its maximum distance, is not audible and doesn't duck.
 
-Ducking lowers music and ambience by 6 dB, with 0.3 s attack and 1 s release; both are game settings. Effects aren't ducked, so combat stays audible under a bark. Volume settings are stored in the player's settings, not in saves.
+Ducking lowers music and ambience by 6 dB, with a 0.3 s attack and a 1 s release, each a linear ramp in decibels that is complete after its time; both times are game settings. Conversation lines and barks duck alike. Effects aren't ducked, so combat stays audible under a bark. Volume settings are stored in the player's settings, not in saves.
 
 ### Music
 
@@ -189,7 +200,7 @@ What plays follows the application state (ENG-LOOP, State model):
 | Boot, Loading, Main menu | None: no world is loaded | Main-menu or loading music, if a game sets one | Play |
 | Exit | Every bus fades out over 0.2 s before the device closes | | |
 
-Pausing freezes a voice in place, so a bark resumes mid-sentence. A dialogue line's time counts only in frames that run ticks (ENG-DLG, Running a conversation), so the line and its clip freeze together and stay in sync. A paused voice-over voice isn't audible, so ducking releases while it is paused.
+Pausing freezes a voice in place, so a bark resumes mid-sentence. The current line of a running conversation is the exception: its clip follows the line's time, which keeps running in Paused while the dialogue screen is the top screen, and the dialogue runtime pauses and resumes the clip with it (ENG-DLG, Running a conversation), so the line and its clip stay in sync. A paused voice-over voice isn't audible, so ducking releases while it is paused.
 
 Edit plays ambience so that authors hear where emitters are and how beds and reverb are tuned without a play test (ENG-ARCH, Edit mode). The editor spec defines the toggle.
 
@@ -204,18 +215,20 @@ The dialogue runtime plays a line's voice clip, found by line tag and current la
 - **Conversation lines** play from the speaker's position, with a short attenuation range and reduced panning, so speakers in a multi-person conversation sound placed but every line stays clear. They get no occlusion and no reverb send, so a camera swinging behind a pillar never muffles a line.
 - **Barks** are positional like any world sound, with occlusion and reverb, on the voice bus, with their own minimum and maximum distance. A bark beyond its maximum distance keeps its playback time but is silent, so it neither ducks nor needs a slot to stay in sync.
 
-Voice clips aren't sound events, so the game settings below give them what a sound event would: the voice bus, their distances, and the four reserved voice-over slots instead of a priority.
+Voice clips aren't sound events, so the game settings below give them what a sound event would: the voice bus, their distances, and the four reserved voice-over slots instead of a priority. A conversation line always takes a slot, cutting off a bark if all four are in use: the bark farthest from the listener. A new bark with all four slots in use replaces the farthest bark if that one is farther than the new one, and is otherwise dropped. A bark that is cut off or dropped still paces by its clip's length (ENG-DLG, Barks), so its subtitle doesn't change.
+
+**Line start**: the dialogue runtime requests a line's clip when it reaches the element before the line, so a streamed clip's base part and first detail part are usually loaded when the line starts. If the clip isn't ready then, the line and its clip start together once it is, waiting up to 200 ms; after that, the line is paced by its reading time, and the clip doesn't play. The 50 ms between a line's end and its clip's end (ENG-AUD-047) is measured at the output buffer.
 
 Each playing clip's position, in seconds, is reported back through the status queue every frame, so animation can read it for lip sync later (ENG-ARCH, Kept-possible checklist). Nothing in the simulation reads it.
 
-The speaker's position is its `head` socket if the skeleton has one, else 1.6 m above its origin. Conversation lines use a 2 m minimum and 20 m maximum distance and half the normal panning, and barks a 3 m minimum and 30 m maximum; these are game settings. The player character's lines play the same way, from the player. Voice clips are streamed from detail parts like music when longer than a few seconds, at urgent priority.
+The speaker's position is its `head` socket if the skeleton has one, else 1.6 m above its origin. Conversation lines use a 2 m minimum and 20 m maximum distance and half the normal panning, which halves the source's angle from straight ahead before panning, and barks a 3 m minimum and 30 m maximum; these are game settings. The player character's lines play the same way, from the player. Voice clips are streamed from detail parts like music when longer than a few seconds, at urgent priority.
 
 ### Sounds from animation, surfaces, and effects
 
 Three paths turn events into sound events without game code:
 
 - **Clip-event bindings**: a clip set can bind a clip event to a sound event at a socket, as it binds one to a visual effect (ENG-ANIM, Clip events): `swing` plays `sword_swing` at the right hand.
-- **Footsteps**: an engine footstep system handles the `foot_left` and `foot_right` clip events. It casts a short ray down from the foot, reads the surface of the hit, and plays the matching sound event from the `footstep` surface sound entry (see below). Landings use the same path on the `land` clip event, with the `landing` entry.
+- **Footsteps**: an engine footstep system handles the `foot_left` and `foot_right` clip events. It casts a short ray down from the skeleton's `foot_l` or `foot_r` socket, or from the character's position on a skeleton without it, and plays at the ray's hit point, reads the surface of the hit, and plays the matching sound event from the `footstep` surface sound entry (see below). Landings use the same path on the `land` clip event, with the `landing` entry.
 - **Effects**: a `play_sound` effect type plays a sound event at an entity or a placed marker, or without a position, so dialogue, quests, and other content can trigger sounds (ADR-0003).
 
 A **surface tag** names what a surface is made of, such as `grass`, `wood`, or `stone`. Collision assets get one through an import setting (ENG-ASSET, Import settings), so one import rule can tag a whole asset pack; a terrain layer table gets an optional `surface` field (ENG-TER, Source files). A query hit already carries the collision asset or the terrain layer (ENG-PHYS, Collision layers and queries; ENG-TER, Collision), so finding the tag is a lookup:
@@ -230,7 +243,7 @@ A **surface tag** names what a surface is made of, such as `grass`, `wood`, or `
 
 A **surface sound** is an entry of the engine's `surface_sound` content kind: a table from surface tag to sound event, plus a default for untagged or unknown surfaces. The engine reserves two entry IDs, `footstep` and `landing`; if a game defines neither, its characters play no footsteps, and a warning is logged once at Boot. A game names its own entries, such as `body_fall` or `arrow_impact`, and plays them at a hit. A mod adds a surface by tagging its assets and adding rows.
 
-A collision asset has one surface tag; per-triangle tags from glTF materials are left for later. Footsteps are played only for characters in full simulation within the footstep sound event's maximum distance, so NPCs far away cost no rays. Footstep rays go through the world layer's physics queries, like occlusion rays.
+A collision asset has one surface tag; per-triangle tags from glTF materials are left for later. Footsteps are played only for characters in full simulation within the largest maximum distance of the `footstep` entry's sound events, so NPCs far away cost no rays. Footstep rays go through the world layer's physics queries, like occlusion rays.
 
 ### Output devices
 
@@ -267,7 +280,7 @@ Failures never stop play (ENG-GOAL-032). A sound asset that fails to cook, read,
 | Workers: decoding streamed sound | Jobs of at most 5 ms (ENG-ASSET, Background loading) |
 | Memory: loaded sound data | 256 MB in the benchmark scene |
 
-The audio thread and memory figures are confirmed by measurement. The memory figure is part of the RAM budget (ENG-GOAL-004), not added to it.
+The audio thread and memory figures are targets that ENG-AUD-040 and ENG-AUD-041 check. The memory figure is part of the RAM budget (ENG-GOAL-004), not added to it.
 
 ## Requirements
 
@@ -281,7 +294,7 @@ The audio thread and memory figures are confirmed by measurement. The memory fig
 - **ENG-AUD-004** (MUST): The mixer plays without underruns.
   - Accept: The benchmark run on the reference machine, with 64 real voices and 7.1 output, reports no mix callback that misses its deadline.
 - **ENG-AUD-005** (MUST): A sound event with several sounds picks one at random per play, by weight.
-  - Accept: 3000 plays of a test sound event with three equally weighted sounds pick each between 900 and 1100 times.
+  - Accept: 3000 plays of a test sound event with three equally weighted sounds pick each between 900 and 1100 times. With weights 2, 1, and 1, the first sound is picked between 1,100 and 1,300 times, around the 1,200 that the no-repeat rule gives for those weights.
 - **ENG-AUD-006** (MUST): Playing an unknown sound event ID from code plays nothing and logs one error per ID.
   - Accept: 10 plays of a missing ID start no voice and log exactly one error naming the ID.
 - **ENG-AUD-007** (MUST): The cooker rejects a content reference to a sound event that doesn't exist, as invalid content.
@@ -293,9 +306,9 @@ The audio thread and memory figures are confirmed by measurement. The memory fig
 - **ENG-AUD-010** (MUST): Music tracks, ambience beds, and voice-over are never made virtual.
   - Accept: 200 one-shots of the highest priority started during a music track and a voiced line leave no gap in the music or the line in an output capture.
 - **ENG-AUD-011** (MUST): A sound event's instance limit caps how many of its voices play at once.
-  - Accept: A test sound event with a limit of 3 that drops new plays, played 20 times in one frame, has 3 voices.
+  - Accept: A test sound event with a limit of 3 that drops new plays, played 20 times in one frame, has 3 voices. With replace instead, 20 plays one frame apart leave the 3 newest playing.
 - **ENG-AUD-012** (MUST): A positional voice plays at full level within its minimum distance, falls off continuously, and is silent from its maximum distance on.
-  - Accept: With reverb send and occlusion off, a test tone directly in front of the listener at half its minimum distance measures within 0.5 dB of the same tone played without a position; at its maximum distance it measures below −90 dBFS; and moving it from minimum to maximum distance in 1 cm steps changes its level by at most 0.5 dB per step.
+  - Accept: With reverb send and occlusion off, a test tone directly in front of the listener at half its minimum distance measures within 0.5 dB of the same tone played without a position; at its maximum distance it measures below −90 dBFS; and moving it from minimum to maximum distance in 1 cm steps changes its level by at most 0.5 dB per step wherever the level is above −60 dBFS.
 - **ENG-AUD-013** (MUST): The mixer pans positional voices into the device's channel layout: stereo, 5.1, or 7.1.
   - Accept: For each layout, on a virtual device, a test tone 90° to the listener's left puts at least 90% of its energy into the left channels (front left, side left, and rear left, as the layout has them), and none into center or LFE.
 - **ENG-AUD-014** (MUST): A positional voice with geometry between it and the listener is quieter and muffled, and the change is gradual.
@@ -305,7 +318,7 @@ The audio thread and memory figures are confirmed by measurement. The memory fig
 - **ENG-AUD-016** (MUST): Each bus has a player volume setting that affects only the sounds on that bus.
   - Accept: In a test scene with one sound on each bus, setting one bus's volume to 0 silences that sound and leaves the others within 0.5 dB, for each bus in turn.
 - **ENG-AUD-017** (MUST): While a voice-over voice is audible, the music and ambience buses are ducked.
-  - Accept: At default settings, during a voiced test line, the music bus measures 6 ± 0.5 dB below its level before the line, and returns to within 0.5 dB of it within 1.5 s after the line ends. Pausing during the line, and a bark beyond its maximum distance, leave the music within 0.5 dB of its level without ducking.
+  - Accept: At default settings, during a voiced test line, the music bus measures 6 ± 0.5 dB below its level before the line, and returns to within 0.5 dB of it within 1.1 s after the line ends. Pausing during the line, and a bark beyond its maximum distance, leave the music within 0.5 dB of its level without ducking.
 - **ENG-AUD-018** (MUST): The music track that plays is the highest-priority one whose condition holds, crossfaded when it changes.
   - Accept: With an exploration track at priority 0 and no condition, and a combat track at priority 10 whose condition is combat engagement with the player, engaging an NPC in combat crossfades to the combat track within its fade time plus 0.5 s, and ending combat crossfades back.
 - **ENG-AUD-019** (MUST): Ties in music track or ambience bed priority are broken by entry ID, independent of mod load order.
@@ -313,7 +326,7 @@ The audio thread and memory figures are confirmed by measurement. The memory fig
 - **ENG-AUD-020** (MUST): Music and ambience beds keep playing during Hold and Paused.
   - Accept: A teleport into an unloaded area during music, held for at least 5 s, and a 5 s pause, each leave no gap in the music in an output capture.
 - **ENG-AUD-021** (MUST): Paused and Hold pause world sounds and voice-over, which resume from where they stopped.
-  - Accept: Pausing 2 s into a 4 s voiced line for 10 s, then resuming, plays the line's remaining 2 s, and the line advances 2 s ± one tick after resuming with the advance setting.
+  - Accept: Opening a pause menu over the dialogue screen 2 s into a 4 s voiced line for 10 s, then closing it, plays the line's remaining 2 s, and the line advances 2 s ± one tick after resuming with the advance setting.
 - **ENG-AUD-022** (MUST): Losing window focus mutes all audio by default; a player setting keeps it playing.
   - Accept: At default settings, unfocusing the window brings the output below −90 dBFS within 100 ms, and refocusing restores it. With the setting changed, the output stays within 0.5 dB.
 - **ENG-AUD-023** (MUST): A sound emitter plays while its area is loaded and the listener is within its sound event's maximum distance, without an entity.
@@ -341,7 +354,7 @@ The audio thread and memory figures are confirmed by measurement. The memory fig
   - Accept: Started with no output device, the benchmark run completes, voices start and end on time in the debug view, and the log holds one warning about the device.
 - **ENG-AUD-034** (MUST): A sound longer than the resident threshold cooks as streamed by default, and an import setting overrides the choice.
   - Accept: At default settings, a 5 s source cooks resident and a 60 s source cooks streamed; an import rule marking the 60 s source resident cooks it resident.
-- **ENG-AUD-035** (MUST): A streamed sound never holds more than a few seconds of decoded data in memory.
+- **ENG-AUD-035** (MUST): A streamed sound holds at most 3 MB in memory, whatever its length.
   - Accept: During a 10-minute stereo 48 kHz test track, the memory the assets crate tracks for it never exceeds 3 MB.
 - **ENG-AUD-036** (MUST): Loading a save or restoring a snapshot stops every voice, and music and ambience beds are selected again.
   - Accept: Loading a save during combat music and a looping emitter, into a scene with exploration music, plays the exploration track, and no voice from before the load is heard after its first frame.
@@ -365,13 +378,17 @@ The audio thread and memory figures are confirmed by measurement. The memory fig
 - **ENG-AUD-045** (MUST): A line whose voice clip failed to cook is paced by reading time.
   - Accept: With a test line's clip replaced by a corrupt file, the line with the advance setting lasts its reading time ± one tick, and one error names the file.
 - **ENG-AUD-046** (MUST): A command queue near full drops new plays but never stop, pause, volume, or move commands.
-  - Accept: With the audio thread stalled by a test hook until the queue is three quarters full, 200 further plays and 50 stops are sent; after the stall ends, all 50 stops take effect, and one warning reports the dropped plays.
+  - Accept: With the audio thread stalled by a test hook until the queue is three quarters full, 200 further plays and 50 stops are sent; after the stall ends, all 50 stops take effect, and one warning reports the dropped plays. Stopping and changing the volume of a dropped play's handle do nothing and log nothing. With the main thread stalled for 1 s by a test hook, every sound buffer the audio thread releases is freed once the stall ends.
 - **ENG-AUD-047** (MUST): A line and its voice clip end within 50 ms of each other.
-  - Accept: Across 100 voiced test lines of 1 to 10 s with the advance setting, including runs with an injected 1 s stall (ENG-ARCH-003), each line's end is within 50 ms of its clip's end in an output capture.
+  - Accept: Across 100 voiced test lines of 1 to 10 s with the advance setting, including runs with an injected 1 s stall (ENG-ARCH-003), each line's end is within 50 ms of its clip's end in an output capture. With the clip's first read delayed by 150 ms through a test hook, line and clip start together; delayed by 300 ms, the line runs on its reading time and no clip plays.
 - **ENG-AUD-048** (MUST): In Edit, ambience beds, sound emitters, and reverb play, and music plays only with the editor's music toggle on.
   - Accept: Entering Edit in a test area with an emitter and a bed plays both; music is silent until the toggle is switched on.
 - **ENG-AUD-049** (MUST): A hit on an entity uses its collision asset's surface tag, and a hit on water uses `water`.
   - Accept: A character stepping on a door tagged `wood` and into shallow water plays the `footstep` entry's wood and water sound events.
+- **ENG-AUD-050** (MUST): A conversation line always gets a voice-over slot, and a bark beyond the four slots replaces the farthest bark only if that one is farther.
+  - Accept: With four test barks playing at 5, 10, 15, and 20 m, a conversation line plays and cuts off the 20 m bark; a fifth bark at 8 m then replaces the 15 m bark, and one at 25 m is dropped. Each cut-off or dropped bark's subtitle still lasts its clip's length.
+- **ENG-AUD-051** (MUST): Beyond 512 virtual voices, the lowest-ranked virtual voice is dropped, and a streamed sound's voice is stopped instead of made virtual.
+  - Accept: 600 looping test sound events of distinct priorities started out of range leave 512 virtual voices, those of the highest priorities. A streamed test sound event outranked by 56 others stops and reports as ended.
 
 ## Open questions
 

@@ -197,6 +197,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Phase**: A named, ordered group of systems in the frame sequence, such as pre-tick or render-extract. See [ENG-ARCH](engine/architecture.md).
 - **Pillar**: One of the ranked core principles in a game vision; when two pillars conflict, the higher-ranked one wins.
 - **Place entry**: An entry of the place content kind; it defines one area and the named entities placed in it. See [ADR-0009](decisions/ADR-0009-authored-areas.md).
+- **Placed entity**: A persistent entity defined by a place entry, or a starting item of one, whose persistent ID is derived from content rather than issued by a counter. See [ENG-ARCH](engine/architecture.md).
 - **Placed-ID index**: A cooked list of every placed persistent ID with its area, which tells "not loaded" from "unknown" without reading place entries. See [ENG-SAVE](engine/saves.md).
 - **Plausible simulation**: Keeping an NPC outside full simulation where its daily routine places it when the player meets it: reduced simulation while it is live, and derived placement while it is unloaded. See [ENG-SIM](engine/simulation.md).
 - **Play test**: A run of the game started from Edit; it ends when Edit is entered again, which restores the snapshot. See [ENG-LOOP](engine/main-loop.md).
@@ -204,6 +205,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Player-movement system**: The engine system that turns the player's bindings into movement intent; a game may replace it. See [ENG-PHYS](engine/physics.md).
 - **Playthrough**: One new game and every save made from it; quicksaves and autosaves rotate within it. See [ENG-SAVE](engine/saves.md).
 - **Portable mode**: Started with a file named `portable` next to the executable, the engine keeps its user data and cache directories next to the executable. See [ENG-PLAT](engine/platform.md).
+- **Present thread**: Render's thread that acquires surface images, copies finished frames into them, and presents them, so the main thread never waits on the compositor. See [ENG-REN](engine/rendering.md).
 - **Preview view**: A small offscreen 3D view of a few objects with its own lights, such as an item in the inventory, shown by a 2D draw list. See [ENG-REN](engine/rendering.md).
 - **Pristine**: The state of a persistent entity defined only by content, with no state of its own; it adds nothing to a save. See [ENG-WORLD](engine/world.md).
 - **Profiling build**: A release build with the full profiler's cargo feature enabled, used to profile optimized code; never shipped to players. See [ENG-DIAG](engine/diagnostics.md).
@@ -290,6 +292,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Transfer**: The one operation that moves an item: pickup, drop, or moving between carriers. See [ENG-ENT](engine/entities.md).
 - **Transfer check**: A function a game registers that can refuse a player's item transfer and gives a reason to show. See [ENG-ENT](engine/entities.md).
 - **Transient component**: A component registered without serialization functions; saves and edit-mode snapshots skip it, and content can't set it. See [ENG-CORE](engine/core.md).
+- **Transient entity**: An entity without a persistent ID, such as a projectile; it isn't saved and can't be referenced across areas. Not to be confused with a transient component. See [ENG-ARCH](engine/architecture.md).
 - **Trigger**: An entity with a shape that runs effects when a counting entity, by default the player, enters or leaves it. See [ENG-PHYS](engine/physics.md).
 - **UI command**: A player action from a screen, such as equipping an item or choosing a dialogue line, queued for the simulation instead of changing the world directly. See [ENG-ARCH](engine/architecture.md).
 - **UI scale**: The factor from UI units to physical pixels: the window's height divided by 1080, times the player's UI scale setting. See [ENG-UI](engine/ui.md).
@@ -309,6 +312,7 @@ Every project term is defined here exactly once; other docs use the term without
 - **Weapon reach**: A weapon item's factor that scales the volumes of its attacks. See [ENG-CMB](engine/combat.md).
 - **Wetness**: A weather parameter that darkens surfaces and makes them glossier, except inside interior volumes. See [ENG-REN](engine/rendering.md).
 - **Wield mark**: The persistent component that puts an equipped item at its slot's wielded socket, such as a drawn sword in the hand, instead of its stowed socket. See [ENG-ANIM](engine/animation.md).
+- **Worker pool**: The fixed set of engine threads that runs jobs, such as file I/O, decoding, save writes, and mod cooking, and returns their results to the main thread as messages. See [ENG-ARCH](engine/architecture.md).
 - **World presence**: The transient components that draw an entity and give it collision; a carried item has none. See [ENG-ENT](engine/entities.md).
 - **World replacement**: The ECS operation that despawns every entity and swaps the world-state resources, used when a world is unloaded, a save is loaded, or an edit-mode snapshot is restored. See [ENG-CORE](engine/core.md).
 - **World state**: All persistent state of a running game, which a save holds: the saveable components of persistent entities, world-state variables, the active region, the in-game clock, the simulation's random state, the deferred-effect queue, the persistent-ID counter, the record of which area holds each persistent entity, the record of destroyed entities, and the stored state of unloaded areas. See [ENG-ARCH](engine/architecture.md).

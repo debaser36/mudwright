@@ -42,18 +42,20 @@ Render keeps a retained scene: objects that persist between frames behind render
 | Mesh instance | Retained | Mesh, material and material overrides, transform, maximum draw distance, shadow casting, hidden parts, and for skinned meshes its tick poses (see below). |
 | Scenery block | Retained | All scenery of one area, created and removed in one call each: meshes, and the lights, decals, and interior volumes that ADR-0018 makes scenery items. |
 | Local light | Retained | Point or spot, color, intensity in candela, range, cone, and whether it casts shadows. Lights that must change at run time, such as a torch the player snuffs, are entities with a light component (ADR-0018). |
-| Decal | Retained | Box, decal texture, and for run-time decals, a fade-out time. |
-| Interior volume | Retained | Box, ambient color and intensity, exposure bias, and whether the directional light is off inside. |
+| Decal | Retained | Oriented box (position, rotation, size), decal texture, and for run-time decals, a fade-out time. |
+| Interior volume | Retained | Oriented box (position, rotation, size), ambient color and intensity, exposure bias, and whether the directional light is off inside. |
 | Camera, sky, weather, color grading | Retained | The main view's camera with a **cut** flag that the game sets for a frame in which the camera jumps, such as switching to a cutscene camera, and the parameters in Sky and weather and Post-processing. |
 | Particle batch | Per frame | Particles to draw this frame, with positions, sizes, colors, and a material. |
 | Ribbon batch | Per frame | Connected strips to draw this frame, such as trails, each a list of points with a width and a color per point, and a material (ADR-0022). |
-| Preview view | Per frame | A camera, a light setup, and up to 32 instances it shows. A request beyond the fourth in a frame is refused and logged as a warning. |
+| Preview view | Per frame | A camera, a light setup, and up to 32 instances it shows. A request beyond the fourth in a frame is refused and logged as a warning; instances beyond the 32nd are dropped, the last submitted first, and a size above 512×512 is clamped to it, each with a warning. |
 | 2D draw list | Per frame | Textured quads, clip rectangles, and the textures they use. |
 | Debug drawing | Per frame | Lines, boxes, spheres, and text in world space, for development tools. |
 
 Each frame, render-extract sends the interpolated world transforms of the instances that moved, and an instance marked as teleported is drawn at its current transform (ENG-ARCH-021) and writes no motion vectors. A carried entity has no world presence (ENG-ENT, Inventories and carrying), so its instances are removed like any other.
 
 Animation runs per tick (ENG-ARCH, Frame sequence), so a skinned instance's pose is known only at ticks. Render takes its previous and current **tick poses**, each a translation, rotation, and scale per bone, sent whenever a tick changes them. The skinning pass blends the two with the frame's interpolation factor (ENG-LOOP, Accumulator), interpolating rotations along the shortest arc, and then builds the bone matrices. Characters therefore move as smoothly as transforms do (ENG-ARCH-021), at any frame rate, with no animation work per frame on the CPU. A teleported instance uses its current pose only.
+
+After each frame, render reports which mesh instances it drew in any view, the main view, a shadow cascade, or a preview view, so animation can skip poses nobody sees (ENG-ANIM, Update rate).
 
 The worn meshes of a character (ENG-ENT, Equipment) are mesh instances bound to the character's skeleton: they use the character's poses instead of their own, so a coat or armor deforms with the body. A worn mesh's bones are matched to the skeleton's by name. A worn mesh with a bone the skeleton lacks is reported as an error naming the mesh and the bone, and isn't drawn, so it never shows torn geometry.
 
@@ -69,7 +71,7 @@ Render limits its per-frame inputs, and drops the excess with a warning in devel
 | --- | --- | --- |
 | Particles | 65,536 | Batches submitted last are dropped. |
 | Ribbon points | 8,192 | Batches submitted last are dropped (ADR-0022). |
-| Skinned instances in view | 256 | The farthest are drawn in their bind pose without skinning. |
+| Skinned instances drawn in any pass | 256 | Counted over every pass, shadow maps included, and ranked by distance to the camera; the farthest are drawn in their bind pose without skinning. |
 | Interior volumes in view | 64 | The farthest are left out. |
 
 Debug drawing is compiled into development builds only.
@@ -154,7 +156,7 @@ Each effect of a volume applies at its own point:
 | Ambient, reflections, directional light off, dryness (see Sky and weather) | The shaded surface point |
 | Exposure bias (see Exposure) | The camera |
 
-Within a margin of 1 m inside its edge, a volume's values fade toward the values outside it, so walking through a door changes the light smoothly. Where volumes overlap, the one with the smaller box volume wins, whether or not one contains the other, and inside its margin it fades toward the other volume's values instead of the sky's. Of two equal volumes, the one listed first in its place entry wins.
+Within a margin of 1 m inside its edge, a volume's values fade toward the values outside it, so walking through a door changes the light smoothly. Where volumes overlap, the one with the smaller box volume wins, whether or not one contains the other, and inside its margin it fades toward the other volume's values instead of the sky's. Of two equal volumes, the one whose place entry ID sorts first by code point wins, and within one entry, the one listed first.
 
 Local lights have no per-object limit: every surface receives every light whose range reaches it, up to the cluster limit below. A light is **in view** when the sphere of its range intersects the main view's frustum, whether or not the light itself is on screen. A compute pass assigns lights in view to **clusters**, the cells of a 3D grid that divides the view, each frame (ADR-0017). Up to 256 local lights in view are supported, enough for a village at night with a torch on every house, and a cluster holds up to 64 of them. Both limits rank lights by their **reach** at a point: intensity in candela divided by the squared distance to that point in meters, with the distance taken as at least 0.5 m.
 
@@ -169,7 +171,7 @@ The cluster grid has 16 × 9 tiles on screen and 24 depth slices, with at most 6
 
 A **decal** is a box that projects a texture onto the surfaces it intersects, such as a blood splatter, a scorch mark, a footprint, or a poster on a wall. Decals are assigned to the same clusters as local lights, and the shading pass applies them before lighting, so a decal changes a surface's base color, normal, and roughness and is then lit like the surface. They need no pass of their own, and custom materials receive them through the engine's lighting function.
 
-Authors place decals as scenery items (ADR-0018), and games spawn them at run time, for example where a hit lands. Run-time decals are transient: they fade out after a time the game sets and are not saved. Up to 512 decals are supported in view. When more are in view, the run-time decals spawned earliest are removed first, then placed decals farthest from the camera are left out, and development builds log a warning.
+Authors place decals as scenery items (ADR-0018), and games spawn them at run time, for example where a hit lands. Run-time decals are transient: they fade out after a time the game sets and are not saved. Up to 512 decals are supported in view. When more are in view, the run-time decals spawned earliest are removed first, then placed decals farthest from the camera are left out, and development builds log a warning. A cluster applies at most 16 decals and 4 interior volumes; beyond that, it keeps those whose centers are nearest the cluster's center, and development builds count the overflow in render's statistics, as for lights.
 
 Decal textures share one atlas. A material can opt out of receiving decals, as skin and particles do.
 
@@ -211,7 +213,7 @@ If MSAA is built, the prepass and the opaque and transparent passes render multi
 | Bloom | Glow around bright sources such as fires and spells. Setting. |
 | SSAO | Darkens creases and contact areas, which dynamic ambient light can't. Setting. |
 | Color grading | A lookup table that sets the image's mood. Always on; the game chooses the table, and the engine's neutral table changes nothing. |
-| Volumetric fog (optional) | Fog that local lights and the directional light scatter in, giving light shafts. May be built later (ENG-REN-065). If built, it is a setting, off in every preset, because it costs about 2–3 ms on the reference machine, which the GPU budget has no room for at High. |
+| Volumetric fog (optional) | Fog that local lights and the directional light scatter in, giving light shafts. May be built later (ENG-REN-065). If built, it is a setting, off in every preset, because its expected cost of 2–3 ms on the reference machine, to be measured when it is built, leaves the GPU budget no room at High. |
 
 Color grading isn't a player setting, since it is part of how a game looks, not of how much the machine can do.
 
@@ -234,13 +236,13 @@ The sun's and moon's paths come from the clock (ENG-SIM, In-game clock) and the 
 | Sunrise and sunset | Clock times at which the sun crosses the horizon. | 6:00 and 18:00 of a 24-hour day |
 | Sun elevation | The sun's highest angle above the horizon, reached halfway between sunrise and sunset. | 60° |
 | Sun azimuth | The compass direction of sunrise, in the region's coordinates; the sun sets opposite it. | East |
-| Sun side | The side of the sky the sun's arc leans toward: left or right of the line from sunrise to sunset, seen from above with sunrise at the bottom. | Right (south, with the defaults) |
+| Sun side | The side of the sky the sun's arc leans toward: left or right of the line from sunrise to sunset, seen from above with sunrise at the bottom. | Left (south, with the defaults) |
 | Moon cycle | Days from one full moon to the next, counted on the clock's day counter. | 28 |
 | Cloud and star textures | Assets for the cloud layer and the night sky. | Textures built into the engine |
 
 The sun's path is a great circle through its sunrise and sunset directions, tilted toward the sun side so that its highest point has the sun elevation. Sunrise and sunset lie opposite each other on it, so the circle has a day half above the horizon and a night half below. Between sunrise and sunset, the sun moves along the day half at constant angular speed; for the rest of the day, along the night half, also at constant speed, which differs from the day half's when day and night have different lengths.
 
-The moon is where the sun was half a day earlier, on the same circle. With day and night of equal length, the moon rises at sunset and sets at sunrise. With unequal lengths, its crossings are shifted by half a day from the sun's: in a region with long days, the moon is up for part of the day and down for part of the night. This is intended, since real moons don't follow the sun either. The moon's phase follows the day counter: full on day 0 and every moon cycle after, new halfway between.
+The moon is where the sun was half a day earlier, on the same circle. With day and night of equal length, the moon rises at sunset and sets at sunrise. With unequal lengths, its crossings are shifted by half a day from the sun's: in a region with long days, the moon is up for part of the day and down for part of the night. This is intended, since real moons don't follow the sun either. The moon's phase follows the clock continuously, as the day counter plus the fraction of the day, divided by the moon cycle: full at the start of day 0 and every moon cycle after, new halfway between, so it never jumps at midnight.
 
 The directional light is the sun while the sun is above the horizon, otherwise the moon while the moon is above it, with its intensity scaled by its phase, and otherwise there is none and only the sky lights the world. It fades between these over the half hour of clock time around each crossing. There is one sun and one moon.
 
@@ -256,7 +258,7 @@ The main view's passes draw only what intersects the view frustum, tested on the
 
 A scenery item can override its maximum draw distance (ADR-0018).
 
-The cooker splits an area's scenery block into spatial clusters of up to 64 objects, which are the unit of culling and batching; a cluster is drawn if any of its objects is, and culled per object inside. The default maximum draw distance is 150 times the object's bounding radius, at least 30 m, and never beyond the region's view distance, so a 1 m crate disappears at about 75 m and a house never does.
+The cooker splits an area's scenery block into spatial clusters of up to 64 objects, which are the unit of culling and batching; a cluster is drawn if any of its objects is, and culled per object inside. The default maximum draw distance is 150 times the object's bounding radius, the radius of the sphere around its mesh's bounds, at least 30 m, and never beyond the region's view distance, so a 1 m crate, with a radius of about 0.87 m, disappears at about 130 m and a house never does.
 
 Meshes have discrete **levels of detail**: simpler versions for greater distances. The cooker generates them for every mesh that has none of its own, using meshoptimizer, a C++ library with its own wrapper crate (ENG-ARCH, Crate layering). A glTF file that contains its own levels of detail uses those instead. Render picks a level by the object's size on screen.
 
@@ -280,7 +282,7 @@ A failed GPU allocation for a texture detail part is treated like an over-budget
 
 On Windows, the driver may move memory to system RAM instead of failing an allocation. Render's own count then still keeps it within its budget, but VRAM held by other applications only shows as lower performance, not lower texture quality.
 
-The reserve is 300 MB, so the VRAM budget is 3.2 GB on the reference machine. On other cards, the limit is the card's dedicated memory minus 512 MB for other applications. The texture quality setting lowers the VRAM budget. Objects estimate wanted levels over 4 frames in rotation, so a newly visible object's wanted level is known within 67 ms. Evaluation happens on the main thread, with its own per-phase timer and budget (see GPU budget).
+The VRAM budget is the texture quality setting's cap, where it sets one, or else the VRAM limit minus the reserve, whichever is lower. On the reference machine the limit is 3.5 GB; on other cards, it is the card's dedicated memory minus 512 MB for other applications, and the reserve is subtracted from that too. Assumption: a reserve of 300 MB covers what render can't count, so the VRAM budget is 3.2 GB on the reference machine; ENG-REN-018's run confirms it. Objects estimate wanted levels over 4 frames in rotation, so a newly visible object's wanted level is known within 4 frames. Evaluation happens on the main thread, with its own per-phase timer and budget (see GPU budget).
 
 ### Asset kinds
 
@@ -318,7 +320,7 @@ The copy is a full-screen pass, since the surface's format can differ from the o
 
 A skipped frame records and submits no GPU work for the 3D image or the 2D pass. Everything else continues: changes to the retained scene are applied, deferred frees whose frames have finished are carried out, the residency policy keeps requesting and releasing levels, and uploads wait for the next frame that draws. The next drawn frame discards TAA's history (see Anti-aliasing).
 
-**Save thumbnails**: a save's listing holds a thumbnail (ENG-SAVE, Save files and slots). When a save is serialized, the world layer asks render for a thumbnail of that frame. Render copies the finished 3D image, after post-processing and before the 2D pass, so screens and menus never appear in it. It downscales the copy on the GPU and reads it back without waiting, and the save's write job attaches the image when the readback completes, usually one or two frames later. A frame that draws no 3D image, because the window is hidden or the world is being unloaded, gives the save no thumbnail.
+**Save thumbnails**: a save's listing holds a thumbnail (ENG-SAVE, Save files and slots). When a save is serialized, the world layer asks render for a thumbnail of that frame. Render copies the finished 3D image, after post-processing and before the 2D pass, so screens and menus never appear in it. It crops the copy to its centered 16:9 part, downscales it on the GPU, and reads it back without waiting, and the save's write job attaches the image when the readback completes, usually one or two frames later. A frame that draws no 3D image, because the window is hidden or the world is being unloaded, gives the save no thumbnail.
 
 The thumbnail is 320 × 180 pixels, encoded as PNG by the write job. A readback not complete within 100 ms is dropped, and the save is written without a thumbnail.
 
@@ -382,7 +384,9 @@ The numbers in both tables are tuned once the benchmark scene runs, and changing
 | No Vulkan device with render's minimum features | Fatal environment error (ENG-ARCH, Error handling and panics; ADR-0016). |
 | An asset that fails to load | Its kind's placeholder (ENG-ASSET, Failure handling). |
 | A GPU allocation for a texture detail part fails | The VRAM budget is lowered (see Texture residency and VRAM). Not a failure. |
-| Device lost, or any other GPU allocation fails | Render stops drawing. In Play, and in Paused entered from Play, an autosave of the current state is written. In every other state, including Loading and Hold, where ENG-LOOP (Save point) would hold a save back until surroundings load that may never load, no save is written and the last save stands. The engine then requests Exit with a fatal error (ENG-LOOP, Exit), which shows a message naming the problem and exits with a non-zero code, without a crash report. |
+| The present thread's acquire times out after its 1 s | The frame isn't presented, and the next acquire tries again, as for a compositor that withholds images. |
+| The surface is lost | Render configures the surface again once; if it is lost again, the device-lost row applies. |
+| Device lost, or any other GPU allocation fails, including an out-of-memory error from acquire | Render stops drawing. In Play, and in Paused entered from Play, an autosave of the current state is written. In every other state, including Loading and Hold, where ENG-LOOP (Save point) would hold a save back until surroundings load that may never load, no save is written and the last save stands. The engine then requests Exit with a fatal error (ENG-LOOP, Exit), which shows a message naming the problem and exits with a non-zero code, without a crash report. |
 
 The world is intact when the GPU fails, since the failure isn't a bug in engine code, so saving it is safe, unlike after a panic (ENG-ARCH, Error handling and panics).
 
@@ -493,7 +497,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-048** (MUST): The cooker keeps the 4 strongest bone influences of a vertex and renormalizes their weights.
   - Accept: A test mesh with 6 influences on one vertex cooks to its 4 strongest influences, whose weights sum to 1 within 1e-6.
 - **ENG-REN-049** (MUST): A preview view requested beyond the fourth in a frame is refused, and a warning is logged.
-  - Accept: A test screen that requests 5 preview views in one frame shows 4, and logs one warning.
+  - Accept: A test screen that requests 5 preview views in one frame shows 4, and logs one warning. A preview view with 40 instances shows the first 32 submitted, and one requested at 1024×1024 is drawn at 512×512, each with one warning.
 - **ENG-REN-050** (MUST): Lights that a glTF source defines are imported with its mesh and placed with every instance of it.
   - Accept: A test torch glTF with one point light, placed as 3 scenery items, gives 3 lit spots at the torches' positions, each with the light's color and range.
 - **ENG-REN-051** (MUST): Lights, decals, and interior volumes placed as scenery items take effect when their area loads and stop when it unloads.
@@ -515,7 +519,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-059** (MUST): Render blends each skinned instance's previous and current tick poses by the frame's interpolation factor.
   - Accept: At 144 fps with 60 ticks per second, a test character's hand bone, rotating at a constant rate in its animation, moves by an equal angle within 5 % in every frame, and a teleported character shows its current pose in the frame after the teleport.
 - **ENG-REN-060** (MUST): The sun's and moon's paths and the moon's phase follow the region's sky parameters, or the engine defaults where a region sets none.
-  - Accept: A test region with sunrise at 4:00, sunset at 20:00, and 30° elevation has the sun at the horizon at 4:00 and 20:00 and at 30° ± 0.5° at 12:00. With a moon cycle of 4 days, the moon is full on day 0 and day 4 and new on day 2. With the default parameters, the moon is at the horizon at 18:00 and 6:00 and at 60° ± 0.5° at 0:00; in the test region, it is at the horizon at 16:00 and 8:00.
+  - Accept: A test region with sunrise at 4:00, sunset at 20:00, and 30° elevation has the sun at the horizon at 4:00 and 20:00 and at 30° ± 0.5° at 12:00. With a moon cycle of 4 days, the moon is full at the start of day 0 and day 4 and new at the start of day 2, and its phase changes by less than 1 % between the last frame of a day and the first of the next. With the default parameters, the sun at 12:00 lies due south in the region's coordinates, within 0.5°. With the default parameters, the moon is at the horizon at 18:00 and 6:00 and at 60° ± 0.5° at 0:00; in the test region, it is at the horizon at 16:00 and 8:00.
 - **ENG-REN-061** (MUST): Render frees a GPU resource only after every frame in flight that uses it has finished.
   - Accept: With GPU validation on, unloading a test area every frame for 600 frames, while the GPU is slowed by a test hook so that two frames are always in flight, produces no validation error and no device loss.
 - **ENG-REN-062** (MUST): A hot-reloaded texture, mesh, or material is drawn in its new version from the next frame, and its handle and instances stay valid.
@@ -538,8 +542,8 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
   - Accept: A test scene with 70 volumes in view applies the 64 nearest and logs one warning in a development build.
 - **ENG-REN-075** (MUST): Of more than 65,536 particles in a frame, the batches submitted last are dropped whole until the rest fit.
   - Accept: Submitting 70,000 test particles in 7 batches of 10,000 draws the first 6 batches, drops the 7th, and logs one warning in a development build.
-- **ENG-REN-078** (MUST): Of more than 256 skinned instances in view, the farthest are drawn in their bind pose without skinning.
-  - Accept: With 260 skinned test characters in view, the 4 farthest are drawn in their bind pose, and one warning is logged in a development build.
+- **ENG-REN-078** (MUST): Of more than 256 skinned instances drawn in any pass, the farthest from the camera are drawn in their bind pose without skinning.
+  - Accept: With 260 skinned test characters in view, the 4 farthest are drawn in their bind pose, and one warning is logged in a development build. With 250 in view and 10 more behind the camera inside a shadow cascade, the 4 farthest of all 260 are drawn in their bind pose, in the shadow maps too.
 - **ENG-REN-079** (MUST): Of more than 8,192 ribbon points in a frame, the batches submitted last are dropped whole until the rest fit.
   - Accept: Submitting 9,000 test ribbon points in 9 batches of 1,000 draws the first 8 batches, drops the 9th, and logs one warning in a development build.
   - Refs: ADR-0022
@@ -551,11 +555,17 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-077** (MUST): Surfaces inside an interior volume stay dry whatever the wetness.
   - Accept: At wetness 1, a test floor outside a volume is darker and glossier than at wetness 0, and the same floor inside a volume matches its wetness-0 render within 0.5 % per pixel.
 - **ENG-REN-081** (MUST): A save's thumbnail shows the 3D image of the frame the save is serialized in, without screens or menus.
-  - Accept: A save requested from the test game's pause menu has a thumbnail that matches, within compression error, a downscaled capture of that frame's image before the 2D pass, and contains none of the menu's pixels.
+  - Accept: A save requested from the test game's pause menu has a thumbnail that matches, within compression error, a downscaled capture of that frame's image before the 2D pass, and contains none of the menu's pixels. With 4:3 and 21:9 windows, the thumbnail is 320 × 180 pixels and shows the centered 16:9 part of the image. With the readback delayed to 150 ms by a test hook, the save is written without a thumbnail.
 - **ENG-REN-082** (MUST): Capturing a save's thumbnail adds no wait to the frame sequence.
   - Accept: Over 100 quicksaves in the benchmark scene on the reference machine, no frame in which a thumbnail is captured or read back is longer than the frame before it by more than 0.5 ms of main-thread time, apart from ENG-SAVE's capture time.
 - **ENG-REN-083** (MUST): The `--vsync on|off` option sets vsync for one run, in every build, without changing the setting.
   - Accept: A release build of the test game with vsync on in its settings, started with `--vsync off --frame-cap 0` and no test-hook option, runs its main menu above the display's refresh rate, and the settings file still holds vsync on afterward.
+- **ENG-REN-084** (MUST): A cluster applies at most 16 decals and 4 interior volumes, keeping those whose centers are nearest its center, and development builds count the overflow.
+  - Accept: 20 test decals and 6 test volumes overlapping one cluster apply the 16 decals and 4 volumes with centers nearest the cluster's center, and render's statistics report overflows of 4 and 2 for that cluster.
+- **ENG-REN-085** (MUST): A mesh switches to a coarser level of detail when its bounding sphere covers less than 25 %, 12 %, and 6 % of the screen height, and back only at 10 % more.
+  - Accept: A test mesh with three generated levels, moved away from and toward the camera, switches at screen-height fractions within 5 % of 25 %, 12 %, and 6 % going away, and of 27.5 %, 13.2 %, and 6.6 % coming back.
+- **ENG-REN-086** (MUST): An object without its own maximum draw distance is drawn up to 150 times its bounding radius, at least 30 m, and never beyond the region's view distance.
+  - Accept: A 1 m test cube stops being drawn at 130 m ± 1 m, a 0.1 m test cube at 30 m ± 1 m, and a test house whose rule gives more than the view distance at the view distance.
 
 ## Open questions
 

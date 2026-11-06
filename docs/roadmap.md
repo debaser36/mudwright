@@ -20,3 +20,5 @@ The order in which docs get written. This file only plans; the status of written
 ## Phase 3: Handoff to implementation
 
 1. **Milestones** and a first playable vertical slice, with the specs each milestone implements. After this, the project switches from docs to code.
+
+The engine's implementation started ahead of Phase 2, from the engine specs alone. Its milestones live in [impl/plan.md](../impl/plan.md), outside `docs/` because they track progress rather than specify. Game milestones and the vertical slice still follow Phase 2.

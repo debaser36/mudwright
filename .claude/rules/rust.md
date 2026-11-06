@@ -1,0 +1,43 @@
+---
+paths:
+  - "crates/**"
+  - "games/**"
+  - "Cargo.toml"
+---
+
+# Rust rules
+
+Specs say what the engine does; these rules say how its code is written. Where a spec or ADR decides something, it wins.
+
+## Structure
+
+- One crate per subsystem in `crates/<name>`, package `mudwright-<name>`; the facade is `mudwright`. Every crate declares `[package.metadata.mudwright]`: `layer = N` for an engine crate (ENG-ARCH, Crate layering), `kind = "game"` for a crate in `games/`. Engine crates depend only on lower layers.
+- `lib.rs` starts with a crate doc comment naming the spec ID, and re-exports the public API, so `just api <crate>` shows it.
+- Every crate has `[lints] workspace = true`. Crates that ENG-ARCH-043 names also deny `clippy::unwrap_used` and `clippy::expect_used`.
+
+## Dependencies
+
+- Declare every dependency once in the root `[workspace.dependencies]`, third-party ones with an exact version (`"=1.2.3"`), and use it as `name.workspace = true`.
+- A pure-Rust crate under MIT, Apache-2.0, BSD, ISC, Zlib, or a Unicode license, with a release in the last two years, may be added without asking. Prefer the standard library or an existing dependency for small things. Each new third-party crate gets a `dep` line in `impl/veto.md`.
+- Crates that build native code come only from ADRs and are wrapped once (ENG-ARCH-012).
+
+## Code
+
+- `unsafe` only in crates that wrap native code or OS APIs, and every `unsafe` block has a `// SAFETY:` comment.
+- Errors and panics follow ENG-ARCH (Error handling and panics) and ENG-CORE (Errors). Never `unwrap` data from content, saves, or files.
+- Entities refer to each other by entity ID or handle, never by Rust reference (ADR-0001).
+- Engine crates hold nothing specific to one game: no game names, types, features, or `cfg` flags (ENG-GOAL-001).
+- `pub` items get a one-line doc comment; write more only where the name and the spec don't make the behavior clear. Reference requirement IDs instead of restating them.
+- No doctests: mark code blocks in doc comments as `text`. The gate doesn't run doctests.
+
+## Tests
+
+- Put a tag comment directly above every test that checks a requirement: `// req: ENG-CORE-003`, with several IDs comma-separated. `just trace` counts these tags; a requirement without a tagged test is not covered.
+- A test checks what the requirement's Accept observes, with the Accept's numbers. Scale down only what the Accept leaves open. If part of an Accept can't run yet, test the rest and add an `impl/deferred.toml` entry that names the missing part.
+- Unit tests live in the module (`#[cfg(test)] mod tests`); behavior across crates goes in a crate's `tests/`, and behavior the Accept places in the test game goes in `games/testgame`.
+- Tests are deterministic: seeded randomness, no sleeps to wait for other threads, and wall-clock assertions only where the Accept measures time, then with its bound.
+- Tests that need a display, a GPU, or an audio device are marked `#[ignore = "device: <what>"]`. `just test-devices` runs them; `/milestone-close` runs them for every milestone.
+
+## Dev shell
+
+New tools and native libraries go into `flake.nix`. A running session doesn't see them: run commands through `nix develop -c <command>` until the next session.

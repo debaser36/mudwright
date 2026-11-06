@@ -1,8 +1,14 @@
+set shell := ["bash", "-uo", "pipefail", "-c"]
+
+quiet := "tools/quiet.sh"
+
 # List recipes
 default:
     @just --list
 
-# All offline checks: Markdown lint, spelling, doc consistency
+# --- Docs ---
+
+# Docs checks: Markdown lint, spelling, doc consistency
 check: lint spell docs
 
 # Lint Markdown
@@ -29,3 +35,62 @@ fix:
 # Check external links (needs network)
 links:
     lychee --no-progress README.md docs
+
+# --- Reading specs ---
+
+# Headings of a spec with line ranges
+outline doc:
+    @python3 tools/spec.py outline {{ doc }}
+
+# One section of a spec, e.g. `just section ENG-CORE Command buffer`
+section doc +heading:
+    @python3 tools/spec.py section {{ doc }} {{ heading }}
+
+# Requirement blocks: IDs, ranges (ENG-CORE-010..015), or a doc ID for all
+req +ids:
+    @python3 tools/spec.py req {{ ids }}
+
+# Public items of a crate, without bodies
+api crate:
+    @python3 tools/api.py {{ crate }}
+
+# --- Rust (quiet: nothing on success, at most 60 lines on failure) ---
+
+# Build every crate and target
+build:
+    @{{ quiet }} cargo build --workspace --all-targets --message-format short
+
+# Run tests: all, or one package's (`just test mudwright-core`)
+test package="":
+    @{{ quiet }} cargo nextest run {{ if package == "" { "--workspace" } else { "-p " + package } }} --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
+
+# Run only the tests that need a display, GPU, or audio device (marked #[ignore = "device: …"])
+test-devices:
+    @{{ quiet }} cargo nextest run --workspace --run-ignored only --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
+
+# Clippy over every crate and target, warnings denied
+clippy:
+    @{{ quiet }} cargo clippy --workspace --all-targets --message-format short -- -D warnings
+
+# Format all Rust code
+fmt:
+    cargo fmt --all
+
+# Everything that must pass before a commit (the commit hook runs it)
+gate:
+    @{{ quiet }} cargo fmt --all --check
+    @just clippy
+    @just test
+    @{{ quiet }} python3 tools/trace.py check
+    @{{ quiet }} just check
+    @echo "gate: ok"
+
+# --- Implementation progress ---
+
+# Requirement coverage: summary, `next`, `milestone M<n>`, a spec ID, or `check`
+trace *args:
+    @python3 tools/trace.py {{ args }}
+
+# Run up to N work units headless, each in a fresh Claude session (tools/auto.sh)
+auto n="1" budget="10" mode="auto":
+    tools/auto.sh {{ n }} {{ budget }} {{ mode }}

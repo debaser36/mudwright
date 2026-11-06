@@ -6,15 +6,18 @@ set -uo pipefail
 
 cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}" || exit 0
 
-# Outside the dev shell (no direnv), re-run this script inside it. stdin is inherited.
-if [[ -z ${CHECK_DOC_IN_SHELL:-} ]]; then
-  for tool in rumdl typos python3; do
-    command -v "$tool" >/dev/null 2>&1 || CHECK_DOC_IN_SHELL=1 exec nix develop --quiet --option warn-dirty false --command "$0"
-  done
-fi
-
-file=$(python3 -c 'import json, sys; print(json.load(sys.stdin).get("tool_input", {}).get("file_path", ""))') || exit 0
+input=${HOOK_INPUT:-$(cat)}
+# Pull file_path out of the hook's JSON without needing the dev shell's tools.
+file=$(sed -n 's/.*"file_path" *: *"\([^"]*\)".*/\1/p' <<<"$input" | head -n 1)
 [[ $file == *.md && $file == "$PWD"/* ]] || exit 0
+
+# Outside the dev shell (no direnv), re-run this script inside it.
+for tool in rumdl typos python3; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    [[ -n ${HOOK_INPUT:-} ]] && exit 0 # already inside and still missing: give up quietly
+    HOOK_INPUT=$input exec nix develop --quiet --option warn-dirty false --command "$0"
+  fi
+done
 
 fail=0
 run() {

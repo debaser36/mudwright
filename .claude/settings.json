@@ -3,18 +3,58 @@
   "permissions": {
     "allow": [
       "Bash(just:*)",
+      "Bash(cargo:*)",
+      "Bash(rustfmt:*)",
       "Bash(rumdl check:*)",
       "Bash(typos:*)",
       "Bash(python3 tools/check_docs.py:*)",
+      "Bash(python3 tools/spec.py:*)",
+      "Bash(python3 tools/trace.py:*)",
+      "Bash(python3 tools/api.py:*)",
+      "Bash(tools/quiet.sh:*)",
       "Bash(git status:*)",
       "Bash(git diff:*)",
       "Bash(git log:*)",
       "Bash(git show:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git stash push:*)",
+      "Bash(git stash list:*)",
+      "Bash(git restore:*)",
+      "Bash(git rev-parse:*)",
+      "Bash(git tag:*)",
+      "Bash(git describe:*)",
       "WebSearch",
       "WebFetch"
+    ],
+    "deny": [
+      "Read(/target/**)",
+      "Bash(git push:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git clean:*)",
+      "Bash(git rebase:*)",
+      "Bash(git commit --amend:*)",
+      "Bash(git filter-branch:*)",
+      "Bash(git branch -D:*)",
+      "Bash(git tag -d:*)",
+      "Bash(git stash drop:*)",
+      "Bash(git stash clear:*)",
+      "Bash(git checkout -- :*)"
     ]
   },
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/gate-commit.sh",
+            "timeout": 900
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit",
@@ -22,6 +62,11 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-doc.sh",
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/format-rust.sh",
             "timeout": 60
           }
         ]

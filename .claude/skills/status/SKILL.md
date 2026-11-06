@@ -1,13 +1,14 @@
 ---
 name: status
-description: Report doc progress (what's done, in progress, and blocked) and the recommended next step.
+description: Report implementation and doc progress (done, in progress, waiting on Nico) and the recommended next step.
 disable-model-invocation: true
 ---
 
 # Status
 
-Read only `docs/README.md`, `docs/roadmap.md` and `docs/open-questions.md`. Report in at most 15 lines:
+Run `just trace` and `just trace next | head -n 3`, grep `impl/deferred.toml` for `blocked:`, and count the entry lines in `impl/veto.md`. Read only `docs/README.md` and `docs/open-questions.md` besides. Report in at most 15 lines:
 
-- Done (accepted), in progress (draft, review, proposed), and the next roadmap items not started yet.
-- Open questions that block upcoming work.
-- One recommended next step as a ready-to-run command, e.g. `/interview engine goals`.
+- **Implementation**: the current milestone and its counts, closed milestones, and what `just trace next` points at.
+- **Waiting on Nico**: open questions that block requirements, and the number of entries in `impl/veto.md` to review.
+- **Docs**: specs not yet accepted, and other open questions.
+- One recommended next step as a ready-to-run command, such as `just auto 5`, `/implement next`, or a doc command.

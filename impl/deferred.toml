@@ -1,0 +1,13 @@
+# Requirements whose Accept can't be checked yet, fully or in part. /implement maintains this
+# file and tools/trace.py reads it. A requirement with both a `req:` tag on a test and an entry
+# here counts as partly covered: the test checks what runs today, the note says what is missing.
+#
+# reason:  later:M<n>     built or finished in milestone M<n> (moves the requirement there)
+#          blocked:Q-NNN  waits on an open question in docs/open-questions.md
+#          ref-machine    needs a measurement on the reference machine
+#          windows        needs a Windows build or runner
+#          optional       a MAY requirement left out for now
+# note:    what is missing, in one line
+#
+# One entry per line, sorted by ID:
+# ENG-CORE-001 = { reason = "later:M22", note = "Accept runs in the test game" }

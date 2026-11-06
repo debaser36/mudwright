@@ -1,0 +1,16 @@
+[package]
+name = "testgame"
+description = "The engine's test game, separate from any shipped game (ENG-GOAL-001)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+kind = "game"
+
+[dependencies]
+mudwright-core.workspace = true
+
+[lints]
+workspace = true

@@ -3,3 +3,6 @@ result
 result-*
 __pycache__/
 .claude/settings.local.json
+/target/
+/impl/runs/
+/impl/STOP

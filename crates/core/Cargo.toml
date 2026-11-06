@@ -1,0 +1,13 @@
+[package]
+name = "mudwright-core"
+description = "Core services: math, handles, errors, logging, timers, worker pool (ENG-CORE)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+layer = 0
+
+[lints]
+workspace = true

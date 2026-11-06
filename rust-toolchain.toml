@@ -1,0 +1,6 @@
+# The pinned Rust toolchain (ADR-0001). The dev shell (flake.nix) and rustup on CI both read this file.
+# Upgrade on purpose: change the version, run `just gate`, commit.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]

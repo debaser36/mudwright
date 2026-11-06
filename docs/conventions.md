@@ -65,6 +65,8 @@ New docs start from `templates/spec.md` or `templates/adr.md`. Specs follow the 
 
 Write an ADR when the choice is between real alternatives and is costly to reverse or affects several docs (language, data model, threading model, rendering backend). Smaller choices go in the spec's design section.
 
+During implementation, Claude may write and accept an ADR within the authority that `CLAUDE.md` grants. Such an ADR says in its Context that Claude decided it during implementation, and it gets a line in `impl/veto.md` for Nico to review.
+
 ## Open questions
 
 Each entry in `open-questions.md` is a `## Q-NNN: <question>` heading followed by `Context:` and `Blocks:` bullets. Take the "Next free number" and increment it. Delete the entry once the answer lives in a doc or ADR; references to a deleted question are then flagged *(checked)*.

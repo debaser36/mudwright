@@ -24,4 +24,6 @@ Output, with no preamble and no praise. At most 12 findings, most severe first:
 
 `[blocker|major|minor] <requirement ID or section>: <problem>. Suggest: <concrete fix>.`
 
+When a fix needs a design choice, recommend one concrete option in `Suggest:` instead of proposing an `Assumption:`. Suggest an `Assumption:` only for claims that can't be settled without measuring the running engine.
+
 End with one line: the verdict ("ready to accept" or "needs another pass") and the single most important fix. If you find nothing material, say so; never invent findings to fill the list.

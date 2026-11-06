@@ -85,3 +85,4 @@ Define each project term once in `glossary.md`: alphabetical, one or two sentenc
 - Prefer tables for comparisons and lists for enumerations.
 - Diagrams: Mermaid in fenced `mermaid` code blocks. Keep them small, one idea per diagram.
 - Mark unconfirmed details as `Assumption:` so they can be confirmed or rejected in review.
+- Review fixes (`/review`, `/review-batch`) add almost no new `Assumption:` lines. A design choice a fix needs is made by the reviewer: pick the option that makes the most sense and write it as plain spec text. Add an `Assumption:` only for a claim that can't be settled without measuring the running engine (for example a frame-time budget or a memory estimate), and name the test that would confirm it.

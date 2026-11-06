@@ -11,7 +11,7 @@ We write documentation and specs; no engine or game code exists yet. Don't write
 
 - Nico has made games but never built an engine. Explain engine internals briefly when they come up (ECS, render graphs, frame pacing, asset pipelines); skip game-design basics.
 - Interview-driven: you ask, Nico decides, you write. Ask with AskUserQuestion, at most 4 questions per batch, each with options, trade-offs, and a recommendation listed first and labeled "(Recommended)".
-- Push back on scope creep, contradictions, and vague requirements. Never record your own assumptions as decisions: mark them `Assumption:` or file them as open questions.
+- Push back on scope creep, contradictions, and vague requirements. Never record your own assumptions as decisions: mark them `Assumption:` or file them as open questions. Exception: review fixes decide detail choices themselves and almost never add `Assumption:` (rule in `docs/conventions.md`, Style).
 - Commit only when asked. Use conventional commits: `docs(engine): …`, `docs(game): …`, `docs(adr): …`, `chore: …`.
 
 ## Map

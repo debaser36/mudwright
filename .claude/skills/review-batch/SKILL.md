@@ -27,8 +27,8 @@ State the batches in one line each, then run them one after another. Every batch
 4. **Triage and fix**, per finding:
    - Agree: apply the fix you recommend among the suggested ones, or a better one.
    - Disagree: overrule it, with a one-line reason in the report.
-   - A new design choice you had to make: write it as `Assumption:` and list it for the user. Never record it as a decision.
-   - A change to an accepted ADR, or a hard-to-reverse choice between real alternatives: don't make it. List it for the user as a candidate for `/decide`.
+   - A new design choice you had to make: make it. Pick the option that makes the most sense and write it as plain spec text, not as `Assumption:`, per the review-fix rule in `docs/conventions.md` (Style). The only exception is a claim that needs measurements on the running engine to settle; that one stays `Assumption:` and names the confirming test.
+   - A change to an accepted ADR, or a choice significant enough to need its own ADR: don't make it. List it for the user as a candidate for `/decide`.
    - Deferred questions go to `docs/open-questions.md`. Delete open questions the fixes resolve.
    - Follow `docs/conventions.md`: never renumber requirement IDs; new requirements take the next free number; keep `Accept:` measurable. Statuses stay unchanged.
 5. **Verify**: run `just check` until it passes.
@@ -39,5 +39,6 @@ After the last batch, at most about 15 lines per doc:
 
 - Per doc: each finding as fixed, partly fixed, or overruled, one line each, with the reason for anything not fully fixed.
 - Cross-doc fixes: which findings were merged and where the fix landed.
-- Needs you: new `Assumption:` lines, `/decide` candidates, and fixes outside the batch you didn't make.
+- Decided by you: the design choices you made, one line each, so the user can veto them.
+- Needs you: new `Assumption:` lines (engine-measurement claims only), `/decide` candidates, and fixes outside the batch you didn't make.
 - The final `just check` result. Commit only if asked.

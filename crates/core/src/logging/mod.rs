@@ -3,6 +3,7 @@
 //! Logging).
 
 pub mod filter;
+mod ring;
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -18,6 +19,7 @@ use log::{Level, Log, Metadata, Record};
 pub use filter::{ENGINE_CRATES, Filter};
 
 use crate::jobs::{JobClass, WorkerPool};
+use ring::Ring;
 
 /// The most bytes the buffer holds; lines beyond it are dropped and counted (ENG-CORE-062).
 pub const BUFFER_LIMIT: usize = 4 * 1024 * 1024;
@@ -107,7 +109,9 @@ pub struct LogSink {
     filter: Filter,
     start: Instant,
     buffer: Mutex<Buffer>,
-    ring: Mutex<VecDeque<String>>,
+    ring: Ring,
+    /// A test hook: the next log call waits inside, holding the buffer.
+    hold: (Mutex<HoldState>, Condvar),
     stderr: Mutex<Option<Box<dyn Write + Send>>>,
     file: Mutex<FileState>,
     /// Whether a writer job is queued or running.
@@ -143,7 +147,8 @@ impl LogSink {
             filter,
             start: Instant::now(),
             buffer: Mutex::default(),
-            ring: Mutex::new(VecDeque::with_capacity(RING_LINES)),
+            ring: Ring::new(RING_LINES),
+            hold: (Mutex::default(), Condvar::new()),
             stderr: Mutex::new(config.stderr),
             file: Mutex::new(FileState {
                 path: path.clone(),
@@ -178,23 +183,83 @@ impl LogSink {
     fn line(&self, level: Level, target: &str, message: &str) {
         let at = self.start.elapsed().as_secs_f64();
         let line = format!("{at:10.3} {level:<5} {target}: {message}\n");
-        {
-            let mut ring = lock(&self.ring);
-            if ring.len() == RING_LINES {
-                ring.pop_front();
-            }
-            ring.push_back(line.clone());
-        }
+        self.ring.push(&line);
         if let Some(stderr) = lock(&self.stderr).as_mut() {
             // Standard error may be closed; the other sinks still have the line.
             let _ = stderr.write_all(line.as_bytes());
         }
-        lock(&self.buffer).push(line);
+        let mut buffer = lock(&self.buffer);
+        buffer.push(line);
+        self.wait_if_held();
     }
 
-    /// The ring buffer's lines, oldest first.
+    /// The ring buffer's lines, oldest first, read without waiting for any lock.
     pub fn ring_lines(&self) -> Vec<String> {
-        lock(&self.ring).iter().cloned().collect()
+        self.ring.snapshot()
+    }
+
+    /// Writes the buffer to the file unless another thread holds the buffer or the file;
+    /// returns whether it got through. The panic hook uses it, since it must never wait.
+    pub fn try_flush(&self) -> bool {
+        loop {
+            let Ok(mut buffer) = self.buffer.try_lock() else {
+                return false;
+            };
+            let batch = buffer.take(BATCH_LINES);
+            drop(buffer);
+            if batch.is_empty() {
+                return true;
+            }
+            let Ok(mut file) = self.file.try_lock() else {
+                return false;
+            };
+            if let Some(handle) = file.file.as_mut() {
+                for line in &batch {
+                    // The process is ending; a failed write has nobody left to tell.
+                    let _ = handle.write_all(line.as_bytes());
+                }
+            }
+        }
+    }
+
+    /// Makes the next log call wait inside, holding the buffer, until
+    /// [`LogSink::release_log_call`]: a test hook for ENG-CORE-060.
+    #[doc(hidden)]
+    pub fn hold_next_log_call(&self) {
+        let (state, _) = &self.hold;
+        lock(state).armed = true;
+    }
+
+    /// Blocks until a log call is held by [`LogSink::hold_next_log_call`].
+    #[doc(hidden)]
+    pub fn wait_until_held(&self) {
+        let (state, cv) = &self.hold;
+        let mut s = lock(state);
+        while !s.holding {
+            s = cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Lets the held log call finish.
+    #[doc(hidden)]
+    pub fn release_log_call(&self) {
+        let (state, cv) = &self.hold;
+        lock(state).armed = false;
+        cv.notify_all();
+    }
+
+    fn wait_if_held(&self) {
+        let (state, cv) = &self.hold;
+        let mut s = lock(state);
+        if !s.armed {
+            return;
+        }
+        s.holding = true;
+        cv.notify_all();
+        while s.armed {
+            s = cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        s.holding = false;
     }
 
     /// The bytes waiting in the buffer for the writer.
@@ -413,4 +478,10 @@ impl Log for Installed {
 
 fn dropped_report(dropped: u64) -> String {
     format!("{dropped} log lines dropped: the log buffer was full\n")
+}
+
+#[derive(Default)]
+struct HoldState {
+    armed: bool,
+    holding: bool,
 }

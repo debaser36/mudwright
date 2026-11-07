@@ -209,6 +209,7 @@ fn exits_leave_every_line_in_the_file_once() {
     );
 }
 
+// req: ENG-CORE-046
 #[test]
 fn an_unwritable_log_file_leaves_standard_error_and_the_ring_buffer() {
     // The user data directory is a file, so the log file can't be opened.

@@ -82,6 +82,34 @@ pub struct Workspace {
     pub deps: BTreeMap<String, Vec<(String, BTreeSet<DepKind>)>>,
 }
 
+impl Package {
+    /// Whether the package, with `enabled` features, uses the dependency resolved under the
+    /// crate name `key`. `cargo metadata` lists an optional dependency in the graph even when
+    /// only a weak feature (`dep?/feature`) names it, which doesn't turn it on; such an edge
+    /// isn't built, so it is left out.
+    pub fn uses(&self, key: &str, enabled: &[String]) -> bool {
+        let normal = |s: &str| s.replace('-', "_");
+        let key = normal(key);
+        let declared: Vec<&DeclaredDep> = self
+            .declared
+            .iter()
+            .filter(|d| normal(&d.key) == key)
+            .collect();
+        if declared.is_empty() || declared.iter().any(|d| !d.optional) {
+            return true;
+        }
+        declared.iter().any(|d| {
+            enabled.contains(&d.key)
+                || enabled.iter().any(|f| {
+                    self.features.get(f).into_iter().flatten().any(|entry| {
+                        entry == &format!("dep:{}", d.key)
+                            || entry.starts_with(&format!("{}/", d.key))
+                    })
+                })
+        })
+    }
+}
+
 impl Workspace {
     /// Runs `cargo metadata` on the workspace whose root manifest is `manifest`, with the
     /// graph resolved for all targets.
@@ -180,8 +208,15 @@ impl Workspace {
             .ok_or_else(|| missing("resolve graph"))?
         {
             let id = node["id"].as_str().ok_or_else(|| missing("node ID"))?;
+            let enabled = strings(&node["features"]);
             let mut edges = Vec::new();
             for d in node["deps"].as_array().into_iter().flatten() {
+                let key = d["name"].as_str().unwrap_or_default();
+                if let Some(package) = packages.get(id)
+                    && !package.uses(key, &enabled)
+                {
+                    continue;
+                }
                 let kinds = d["dep_kinds"]
                     .as_array()
                     .into_iter()
@@ -277,5 +312,56 @@ fn parse_decl(v: &Value) -> Decl {
         },
         (Some(_), Some(_)) => Decl::Invalid("declares both a layer and a kind".into()),
         (None, None) => Decl::Missing,
+    }
+}
+
+#[cfg(test)]
+mod uses_tests {
+    use super::*;
+
+    fn optional(key: &str) -> DeclaredDep {
+        DeclaredDep {
+            name: key.to_owned(),
+            key: key.to_owned(),
+            kind: DepKind::Normal,
+            optional: true,
+            default_features: true,
+            features: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_optional_dependency_counts_only_when_a_feature_turns_it_on() {
+        let package = Package {
+            name: "p".into(),
+            dir: PathBuf::new(),
+            decl: Decl::Missing,
+            features: BTreeMap::from([
+                ("alloc".to_owned(), vec!["defmt?/alloc".to_owned()]),
+                ("system".to_owned(), vec!["dep:windows-link".to_owned()]),
+                ("serde".to_owned(), vec!["serde_core/std".to_owned()]),
+            ]),
+            lib_src: None,
+            links: None,
+            declared: vec![
+                optional("defmt"),
+                optional("windows-link"),
+                optional("serde_core"),
+                optional("log"),
+            ],
+        };
+        let on = |fs: &[&str]| fs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(!package.uses("defmt", &on(&["alloc"])), "a weak feature");
+        assert!(
+            package.uses("windows_link", &on(&["system"])),
+            "dep: syntax"
+        );
+        assert!(
+            package.uses("serde_core", &on(&["serde"])),
+            "a strong feature"
+        );
+        assert!(package.uses("log", &on(&["log"])), "the implicit feature");
+        assert!(!package.uses("log", &on(&[])));
+        assert!(package.uses("not_declared", &on(&[])), "unknown edges stay");
     }
 }

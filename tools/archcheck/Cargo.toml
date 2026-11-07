@@ -1,0 +1,17 @@
+[package]
+name = "archcheck"
+description = "Workspace checks of ENG-ARCH and ENG-GOAL, run as tests by `just test`"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+kind = "tool"
+
+[dependencies]
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

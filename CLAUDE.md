@@ -34,7 +34,7 @@ When Nico answers a parked question, record the answer in its doc or ADR, delete
 - `docs/engine/` (game-agnostic), `docs/game/`, `docs/decisions/` (ADRs).
 - `impl/plan.md` (milestones), `impl/deferred.toml` (requirements not yet fully testable), `impl/veto.md` (choices for Nico to review).
 - `crates/` (engine crates), `games/testgame`. Rust rules: `.claude/rules/rust.md`, loaded with Rust files.
-- `tools/`: `check_docs.py` (doc checker, index), `spec.py` (spec slices), `trace.py` (coverage), `api.py` (public items of a crate), `quiet.sh`, `auto.sh` (the `just auto` loop), `devices.sh` (simulated GPU and displays), `ci-wait.sh` (waits for CI). CI: `.github/workflows/ci.yml` (x86-64 Linux and Windows).
+- `tools/`: `check_docs.py` (doc checker, index), `spec.py` (spec slices), `trace.py` (coverage), `api.py` (public items of a crate), `quiet.sh`, `auto.sh` (the `just auto` loop), `devices.sh` (simulated GPU and displays), `ci-wait.sh` (waits for CI), `archcheck/` (the workspace checks of ENG-ARCH and ENG-GOAL, run as tests). CI: `.github/workflows/ci.yml` (x86-64 Linux and Windows).
 
 ## Rules that always apply
 

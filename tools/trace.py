@@ -35,7 +35,7 @@ from spec import Requirement, docs_by_id, requirements
 
 PLAN = ROOT / "impl" / "plan.md"
 DEFERRED = ROOT / "impl" / "deferred.toml"
-CODE_DIRS = [ROOT / "crates", ROOT / "games"]
+CODE_DIRS = [ROOT / "crates", ROOT / "games", ROOT / "tools"]
 
 REQ_ID = r"(?:ENG|GAME)-[A-Z]{2,5}-\d{3}"
 TAG_RE = re.compile(rf"\breq:\s*({REQ_ID}(?:\s*,\s*{REQ_ID})*)")

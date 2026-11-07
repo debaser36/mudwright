@@ -9,3 +9,6 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 ## Entries
 
 <!-- Format: - `kind` <ID or file>: <what was chosen, and why, in one sentence> -->
+- `spec` ENG-ARCH-001: workspace tools declare `kind = "tool"` and no engine or game crate may depend on one, so the checker crate `tools/archcheck` can live in the workspace and run with `just test`.
+- `dep` serde_json: reads `cargo metadata` output in `tools/archcheck`.
+- `dep` toml: reads the root manifest's profiles in `tools/archcheck` (`cargo metadata` doesn't report them).

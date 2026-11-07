@@ -1,0 +1,63 @@
+//! Workspace checks that ENG-ARCH and ENG-GOAL require of CI: crate declarations and layers
+//! (ENG-ARCH-001, ENG-ARCH-037), panic strategy (ENG-ARCH-011), panic lints in crates that
+//! parse untrusted input (ENG-ARCH-043), and no game names in engine crates (ENG-GOAL-001).
+//!
+//! The checks run as tests: `tests/workspace.rs` checks this workspace, so `just gate` and CI
+//! run them with every other test.
+
+mod games;
+mod layers;
+mod lints;
+mod profiles;
+mod workspace;
+
+use std::path::Path;
+
+pub use games::{cfg_names, check_game_names};
+pub use layers::{ECS, ECS_FREE, check_ecs_free, check_layers};
+pub use lints::{PANIC_LINTS, UNTRUSTED_INPUT, check_panic_lints, denied_lints};
+pub use profiles::{check_build_commands, check_profiles, panic_strategies};
+pub use workspace::{Decl, DepKind, Package, Workspace};
+
+/// Every check over a loaded workspace, including its root manifest, `justfile`, and CI
+/// workflows. Returns one message per violation.
+pub fn check_all(ws: &Workspace) -> Vec<String> {
+    let mut out = check_layers(ws);
+    out.extend(check_ecs_free(ws));
+    out.extend(check_panic_lints(ws));
+    out.extend(check_game_names(ws));
+    let manifest = read(&ws.root.join("Cargo.toml"), &mut out);
+    out.extend(check_profiles(&manifest));
+    for file in command_files(&ws.root) {
+        let text = read(&file, &mut out);
+        let label = file
+            .strip_prefix(&ws.root)
+            .unwrap_or(&file)
+            .display()
+            .to_string();
+        out.extend(check_build_commands(&manifest, &label, &text));
+    }
+    out
+}
+
+/// The `justfile` and the CI workflow files of a workspace.
+fn command_files(root: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = vec![root.join("justfile")];
+    if let Ok(entries) = std::fs::read_dir(root.join(".github/workflows")) {
+        let mut workflows: Vec<_> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "yml" || e == "yaml"))
+            .collect();
+        workflows.sort();
+        files.extend(workflows);
+    }
+    files.retain(|f| f.exists());
+    files
+}
+
+fn read(path: &Path, errors: &mut Vec<String>) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| {
+        errors.push(format!("can't read {}: {e}", path.display()));
+        String::new()
+    })
+}

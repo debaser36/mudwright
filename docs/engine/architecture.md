@@ -41,7 +41,7 @@ Dependency rules:
 - Render, audio, physics, and the UI toolkit do not depend on the ECS. The world layer extracts what they need, for example what to draw, and passes it through their APIs, so they can be built and tested without a world.
 - Games depend on the facade crate, plus any lower crates they need directly.
 
-Every crate in the workspace declares itself in its `Cargo.toml` under `[package.metadata.mudwright]`: an engine crate with its layer, a game crate (such as the test game) with `kind = "game"`. The CI check reads these declarations, and a crate without one fails the check. Native-code crates that more than one third-party crate legitimately share, such as a compression library, are listed in an allowlist file that the check reads.
+Every crate in the workspace declares itself in its `Cargo.toml` under `[package.metadata.mudwright]`: an engine crate with its layer, a game crate (such as the test game) with `kind = "game"`, and a workspace tool, such as the crate holding these CI checks, with `kind = "tool"`. No engine or game crate depends on a tool. The CI check reads these declarations, and a crate without one fails the check. Native-code crates that more than one third-party crate legitimately share, such as a compression library, are listed in an allowlist file that the check reads.
 
 The crates and layers below follow from the subsystem specs. Splitting a crate later may add layers.
 
@@ -384,7 +384,7 @@ Logging, crash reports, and per-phase timers exist from the first spec onward, a
 ## Requirements
 
 - **ENG-ARCH-001** (MUST): No engine crate depends on an engine crate in the same or a higher layer, or on a game crate.
-  - Accept: A CI check reads each workspace crate's declaration and the dependencies from `cargo metadata`, of every kind, and finds no such dependency. A crate with neither a layer nor `kind = "game"` fails the check.
+  - Accept: A CI check reads each workspace crate's declaration and the dependencies from `cargo metadata`, of every kind, and finds no such dependency. A crate with neither a layer nor a kind (`game` or `tool`) fails the check, and so does an engine or game crate that depends on a tool.
 - **ENG-ARCH-002** (MUST): With every timing-dependent worker result applied before the first tick and none arriving during the run, given the same starting state and the same scripted input per tick, the simulation produces the same world state at any frame rate at which no tick is dropped.
   - Accept: With the dropped-tick count 0 in every run, and a test hook that stops ticking after tick 3600, so the frame that runs it runs no further tick and the world state is serialized at that frame's save point, a test scene with the benchmark scene's NPCs and combat but no streaming, with the test hook that applies every worker result the scene needs before tick 1, and with input and UI commands scripted by tick number through the test hook, is run with frame caps of 30 fps, 45 fps, 60 fps, and none. The serialized world state, including the simulation's random state and the in-game clock, is byte-identical in all four runs, made with one build on one machine.
 - **ENG-ARCH-003** (MUST): A frame runs at most the maximum number of ticks, and whole ticks beyond the maximum are dropped, while the fraction of a tick is kept.

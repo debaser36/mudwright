@@ -1,0 +1,9 @@
+error[E0502]: cannot borrow `world` as mutable because it is also borrowed as immutable
+  --> tests/ui/fail/spawn_during_query.rs:9:5
+   |
+ 8 |     let query = world.query::<&A>();
+   |                 ----- immutable borrow occurs here
+ 9 |     world.spawn();
+   |     ^^^^^^^^^^^^^ mutable borrow occurs here
+10 |     drop(query);
+   |          ----- immutable borrow later used here

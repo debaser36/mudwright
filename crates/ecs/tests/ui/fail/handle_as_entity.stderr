@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/fail/handle_as_entity.rs:12:25
+   |
+12 |     despawn(&mut world, Handle::<Texture>::new(0, 0));
+   |     -------             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `Handle<EntityKind>`, found `Handle<Texture>`
+   |     |
+   |     arguments to this function are incorrect
+   |
+   = note: expected struct `Handle<EntityKind>`
+              found struct `Handle<Texture>`
+note: function defined here
+  --> tests/ui/fail/handle_as_entity.rs:6:4
+   |
+ 6 | fn despawn(world: &mut World, entity: Entity) {
+   |    ^^^^^^^                    --------------

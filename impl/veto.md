@@ -17,3 +17,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `milestone` M0: 2 reqs covered (ENG-ARCH-001, ENG-ARCH-011); 6 partial, moved by `later:` to M2, M13, M17, M19, M22; CI passed on x86-64 Linux and Windows (run 42354391420); overruled: a workspace crate that builds native code may be used by several crates, since it is the wrapper (ENG-ARCH-012), and the plan.md edits in c70aff0 came with the harness setup, not from implementation, so they get no `plan` line; no questions parked.
 - `dep` glam: the engine's math types, re-exported by the core crate at the version ADR-0034 pins (0.34.1).
 - `dep` trybuild: runs the compile-fail tests that ENG-CORE-020 and ENG-CORE-064 accept with, as a dev-dependency of the core crate.
+- `dep` log: the logging facade ENG-CORE-011 names; the ECS crate logs skipped structural changes on stale entity IDs at debug level through it (0.4.35).

@@ -1,0 +1,643 @@
+//! The world: entities, component storages, resources, and the change epoch (ENG-CORE, ECS).
+
+use std::any::{Any, TypeId, type_name};
+use std::cell::{self, RefCell};
+use std::collections::HashMap;
+
+use mudwright_core::HandleAllocator;
+
+use crate::borrow::{Held, conflict};
+use crate::query::{Query, QueryData};
+use crate::registry::Registry;
+use crate::storage::{ErasedStorage, Mut, Ref, Storage};
+use crate::{Entity, EntityKind};
+
+/// Shared access to a resource.
+pub type Res<'w, R> = cell::Ref<'w, R>;
+/// Exclusive access to a resource.
+pub type ResMut<'w, R> = cell::RefMut<'w, R>;
+
+/// The ECS world. Structural changes take `&mut World`; queries and resource access take
+/// `&World` and check their borrows at run time (ADR-0035). It is neither `Send` nor `Sync`
+/// (ENG-ARCH-010).
+pub struct World {
+    entities: HandleAllocator<EntityKind>,
+    registry: Registry,
+    storages: Vec<Box<dyn ErasedStorage>>,
+    resources: HashMap<TypeId, Box<dyn Any>>,
+    epoch: u64,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl World {
+    /// An empty world in startup, at change epoch 1.
+    pub fn new() -> Self {
+        Self {
+            entities: HandleAllocator::new(),
+            registry: Registry::default(),
+            storages: Vec::new(),
+            resources: HashMap::new(),
+            epoch: 1,
+        }
+    }
+
+    // --- registry ---
+
+    /// Registers `T` as a transient component under `name`, and creates its storage. Saves
+    /// and snapshots skip it, and content can't set it.
+    ///
+    /// # Panics
+    ///
+    /// As [`Registry`] registration does: after startup, or on a name or type registered
+    /// twice.
+    pub fn register_transient<T: 'static>(&mut self, name: &'static str) {
+        self.registry.add::<T>(name);
+        self.storages.push(Box::new(Storage::<T>::new(name)));
+    }
+
+    /// Ends startup; from now on registering a type panics (ENG-CORE-022).
+    pub fn end_startup(&mut self) {
+        self.registry.end_startup();
+    }
+
+    /// The component registry.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    pub(crate) fn storage<T: 'static>(&self) -> &Storage<T> {
+        let id = self.registry.expect::<T>();
+        downcast(self.storages[id.0].as_any())
+    }
+
+    fn storage_mut<T: 'static>(&mut self) -> &mut Storage<T> {
+        let id = self.registry.expect::<T>();
+        downcast_mut(self.storages[id.0].as_any_mut())
+    }
+
+    // --- change epoch ---
+
+    /// The current change epoch (ENG-CORE, Change detection).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Advances the change epoch by one and returns the new epoch.
+    pub fn advance_epoch(&mut self) -> u64 {
+        self.epoch += 1;
+        self.epoch
+    }
+
+    /// The epoch at which the entity's `T` was last changed, if it has one.
+    ///
+    /// # Panics
+    ///
+    /// If `T` isn't registered, or its storage is borrowed exclusively.
+    pub fn changed_at<T: 'static>(&self, entity: Entity) -> Option<u64> {
+        let storage = self.storage::<T>();
+        let _guard = storage.flag.shared().unwrap_or_else(|held| {
+            conflict(&format!("&{}", storage.name), &held.term(storage.name))
+        });
+        let cell = storage.cell(entity)?;
+        cell.try_borrow().ok().map(|s| s.stamp)
+    }
+
+    // --- entities ---
+
+    /// Spawns an entity with no components.
+    ///
+    /// # Panics
+    ///
+    /// When every one of the 2³² entity slots is in use or retired.
+    pub fn spawn(&mut self) -> Entity {
+        self.entities.allocate()
+    }
+
+    /// Whether the entity is alive: spawned and not despawned. A stale ID never is
+    /// (ENG-ARCH-005).
+    pub fn is_alive(&self, entity: Entity) -> bool {
+        self.entities.is_live(entity)
+    }
+
+    /// The number of live entities.
+    pub fn entity_count(&self) -> usize {
+        self.entities.live_count()
+    }
+
+    /// Despawns the entity and removes all its components; returns false for a despawned or
+    /// stale ID, which is skipped and logged at debug level.
+    pub fn despawn(&mut self, entity: Entity) -> bool {
+        if !self.is_alive(entity) {
+            log::debug!("despawn of {entity:?} skipped: the entity is despawned");
+            return false;
+        }
+        for storage in &mut self.storages {
+            storage.remove_entity(entity);
+        }
+        self.entities.free(entity)
+    }
+
+    /// Inserts or replaces the entity's `T`, stamped with the current epoch; returns the old
+    /// value. On a despawned or stale ID it is skipped and logged at debug level.
+    ///
+    /// # Panics
+    ///
+    /// If `T` isn't registered (ENG-CORE-004).
+    pub fn insert<T: 'static>(&mut self, entity: Entity, value: T) -> Option<T> {
+        let epoch = self.epoch;
+        let alive = self.is_alive(entity);
+        let storage = self.storage_mut::<T>();
+        if !alive {
+            log::debug!(
+                "insert of `{}` on {entity:?} skipped: the entity is despawned",
+                storage.name
+            );
+            return None;
+        }
+        storage.insert(entity, value, epoch)
+    }
+
+    /// Removes and returns the entity's `T`, if it has one.
+    ///
+    /// # Panics
+    ///
+    /// If `T` isn't registered.
+    pub fn remove<T: 'static>(&mut self, entity: Entity) -> Option<T> {
+        let alive = self.is_alive(entity);
+        let storage = self.storage_mut::<T>();
+        if !alive {
+            log::debug!(
+                "removal of `{}` from {entity:?} skipped: the entity is despawned",
+                storage.name
+            );
+            return None;
+        }
+        storage.remove(entity)
+    }
+
+    /// Whether the entity has a `T`.
+    ///
+    /// # Panics
+    ///
+    /// If `T` isn't registered.
+    pub fn has<T: 'static>(&self, entity: Entity) -> bool {
+        self.storage::<T>().contains(entity)
+    }
+
+    // --- queries ---
+
+    /// A query over every entity its terms select, such as `(Entity, &mut A, With<B>)`
+    /// (ENG-CORE, Queries and borrowing). Its borrows last until it is dropped.
+    ///
+    /// # Panics
+    ///
+    /// On a borrow conflict (ENG-CORE-003), an unregistered type, or without a required
+    /// component term.
+    pub fn query<Q: QueryData>(&self) -> Query<'_, Q> {
+        Query::new(self)
+    }
+
+    /// The entity's `T`, or nothing if the entity is missing, stale, or lacks it. Borrows
+    /// `T`'s storage until the result is dropped.
+    ///
+    /// # Panics
+    ///
+    /// On a borrow conflict, or if `T` isn't registered.
+    pub fn get<T: 'static>(&self, entity: Entity) -> Option<Ref<'_, T>> {
+        let storage = self.storage::<T>();
+        let guard = storage.flag.shared().unwrap_or_else(|held| {
+            conflict(&format!("&{}", storage.name), &held.term(storage.name))
+        });
+        storage.read(entity, Some(guard))
+    }
+
+    /// Mutable access to the entity's `T`; writes through it stamp the current epoch.
+    /// Borrows `T`'s storage exclusively until the result is dropped.
+    ///
+    /// # Panics
+    ///
+    /// On a borrow conflict, or if `T` isn't registered.
+    pub fn get_mut<T: 'static>(&self, entity: Entity) -> Option<Mut<'_, T>> {
+        let storage = self.storage::<T>();
+        let guard = storage.flag.exclusive().unwrap_or_else(|held| {
+            conflict(&format!("&mut {}", storage.name), &held.term(storage.name))
+        });
+        storage.write(entity, self.epoch, Some(guard))
+    }
+
+    // --- resources ---
+
+    /// Inserts a resource, replacing and returning a value of the same type the world held.
+    pub fn insert_resource<R: 'static>(&mut self, value: R) -> Option<R> {
+        let old = self
+            .resources
+            .insert(TypeId::of::<R>(), Box::new(RefCell::new(value)))?;
+        Some(downcast_box::<RefCell<R>>(old).into_inner())
+    }
+
+    /// Removes and returns the resource, if the world holds it.
+    pub fn remove_resource<R: 'static>(&mut self) -> Option<R> {
+        let old = self.resources.remove(&TypeId::of::<R>())?;
+        Some(downcast_box::<RefCell<R>>(old).into_inner())
+    }
+
+    /// Whether the world holds a resource of type `R`.
+    pub fn contains_resource<R: 'static>(&self) -> bool {
+        self.resources.contains_key(&TypeId::of::<R>())
+    }
+
+    fn resource_cell<R: 'static>(&self) -> Option<&RefCell<R>> {
+        self.resources
+            .get(&TypeId::of::<R>())
+            .map(|r| downcast::<RefCell<R>>(r.as_ref()))
+    }
+
+    /// Shared access to the resource.
+    ///
+    /// # Panics
+    ///
+    /// If the world doesn't hold it (ENG-CORE-045), or on a borrow conflict (ENG-CORE-003).
+    pub fn resource<R: 'static>(&self) -> Res<'_, R> {
+        self.try_resource()
+            .unwrap_or_else(|| panic!("resource `{}` is not in the world", type_name::<R>()))
+    }
+
+    /// Exclusive access to the resource.
+    ///
+    /// # Panics
+    ///
+    /// If the world doesn't hold it, or on a borrow conflict.
+    pub fn resource_mut<R: 'static>(&self) -> ResMut<'_, R> {
+        self.try_resource_mut()
+            .unwrap_or_else(|| panic!("resource `{}` is not in the world", type_name::<R>()))
+    }
+
+    /// Shared access to the resource, or nothing if the world doesn't hold it.
+    ///
+    /// # Panics
+    ///
+    /// On a borrow conflict.
+    pub fn try_resource<R: 'static>(&self) -> Option<Res<'_, R>> {
+        let cell = self.resource_cell::<R>()?;
+        match cell.try_borrow() {
+            Ok(r) => Some(r),
+            Err(_) => resource_conflict::<R>(Held::Shared, Held::Exclusive),
+        }
+    }
+
+    /// Exclusive access to the resource, or nothing if the world doesn't hold it.
+    ///
+    /// # Panics
+    ///
+    /// On a borrow conflict.
+    pub fn try_resource_mut<R: 'static>(&self) -> Option<ResMut<'_, R>> {
+        let cell = self.resource_cell::<R>()?;
+        match cell.try_borrow_mut() {
+            Ok(r) => Some(r),
+            Err(_) => {
+                let held = if cell.try_borrow().is_ok() {
+                    Held::Shared
+                } else {
+                    Held::Exclusive
+                };
+                resource_conflict::<R>(Held::Exclusive, held)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_max_generation(&mut self, entity: Entity) -> Option<Entity> {
+        self.entities.force_max_generation(entity)
+    }
+}
+
+fn resource_conflict<R: 'static>(requested: Held, held: Held) -> ! {
+    let name = type_name::<R>();
+    conflict(&requested.term(name), &held.term(name))
+}
+
+// The registry and the resource map key each box by its own type's `TypeId`, so these
+// downcasts can't fail.
+fn downcast<T: 'static>(any: &dyn Any) -> &T {
+    match any.downcast_ref() {
+        Some(t) => t,
+        None => unreachable!("`{}` stored under another type", type_name::<T>()),
+    }
+}
+
+fn downcast_mut<T: 'static>(any: &mut dyn Any) -> &mut T {
+    match any.downcast_mut() {
+        Some(t) => t,
+        None => unreachable!("`{}` stored under another type", type_name::<T>()),
+    }
+}
+
+fn downcast_box<T: 'static>(any: Box<dyn Any>) -> T {
+    match any.downcast() {
+        Ok(t) => *t,
+        Err(_) => unreachable!("`{}` stored under another type", type_name::<T>()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::*;
+    use crate::{With, Without};
+
+    #[derive(Debug, PartialEq)]
+    struct A(u32);
+    #[derive(Debug, PartialEq)]
+    struct B;
+    #[derive(Debug, PartialEq)]
+    struct C;
+    struct Unregistered;
+    #[derive(Debug, PartialEq)]
+    struct Score(u32);
+
+    fn world() -> World {
+        let mut w = World::new();
+        w.register_transient::<A>("test_a");
+        w.register_transient::<B>("test_b");
+        w.register_transient::<C>("test_c");
+        w.end_startup();
+        w
+    }
+
+    /// The panic message of `f`, which must panic.
+    fn panic_message(f: impl FnOnce()) -> String {
+        let err = catch_unwind(AssertUnwindSafe(f)).expect_err("expected a panic");
+        err.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_default()
+    }
+
+    // req: ENG-ARCH-005
+    #[test]
+    fn a_stale_id_never_resolves_to_the_slots_new_entity() {
+        let mut w = world();
+        let old = w.spawn();
+        w.insert(old, A(1));
+        assert!(w.despawn(old));
+        let mut spawned = Vec::new();
+        loop {
+            let e = w.spawn();
+            w.insert(e, A(2));
+            spawned.push(e);
+            if e.index() == old.index() {
+                break;
+            }
+        }
+        assert!(!w.is_alive(old));
+        assert!(w.get::<A>(old).is_none());
+        assert!(w.get_mut::<A>(old).is_none());
+        assert!(!w.has::<A>(old));
+        assert_eq!(w.insert(old, A(3)), None);
+        assert_eq!(w.remove::<A>(old), None);
+        assert!(!w.despawn(old));
+        // The new occupant is untouched by everything done through the old ID.
+        let new = *spawned.last().unwrap();
+        assert_eq!(*w.get::<A>(new).unwrap(), A(2));
+        assert_eq!(w.query::<(Entity, &A)>().count(), spawned.len());
+    }
+
+    // req: ENG-ARCH-005
+    #[test]
+    fn a_slot_at_maximum_generation_is_retired_after_despawn() {
+        let mut w = world();
+        let e = w.spawn();
+        let e = w.force_max_generation(e).unwrap();
+        assert!(w.despawn(e));
+        let slots = w.entities.slot_count();
+        for _ in 0..4 {
+            assert_ne!(w.spawn().index(), e.index());
+        }
+        assert_eq!(w.entities.slot_count(), slots + 4);
+        assert!(!w.is_alive(e));
+    }
+
+    // req: ENG-CORE-003
+    #[test]
+    fn a_mutable_query_while_a_shared_one_is_live_panics() {
+        let mut w = world();
+        let e = w.spawn();
+        w.insert(e, A(1));
+        let msg = panic_message(|| {
+            let _shared = w.query::<&A>();
+            let _ = w.query::<&mut A>();
+        });
+        assert!(msg.contains("`&mut test_a`"), "{msg}");
+        assert!(msg.contains("`&test_a`"), "{msg}");
+    }
+
+    // req: ENG-CORE-003
+    #[test]
+    fn the_same_type_twice_mutably_in_one_query_panics() {
+        let w = world();
+        let msg = panic_message(|| {
+            let _ = w.query::<(&mut A, &mut A)>();
+        });
+        assert!(
+            msg.contains("`&mut test_a` requested while `&mut test_a`"),
+            "{msg}"
+        );
+        // The guard of the first term is released by the unwind.
+        assert_eq!(w.query::<&mut A>().count(), 0);
+    }
+
+    // req: ENG-CORE-003
+    #[test]
+    fn a_mutable_resource_access_while_a_shared_one_is_live_panics() {
+        let mut w = world();
+        w.insert_resource(Score(1));
+        let msg = panic_message(|| {
+            let _shared = w.resource::<Score>();
+            let _ = w.resource_mut::<Score>();
+        });
+        let name = type_name::<Score>();
+        assert!(msg.contains(&format!("`&mut {name}`")), "{msg}");
+        assert!(msg.contains(&format!("`&{name}`")), "{msg}");
+    }
+
+    // req: ENG-CORE-003
+    #[test]
+    fn shared_borrows_of_one_type_coexist() {
+        let mut w = world();
+        let e = w.spawn();
+        w.insert(e, A(7));
+        w.insert_resource(Score(3));
+        let queries: Vec<_> = (0..8).map(|_| w.query::<&A>()).collect();
+        let get = w.get::<A>(e).unwrap();
+        let both = w.query::<(&A, &A)>().count();
+        let resources: Vec<_> = (0..8).map(|_| w.resource::<Score>()).collect();
+        assert_eq!(both, 1);
+        assert_eq!(*get, A(7));
+        assert_eq!(queries.len() + resources.len(), 16);
+    }
+
+    // ENG-CORE-004 also needs the command-buffer insert; the command buffer's tests add the tag.
+    #[test]
+    fn inserting_an_unregistered_component_panics_naming_it() {
+        let mut w = world();
+        let e = w.spawn();
+        let msg = panic_message(|| {
+            w.insert(e, Unregistered);
+        });
+        assert!(msg.contains(type_name::<Unregistered>()), "{msg}");
+    }
+
+    // req: ENG-CORE-021
+    #[test]
+    fn two_types_under_one_name_panic_naming_both() {
+        let mut w = World::new();
+        w.register_transient::<A>("shared_name");
+        let msg = panic_message(|| w.register_transient::<B>("shared_name"));
+        assert!(msg.contains("shared_name"), "{msg}");
+        assert!(msg.contains(type_name::<A>()), "{msg}");
+        assert!(msg.contains(type_name::<B>()), "{msg}");
+    }
+
+    #[test]
+    fn one_type_under_two_names_panics_naming_both() {
+        let mut w = World::new();
+        w.register_transient::<A>("first");
+        let msg = panic_message(|| w.register_transient::<A>("second"));
+        assert!(msg.contains("`first`") && msg.contains("`second`"), "{msg}");
+    }
+
+    // req: ENG-CORE-022
+    #[test]
+    fn registering_after_startup_panics_naming_the_type() {
+        let mut w = world();
+        let msg = panic_message(|| w.register_transient::<Unregistered>("late"));
+        assert!(msg.contains(type_name::<Unregistered>()), "{msg}");
+        assert!(msg.contains("after startup"), "{msg}");
+    }
+
+    // req: ENG-CORE-045
+    #[test]
+    fn a_missing_resource_panics_and_its_checked_access_returns_nothing() {
+        let w = world();
+        let msg = panic_message(|| {
+            let _ = w.resource::<Score>();
+        });
+        assert!(msg.contains(type_name::<Score>()), "{msg}");
+        let msg = panic_message(|| {
+            let _ = w.resource_mut::<Score>();
+        });
+        assert!(msg.contains(type_name::<Score>()), "{msg}");
+        assert!(w.try_resource::<Score>().is_none());
+        assert!(w.try_resource_mut::<Score>().is_none());
+    }
+
+    #[test]
+    fn a_resource_is_replaced_and_removed() {
+        let mut w = world();
+        assert_eq!(w.insert_resource(Score(1)), None);
+        assert_eq!(w.insert_resource(Score(2)), Some(Score(1)));
+        w.resource_mut::<Score>().0 += 1;
+        assert_eq!(*w.resource::<Score>(), Score(3));
+        assert_eq!(w.remove_resource::<Score>(), Some(Score(3)));
+        assert!(!w.contains_resource::<Score>());
+    }
+
+    fn hundred() -> (World, Vec<Entity>) {
+        let mut w = world();
+        let es: Vec<Entity> = (0..100).map(|_| w.spawn()).collect();
+        for (i, &e) in es.iter().enumerate() {
+            w.insert(e, A(i as u32));
+            if i % 2 == 0 {
+                w.insert(e, B);
+            }
+            if i % 3 == 0 {
+                w.insert(e, C);
+            }
+        }
+        (w, es)
+    }
+
+    // req: ENG-CORE-061
+    #[test]
+    fn a_query_returns_exactly_the_entities_its_terms_select() {
+        let (w, es) = hundred();
+        let got: Vec<(Entity, u32)> = w
+            .query::<(Entity, &A, With<B>, Without<C>)>()
+            .map(|(e, a, (), ())| (e, a.0))
+            .collect();
+        let want: Vec<(Entity, u32)> = (0..100u32)
+            .filter(|i| i % 2 == 0 && i % 3 != 0)
+            .map(|i| (es[i as usize], i))
+            .collect();
+        assert_eq!(got, want);
+
+        let all: Vec<(u32, bool)> = w
+            .query::<(&A, Option<&C>)>()
+            .map(|(a, c)| (a.0, c.is_some()))
+            .collect();
+        assert_eq!(all.len(), 100);
+        assert!(all.iter().all(|&(i, c)| c == (i % 3 == 0)));
+    }
+
+    // req: ENG-CORE-061
+    #[test]
+    fn get_through_a_stale_id_returns_nothing_and_get_mut_stamps_only_its_entity() {
+        let (mut w, es) = hundred();
+        let stale = es[10];
+        w.despawn(stale);
+        let reused = w.spawn();
+        w.insert(reused, A(999));
+        assert!(w.get::<A>(stale).is_none());
+
+        let before = w.epoch();
+        let now = w.advance_epoch();
+        w.get_mut::<A>(es[42]).unwrap().0 = 4242;
+        assert_eq!(*w.get::<A>(es[42]).unwrap(), A(4242));
+        for &e in es.iter().filter(|&&e| e != stale) {
+            let want = if e == es[42] { now } else { before };
+            assert_eq!(w.changed_at::<A>(e), Some(want), "{e:?}");
+        }
+        // Read-only access through the wrapper doesn't stamp.
+        w.advance_epoch();
+        assert_eq!(w.get_mut::<A>(es[43]).unwrap().0, 43);
+        assert_eq!(w.changed_at::<A>(es[43]), Some(before));
+    }
+
+    #[test]
+    fn mutable_query_items_write_through() {
+        let (w, _) = hundred();
+        for (mut a, ()) in w.query::<(&mut A, With<B>)>() {
+            a.0 += 1000;
+        }
+        let total = w.query::<&A>().filter(|a| a.0 >= 1000).count();
+        assert_eq!(total, 50);
+    }
+
+    #[test]
+    fn a_query_without_a_required_component_term_panics_naming_its_terms() {
+        let w = world();
+        let msg = panic_message(|| {
+            let _ = w.query::<(Entity, Option<&A>, With<B>)>();
+        });
+        assert!(
+            msg.contains("(Entity, Option<&test_a>, With<test_b>)"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn despawn_removes_every_component() {
+        let (mut w, es) = hundred();
+        w.despawn(es[0]);
+        assert_eq!(w.query::<&A>().count(), 99);
+        assert_eq!(w.query::<&B>().count(), 49);
+        assert_eq!(w.query::<&C>().count(), 33);
+        assert_eq!(w.entity_count(), 99);
+    }
+}

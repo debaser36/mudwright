@@ -1,0 +1,91 @@
+error[E0277]: `(dyn mudwright_ecs::storage::ErasedStorage + 'static)` cannot be sent between threads safely
+ --> tests/ui/fail/world_to_thread.rs:5:24
+  |
+5 |     std::thread::spawn(move || drop(world));
+  |     ------------------ ^^^^^^^^^^^^^^^^^^^ `(dyn mudwright_ecs::storage::ErasedStorage + 'static)` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: the trait `Send` is not implemented for `(dyn mudwright_ecs::storage::ErasedStorage + 'static)`
+  = note: required for `std::ptr::Unique<(dyn mudwright_ecs::storage::ErasedStorage + 'static)>` to implement `Send`
+note: required because it appears within the type `Box<(dyn mudwright_ecs::storage::ErasedStorage + 'static)>`
+ --> $RUST/alloc/src/boxed.rs
+  |
+  | pub struct Box<
+  |            ^^^
+note: required because it appears within the type `PhantomData<Box<(dyn mudwright_ecs::storage::ErasedStorage + 'static)>>`
+ --> $RUST/core/src/marker.rs
+  |
+  | pub struct PhantomData<T: PointeeSized>;
+  |            ^^^^^^^^^^^
+note: required because it appears within the type `alloc::raw_vec::RawVec<Box<(dyn mudwright_ecs::storage::ErasedStorage + 'static)>>`
+ --> $RUST/alloc/src/raw_vec/mod.rs
+  |
+  | pub(crate) struct RawVec<T, A: Allocator = Global> {
+  |                   ^^^^^^
+note: required because it appears within the type `Vec<Box<(dyn mudwright_ecs::storage::ErasedStorage + 'static)>>`
+ --> $RUST/alloc/src/vec/mod.rs
+  |
+  | pub struct Vec<T, #[unstable(feature = "allocator_api", issue = "32838")] A: Allocator = Global> {
+  |            ^^^
+note: required because it appears within the type `World`
+ --> src/world.rs
+  |
+  | pub struct World {
+  |            ^^^^^
+note: required because it's used within this closure
+ --> tests/ui/fail/world_to_thread.rs:5:24
+  |
+5 |     std::thread::spawn(move || drop(world));
+  |                        ^^^^^^^
+note: required by a bound in `spawn`
+ --> $RUST/std/src/thread/functions.rs
+  |
+  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
+  |        ----- required by a bound in this function
+...
+  |     F: Send + 'static,
+  |        ^^^^ required by this bound in `spawn`
+
+error[E0277]: `(dyn Any + 'static)` cannot be sent between threads safely
+ --> tests/ui/fail/world_to_thread.rs:5:24
+  |
+5 |     std::thread::spawn(move || drop(world));
+  |     ------------------ ^^^^^^^^^^^^^^^^^^^ `(dyn Any + 'static)` cannot be sent between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: the trait `Send` is not implemented for `(dyn Any + 'static)`
+  = note: required for `std::ptr::Unique<(dyn Any + 'static)>` to implement `Send`
+note: required because it appears within the type `Box<(dyn Any + 'static)>`
+ --> $RUST/alloc/src/boxed.rs
+  |
+  | pub struct Box<
+  |            ^^^
+  = note: required because it appears within the type `(TypeId, Box<(dyn Any + 'static)>)`
+  = note: required for `hashbrown::raw::RawTable<(TypeId, Box<(dyn Any + 'static)>)>` to implement `Send`
+note: required because it appears within the type `hashbrown::map::HashMap<TypeId, Box<(dyn Any + 'static)>, RandomState>`
+ --> /rust/deps/hashbrown-0.17.1/src/map.rs:182:11
+note: required because it appears within the type `HashMap<TypeId, Box<(dyn Any + 'static)>>`
+ --> $RUST/std/src/collections/hash/map.rs
+  |
+  | pub struct HashMap<
+  |            ^^^^^^^
+note: required because it appears within the type `World`
+ --> src/world.rs
+  |
+  | pub struct World {
+  |            ^^^^^
+note: required because it's used within this closure
+ --> tests/ui/fail/world_to_thread.rs:5:24
+  |
+5 |     std::thread::spawn(move || drop(world));
+  |                        ^^^^^^^
+note: required by a bound in `spawn`
+ --> $RUST/std/src/thread/functions.rs
+  |
+  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
+  |        ----- required by a bound in this function
+...
+  |     F: Send + 'static,
+  |        ^^^^ required by this bound in `spawn`

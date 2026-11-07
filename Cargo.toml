@@ -12,7 +12,9 @@ publish = false
 # `name.workspace = true` (.claude/rules/rust.md).
 [workspace.dependencies]
 mudwright-core = { path = "crates/core" }
+mudwright-ecs = { path = "crates/ecs" }
 glam = "=0.34.1"
+log = "=0.4.35"
 serde_json = "=1.0.154"
 toml = "=1.2.1"
 trybuild = "=1.0.122"

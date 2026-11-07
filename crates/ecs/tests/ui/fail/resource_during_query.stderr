@@ -1,0 +1,9 @@
+error[E0502]: cannot borrow `world` as mutable because it is also borrowed as immutable
+  --> tests/ui/fail/resource_during_query.rs:10:5
+   |
+ 9 |     let query = world.query::<&A>();
+   |                 ----- immutable borrow occurs here
+10 |     world.insert_resource(Score);
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
+11 |     drop(query);
+   |          ----- immutable borrow later used here

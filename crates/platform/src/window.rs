@@ -469,7 +469,14 @@ impl Platform {
     pub fn set_capture(&mut self, mapper: &mut InputMapper, captured: bool) {
         let captured = captured && self.focused;
         // SAFETY: the window is valid.
-        unsafe { sdl::SDL_SetWindowRelativeMouseMode(self.window, captured) };
+        unsafe {
+            sdl::SDL_SetWindowRelativeMouseMode(self.window, captured);
+            if captured {
+                sdl::SDL_HideCursor();
+            } else {
+                sdl::SDL_ShowCursor();
+            }
+        }
         self.captured = captured;
         mapper.set_captured(captured);
     }
@@ -585,12 +592,15 @@ impl Platform {
                 }
                 sdl::SDL_EVENT_WINDOW_FOCUS_GAINED => {
                     self.focused = true;
-                    mapper.focus_gained(&self.held_now());
+                    let mut held = self.held_now();
+                    held.extend(self.held_devices());
+                    mapper.focus_gained(&held);
                     out.push(PlatformEvent::FocusGained);
                 }
                 sdl::SDL_EVENT_WINDOW_FOCUS_LOST => {
                     self.focused = false;
                     sdl::SDL_SetWindowRelativeMouseMode(self.window, false);
+                    sdl::SDL_ShowCursor();
                     self.captured = false;
                     self.rumble.stop_all(Instant::now());
                     self.apply_rumble();

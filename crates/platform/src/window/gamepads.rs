@@ -295,9 +295,10 @@ impl Platform {
         let Some(index) = self.pads.iter().position(|p| p.id == id) else {
             return;
         };
-        let pad = self.pads.remove(index);
+        // The stop reaches SDL while the pad is still open.
         self.rumble.disconnected(id, Instant::now());
         self.apply_rumble();
+        let pad = self.pads.remove(index);
         // SAFETY: the gamepad was open and is closed once.
         unsafe { sdl::SDL_CloseGamepad(pad.handle) };
         mapper.handle(&DeviceEvent::GamepadDisconnected { pad: id });
@@ -415,8 +416,8 @@ impl Platform {
                 unsafe {
                     sdl::SDL_RumbleGamepad(pad.handle, strength(call.low), strength(call.high), ms)
                 };
+                self.rumble_log.push(call);
             }
-            self.rumble_log.push(call);
         }
     }
 
@@ -424,6 +425,73 @@ impl Platform {
     /// record (ENG-PLAT, Testing).
     pub fn take_rumble_log(&mut self) -> Vec<RumbleCall> {
         std::mem::take(&mut self.rumble_log)
+    }
+
+    /// The held state of every open pad and joystick, as events, for reading held state
+    /// fresh when focus returns.
+    pub(super) fn held_devices(&self) -> Vec<DeviceEvent> {
+        let mut held = Vec::new();
+        for pad in &self.pads {
+            for &(raw, button) in &BUTTONS {
+                // SAFETY: the gamepad is open.
+                if unsafe { sdl::SDL_GetGamepadButton(pad.handle, raw) } {
+                    held.push(DeviceEvent::GamepadButton {
+                        pad: pad.id,
+                        button,
+                        down: true,
+                    });
+                }
+            }
+            for raw in 0..sdl::SDL_GAMEPAD_AXIS_COUNT.0 as u8 {
+                let Some(a) = axis(raw) else { continue };
+                // SAFETY: the gamepad is open.
+                let value = unsafe {
+                    sdl::SDL_GetGamepadAxis(pad.handle, sdl::SDL_GamepadAxis(i32::from(raw)))
+                };
+                if value != 0 {
+                    held.push(DeviceEvent::GamepadAxis {
+                        pad: pad.id,
+                        axis: a,
+                        value: axis_value(a, value),
+                    });
+                }
+            }
+        }
+        for j in &self.joysticks {
+            // SAFETY: the joystick is open; the indices are below the counts SDL reports.
+            unsafe {
+                for index in 0..sdl::SDL_GetNumJoystickButtons(j.handle).max(0) {
+                    if sdl::SDL_GetJoystickButton(j.handle, index) {
+                        held.push(DeviceEvent::JoystickButton {
+                            joystick: j.id,
+                            index: index as u8,
+                            down: true,
+                        });
+                    }
+                }
+                for index in 0..sdl::SDL_GetNumJoystickAxes(j.handle).max(0) {
+                    let value = sdl::SDL_GetJoystickAxis(j.handle, index);
+                    if value != 0 {
+                        held.push(DeviceEvent::JoystickAxis {
+                            joystick: j.id,
+                            index: index as u8,
+                            value: (f32::from(value) / 32767.0).clamp(-1.0, 1.0),
+                        });
+                    }
+                }
+                for index in 0..sdl::SDL_GetNumJoystickHats(j.handle).max(0) {
+                    let value = sdl::SDL_GetJoystickHat(j.handle, index);
+                    if value != 0 {
+                        held.push(DeviceEvent::JoystickHat {
+                            joystick: j.id,
+                            index: index as u8,
+                            directions: hat_directions(value),
+                        });
+                    }
+                }
+            }
+        }
+        held
     }
 
     pub(super) fn close_devices(&mut self) {

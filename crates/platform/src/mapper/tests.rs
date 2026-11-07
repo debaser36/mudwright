@@ -330,8 +330,7 @@ fn stick_input_gets_the_dead_zone_curve_sensitivity_and_invert() {
     };
     assert_eq!(read(&mut f, 0.10, 0.0), Vec2::ZERO);
     assert!(close(read(&mut f, 0.575, 0.0).length(), 0.50));
-    let d = 0.6_f32 / 2.0_f32.sqrt();
-    let diag = read(&mut f, d, d);
+    let diag = read(&mut f, 0.6, 0.6);
     assert!(close(diag.x, diag.y));
     assert!(close(read(&mut f, 0.6, 0.0).x, 0.53));
     f.mapper.set_tuning(

@@ -299,10 +299,12 @@ fn rumble_reaches_sdl_and_stops_on_focus_loss_disconnect_and_exit() {
     assert_eq!(p.take_rumble_log()[0].high, 0.5);
     p.rumble(id, 0.0, 0.0, Duration::from_secs(1));
     assert!(p.take_rumble_log()[0].is_stop());
+    assert_eq!(SDL_RUMBLE.lock().unwrap().last(), Some(&(0, 0)));
 
     // Focus loss during a 10 s rumble stops it; a request while unfocused records nothing.
     p.rumble(id, 1.0, 1.0, Duration::from_secs(10));
     p.take_rumble_log();
+    SDL_RUMBLE.lock().unwrap().clear();
     push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_LOST));
     p.poll(&mut m);
     assert!(
@@ -310,6 +312,7 @@ fn rumble_reaches_sdl_and_stops_on_focus_loss_disconnect_and_exit() {
             .iter()
             .any(|c| c.pad == id && c.is_stop())
     );
+    assert_eq!(SDL_RUMBLE.lock().unwrap().last(), Some(&(0, 0)));
     p.rumble(id, 1.0, 1.0, Duration::from_secs(10));
     assert!(p.take_rumble_log().is_empty());
     push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_GAINED));
@@ -318,12 +321,14 @@ fn rumble_reaches_sdl_and_stops_on_focus_loss_disconnect_and_exit() {
     // Entering Exit stops it.
     p.rumble(id, 1.0, 1.0, Duration::from_secs(10));
     p.take_rumble_log();
+    SDL_RUMBLE.lock().unwrap().clear();
     p.stop_rumble();
     assert!(
         p.take_rumble_log()
             .iter()
             .any(|c| c.pad == id && c.is_stop())
     );
+    assert_eq!(SDL_RUMBLE.lock().unwrap().last(), Some(&(0, 0)));
 
     // Disconnecting the pad stops it.
     p.rumble(id, 1.0, 1.0, Duration::from_secs(10));
@@ -523,4 +528,48 @@ fn a_generic_joystick_reports_its_guid_buttons_and_hat() {
             joystick: id,
         }))
     });
+}
+
+// req: ENG-PLAT-006
+#[test]
+#[ignore = "device: X11 display"]
+fn a_stick_held_through_focus_loss_reads_held_when_focus_returns() {
+    if !is_child() {
+        return PrivateDisplay::start(false).run(
+            "window::gamepad_tests::a_stick_held_through_focus_loss_reads_held_when_focus_returns",
+        );
+    }
+    let mut p = Platform::init(&config(Some("x11"))).unwrap();
+    let Play {
+        mapper: mut m,
+        movement,
+        attack,
+    } = play();
+    let pad = Virtual::attach(true, XBOX.0, XBOX.1, c"Held Pad");
+    poll_until(&mut p, &mut m, |e| connected(e).is_some());
+    pad.axis(sdl::SDL_GAMEPAD_AXIS_LEFTY.0, -32767);
+    pad.button(sdl::SDL_GAMEPAD_BUTTON_SOUTH.0, true);
+    poll_until(&mut p, &mut m, |e| {
+        e.iter()
+            .any(|e| matches!(e, PlatformEvent::Device(DeviceEvent::GamepadButton { .. })))
+    });
+    m.route();
+    assert!(m.tick().axis2(movement).y > 0.9);
+
+    push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_LOST));
+    p.poll(&mut m);
+    m.route();
+    let t = m.tick();
+    assert_eq!(t.axis2(movement), Vec2::ZERO);
+    assert!(!t.button(attack).down);
+    // Focus returns with the stick and the button still held and unmoved: both read held,
+    // and the button without a press edge.
+    push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_GAINED));
+    p.poll(&mut m);
+    m.route();
+    let t = m.tick();
+    assert!(t.axis2(movement).y > 0.9, "{:?}", t.axis2(movement));
+    let a = t.button(attack);
+    assert!(a.down && a.presses == 0, "{a:?}");
+    pad.detach();
 }

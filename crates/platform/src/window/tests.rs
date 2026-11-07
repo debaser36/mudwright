@@ -62,6 +62,11 @@ pub(super) struct PrivateDisplay {
 
 impl PrivateDisplay {
     pub(super) fn start(window_manager: bool) -> Self {
+        Self::start_with(window_manager, "1920x1080x24")
+    }
+
+    /// A private display with the given screen, such as `3840x2160x24`.
+    pub(super) fn start_with(window_manager: bool, screen: &str) -> Self {
         use std::io::{BufRead, BufReader};
         let mut xvfb = Command::new("Xvfb")
             .args([
@@ -69,7 +74,7 @@ impl PrivateDisplay {
                 "1",
                 "-screen",
                 "0",
-                "1920x1080x24",
+                screen,
                 "-nolisten",
                 "tcp",
             ])
@@ -432,6 +437,44 @@ fn the_keyboard_layout_is_read_from_the_os_and_follows_a_switch() {
     });
     m.route();
     assert_eq!(m.tick().button(by_label).presses, 1);
+
+    // A Russian layout has no Q: the label binding falls back to QWERTY's Q position.
+    let status = Command::new("setxkbmap")
+        .args(["-layout", "ru"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for _ in 0..200 {
+        p.poll(&mut m);
+        if !p
+            .keyboard_layout()
+            .values()
+            .any(|&k| k == Keycode::from_char('q'))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    p.poll(&mut m);
+    assert!(
+        !p.keyboard_layout()
+            .values()
+            .any(|&k| k == Keycode::from_char('q'))
+    );
+    m.handle(&DeviceEvent::Key {
+        scancode: Scancode::A,
+        keycode: Keycode::from_char('ф'),
+        down: false,
+        repeat: false,
+    });
+    m.handle(&DeviceEvent::Key {
+        scancode: Scancode::Q,
+        keycode: Keycode::from_char('й'),
+        down: true,
+        repeat: false,
+    });
+    m.route();
+    assert_eq!(m.tick().button(by_label).presses, 1);
 }
 
 // req: ENG-PLAT-025
@@ -455,7 +498,7 @@ pub(super) fn window_event(platform: &Platform, ty: sdl::SDL_EventType) -> sdl::
     e
 }
 
-// req: ENG-PLAT-005, ENG-PLAT-048, ENG-PLAT-042
+// req: ENG-PLAT-005, ENG-PLAT-048
 #[test]
 #[ignore = "device: X11 display"]
 fn x11_modes_switch_at_run_time_and_are_restored() {
@@ -468,12 +511,18 @@ fn x11_modes_switch_at_run_time_and_are_restored() {
     let windowed = (p.window_size(), p.window_position());
     let start = Instant::now();
     p.set_mode(WindowMode::BorderlessFullscreen);
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
     assert_eq!(p.mode(), WindowMode::BorderlessFullscreen);
     // The display's own resolution, not a mode change.
     assert_eq!(p.size_in_pixels(), (1920, 1080));
+    let start = Instant::now();
     p.set_mode(WindowMode::Windowed);
     assert!(
-        start.elapsed() < Duration::from_secs(2),
+        start.elapsed() < Duration::from_secs(1),
         "{:?}",
         start.elapsed()
     );
@@ -492,8 +541,7 @@ fn x11_modes_switch_at_run_time_and_are_restored() {
     assert_eq!(p.mode(), WindowMode::BorderlessFullscreen);
     assert_eq!(p.size_in_pixels(), (1920, 1080));
 
-    // ENG-PLAT-042: a display removed while fullscreen leaves the window in borderless
-    // fullscreen on a connected display, at its resolution.
+    // A display-removed event for another display leaves the window as it is.
     let mut removed = sdl::SDL_Event::default();
     removed.display = sdl::SDL_DisplayEvent {
         r#type: sdl::SDL_EVENT_DISPLAY_REMOVED,
@@ -620,6 +668,9 @@ fn capture_gives_relative_motion_and_ends_on_focus_loss() {
     assert!(p.is_captured());
     // SAFETY: the window is valid.
     assert!(unsafe { sdl::SDL_GetWindowRelativeMouseMode(p.window) });
+    // SAFETY: video is initialized.
+    let visible = unsafe { sdl::SDL_CursorVisible() };
+    assert!(!visible, "the cursor is hidden during capture");
     // 1,000 counts of motion in 100 events sum to 1,000.
     for _ in 0..100 {
         let mut e = sdl::SDL_Event::default();
@@ -641,6 +692,9 @@ fn capture_gives_relative_motion_and_ends_on_focus_loss() {
     let events = p.poll(&mut m);
     assert!(events.contains(&PlatformEvent::FocusLost));
     assert!(!p.is_captured());
+    // SAFETY: video is initialized.
+    let visible = unsafe { sdl::SDL_CursorVisible() };
+    assert!(visible, "the cursor is shown again");
     // SAFETY: the window is valid.
     assert!(!unsafe { sdl::SDL_GetWindowRelativeMouseMode(p.window) });
     push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_GAINED));
@@ -694,4 +748,65 @@ fn text_input_turns_on_sdl_and_the_mapper_together() {
     assert!(p.text_input_active() && m.text_input());
     p.set_text_input(&mut m, false);
     assert!(!p.text_input_active() && !m.text_input());
+}
+
+// req: ENG-PLAT-035
+#[test]
+#[ignore = "device: X11 display"]
+fn a_3840x2160_display_at_150_percent_reports_physical_size_and_1_5() {
+    if !is_child() {
+        return PrivateDisplay::start_with(true, "3840x2160x24").run(
+            "window::tests::a_3840x2160_display_at_150_percent_reports_physical_size_and_1_5",
+        );
+    }
+    // Xft.dpi set to 144, as a desktop at 150 % scaling does.
+    let mut xrdb = Command::new("xrdb")
+        .arg("-merge")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        xrdb.stdin
+            .take()
+            .unwrap()
+            .write_all(b"Xft.dpi: 144\n")
+            .unwrap();
+    }
+    assert!(xrdb.wait().unwrap().success());
+    let mut p = Platform::init(&config(Some("x11"))).unwrap();
+    assert_eq!(p.scale_factor(), 1.5);
+    p.set_mode(WindowMode::BorderlessFullscreen);
+    assert_eq!(p.size_in_pixels(), (3840, 2160));
+    assert_eq!(p.scale_factor(), 1.5);
+}
+
+/// The SDL back end without any display: SDL's dummy video driver, so these run in every
+/// test run, also on the Windows CI runner, which runs no device tests.
+#[test]
+fn the_back_end_runs_on_the_dummy_driver() {
+    let mut p = Platform::init(&config(Some("dummy"))).unwrap();
+    assert_eq!(p.display_server(), DisplayServer::Other);
+    assert_eq!(p.minimum_size(), MIN_SIZE);
+    let mut r = ActionRegistry::new();
+    let set = r.add_set("on_foot");
+    let interact = r.add_action(set, "interact", ValueType::Button, false);
+    let mut b = Bindings::new(&r);
+    b.set(interact, Slot::Primary, Some(Binding::key(Scancode::E)));
+    let mut m = InputMapper::new(r);
+    m.set_bindings(b).unwrap();
+    m.enable(&EnabledSets {
+        screens: vec![],
+        state: vec![set],
+    });
+    p.poll(&mut m);
+    push(key_event(&p, i32::from(Scancode::E.0), true));
+    let events = p.poll(&mut m);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::Device(DeviceEvent::Key { .. })))
+    );
+    m.route();
+    assert_eq!(m.tick().button(interact).presses, 1);
 }

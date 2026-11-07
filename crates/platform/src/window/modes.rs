@@ -104,6 +104,13 @@ pub(super) fn usable_bounds(id: sdl::SDL_DisplayID) -> Option<Rect> {
     (ok && r.w > 0 && r.h > 0).then(|| Rect::from_sdl(r))
 }
 
+/// Whether a borderless fullscreen window's display is no longer connected, so it moves
+/// to the primary display (ENG-PLAT-042). SDL reports a window whose display vanished as
+/// on display 0, or on its old ID.
+pub(super) fn fullscreen_display_gone(current: u32, connected: &[u32]) -> bool {
+    current == 0 || !connected.contains(&current)
+}
+
 /// The display a restored window goes to: the saved one if still connected, otherwise
 /// the primary display.
 pub(super) fn target_display(saved: Option<&str>) -> sdl::SDL_DisplayID {
@@ -202,7 +209,8 @@ impl Platform {
         }
         // SAFETY: the window is valid.
         let current = unsafe { sdl::SDL_GetDisplayForWindow(self.window) };
-        if displays().iter().any(|(id, _)| *id == current) {
+        let connected: Vec<u32> = displays().iter().map(|(id, _)| id.0).collect();
+        if !fullscreen_display_gone(current.0, &connected) {
             return;
         }
         // SAFETY: video is initialized and the window is valid.
@@ -261,6 +269,14 @@ impl Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // req: ENG-PLAT-042
+    #[test]
+    fn a_fullscreen_window_moves_only_when_its_display_is_gone() {
+        assert!(!fullscreen_display_gone(2, &[1, 2]));
+        assert!(fullscreen_display_gone(2, &[1]));
+        assert!(fullscreen_display_gone(0, &[1]));
+    }
 
     // req: ENG-PLAT-058
     #[test]

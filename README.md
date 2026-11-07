@@ -32,9 +32,11 @@ Day-to-day development runs on an aarch64 server, with no real GPU. The engine t
 
 To turn CI on:
 
-1. Create a private GitHub repository and add it as `origin`, then push `main` and its tags.
-2. Create a fine-grained personal access token for that repository only, with Contents read and write, Actions read, and Metadata read.
-3. In the dev shell on the server, run `gh auth login --with-token` with that token, then `gh auth setup-git`.
+1. Create a private GitHub repository and add it as `origin`. With an SSH URL (`git@github.com:…`), git pushes with the server's SSH key.
+2. Create a fine-grained personal access token for that repository only, with Actions read and Metadata read. With an HTTPS remote instead, it also needs Contents read and write.
+3. In the dev shell on the server, run `gh auth login --with-token` with that token. With an HTTPS remote, also run `gh auth setup-git`.
+
+The repository is `git@github.com:debaser36/mudwright.git`, a private repository with an SSH remote.
 
 Claude may push only `main` and milestone tags (`m<n>`); a hook blocks every other push.
 

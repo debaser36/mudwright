@@ -17,6 +17,9 @@ ENG-ARCH-012 = { reason = "later:M2", note = "checked on fixtures; the first nat
 ENG-ARCH-037 = { reason = "later:M17", note = "checked on fixtures; render, audio, physics, and UI crates arrive in M11-M17" }
 ENG-ARCH-043 = { reason = "later:M13", note = "importer-registering crates (M4) and the world save-reading module (M7) join the check; assets, content, terrain crates arrive M4-M13" }
 ENG-ARCH-046 = { reason = "later:M19", note = "checked on fixtures; with the editor crate, the workspace check builds with the test game's editor feature on before cargo tree" }
+ENG-CORE-002 = { reason = "later:M7", note = "serialization functions follow ENG-SAVE's schema and closed field types (persistent IDs, entry and asset references), built with saves" }
+ENG-CORE-005 = { reason = "later:M7", note = "as ENG-CORE-002; until then the engine registers `Transform` as transient, and the registry has no serializable registration" }
+ENG-CORE-017 = { reason = "ref-machine", note = "the 100,000-entity chain is built, propagated, teleported, and despawned in a test; its 10 s bound is measured on the reference machine" }
 ENG-CORE-049 = { reason = "later:M19", note = "core test runs; stopping a play test in the test game and comparing render objects needs the editor (M19) and render (M11)" }
 ENG-CORE-054 = { reason = "later:M22", note = "replacement resets the allocator to ascending reuse, checked on a scripted world; loading a real save (M7) after 10 minutes of the benchmark scene (M22)" }
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses no engine crate yet, so it does not yet run on the engine; benchmark scene; CI building the shipped game from the same commit" }

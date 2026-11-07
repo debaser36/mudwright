@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use crate::hierarchy::{Transform, Via};
 use crate::{Entity, World};
 
 type Apply = Box<dyn FnOnce(&mut World)>;
@@ -102,9 +103,11 @@ impl<'c> Commands<'c> {
     ///
     /// # Panics
     ///
-    /// At once, if `T` isn't registered (ENG-CORE-004).
+    /// At once, if `T` isn't registered (ENG-CORE-004), or is `Parent` or `Children`
+    /// (ENG-CORE-036).
     pub fn insert<T: 'static>(&mut self, entity: Entity, value: T) {
         self.world.registry().expect::<T>();
+        self.world.forbid_hierarchy::<T>("inserted");
         self.buffer
             .commands
             .push(Command::Change(Box::new(move |world: &mut World| {
@@ -116,14 +119,35 @@ impl<'c> Commands<'c> {
     ///
     /// # Panics
     ///
-    /// At once, if `T` isn't registered.
+    /// At once, if `T` isn't registered, or is `Parent` or `Children`.
     pub fn remove<T: 'static>(&mut self, entity: Entity) {
         self.world.registry().expect::<T>();
+        self.world.forbid_hierarchy::<T>("removed");
         self.buffer
             .commands
             .push(Command::Change(Box::new(move |world: &mut World| {
                 world.remove::<T>(entity);
             })));
+    }
+
+    /// Records an attach or re-parent of `child` to `parent`. At the flush, one that would
+    /// make `child` its own ancestor is skipped with a warning naming both (ENG-CORE-018).
+    pub fn attach(&mut self, child: Entity, parent: Entity) {
+        self.change(move |world| world.attach_via(child, parent, Via::Buffer));
+    }
+
+    /// Records a detach.
+    pub fn detach(&mut self, entity: Entity) {
+        self.change(move |world| world.detach(entity));
+    }
+
+    /// Records a teleport, checked at the flush: the entity must have a `Transform` by then.
+    pub fn teleport(&mut self, entity: Entity, transform: Transform) {
+        self.change(move |world| world.teleport(entity, transform));
+    }
+
+    fn change(&mut self, apply: impl FnOnce(&mut World) + 'static) {
+        self.buffer.commands.push(Command::Change(Box::new(apply)));
     }
 }
 

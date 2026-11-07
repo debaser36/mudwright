@@ -8,6 +8,7 @@ use mudwright_core::HandleAllocator;
 
 use crate::borrow::{Held, conflict};
 use crate::events::{ErasedQueue, EventQueue, Events};
+use crate::hierarchy::{self, Children, Parent, Propagation, Transform};
 use crate::query::{Query, QueryData};
 use crate::registry::{ComponentId, Registry};
 use crate::removal::{RemovalLog, Removals};
@@ -44,6 +45,8 @@ pub struct World {
     tick: u64,
     /// How many times the world's contents were replaced (ENG-CORE, Change detection).
     replacements: u64,
+    /// Transform propagation's change-detection state.
+    pub(crate) propagation: Propagation,
 }
 
 /// What a consumer that isn't a system remembers of the world it last saw, for
@@ -61,9 +64,10 @@ impl Default for World {
 }
 
 impl World {
-    /// An empty world in startup, at change epoch 1.
+    /// A world in startup, at change epoch 1, with no entities and the engine's hierarchy
+    /// components registered (ENG-CORE, Component registry).
     pub fn new() -> Self {
-        Self {
+        let mut world = Self {
             entities: RefCell::new(HandleAllocator::new()),
             reserved: RefCell::new(HashSet::new()),
             registry: Registry::default(),
@@ -76,7 +80,10 @@ impl World {
             event_names: HashMap::new(),
             tick: 0,
             replacements: 0,
-        }
+            propagation: Propagation::default(),
+        };
+        world.propagation = hierarchy::register(&mut world);
+        world
     }
 
     // --- registry ---
@@ -108,7 +115,7 @@ impl World {
         downcast(self.storages[id.0].as_any())
     }
 
-    fn storage_mut<T: 'static>(&mut self) -> &mut Storage<T> {
+    pub(crate) fn storage_mut<T: 'static>(&mut self) -> &mut Storage<T> {
         let id = self.registry.expect::<T>();
         downcast_mut(self.storages[id.0].as_any_mut())
     }
@@ -213,28 +220,36 @@ impl World {
         self.entities.borrow().live_count() - self.reserved.borrow().len()
     }
 
-    /// Despawns the entity and removes all its components; returns false for a despawned or
-    /// stale ID, which is skipped and logged at debug level.
+    /// Despawns the entity and all its descendants, removing all their components, and takes
+    /// it out of its parent's `Children`; returns false for a despawned or stale ID, which is
+    /// skipped and logged at debug level.
     pub fn despawn(&mut self, entity: Entity) -> bool {
         if !self.is_alive(entity) {
             log::debug!("despawn of {entity:?} skipped: the entity is despawned");
             return false;
         }
-        for id in 0..self.storages.len() {
-            if self.storages[id].remove_entity(entity) {
-                self.log_removal(id, entity);
+        self.unlink(entity);
+        for e in self.subtree(entity) {
+            for id in 0..self.storages.len() {
+                if self.storages[id].remove_entity(e) {
+                    self.log_removal(id, e);
+                }
             }
+            self.entities.get_mut().free(e);
         }
-        self.entities.get_mut().free(entity)
+        true
     }
 
     /// Inserts or replaces the entity's `T`, stamped with the current epoch; returns the old
-    /// value. On a despawned or stale ID it is skipped and logged at debug level.
+    /// value. On a despawned or stale ID it is skipped and logged at debug level. A first
+    /// `Transform` brings `WorldTransform` and `PreviousTransform` and marks the entity
+    /// (ENG-CORE, Hierarchy).
     ///
     /// # Panics
     ///
-    /// If `T` isn't registered (ENG-CORE-004).
+    /// If `T` isn't registered (ENG-CORE-004), or is `Parent` or `Children` (ENG-CORE-036).
     pub fn insert<T: 'static>(&mut self, entity: Entity, value: T) -> Option<T> {
+        self.forbid_hierarchy::<T>("inserted");
         let epoch = self.epoch;
         let alive = self.is_alive(entity);
         let storage = self.storage_mut::<T>();
@@ -245,15 +260,41 @@ impl World {
             );
             return None;
         }
-        storage.insert(entity, value, epoch)
+        let old = storage.insert(entity, value, epoch);
+        if TypeId::of::<T>() == TypeId::of::<Transform>() {
+            self.on_transform_inserted(entity, old.is_none());
+        }
+        old
     }
 
-    /// Removes and returns the entity's `T`, if it has one.
+    /// Removes and returns the entity's `T`, if it has one. Removing `Transform` removes
+    /// `WorldTransform` and `PreviousTransform` too.
     ///
     /// # Panics
     ///
-    /// If `T` isn't registered.
+    /// If `T` isn't registered, or is `Parent` or `Children` (ENG-CORE-036).
     pub fn remove<T: 'static>(&mut self, entity: Entity) -> Option<T> {
+        self.forbid_hierarchy::<T>("removed");
+        let removed = self.remove_unchecked::<T>(entity);
+        if removed.is_some() && TypeId::of::<T>() == TypeId::of::<Transform>() {
+            self.on_transform_removed(entity);
+        }
+        removed
+    }
+
+    /// Panics if `T` is `Parent` or `Children`, which only the hierarchy operations change.
+    pub(crate) fn forbid_hierarchy<T: 'static>(&self, action: &str) {
+        let ty = TypeId::of::<T>();
+        if ty == TypeId::of::<Parent>() || ty == TypeId::of::<Children>() {
+            panic!(
+                "`{}` {action} directly; only attach, detach, and despawn change it",
+                self.registry.name_of::<T>()
+            );
+        }
+    }
+
+    /// Removes the entity's `T`, logging the removal, without the hierarchy's rules.
+    pub(crate) fn remove_unchecked<T: 'static>(&mut self, entity: Entity) -> Option<T> {
         let alive = self.is_alive(entity);
         let storage = self.storage_mut::<T>();
         if !alive {
@@ -403,6 +444,7 @@ impl World {
             log.get_mut().overflow_all();
         }
         self.replacements += 1;
+        self.propagation.seen = 0;
     }
 
     // --- queries ---

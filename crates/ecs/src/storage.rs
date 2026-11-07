@@ -59,6 +59,19 @@ impl<T: 'static> Storage<T> {
         self.dense(entity).map(|d| self.stamps[d].get())
     }
 
+    /// The entity's instance, for engine code that holds the world exclusively, where no
+    /// item can be live.
+    pub(crate) fn peek(&self, entity: Entity) -> Option<cell::Ref<'_, T>> {
+        self.dense(entity).map(|d| self.values[d].borrow())
+    }
+
+    /// The entity's instance for writing, stamped with `epoch`.
+    pub(crate) fn modify(&mut self, entity: Entity, epoch: u64) -> Option<&mut T> {
+        let d = self.dense(entity)?;
+        self.stamps[d].set(epoch);
+        Some(self.values[d].get_mut())
+    }
+
     /// Inserts or replaces the entity's instance, stamped with `epoch`; returns the old value.
     pub(crate) fn insert(&mut self, entity: Entity, value: T, epoch: u64) -> Option<T> {
         if let Some(d) = self.dense(entity) {

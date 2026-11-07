@@ -5,6 +5,7 @@
 mod borrow;
 pub mod commands;
 pub mod events;
+pub mod hierarchy;
 pub mod query;
 pub mod registry;
 pub mod removal;
@@ -17,6 +18,10 @@ pub mod world;
 pub use borrow::{ExclusiveGuard, SharedGuard};
 pub use commands::{CommandBuffer, Commands};
 pub use events::{EVENT_LIMIT, Events};
+pub use hierarchy::{
+    Children, Parent, PreviousTransform, Teleported, Transform, WorldTransform,
+    add_transform_propagation,
+};
 pub use query::{Changed, Query, QueryData, With, Without};
 pub use registry::{ComponentId, ComponentInfo, Registry};
 pub use removal::{REMOVAL_LIMIT, Removals};

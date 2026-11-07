@@ -19,3 +19,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `dep` trybuild: runs the compile-fail tests that ENG-CORE-020 and ENG-CORE-064 accept with, as a dev-dependency of the core crate.
 - `dep` log: the logging facade ENG-CORE-011 names; the ECS crate logs skipped structural changes on stale entity IDs at debug level through it (0.4.35).
 - `spec` ENG-CORE Per-phase timers: a system registered with a budget row its phase doesn't allow panics at startup, naming the system and the row, since the spec said only which rows each phase allows.
+- `defer` ENG-CORE-017: the 100,000-entity chain runs in a test, but its 10 s bound waits for the reference machine (`ref-machine`).

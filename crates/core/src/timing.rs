@@ -16,7 +16,7 @@ pub enum BudgetRow {
     ContentLogic,
     /// Per tick: other gameplay, the row of a tick-phase system that names none.
     OtherGameplay,
-    /// Per frame: engine upkeep.
+    /// Per tick: engine upkeep, such as flushes and transform propagation.
     EngineUpkeep,
     /// Per frame: platform.
     Platform,
@@ -52,12 +52,13 @@ impl BudgetRow {
 
     /// The rows of the per-tick budget table, which pre-tick, tick, and post-tick systems
     /// count toward.
-    pub const PER_TICK: [Self; 5] = [
+    pub const PER_TICK: [Self; 6] = [
         Self::Physics,
         Self::Ai,
         Self::Animation,
         Self::ContentLogic,
         Self::OtherGameplay,
+        Self::EngineUpkeep,
     ];
 
     /// The rows a render-extract system can count toward.

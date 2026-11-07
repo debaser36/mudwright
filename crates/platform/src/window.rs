@@ -18,8 +18,10 @@ pub const FIRST_START_SIZE: (u32, u32) = (1280, 720);
 /// The smallest size of a windowed window.
 pub const MIN_SIZE: (u32, u32) = (640, 360);
 
+mod gamepads;
 mod modes;
 
+pub use gamepads::{FaceLabel, GamepadInfo, GamepadType};
 pub use modes::{Rect, WindowMode, WindowSettings, fit};
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -35,6 +37,11 @@ pub struct WindowConfig {
     pub fail_window_creation: bool,
     /// The saved window settings, or `None` on a first start (ENG-PLAT-048, ENG-PLAT-064).
     pub restore: Option<WindowSettings>,
+    /// Gamepad mapping files in SDL's format, each replacing the mappings of earlier ones
+    /// for a device: the game's file, then the player's (ENG-PLAT-049).
+    pub mapping_files: Vec<std::path::PathBuf>,
+    /// Test hook: the gamepad and joystick subsystem fails to initialize (ENG-PLAT-065).
+    pub fail_gamepad_subsystem: bool,
 }
 
 /// The display server the window runs on.
@@ -111,6 +118,10 @@ pub enum PlatformEvent {
     Pointer(PointerEvent),
     /// Raw device input, for the readers ENG-PLAT, Bindings, lists.
     Device(DeviceEvent),
+    /// A gamepad was connected, or was connected before start (reported in the first frame).
+    GamepadConnected(GamepadInfo),
+    /// A gamepad was disconnected; its held inputs were released without edges.
+    GamepadDisconnected(DeviceId),
 }
 
 /// SDL, initialized, with the engine's one window. Only the main thread uses it: it is
@@ -127,6 +138,10 @@ pub struct Platform {
     focused: bool,
     size: (u32, u32),
     captured: bool,
+    pads: Vec<gamepads::OpenPad>,
+    joysticks: Vec<gamepads::OpenJoystick>,
+    rumble: crate::rumble::Rumble,
+    rumble_log: Vec<crate::rumble::RumbleCall>,
 }
 
 /// The message of SDL's last error.
@@ -217,11 +232,19 @@ impl Platform {
             return Err(PlatformError::NoDisplay { cause: sdl_error() });
         }
         // SAFETY: as above.
-        if !unsafe { sdl::SDL_InitSubSystem(sdl::SDL_INIT_GAMEPAD | sdl::SDL_INIT_JOYSTICK) } {
-            log::warn!(
-                "gamepads and joysticks are unavailable, keyboard and mouse only: {}",
+        let pads_ok = !config.fail_gamepad_subsystem
+            && unsafe { sdl::SDL_InitSubSystem(sdl::SDL_INIT_GAMEPAD | sdl::SDL_INIT_JOYSTICK) };
+        if pads_ok {
+            for file in &config.mapping_files {
+                gamepads::add_mapping_file(file);
+            }
+        } else {
+            let cause = if config.fail_gamepad_subsystem {
+                "initialization failed (test hook)".to_owned()
+            } else {
                 sdl_error()
-            );
+            };
+            log::error!("gamepads and joysticks are unavailable, keyboard and mouse only: {cause}");
         }
 
         // SAFETY: video is initialized; the returned string is static in SDL.
@@ -263,6 +286,10 @@ impl Platform {
             focused: true,
             size: (0, 0),
             captured: false,
+            pads: Vec::new(),
+            joysticks: Vec::new(),
+            rumble: crate::rumble::Rumble::new(),
+            rumble_log: Vec::new(),
         };
         if config.restore.as_ref().map(|r| r.mode) == Some(WindowMode::BorderlessFullscreen) {
             platform.set_mode(WindowMode::BorderlessFullscreen);
@@ -479,10 +506,32 @@ impl Platform {
     /// the engine events.
     pub fn poll(&mut self, mapper: &mut InputMapper) -> Vec<PlatformEvent> {
         let mut out = Vec::new();
+        let mut events = Vec::new();
         let mut event = sdl::SDL_Event::default();
         // SAFETY: `event` is a valid out pointer; SDL_PollEvent runs on the main thread.
         while unsafe { sdl::SDL_PollEvent(&mut event) } {
-            self.translate(&event, mapper, &mut out);
+            events.push(event);
+        }
+        // SDL releases a removed device's held buttons and centers its axes just before
+        // reporting the removal; those inputs end without edges instead (ENG-PLAT, Input
+        // devices), so they are dropped.
+        let removed: Vec<u32> = events
+            .iter()
+            .filter_map(|e| {
+                // SAFETY: every SDL_Event starts with its type, and device events start
+                // with their joystick ID.
+                unsafe {
+                    let ty = sdl::SDL_EventType(e.r#type);
+                    (ty == sdl::SDL_EVENT_GAMEPAD_REMOVED || ty == sdl::SDL_EVENT_JOYSTICK_REMOVED)
+                        .then_some(e.jdevice.which.0)
+                }
+            })
+            .collect();
+        for e in &events {
+            if !removed.is_empty() && device_input_of(e).is_some_and(|id| removed.contains(&id)) {
+                continue;
+            }
+            self.translate(e, mapper, &mut out);
         }
         let hidden = self.window_hidden();
         if hidden != self.hidden {
@@ -543,10 +592,69 @@ impl Platform {
                     self.focused = false;
                     sdl::SDL_SetWindowRelativeMouseMode(self.window, false);
                     self.captured = false;
+                    self.rumble.stop_all(Instant::now());
+                    self.apply_rumble();
                     mapper.focus_lost();
                     out.push(PlatformEvent::FocusLost);
                 }
                 sdl::SDL_EVENT_KEYMAP_CHANGED => mapper.set_layout(self.keyboard_layout()),
+                sdl::SDL_EVENT_GAMEPAD_ADDED => {
+                    self.gamepad_added(event.gdevice.which, mapper, out)
+                }
+                sdl::SDL_EVENT_GAMEPAD_REMOVED => {
+                    self.gamepad_removed(event.gdevice.which, mapper, out);
+                }
+                sdl::SDL_EVENT_GAMEPAD_AXIS_MOTION => {
+                    let a = event.gaxis;
+                    if let Some(e) = self.gamepad_axis(a.which, a.axis, a.value) {
+                        self.device(mapper, out, e);
+                    }
+                }
+                sdl::SDL_EVENT_GAMEPAD_BUTTON_DOWN | sdl::SDL_EVENT_GAMEPAD_BUTTON_UP => {
+                    let b = event.gbutton;
+                    if let Some(e) = self.gamepad_button(b.which, b.button, b.down) {
+                        self.device(mapper, out, e);
+                    }
+                }
+                sdl::SDL_EVENT_JOYSTICK_ADDED => {
+                    self.joystick_added(event.jdevice.which, mapper, out)
+                }
+                sdl::SDL_EVENT_JOYSTICK_REMOVED => {
+                    self.joystick_removed(event.jdevice.which, mapper, out);
+                }
+                sdl::SDL_EVENT_JOYSTICK_AXIS_MOTION
+                    if self.is_generic_joystick(event.jaxis.which) =>
+                {
+                    let a = event.jaxis;
+                    let e = DeviceEvent::JoystickAxis {
+                        joystick: DeviceId(a.which.0),
+                        index: a.axis,
+                        value: (f32::from(a.value) / 32767.0).clamp(-1.0, 1.0),
+                    };
+                    self.device(mapper, out, e);
+                }
+                sdl::SDL_EVENT_JOYSTICK_BUTTON_DOWN | sdl::SDL_EVENT_JOYSTICK_BUTTON_UP
+                    if self.is_generic_joystick(event.jbutton.which) =>
+                {
+                    let b = event.jbutton;
+                    let e = DeviceEvent::JoystickButton {
+                        joystick: DeviceId(b.which.0),
+                        index: b.button,
+                        down: b.down,
+                    };
+                    self.device(mapper, out, e);
+                }
+                sdl::SDL_EVENT_JOYSTICK_HAT_MOTION
+                    if self.is_generic_joystick(event.jhat.which) =>
+                {
+                    let h = event.jhat;
+                    let e = DeviceEvent::JoystickHat {
+                        joystick: DeviceId(h.which.0),
+                        index: h.hat,
+                        directions: gamepads::hat_directions(h.value),
+                    };
+                    self.device(mapper, out, e);
+                }
                 sdl::SDL_EVENT_KEY_DOWN | sdl::SDL_EVENT_KEY_UP => {
                     let k = event.key;
                     let e = DeviceEvent::Key {
@@ -658,6 +766,25 @@ impl Platform {
     }
 }
 
+/// The joystick ID of a gamepad or joystick input event.
+fn device_input_of(e: &sdl::SDL_Event) -> Option<u32> {
+    // SAFETY: every SDL_Event starts with its type, and each arm reads the member it names.
+    unsafe {
+        match sdl::SDL_EventType(e.r#type) {
+            sdl::SDL_EVENT_GAMEPAD_AXIS_MOTION => Some(e.gaxis.which.0),
+            sdl::SDL_EVENT_GAMEPAD_BUTTON_DOWN | sdl::SDL_EVENT_GAMEPAD_BUTTON_UP => {
+                Some(e.gbutton.which.0)
+            }
+            sdl::SDL_EVENT_JOYSTICK_AXIS_MOTION => Some(e.jaxis.which.0),
+            sdl::SDL_EVENT_JOYSTICK_BUTTON_DOWN | sdl::SDL_EVENT_JOYSTICK_BUTTON_UP => {
+                Some(e.jbutton.which.0)
+            }
+            sdl::SDL_EVENT_JOYSTICK_HAT_MOTION => Some(e.jhat.which.0),
+            _ => None,
+        }
+    }
+}
+
 fn mouse_button(index: u8) -> Option<MouseButton> {
     match index {
         1 => Some(MouseButton::Left),
@@ -671,6 +798,7 @@ fn mouse_button(index: u8) -> Option<MouseButton> {
 
 impl Drop for Platform {
     fn drop(&mut self) {
+        self.close_devices();
         // SAFETY: the window is valid and destroyed once, then SDL shuts down.
         unsafe {
             sdl::SDL_DestroyWindow(self.window);
@@ -680,5 +808,7 @@ impl Drop for Platform {
     }
 }
 
+#[cfg(test)]
+mod gamepad_tests;
 #[cfg(test)]
 mod tests;

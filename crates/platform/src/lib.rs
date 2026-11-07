@@ -10,6 +10,7 @@ pub mod mapper;
 pub mod options;
 pub mod pacing;
 pub mod paths;
+pub mod rumble;
 pub mod snapshot;
 pub mod window;
 
@@ -26,8 +27,9 @@ pub use mapper::{EnabledSets, InputMapper, ScreenRead, Tuning};
 pub use options::Options;
 pub use pacing::{FrameCap, FramePacer};
 pub use paths::{Dirs, Environment, GameDir, InstanceLock, Os};
+pub use rumble::{Rumble, RumbleCall};
 pub use snapshot::{ActionValue, ButtonState, InputSnapshot};
 pub use window::{
-    DisplayServer, NativeHandles, Platform, PlatformEvent, PointerEvent, Rect, WindowConfig,
-    WindowMode, WindowSettings, fit, show_error_box, sleep_until,
+    DisplayServer, FaceLabel, GamepadInfo, GamepadType, NativeHandles, Platform, PlatformEvent,
+    PointerEvent, Rect, WindowConfig, WindowMode, WindowSettings, fit, show_error_box, sleep_until,
 };

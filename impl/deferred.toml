@@ -36,6 +36,11 @@ ENG-PLAT-001 = { reason = "later:M17", note = "windows open natively on Weston w
 ENG-PLAT-005 = { reason = "later:M17", note = "switching both ways on X11 with a window manager, and into borderless fullscreen on Weston, is tested; the test game settings screen (M17), Windows, and leaving fullscreen on a real Wayland compositor (Weston headless never leaves it) remain" }
 ENG-PLAT-006 = { reason = "later:M17", note = "held input, capture release, unfocused pads, and the focus events are checked on the mapper and on X11; the test game pause screen comes with the screens (M17)" }
 ENG-PLAT-007 = { reason = "later:M11", note = "a hidden window is reported and takes the 20 fps hidden cap; rendering nothing, the timing capture, and the in-game clock need render (M11), and minimizing on Windows and GNOME a real desktop" }
+ENG-PLAT-008 = { reason = "later:M12", note = "W and the left stick of either of two virtual pads drive one move action with no selection step; the test game character moving needs movement (M12)" }
+ENG-PLAT-009 = { reason = "later:M17", note = "virtual pads and joysticks give connect and disconnect events, 10 times over, and a held button ends without a release edge; the test game showing the message (M17) and real pads on both OSes" }
+ENG-PLAT-010 = { reason = "hardware", note = "type and face labels of virtual Xbox, PlayStation, and Switch Pro pads are reported (A, Cross, B); real controllers and the test game prompt" }
+ENG-PLAT-011 = { reason = "hardware", note = "rumble calls reach SDL with their strengths and duration and replace each other, as the test double records; felt on real Xbox and PlayStation controllers on both OSes" }
+ENG-PLAT-012 = { reason = "optional", note = "gyroscope readings and their 2D delta binding are left out for now; SDL offers them, so adding them changes no existing API" }
 ENG-PLAT-013 = { reason = "hardware", note = "reconnecting under a new instance ID is tested; a real flight stick replugged into another USB port and a restart keep SDL's GUID" }
 ENG-PLAT-014 = { reason = "later:M17", note = "the mapper tracks and reports the last-used type; the test game switching prompts needs the screens (M17); gyroscope readings are not reported yet (ENG-PLAT-012)" }
 ENG-PLAT-015 = { reason = "later:M17", note = "repeats never reach ticks, checked on the mapper; Backspace repeating in a text field needs the UI toolkit (M17)" }
@@ -59,6 +64,8 @@ ENG-PLAT-045 = { reason = "later:M17", note = "text input gating is checked on t
 ENG-PLAT-046 = { reason = "later:M3", note = "no display server and a failed window are fatal errors naming the cause; standard error, the exit code, no crash report, and the message box need the facade (M3)" }
 ENG-PLAT-047 = { reason = "later:M3", note = "SIGTERM and SIGINT arrive as quit requests, not close requests; skipping the handler in Play and Windows logoff need the main loop (M3)" }
 ENG-PLAT-048 = { reason = "hardware", note = "windowed and fullscreen settings, and the primary-display fallback, are restored on X11 and Wayland; a window on a real second display on Windows and X11, and the settings file (M17)" }
+ENG-PLAT-049 = { reason = "later:M22", note = "the player file replaces the game file, which replaces SDL mappings, and a pad only the game file maps becomes a gamepad; a release build shipping the file comes with M22" }
+ENG-PLAT-050 = { reason = "later:M3", note = "focus loss, disconnect, and stop_rumble record stop calls, and unfocused requests record none; the Exit state calling stop_rumble comes with the main loop (M3)" }
 ENG-PLAT-051 = { reason = "later:M3", note = "folder and lock-file errors name the folder and are fatal; the message, exit code, and missing crash report of the test game need the main loop (M3)" }
 ENG-PLAT-052 = { reason = "hardware", note = "capture turns on relative mode, captured motion sums exactly, and focus loss ends capture until requested; device-level injection with OS acceleration on Windows, X11, and Wayland" }
 ENG-PLAT-056 = { reason = "later:M17", note = "the option sets both folders, also in portable mode; a release build writing its settings, log, and shader cache there needs M11 and M17" }
@@ -67,3 +74,4 @@ ENG-PLAT-058 = { reason = "hardware", note = "fitting is tested and a 2560x1440 
 ENG-PLAT-059 = { reason = "later:M17", note = "with a missing Wayland socket SDL falls back to X11 and the log names the failed connection; the test game reaching its main menu needs M3 and M17" }
 ENG-PLAT-060 = { reason = "later:M17", note = "UTF-8 text with Cyrillic and Greek round-trips through the X11 clipboard; pasting between another application and a test game text field (M17) on Windows, Wayland, and X11" }
 ENG-PLAT-064 = { reason = "hardware", note = "the X11 window opens at 1280x720 centered on 1920x1080 with the title and a 640x360 minimum; dragging its edge on Windows and X11 with a window manager" }
+ENG-PLAT-065 = { reason = "later:M3", note = "a malformed line and an unreadable file are logged with the file (and line), and a failed subsystem is logged while keyboard input works; the test game reaching Play needs the main loop (M3)" }

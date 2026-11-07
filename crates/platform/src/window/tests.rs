@@ -14,18 +14,20 @@ use crate::mapper::EnabledSets;
 const CHILD: &str = "MUDWRIGHT_CHILD_TEST";
 const TITLE: &str = "Mudwright Test Game";
 
-fn config(driver: Option<&str>) -> WindowConfig {
+pub(super) fn config(driver: Option<&str>) -> WindowConfig {
     WindowConfig {
         title: TITLE.to_owned(),
         video_driver: driver.map(str::to_owned),
         fail_window_creation: false,
         restore: None,
+        mapping_files: Vec::new(),
+        fail_gamepad_subsystem: false,
     }
 }
 
 /// Runs the test `name` of this binary again in a child process with `env` changed, and
 /// checks that it ran and passed.
-fn run_child(name: &str, env: &[(&str, Option<&str>)]) {
+pub(super) fn run_child(name: &str, env: &[(&str, Option<&str>)]) {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([
         "--exact",
@@ -52,14 +54,14 @@ fn run_child(name: &str, env: &[(&str, Option<&str>)]) {
 
 /// A private Xvfb display at 1920×1080 for one test, so focus changes from other tests'
 /// windows can't reach it, with a window manager (openbox) if asked; stopped on drop.
-struct PrivateDisplay {
+pub(super) struct PrivateDisplay {
     name: String,
     xvfb: std::process::Child,
     wm: Option<std::process::Child>,
 }
 
 impl PrivateDisplay {
-    fn start(window_manager: bool) -> Self {
+    pub(super) fn start(window_manager: bool) -> Self {
         use std::io::{BufRead, BufReader};
         let mut xvfb = Command::new("Xvfb")
             .args([
@@ -109,7 +111,7 @@ impl PrivateDisplay {
     }
 
     /// Runs the test `name` as a child on this display, without Wayland.
-    fn run(&self, name: &str) {
+    pub(super) fn run(&self, name: &str) {
         run_child(
             name,
             &[("DISPLAY", Some(&self.name)), ("WAYLAND_DISPLAY", None)],
@@ -128,7 +130,7 @@ impl Drop for PrivateDisplay {
     }
 }
 
-fn is_child() -> bool {
+pub(super) fn is_child() -> bool {
     std::env::var_os(CHILD).is_some()
 }
 
@@ -147,12 +149,21 @@ impl log::Log for Capture {
 
 static LOG: Capture = Capture(Mutex::new(Vec::new()));
 
-fn capture_log() {
+pub(super) fn capture_log() {
     let _ = log::set_logger(&LOG);
     log::set_max_level(log::LevelFilter::Trace);
 }
 
-fn logged(part: &str) -> bool {
+pub(super) fn logged_count(part: &str) -> usize {
+    LOG.0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|l| l.contains(part))
+        .count()
+}
+
+pub(super) fn logged(part: &str) -> bool {
     LOG.0.lock().unwrap().iter().any(|l| l.contains(part))
 }
 
@@ -262,7 +273,7 @@ fn a_window_that_cant_be_created_is_fatal() {
     Platform::init(&config(Some("x11"))).unwrap();
 }
 
-fn push(event: sdl::SDL_Event) {
+pub(super) fn push(event: sdl::SDL_Event) {
     let mut event = event;
     // SAFETY: `event` is a fully initialized SDL_Event; SDL copies it.
     assert!(unsafe { sdl::SDL_PushEvent(&mut event) });
@@ -433,7 +444,7 @@ fn the_precise_sleep_wakes_at_its_deadline() {
     }
 }
 
-fn window_event(platform: &Platform, ty: sdl::SDL_EventType) -> sdl::SDL_Event {
+pub(super) fn window_event(platform: &Platform, ty: sdl::SDL_EventType) -> sdl::SDL_Event {
     let mut e = sdl::SDL_Event::default();
     e.window = sdl::SDL_WindowEvent {
         r#type: ty,

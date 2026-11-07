@@ -9,10 +9,12 @@ use mudwright_core::math::Vec2;
 use crate::action::{ActionId, ActionRegistry, ActionSetId, AxisRange, ValueType};
 use crate::binding::{Binding, BindingError, Bindings, Input, KeyMatch, Source};
 use crate::device::{
-    DeviceEvent, DeviceId, Direction, GamepadAxis, GamepadButton, JoystickGuid, Keycode,
-    MouseButton, Scancode, Stick,
+    DeviceEvent, DeviceId, DeviceType, Direction, GamepadAxis, GamepadButton, JoystickGuid,
+    Keycode, MouseButton, Scancode, Stick,
 };
 use crate::snapshot::{ActionValue, ButtonState, InputSnapshot};
+
+mod keys;
 
 /// The player's tuning of one axis or delta action (ENG-PLAT, Analog tuning).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,6 +51,9 @@ pub struct ScreenRead {
     pub presses: u32,
     /// Releases since the screen's previous read.
     pub releases: u32,
+    /// For an axis bound to keys: presses of its direction keys since the previous read,
+    /// and their repeats if the action repeats.
+    pub steps: u32,
     /// The action's current value.
     pub value: ActionValue,
 }
@@ -108,6 +113,9 @@ struct Track {
 struct Edges {
     presses: u32,
     releases: u32,
+    /// Key repeats, which only screens read.
+    repeats: u32,
+    steps: u32,
     delta: Vec2,
 }
 
@@ -122,8 +130,21 @@ pub struct InputMapper {
     /// The enabled sets in priority order, the engine's first.
     order: Vec<ActionSetId>,
     owners: HashMap<Owned, ActionId>,
-    layout: HashMap<Keycode, Scancode>,
+    /// The label of each key in the active layout, and the key of each label.
+    layout: HashMap<Scancode, Keycode>,
+    labels: HashMap<Keycode, Scancode>,
     keys: HashSet<Scancode>,
+    /// Keys whose press was seen while the set owning them was enabled by a screen, so
+    /// their repeats count (ENG-PLAT, Key repeat).
+    armed: HashMap<Scancode, ActionSetId>,
+    text_input: bool,
+    /// Keys held that went only to a text field.
+    field_keys: HashSet<Scancode>,
+    focused: bool,
+    /// Events applied as held state read fresh, without edges.
+    replaying: bool,
+    last_used: DeviceType,
+    last_used_changed: bool,
     mouse: HashSet<MouseButton>,
     wheel: f32,
     pulse: Option<Owned>,
@@ -154,7 +175,15 @@ impl InputMapper {
             order: Vec::new(),
             owners: HashMap::new(),
             layout: HashMap::new(),
+            labels: HashMap::new(),
             keys: HashSet::new(),
+            armed: HashMap::new(),
+            text_input: false,
+            field_keys: HashSet::new(),
+            focused: true,
+            replaying: false,
+            last_used: DeviceType::KeyboardMouse,
+            last_used_changed: false,
             mouse: HashSet::new(),
             wheel: 0.0,
             pulse: None,
@@ -199,10 +228,86 @@ impl InputMapper {
         self.tuning[action.index()] = tuning;
     }
 
-    /// Sets the keyboard layout's labels, for label bindings (ENG-PLAT-018).
-    pub fn set_layout(&mut self, layout: HashMap<Keycode, Scancode>) {
+    /// Sets the active keyboard layout: the label of each key. Label bindings resolve
+    /// again at once (ENG-PLAT-018); a label on several keys resolves to the lowest scancode.
+    pub fn set_layout(&mut self, layout: HashMap<Scancode, Keycode>) {
+        let mut keys: Vec<(Scancode, Keycode)> = layout.iter().map(|(&s, &k)| (s, k)).collect();
+        keys.sort();
+        self.labels.clear();
+        for (s, k) in keys {
+            self.labels.entry(k).or_insert(s);
+        }
         self.layout = layout;
         self.rebuild();
+    }
+
+    /// The label of the key a keyboard binding resolves to in the active layout, for
+    /// prompts; `None` if the layout gives that key no label.
+    pub fn key_label(&self, key: KeyMatch) -> Option<Keycode> {
+        self.layout.get(&self.resolve(key)).copied()
+    }
+
+    /// Turns the text input stream on or off. While it is on, keys that produce text, the
+    /// editing keys, and keys pressed with Ctrl or Alt held drive no action (ENG-PLAT-045).
+    pub fn set_text_input(&mut self, on: bool) {
+        self.text_input = on;
+        if !on {
+            self.field_keys.clear();
+        }
+    }
+
+    /// Whether the text input stream is on.
+    pub fn text_input(&self) -> bool {
+        self.text_input
+    }
+
+    /// The window lost focus: every input reads released without edges, capture ends, and
+    /// device events drive nothing until focus returns (ENG-PLAT-006).
+    pub fn focus_lost(&mut self) {
+        self.focused = false;
+        self.captured = false;
+        self.keys.clear();
+        self.mouse.clear();
+        self.field_keys.clear();
+        self.armed.clear();
+        self.wheel = 0.0;
+        for pad in &mut self.pads {
+            pad.buttons.clear();
+            pad.axes = [0.0; GamepadAxis::COUNT];
+        }
+        for j in &mut self.joysticks {
+            j.buttons.clear();
+            j.axes.clear();
+            j.hats.clear();
+        }
+        self.analog_down.clear();
+        self.update_buttons(true);
+    }
+
+    /// The window gained focus; `held` is the device state read fresh, as events, which
+    /// read as held without press edges, and whose later releases give no release edges.
+    pub fn focus_gained(&mut self, held: &[DeviceEvent]) {
+        self.focused = true;
+        self.replaying = true;
+        for event in held {
+            self.handle(event);
+        }
+        self.replaying = false;
+    }
+
+    /// Whether the window has focus, as the mapper was told.
+    pub fn focused(&self) -> bool {
+        self.focused
+    }
+
+    /// The device type the player used last (ENG-PLAT-014).
+    pub fn last_used(&self) -> DeviceType {
+        self.last_used
+    }
+
+    /// The new last-used device type, once per change.
+    pub fn take_last_used_change(&mut self) -> Option<DeviceType> {
+        std::mem::take(&mut self.last_used_changed).then_some(self.last_used)
     }
 
     /// Turns relative mouse motion on or off; outside capture, mouse motion reads zero.
@@ -232,6 +337,8 @@ impl InputMapper {
             }
         }
         self.order = order;
+        let by_screen = &self.by_screen;
+        self.armed.retain(|_, set| by_screen[set.index()]);
         self.rebuild_owners();
         self.update_buttons(true);
     }
@@ -262,30 +369,34 @@ impl InputMapper {
 
     /// Handles one device event.
     pub fn handle(&mut self, event: &DeviceEvent) {
+        let connection = matches!(
+            event,
+            DeviceEvent::GamepadConnected { .. }
+                | DeviceEvent::GamepadDisconnected { .. }
+                | DeviceEvent::JoystickConnected { .. }
+                | DeviceEvent::JoystickDisconnected { .. }
+        );
+        if !self.focused && !connection {
+            return;
+        }
+        if !self.replaying {
+            self.note_use(event);
+        }
+        let silent = self.replaying;
         match *event {
             DeviceEvent::Key {
                 scancode,
                 down,
                 repeat,
                 ..
-            } => {
-                if repeat {
-                    return;
-                }
-                if down {
-                    self.keys.insert(scancode);
-                } else {
-                    self.keys.remove(&scancode);
-                }
-                self.update_buttons(false);
-            }
+            } => self.key(scancode, down, repeat),
             DeviceEvent::MouseButton { button, down } => {
                 if down {
                     self.mouse.insert(button);
                 } else {
                     self.mouse.remove(&button);
                 }
-                self.update_buttons(false);
+                self.update_buttons(silent);
             }
             DeviceEvent::MouseMotion { delta, .. } => {
                 if self.captured {
@@ -325,14 +436,14 @@ impl InputMapper {
                     } else {
                         p.buttons.remove(&button);
                     }
-                    self.update_buttons(false);
+                    self.update_buttons(silent);
                 }
             }
             DeviceEvent::GamepadAxis { pad, axis, value } => {
                 if let Some(p) = self.pads.iter_mut().find(|p| p.id == pad) {
                     p.axes[axis.index()] = value;
                     self.update_analog(pad);
-                    self.update_buttons(false);
+                    self.update_buttons(silent);
                 }
             }
             DeviceEvent::JoystickConnected { joystick, guid } => {
@@ -362,7 +473,7 @@ impl InputMapper {
                     } else {
                         j.buttons.remove(&index);
                     }
-                    self.update_buttons(false);
+                    self.update_buttons(silent);
                 }
             }
             DeviceEvent::JoystickAxis {
@@ -373,7 +484,7 @@ impl InputMapper {
                 if let Some(j) = self.joysticks.iter_mut().find(|j| j.id == joystick) {
                     j.axes.insert(index, value);
                     self.update_analog(joystick);
-                    self.update_buttons(false);
+                    self.update_buttons(silent);
                 }
             }
             DeviceEvent::JoystickHat {
@@ -383,7 +494,7 @@ impl InputMapper {
             } => {
                 if let Some(j) = self.joysticks.iter_mut().find(|j| j.id == joystick) {
                     j.hats.insert(index, directions.clone());
-                    self.update_buttons(false);
+                    self.update_buttons(silent);
                 }
             }
         }
@@ -397,14 +508,20 @@ impl InputMapper {
             return ScreenRead {
                 presses: 0,
                 releases: 0,
+                steps: 0,
                 value: ActionValue::rest(self.registry.value_type(action)),
             };
         }
         let edges = self.frame[action.index()];
+        let repeats = if self.registry.repeats(action) {
+            edges.repeats
+        } else {
+            0
+        };
         let value = match self.registry.value_type(action) {
             ValueType::Button => ActionValue::Button(ButtonState {
                 down: self.tracks[action.index()].down,
-                presses: edges.presses,
+                presses: edges.presses + repeats,
                 releases: edges.releases,
                 held: 0,
             }),
@@ -412,8 +529,9 @@ impl InputMapper {
             _ => self.axis_value(action),
         };
         ScreenRead {
-            presses: edges.presses,
+            presses: edges.presses + repeats,
             releases: edges.releases,
+            steps: edges.steps,
             value,
         }
     }
@@ -489,7 +607,7 @@ impl InputMapper {
         match key {
             KeyMatch::Position(s) => s,
             KeyMatch::Label { keycode, fallback } => {
-                self.layout.get(&keycode).copied().unwrap_or(fallback)
+                self.labels.get(&keycode).copied().unwrap_or(fallback)
             }
         }
     }
@@ -837,5 +955,4 @@ fn invert(mut v: Vec2, tuning: Tuning) -> Vec2 {
 }
 
 #[cfg(test)]
-#[path = "mapper_tests.rs"]
 mod tests;

@@ -33,9 +33,15 @@ ENG-CORE-055 = { reason = "later:M5", note = "effects and the queue that applies
 ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses the core and ECS crates in its tests but has no main loop to run on the engine yet (M3); benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }
+ENG-PLAT-006 = { reason = "later:M17", note = "held input, capture, and unfocused pads are checked on the mapper; the window focus events come with the SDL back end (M2), the test game pause screen with the screens (M17)" }
+ENG-PLAT-013 = { reason = "hardware", note = "reconnecting under a new instance ID is tested; a real flight stick replugged into another USB port and a restart keep SDL's GUID" }
+ENG-PLAT-014 = { reason = "later:M17", note = "the mapper tracks and reports the last-used type; the test game switching prompts needs the screens (M17); gyroscope readings are not reported yet (ENG-PLAT-012)" }
+ENG-PLAT-015 = { reason = "later:M17", note = "repeats never reach ticks, checked on the mapper; Backspace repeating in a text field needs the UI toolkit (M17)" }
 ENG-PLAT-016 = { reason = "later:M22", note = "compile-fail test and scripted snapshots; the test game moving, attacking, and talking from scripted actions comes with M22" }
 ENG-PLAT-020 = { reason = "later:M17", note = "checked on the mapper with screen reads and consumption; the test game dialogue screen picking a reply with E comes with the screens (M17)" }
 ENG-PLAT-021 = { reason = "later:M17", note = "the check and the conflict query are tested; the rebinding screen (M17) and the bindings file reporting file and line (content crate, M5)" }
 ENG-PLAT-022 = { reason = "later:M3", note = "four inputs on jump and two key groups on move are tested on the mapper; the test game firing them needs the main loop (M3)" }
 ENG-PLAT-037 = { reason = "later:M17", note = "checked on the mapper; the test game dialogue screen closing while E is held comes with the screens (M17)" }
+ENG-PLAT-038 = { reason = "later:M17", note = "steps and repeat arming are checked on the mapper; the test game main menu moving focus and the toolkit repeating sticks need the UI (M17)" }
 ENG-PLAT-039 = { reason = "later:M17", note = "key groups on buttons fail the check; the rebinding screen (M17) and the bindings file reporting file and line (content crate, M5)" }
+ENG-PLAT-045 = { reason = "later:M17", note = "text input gating is checked on the mapper; the test game text field moving its caret needs the UI toolkit (M17)" }

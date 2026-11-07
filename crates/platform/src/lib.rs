@@ -8,6 +8,7 @@ pub mod device;
 pub mod error;
 pub mod mapper;
 pub mod options;
+pub mod overrides;
 pub mod pacing;
 pub mod paths;
 pub mod rumble;
@@ -25,6 +26,7 @@ pub use device::{
 pub use error::PlatformError;
 pub use mapper::{EnabledSets, InputMapper, ScreenRead, Tuning};
 pub use options::Options;
+pub use overrides::{Override, OverrideValue, OverrideWarning, Overrides, rebound_key};
 pub use pacing::{FrameCap, FramePacer};
 pub use paths::{Dirs, Environment, GameDir, InstanceLock, Os};
 pub use rumble::{Rumble, RumbleCall};

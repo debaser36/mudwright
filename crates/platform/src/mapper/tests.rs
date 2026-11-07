@@ -1246,3 +1246,25 @@ fn focus_loss_releases_held_input_without_edges() {
     assert_eq!(t.button(f.jump).releases, 0);
     assert_eq!(t.axis2(f.movement), Vec2::ZERO);
 }
+
+// req: ENG-PLAT-017
+#[test]
+fn new_default_bindings_apply_while_running() {
+    let mut f = fixture();
+    let t = frame(&mut f.mapper, &[key(Scancode::SPACE, true)]);
+    assert_eq!(t.button(f.jump).presses, 1);
+    // The bindings file changes jump from Space and J to J alone, and is reloaded.
+    let mut b = f.mapper.bindings().clone();
+    b.set(f.jump, Slot::Primary, Some(Binding::key(Scancode::J)));
+    b.set(f.jump, Slot::Secondary, None);
+    f.mapper.set_bindings(b).unwrap();
+    // Space, still held, is no longer bound: released without an edge.
+    let t = frame(&mut f.mapper, &[]);
+    assert_eq!(t.button(f.jump), ButtonState::default());
+    let t = frame(
+        &mut f.mapper,
+        &[key(Scancode::SPACE, false), key(Scancode::J, true)],
+    );
+    let j = t.button(f.jump);
+    assert_eq!((j.presses, j.releases), (1, 0));
+}

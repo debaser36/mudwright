@@ -452,7 +452,7 @@ impl Bindings {
     }
 }
 
-fn check_one(
+pub(crate) fn check_one(
     binding: &Binding,
     device: DeviceType,
     value_type: ValueType,

@@ -1,0 +1,4 @@
+# The Windows build links the C runtime statically, so the game needs no Visual C++
+# redistributable (ENG-PLAT, Supported OS versions and the Windows build; ENG-PLAT-041).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

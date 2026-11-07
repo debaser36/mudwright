@@ -27,3 +27,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `dep` SDL 3.4.18 binaries (tools/sdl.toml): the Windows CI fetches SDL's official prebuilt VC package and checks its recorded SHA-256, chosen over a source build because the cross toolchain waits on Q-025; the dev shell and Linux CI use nixpkgs' SDL, with pkg-config, setxkbmap, and xkbcomp added to the flake.
 - `dep` openbox in the dev shell: a window manager on private Xvfb displays, since X11 borderless fullscreen needs one; focus-dependent device tests run as child processes on their own Xvfb, because windows of parallel tests on the shared display move focus.
 - `defer` ENG-PLAT-012 (MAY): gyroscope readings left out for now (`optional`); SDL offers them, so adding them later changes no API.
+- `defer` ENG-PLAT-003: blocked on Q-025 (cargo-xwin accepts Microsoft licenses); Windows builds come from the CI runner until it is answered.

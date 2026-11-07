@@ -10,7 +10,8 @@ use crate::storage::{Mut, Ref, Storage};
 use crate::world::World;
 
 /// A query term, or a tuple of them. Implemented for `&T`, `&mut T`, `Option<&T>`,
-/// `Option<&mut T>`, [`Entity`], [`With`], [`Without`], and tuples of up to eight terms.
+/// `Option<&mut T>`, [`Entity`], [`With`], [`Without`], [`Changed`], and tuples of up to eight
+/// terms.
 pub trait QueryData {
     /// The borrowed storages, with their borrow guards.
     type State<'w>;
@@ -27,8 +28,14 @@ pub trait QueryData {
     /// The entities of the first required component term, in dense order.
     fn driver<'w>(state: &Self::State<'w>) -> Option<&'w [Entity]>;
 
-    /// The entity's item, or nothing if the entity fails the term.
-    fn fetch<'w>(state: &Self::State<'w>, entity: Entity, epoch: u64) -> Option<Self::Item<'w>>;
+    /// The entity's item, or nothing if the entity fails the term. Mutable writes stamp
+    /// `epoch`; `Changed` terms pass components stamped after `since`.
+    fn fetch<'w>(
+        state: &Self::State<'w>,
+        entity: Entity,
+        epoch: u64,
+        since: u64,
+    ) -> Option<Self::Item<'w>>;
 
     /// The term as written, with registered names, for panic messages.
     fn describe(world: &World, out: &mut Vec<String>);
@@ -39,6 +46,10 @@ pub struct With<T>(PhantomData<fn() -> T>);
 
 /// Limits a query to entities that lack `T`, without borrowing it.
 pub struct Without<T>(PhantomData<fn() -> T>);
+
+/// Limits a query to entities whose `T` changed after the consumer's last run: stamped
+/// later than its last-run epoch (ENG-CORE, Change detection). Doesn't borrow `T`.
+pub struct Changed<T>(PhantomData<fn() -> T>);
 
 fn shared<T: 'static>(world: &World) -> (&Storage<T>, SharedGuard<'_>) {
     let storage = world.storage::<T>();
@@ -68,7 +79,12 @@ impl<T: 'static> QueryData for &T {
         Some(state.0.entities())
     }
 
-    fn fetch<'w>(state: &Self::State<'w>, entity: Entity, _: u64) -> Option<Self::Item<'w>> {
+    fn fetch<'w>(
+        state: &Self::State<'w>,
+        entity: Entity,
+        _: u64,
+        _: u64,
+    ) -> Option<Self::Item<'w>> {
         state.0.read(entity, None)
     }
 
@@ -89,7 +105,12 @@ impl<T: 'static> QueryData for &mut T {
         Some(state.0.entities())
     }
 
-    fn fetch<'w>(state: &Self::State<'w>, entity: Entity, epoch: u64) -> Option<Self::Item<'w>> {
+    fn fetch<'w>(
+        state: &Self::State<'w>,
+        entity: Entity,
+        epoch: u64,
+        _: u64,
+    ) -> Option<Self::Item<'w>> {
         state.0.write(entity, epoch, None)
     }
 
@@ -110,7 +131,12 @@ impl<T: 'static> QueryData for Option<&T> {
         None
     }
 
-    fn fetch<'w>(state: &Self::State<'w>, entity: Entity, _: u64) -> Option<Self::Item<'w>> {
+    fn fetch<'w>(
+        state: &Self::State<'w>,
+        entity: Entity,
+        _: u64,
+        _: u64,
+    ) -> Option<Self::Item<'w>> {
         Some(state.0.read(entity, None))
     }
 
@@ -131,7 +157,12 @@ impl<T: 'static> QueryData for Option<&mut T> {
         None
     }
 
-    fn fetch<'w>(state: &Self::State<'w>, entity: Entity, epoch: u64) -> Option<Self::Item<'w>> {
+    fn fetch<'w>(
+        state: &Self::State<'w>,
+        entity: Entity,
+        epoch: u64,
+        _: u64,
+    ) -> Option<Self::Item<'w>> {
         Some(state.0.write(entity, epoch, None))
     }
 
@@ -150,7 +181,7 @@ impl QueryData for Entity {
         None
     }
 
-    fn fetch<'w>(_: &Self::State<'w>, entity: Entity, _: u64) -> Option<Self::Item<'w>> {
+    fn fetch<'w>(_: &Self::State<'w>, entity: Entity, _: u64, _: u64) -> Option<Self::Item<'w>> {
         Some(entity)
     }
 
@@ -171,7 +202,12 @@ impl<T: 'static> QueryData for With<T> {
         None
     }
 
-    fn fetch<'w>(state: &Self::State<'w>, entity: Entity, _: u64) -> Option<Self::Item<'w>> {
+    fn fetch<'w>(
+        state: &Self::State<'w>,
+        entity: Entity,
+        _: u64,
+        _: u64,
+    ) -> Option<Self::Item<'w>> {
         state.contains(entity).then_some(())
     }
 
@@ -192,12 +228,43 @@ impl<T: 'static> QueryData for Without<T> {
         None
     }
 
-    fn fetch<'w>(state: &Self::State<'w>, entity: Entity, _: u64) -> Option<Self::Item<'w>> {
+    fn fetch<'w>(
+        state: &Self::State<'w>,
+        entity: Entity,
+        _: u64,
+        _: u64,
+    ) -> Option<Self::Item<'w>> {
         (!state.contains(entity)).then_some(())
     }
 
     fn describe(world: &World, out: &mut Vec<String>) {
         out.push(format!("Without<{}>", world.registry().name_of::<T>()));
+    }
+}
+
+impl<T: 'static> QueryData for Changed<T> {
+    type State<'w> = &'w Storage<T>;
+    type Item<'w> = ();
+
+    fn acquire(world: &World) -> Self::State<'_> {
+        world.storage::<T>()
+    }
+
+    fn driver<'w>(_: &Self::State<'w>) -> Option<&'w [Entity]> {
+        None
+    }
+
+    fn fetch<'w>(
+        state: &Self::State<'w>,
+        entity: Entity,
+        _: u64,
+        since: u64,
+    ) -> Option<Self::Item<'w>> {
+        state.stamp(entity).is_some_and(|s| s > since).then_some(())
+    }
+
+    fn describe(world: &World, out: &mut Vec<String>) {
+        out.push(format!("Changed<{}>", world.registry().name_of::<T>()));
     }
 }
 
@@ -219,8 +286,9 @@ macro_rules! tuple_query {
                 state: &Self::State<'w>,
                 entity: Entity,
                 epoch: u64,
+                since: u64,
             ) -> Option<Self::Item<'w>> {
-                Some(($($t::fetch(&state.$i, entity, epoch)?,)+))
+                Some(($($t::fetch(&state.$i, entity, epoch, since)?,)+))
             }
 
             fn describe(world: &World, out: &mut Vec<String>) {
@@ -246,10 +314,11 @@ pub struct Query<'w, Q: QueryData> {
     entities: &'w [Entity],
     next: usize,
     epoch: u64,
+    since: u64,
 }
 
 impl<'w, Q: QueryData> Query<'w, Q> {
-    pub(crate) fn new(world: &'w World) -> Self {
+    pub(crate) fn new(world: &'w World, since: u64) -> Self {
         let state = Q::acquire(world);
         let Some(entities) = Q::driver(&state) else {
             let mut terms = Vec::new();
@@ -265,6 +334,7 @@ impl<'w, Q: QueryData> Query<'w, Q> {
             entities,
             next: 0,
             epoch: world.epoch(),
+            since,
         }
     }
 }
@@ -275,7 +345,7 @@ impl<'w, Q: QueryData> Iterator for Query<'w, Q> {
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(&entity) = self.entities.get(self.next) {
             self.next += 1;
-            if let Some(item) = Q::fetch(&self.state, entity, self.epoch) {
+            if let Some(item) = Q::fetch(&self.state, entity, self.epoch, self.since) {
                 return Some(item);
             }
         }

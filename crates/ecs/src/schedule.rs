@@ -1,6 +1,6 @@
 //! Systems, phases, and the fixed per-phase system lists (ENG-CORE, Systems and phases).
 
-use std::any::type_name;
+use std::any::{TypeId, type_name};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
@@ -8,6 +8,8 @@ use mudwright_core::BudgetRow;
 
 use crate::World;
 use crate::commands::{CommandBuffer, Commands};
+use crate::registry::{ComponentId, Registry};
+use crate::removal::Removals;
 
 /// The name of the engine's transform propagation system, the last engine system of the
 /// post-tick phase. Systems can be inserted after it, not before it (ENG-CORE-048).
@@ -86,10 +88,11 @@ impl fmt::Display for Phase {
     }
 }
 
-/// What a system receives besides the world: its phase's command buffer and the epoch of its
-/// last run (ENG-CORE, Systems and phases).
+/// What a system receives besides the world: its phase's command buffer, the epoch of its
+/// last run, and its removal cursors (ENG-CORE, Systems and phases).
 pub struct Context<'a> {
     commands: &'a mut CommandBuffer,
+    removals: &'a [RemovalReader],
     system: &'static str,
     phase: Phase,
     last_run: u64,
@@ -100,6 +103,28 @@ impl Context<'_> {
     /// phase. Takes the world shared, so it works while queries are live.
     pub fn commands<'c>(&'c mut self, world: &'c World) -> Commands<'c> {
         Commands::new(self.commands, world)
+    }
+
+    /// The entities whose `T` was removed, directly or by despawning, since this system's
+    /// last removal query of `T`, or an overflow (ENG-CORE, Removal detection).
+    ///
+    /// # Panics
+    ///
+    /// If the system didn't declare `T` with [`SystemConfig::reads_removals`]
+    /// (ENG-CORE-039).
+    pub fn removed<T: 'static>(&self, world: &World) -> Removals {
+        let Some(reader) = self
+            .removals
+            .iter()
+            .find(|r| r.type_id == TypeId::of::<T>())
+        else {
+            panic!(
+                "system `{}` queries removals of `{}`, which it didn't declare",
+                self.system,
+                world.registry().name_of::<T>()
+            );
+        };
+        world.read_removals(reader.component, reader.consumer)
     }
 
     /// The running system's registered name.
@@ -121,6 +146,19 @@ impl Context<'_> {
 
 type SystemFn = Box<dyn FnMut(&mut World, &mut Context<'_>)>;
 
+/// A component type a system declared it reads removals of.
+struct Declared {
+    type_id: TypeId,
+    resolve: fn(&Registry) -> ComponentId,
+}
+
+/// A system's cursor into one removal log.
+struct RemovalReader {
+    type_id: TypeId,
+    component: ComponentId,
+    consumer: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Anchor {
     End,
@@ -135,6 +173,8 @@ struct Registration {
     phase: Phase,
     anchor: Anchor,
     row: Option<BudgetRow>,
+    /// The component types whose removals the system reads.
+    removals: Vec<Declared>,
     run: SystemFn,
 }
 
@@ -165,6 +205,18 @@ impl SystemConfig<'_> {
     /// inserted after it.
     pub fn after(self, name: &'static str) -> Self {
         self.0.anchor = Anchor::After(name);
+        self
+    }
+
+    /// Declares that the system reads removals of `T` (ENG-CORE, Removal detection).
+    pub fn reads_removals<T: 'static>(self) -> Self {
+        let type_id = TypeId::of::<T>();
+        if !self.0.removals.iter().any(|d| d.type_id == type_id) {
+            self.0.removals.push(Declared {
+                type_id,
+                resolve: Registry::expect::<T>,
+            });
+        }
         self
     }
 
@@ -199,6 +251,7 @@ impl ScheduleBuilder {
             phase,
             anchor: Anchor::End,
             row: None,
+            removals: Vec::new(),
             run: Box::new(system),
         };
         if let Some(other) = self.registrations.iter().find(|r| r.name == name) {
@@ -212,16 +265,18 @@ impl ScheduleBuilder {
         let last = self.registrations.len() - 1;
         SystemConfig(&mut self.registrations[last])
     }
-
     /// Resolves every insertion and fixes each phase's system list, logging it at debug
-    /// level. Runs when startup ends.
+    /// level, and gives every declared removal type of `world` its log and each declaring
+    /// system a cursor. Runs when startup ends.
     ///
     /// # Panics
     ///
     /// On an insertion relative to a name missing from its phase (ENG-CORE-023), before a
     /// transform propagation system (ENG-CORE-048), on insertions that form a cycle
-    /// (ENG-CORE-069), and on a budget row its phase doesn't allow (ENG-CORE-037).
-    pub fn build(self) -> Schedule {
+    /// (ENG-CORE-069), on a budget row its phase doesn't allow (ENG-CORE-037), and on an
+    /// unregistered removal type.
+    /// Also panics if a declared removal type isn't registered.
+    pub fn build(self, world: &mut World) -> Schedule {
         let mut by_phase: [Vec<Registration>; 4] = Default::default();
         for registration in self.registrations {
             by_phase[registration.phase.index()].push(registration);
@@ -234,6 +289,18 @@ impl ScheduleBuilder {
                     name: r.name,
                     run: r.run,
                     last_run: 0,
+                    removals: r
+                        .removals
+                        .iter()
+                        .map(|d| {
+                            let component = (d.resolve)(world.registry());
+                            RemovalReader {
+                                type_id: d.type_id,
+                                component,
+                                consumer: world.add_removal_consumer(component),
+                            }
+                        })
+                        .collect(),
                 })
                 .collect(),
             commands: CommandBuffer::new(),
@@ -373,6 +440,7 @@ struct SystemSlot {
     row: BudgetRow,
     run: SystemFn,
     last_run: u64,
+    removals: Vec<RemovalReader>,
 }
 
 struct PhaseList {
@@ -411,11 +479,14 @@ impl Schedule {
             let epoch = world.advance_epoch();
             let mut context = Context {
                 commands: &mut list.commands,
+                removals: &system.removals,
                 system: system.name,
                 phase,
                 last_run: system.last_run,
             };
+            world.set_since(system.last_run);
             (system.run)(world, &mut context);
+            world.set_since(0);
             system.last_run = epoch;
         }
         list.commands.flush(world);
@@ -474,7 +545,7 @@ mod tests {
         add(&mut b, Phase::Tick, "game_after_2").after("engine_e");
         add(&mut b, Phase::Tick, "game_after_late").after("game_late");
         add(&mut b, Phase::Tick, "game_late");
-        let mut s = b.build();
+        let mut s = b.build(&mut World::new());
         let expected = [
             "game_before",
             "engine_e",
@@ -507,7 +578,7 @@ mod tests {
         add(&mut b, Phase::PostTick, "x").after("e");
         add(&mut b, Phase::PostTick, "y").after("e");
         add(&mut b, Phase::PostTick, "z").after("x");
-        let s = b.build();
+        let s = b.build(&mut World::new());
         assert_eq!(names(&s, Phase::PostTick), ["e", "x", "z", "y"]);
         assert_eq!(
             logged(Phase::PostTick),
@@ -523,7 +594,7 @@ mod tests {
         add(&mut b, Phase::Tick, "present");
         add(&mut b, Phase::PreTick, "elsewhere");
         add(&mut b, Phase::Tick, "inserted").after("missing_system");
-        let msg = panic_message(|| drop(b.build()));
+        let msg = panic_message(|| drop(b.build(&mut World::new())));
         assert!(
             msg.contains("`inserted`") && msg.contains("`missing_system`"),
             "{msg}"
@@ -533,7 +604,7 @@ mod tests {
         let mut b = ScheduleBuilder::new();
         add(&mut b, Phase::PreTick, "elsewhere");
         add(&mut b, Phase::Tick, "inserted").before("elsewhere");
-        let msg = panic_message(|| drop(b.build()));
+        let msg = panic_message(|| drop(b.build(&mut World::new())));
         assert!(
             msg.contains("`inserted`") && msg.contains("`elsewhere`"),
             "{msg}"
@@ -565,7 +636,7 @@ mod tests {
         add(&mut b, Phase::Tick, "anchor");
         add(&mut b, Phase::Tick, "sys_a").before("sys_b");
         add(&mut b, Phase::Tick, "sys_b").before("sys_a");
-        let msg = panic_message(|| drop(b.build()));
+        let msg = panic_message(|| drop(b.build(&mut World::new())));
         assert!(msg.contains("`sys_a`") && msg.contains("`sys_b`"), "{msg}");
         assert!(!msg.contains("`anchor`"), "{msg}");
 
@@ -575,7 +646,7 @@ mod tests {
         add(&mut b, Phase::Tick, "sys_p").after("sys_q");
         add(&mut b, Phase::Tick, "sys_q").after("sys_r");
         add(&mut b, Phase::Tick, "sys_r").after("sys_p");
-        let msg = panic_message(|| drop(b.build()));
+        let msg = panic_message(|| drop(b.build(&mut World::new())));
         for name in ["`sys_p`", "`sys_q`", "`sys_r`"] {
             assert!(msg.contains(name), "{msg}");
         }
@@ -595,7 +666,7 @@ mod tests {
             let mut b = ScheduleBuilder::new();
             add(&mut b, phase, name);
             add(&mut b, phase, "game_early").before(name);
-            let msg = panic_message(|| drop(b.build()));
+            let msg = panic_message(|| drop(b.build(&mut World::new())));
             assert!(
                 msg.contains("`game_early`") && msg.contains(&format!("`{name}`")),
                 "{msg}"
@@ -604,7 +675,7 @@ mod tests {
             let mut b = ScheduleBuilder::new();
             add(&mut b, phase, name);
             add(&mut b, phase, "game_late").after(name);
-            let mut s = b.build();
+            let mut s = b.build(&mut World::new());
             let mut w = world();
             s.run_phase(&mut w, phase);
             assert_eq!(w.resource::<Ran>().0, [name, "game_late"]);
@@ -623,7 +694,7 @@ mod tests {
         add(&mut b, Phase::RenderExtract, TRANSFORM_PROPAGATION_LATE);
         add(&mut b, Phase::RenderExtract, "particles").counts_toward(BudgetRow::Vfx);
         add(&mut b, Phase::RenderExtract, "game_extract");
-        let s = b.build();
+        let s = b.build(&mut World::new());
         for phase in Phase::ALL {
             let line = logged(phase);
             for (name, row) in s.order(phase) {
@@ -637,11 +708,11 @@ mod tests {
 
         let mut b = ScheduleBuilder::new();
         add(&mut b, Phase::RenderExtract, "misplaced").counts_toward(BudgetRow::Ai);
-        let msg = panic_message(|| drop(b.build()));
+        let msg = panic_message(|| drop(b.build(&mut World::new())));
         assert!(msg.contains("`misplaced`") && msg.contains("`ai`"), "{msg}");
         let mut b = ScheduleBuilder::new();
         add(&mut b, Phase::Tick, "misplaced").counts_toward(BudgetRow::Audio);
-        let msg = panic_message(|| drop(b.build()));
+        let msg = panic_message(|| drop(b.build(&mut World::new())));
         assert!(
             msg.contains("`misplaced`") && msg.contains("`audio`"),
             "{msg}"
@@ -659,7 +730,7 @@ mod tests {
                 w.resource_mut::<Vec<(u64, u64)>>().push(seen);
             },
         );
-        let mut s = b.build();
+        let mut s = b.build(&mut World::new());
         let mut w = World::new();
         w.insert_resource(Vec::<(u64, u64)>::new());
         s.run_phase(&mut w, Phase::Tick);

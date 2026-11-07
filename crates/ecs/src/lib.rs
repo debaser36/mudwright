@@ -6,6 +6,7 @@ mod borrow;
 pub mod commands;
 pub mod query;
 pub mod registry;
+pub mod removal;
 pub mod schedule;
 mod storage;
 #[cfg(test)]
@@ -14,8 +15,9 @@ pub mod world;
 
 pub use borrow::{ExclusiveGuard, SharedGuard};
 pub use commands::{CommandBuffer, Commands};
-pub use query::{Query, QueryData, With, Without};
+pub use query::{Changed, Query, QueryData, With, Without};
 pub use registry::{ComponentId, ComponentInfo, Registry};
+pub use removal::{REMOVAL_LIMIT, Removals};
 pub use schedule::{
     Context, Phase, Schedule, ScheduleBuilder, SystemConfig, TRANSFORM_PROPAGATION,
     TRANSFORM_PROPAGATION_LATE,

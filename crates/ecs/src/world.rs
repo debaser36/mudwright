@@ -8,7 +8,8 @@ use mudwright_core::HandleAllocator;
 
 use crate::borrow::{Held, conflict};
 use crate::query::{Query, QueryData};
-use crate::registry::Registry;
+use crate::registry::{ComponentId, Registry};
+use crate::removal::{RemovalLog, Removals};
 use crate::storage::{ErasedStorage, Mut, Ref, Storage};
 use crate::{Entity, EntityKind};
 
@@ -29,6 +30,10 @@ pub struct World {
     storages: Vec<Box<dyn ErasedStorage>>,
     resources: HashMap<TypeId, Box<dyn Any>>,
     epoch: u64,
+    /// The epoch `Changed` terms of [`World::query`] compare against.
+    since: u64,
+    /// The removal log of each component type a system declared, by component ID.
+    removal_logs: Vec<Option<RefCell<RemovalLog>>>,
 }
 
 impl Default for World {
@@ -47,6 +52,8 @@ impl World {
             storages: Vec::new(),
             resources: HashMap::new(),
             epoch: 1,
+            since: 0,
+            removal_logs: Vec::new(),
         }
     }
 
@@ -101,14 +108,51 @@ impl World {
     ///
     /// # Panics
     ///
-    /// If `T` isn't registered, or its storage is borrowed exclusively.
+    /// If `T` isn't registered.
     pub fn changed_at<T: 'static>(&self, entity: Entity) -> Option<u64> {
-        let storage = self.storage::<T>();
-        let _guard = storage.flag.shared().unwrap_or_else(|held| {
-            conflict(&format!("&{}", storage.name), &held.term(storage.name))
-        });
-        let cell = storage.cell(entity)?;
-        cell.try_borrow().ok().map(|s| s.stamp)
+        self.storage::<T>().stamp(entity)
+    }
+
+    /// Sets the epoch that [`World::query`]'s `Changed` terms compare against: the running
+    /// system's last-run epoch, 0 outside a system.
+    pub(crate) fn set_since(&mut self, since: u64) {
+        self.since = since;
+    }
+
+    // --- removal detection ---
+
+    /// Adds a consumer of `id`'s removal log, creating the log; returns the consumer's index.
+    pub(crate) fn add_removal_consumer(&mut self, id: ComponentId) -> usize {
+        if self.removal_logs.len() <= id.0 {
+            self.removal_logs.resize_with(id.0 + 1, || None);
+        }
+        self.removal_logs[id.0]
+            .get_or_insert_with(Default::default)
+            .get_mut()
+            .add_consumer()
+    }
+
+    /// The consumer's unread removals of `id`, or an overflow; marks them read.
+    pub(crate) fn read_removals(&self, id: ComponentId, consumer: usize) -> Removals {
+        match self.removal_logs.get(id.0) {
+            Some(Some(log)) => log.borrow_mut().read(consumer),
+            _ => unreachable!("removal consumer of an unlogged component"),
+        }
+    }
+
+    /// The number of entries `T`'s removal log keeps, 0 if no system declared `T`.
+    pub fn removal_log_len<T: 'static>(&self) -> usize {
+        let id = self.registry.expect::<T>();
+        match self.removal_logs.get(id.0) {
+            Some(Some(log)) => log.borrow().len(),
+            _ => 0,
+        }
+    }
+
+    fn log_removal(&mut self, id: usize, entity: Entity) {
+        if let Some(Some(log)) = self.removal_logs.get_mut(id) {
+            log.get_mut().push(entity);
+        }
     }
 
     // --- entities ---
@@ -154,8 +198,10 @@ impl World {
             log::debug!("despawn of {entity:?} skipped: the entity is despawned");
             return false;
         }
-        for storage in &mut self.storages {
-            storage.remove_entity(entity);
+        for id in 0..self.storages.len() {
+            if self.storages[id].remove_entity(entity) {
+                self.log_removal(id, entity);
+            }
         }
         self.entities.get_mut().free(entity)
     }
@@ -195,7 +241,12 @@ impl World {
             );
             return None;
         }
-        storage.remove(entity)
+        let removed = storage.remove(entity);
+        if removed.is_some() {
+            let id = self.registry.expect::<T>();
+            self.log_removal(id.0, entity);
+        }
+        removed
     }
 
     /// Whether the entity has a `T`.
@@ -210,14 +261,25 @@ impl World {
     // --- queries ---
 
     /// A query over every entity its terms select, such as `(Entity, &mut A, With<B>)`
-    /// (ENG-CORE, Queries and borrowing). Its borrows last until it is dropped.
+    /// (ENG-CORE, Queries and borrowing). Its borrows last until it is dropped. Its `Changed`
+    /// terms compare against the running system's last-run epoch, 0 outside a system.
     ///
     /// # Panics
     ///
     /// On a borrow conflict (ENG-CORE-003), an unregistered type, or without a required
     /// component term.
     pub fn query<Q: QueryData>(&self) -> Query<'_, Q> {
-        Query::new(self)
+        Query::new(self, self.since)
+    }
+
+    /// A query whose `Changed` terms compare against `since`, for consumers that aren't
+    /// systems and keep their own last-seen epoch (ENG-CORE, Change detection).
+    ///
+    /// # Panics
+    ///
+    /// As [`World::query`].
+    pub fn query_since<Q: QueryData>(&self, since: u64) -> Query<'_, Q> {
+        Query::new(self, since)
     }
 
     /// The entity's `T`, or nothing if the entity is missing, stale, or lacks it. Borrows

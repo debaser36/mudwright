@@ -3,23 +3,18 @@
 //! Each component instance sits in its own `RefCell`, so a query can hand out mutable access
 //! to many instances at once without `unsafe`. The storage's own borrow flag is what detects
 //! conflicts between queries (ENG-CORE-003); an instance's cell only guards an item kept
-//! alive after its query was dropped.
+//! alive after its query was dropped. Change stamps sit beside the instances in plain
+//! `Cell`s, so a `Changed` filter reads them while a mutable item holds the instance.
 
 use std::any::Any;
-use std::cell::{self, RefCell};
+use std::cell::{self, Cell, RefCell};
 use std::ops::{Deref, DerefMut};
 
 use crate::Entity;
 use crate::borrow::{BorrowFlag, ExclusiveGuard, SharedGuard};
 
-/// One component instance and the change epoch it was last changed at.
-pub(crate) struct Slot<T> {
-    pub(crate) value: T,
-    pub(crate) stamp: u64,
-}
-
-/// The storage of one component type: a dense array of instances, the entity of each, and a
-/// map from entity slot index to dense position.
+/// The storage of one component type: a dense array of instances, the entity and change
+/// stamp of each, and a map from entity slot index to dense position.
 /// Unnameable outside the crate: it appears in [`crate::QueryData`] states only.
 pub struct Storage<T> {
     pub(crate) name: &'static str,
@@ -27,7 +22,9 @@ pub struct Storage<T> {
     /// Dense position plus one, by entity slot index; 0 is absent.
     sparse: Vec<u32>,
     entities: Vec<Entity>,
-    slots: Vec<RefCell<Slot<T>>>,
+    values: Vec<RefCell<T>>,
+    /// The change epoch each instance was last changed at.
+    stamps: Vec<Cell<u64>>,
 }
 
 impl<T: 'static> Storage<T> {
@@ -37,7 +34,8 @@ impl<T: 'static> Storage<T> {
             flag: BorrowFlag::default(),
             sparse: Vec::new(),
             entities: Vec::new(),
-            slots: Vec::new(),
+            values: Vec::new(),
+            stamps: Vec::new(),
         }
     }
 
@@ -56,12 +54,16 @@ impl<T: 'static> Storage<T> {
         self.dense(entity).is_some()
     }
 
+    /// The epoch the entity's instance was last changed at, if it has one.
+    pub(crate) fn stamp(&self, entity: Entity) -> Option<u64> {
+        self.dense(entity).map(|d| self.stamps[d].get())
+    }
+
     /// Inserts or replaces the entity's instance, stamped with `epoch`; returns the old value.
     pub(crate) fn insert(&mut self, entity: Entity, value: T, epoch: u64) -> Option<T> {
         if let Some(d) = self.dense(entity) {
-            let slot = self.slots[d].get_mut();
-            slot.stamp = epoch;
-            return Some(std::mem::replace(&mut slot.value, value));
+            self.stamps[d].set(epoch);
+            return Some(std::mem::replace(self.values[d].get_mut(), value));
         }
         let index = entity.index() as usize;
         if self.sparse.len() <= index {
@@ -72,10 +74,8 @@ impl<T: 'static> Storage<T> {
         };
         self.sparse[index] = position;
         self.entities.push(entity);
-        self.slots.push(RefCell::new(Slot {
-            value,
-            stamp: epoch,
-        }));
+        self.values.push(RefCell::new(value));
+        self.stamps.push(Cell::new(epoch));
         None
     }
 
@@ -84,17 +84,13 @@ impl<T: 'static> Storage<T> {
         let d = self.dense(entity)?;
         self.sparse[entity.index() as usize] = 0;
         self.entities.swap_remove(d);
-        let slot = self.slots.swap_remove(d).into_inner();
+        self.stamps.swap_remove(d);
+        let value = self.values.swap_remove(d).into_inner();
         if let Some(&moved) = self.entities.get(d) {
             // Fits: it held a larger position before the move.
             self.sparse[moved.index() as usize] = (d + 1) as u32;
         }
-        Some(slot.value)
-    }
-
-    /// The entity's instance cell.
-    pub(crate) fn cell(&self, entity: Entity) -> Option<&RefCell<Slot<T>>> {
-        self.dense(entity).map(|d| &self.slots[d])
+        Some(value)
     }
 
     /// Shared access to the entity's instance.
@@ -103,12 +99,12 @@ impl<T: 'static> Storage<T> {
         entity: Entity,
         guard: Option<SharedGuard<'w>>,
     ) -> Option<Ref<'w, T>> {
-        let cell = self.cell(entity)?;
-        let Ok(slot) = cell.try_borrow() else {
+        let d = self.dense(entity)?;
+        let Ok(value) = self.values[d].try_borrow() else {
             outlived(self.name, entity)
         };
         Some(Ref {
-            value: cell::Ref::map(slot, |s| &s.value),
+            value,
             _guard: guard,
         })
     }
@@ -120,12 +116,13 @@ impl<T: 'static> Storage<T> {
         epoch: u64,
         guard: Option<ExclusiveGuard<'w>>,
     ) -> Option<Mut<'w, T>> {
-        let cell = self.cell(entity)?;
-        let Ok(slot) = cell.try_borrow_mut() else {
+        let d = self.dense(entity)?;
+        let Ok(value) = self.values[d].try_borrow_mut() else {
             outlived(self.name, entity)
         };
         Some(Mut {
-            slot,
+            value,
+            stamp: &self.stamps[d],
             epoch,
             _guard: guard,
         })
@@ -178,7 +175,8 @@ impl<T> Deref for Ref<'_, T> {
 /// Mutable access to one component instance; its first mutable dereference stamps the
 /// instance with the current change epoch (ENG-CORE, Change detection).
 pub struct Mut<'w, T> {
-    slot: cell::RefMut<'w, Slot<T>>,
+    value: cell::RefMut<'w, T>,
+    stamp: &'w Cell<u64>,
     epoch: u64,
     _guard: Option<ExclusiveGuard<'w>>,
 }
@@ -187,14 +185,14 @@ impl<T> Deref for Mut<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        &self.slot.value
+        &self.value
     }
 }
 
 impl<T> DerefMut for Mut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.slot.stamp = self.epoch;
-        &mut self.slot.value
+        self.stamp.set(self.epoch);
+        &mut self.value
     }
 }
 

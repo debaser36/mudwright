@@ -157,7 +157,7 @@ mod tests {
     fn run_once(w: &mut World, system: impl FnMut(&mut World, &mut Context<'_>) + 'static) {
         let mut b = ScheduleBuilder::new();
         b.add(Phase::Tick, "test_system", system);
-        b.build().run_phase(w, Phase::Tick);
+        b.build(w).run_phase(w, Phase::Tick);
     }
 
     // req: ENG-CORE-015
@@ -202,7 +202,7 @@ mod tests {
                 drop(query);
             });
         }
-        b.build().run_phase(&mut w, Phase::Tick);
+        b.build(&mut w).run_phase(&mut w, Phase::Tick);
 
         assert!(!w.is_alive(victim));
         assert_eq!(w.entity_count(), 1);

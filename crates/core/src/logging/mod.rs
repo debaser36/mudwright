@@ -1,0 +1,416 @@
+//! The log sink: every `log` line goes to an in-memory buffer that a worker job writes to the
+//! log file, to standard error, and to the ring buffer the crash report reads (ENG-CORE,
+//! Logging).
+
+pub mod filter;
+
+use std::collections::VecDeque;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use log::{Level, Log, Metadata, Record};
+
+pub use filter::{ENGINE_CRATES, Filter};
+
+use crate::jobs::{JobClass, WorkerPool};
+
+/// The most bytes the buffer holds; lines beyond it are dropped and counted (ENG-CORE-062).
+pub const BUFFER_LIMIT: usize = 4 * 1024 * 1024;
+/// The log lines the ring buffer keeps for the crash report (ENG-ARCH, Error handling and
+/// panics).
+pub const RING_LINES: usize = 200;
+/// The most messages the audio callback's queue holds.
+pub const AUDIO_QUEUE: usize = 1_024;
+/// The lines the writer takes out of the buffer at a time.
+const BATCH_LINES: usize = 256;
+
+/// The game's log file, in the user data directory.
+pub const LOG_FILE: &str = "log.txt";
+/// The previous run's log file.
+pub const LOG_BACKUP: &str = "log.previous.txt";
+/// Cook mode's log file.
+pub const COOK_LOG: &str = "cook.log";
+
+/// How the sink starts.
+pub struct LogConfig {
+    /// The user data directory, which holds the log files.
+    pub dir: PathBuf,
+    /// Cook mode: log to `cook.log` and leave the game's log file and backup alone.
+    pub cook: bool,
+    /// The value of `MUDWRIGHT_LOG`.
+    pub filter: Option<String>,
+    /// Standard error, where one is attached; tests pass their own writer.
+    pub stderr: Option<Box<dyn Write + Send>>,
+}
+
+impl LogConfig {
+    /// The configuration of a game start: the environment's `MUDWRIGHT_LOG` and the
+    /// process's standard error.
+    pub fn new(dir: impl Into<PathBuf>, cook: bool) -> Self {
+        Self {
+            dir: dir.into(),
+            cook,
+            filter: std::env::var("MUDWRIGHT_LOG").ok(),
+            stderr: Some(Box::new(io::stderr())),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Buffer {
+    lines: VecDeque<String>,
+    bytes: usize,
+    dropped: u64,
+}
+
+impl Buffer {
+    fn push(&mut self, line: String) {
+        if self.bytes + line.len() > BUFFER_LIMIT {
+            self.dropped += 1;
+            return;
+        }
+        if self.dropped > 0 {
+            let report = dropped_report(self.dropped);
+            self.dropped = 0;
+            self.push(report);
+        }
+        self.bytes += line.len();
+        self.lines.push_back(line);
+    }
+
+    /// Takes up to `n` lines. Once the buffer is empty, the count of lines dropped since the
+    /// last report follows them, so it lands where they would have been.
+    fn take(&mut self, n: usize) -> Vec<String> {
+        let n = n.min(self.lines.len());
+        let mut batch: Vec<String> = self.lines.drain(..n).collect();
+        self.bytes -= batch.iter().map(String::len).sum::<usize>();
+        if self.lines.is_empty() && self.dropped > 0 {
+            batch.push(dropped_report(std::mem::take(&mut self.dropped)));
+        }
+        batch
+    }
+}
+
+/// The file the writer appends to, or none once it failed.
+struct FileState {
+    path: PathBuf,
+    file: Option<File>,
+}
+
+/// The log sink. It implements [`Log`]; [`install`] makes it the process's logger.
+pub struct LogSink {
+    filter: Filter,
+    start: Instant,
+    buffer: Mutex<Buffer>,
+    ring: Mutex<VecDeque<String>>,
+    stderr: Mutex<Option<Box<dyn Write + Send>>>,
+    file: Mutex<FileState>,
+    /// Whether a writer job is queued or running.
+    writing: Mutex<bool>,
+    written: Condvar,
+    stalled: (Mutex<bool>, Condvar),
+    audio_tx: SyncSender<String>,
+    audio_rx: Mutex<Receiver<String>>,
+    audio_dropped: Arc<AtomicU64>,
+    file_failed: AtomicBool,
+}
+
+/// Locks a mutex whose holder can only have panicked by aborting the process.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl LogSink {
+    /// Starts the sink: parses the filter and opens the log file, keeping the previous one as
+    /// the backup, or in cook mode replaces `cook.log`. If the file can't be opened, logging
+    /// continues to standard error and the ring buffer, with one warning.
+    pub fn start(config: LogConfig) -> Arc<Self> {
+        let (filter, filter_warning) = Filter::parse(config.filter.as_deref());
+        let (audio_tx, audio_rx) = mpsc::sync_channel(AUDIO_QUEUE);
+        let path = config
+            .dir
+            .join(if config.cook { COOK_LOG } else { LOG_FILE });
+        let (file, open_error) = match open_log(&config.dir, &path, config.cook) {
+            Ok(file) => (Some(file), None),
+            Err(e) => (None, Some(e)),
+        };
+        let sink = Arc::new(Self {
+            filter,
+            start: Instant::now(),
+            buffer: Mutex::default(),
+            ring: Mutex::new(VecDeque::with_capacity(RING_LINES)),
+            stderr: Mutex::new(config.stderr),
+            file: Mutex::new(FileState {
+                path: path.clone(),
+                file,
+            }),
+            writing: Mutex::new(false),
+            written: Condvar::new(),
+            stalled: (Mutex::new(false), Condvar::new()),
+            audio_tx,
+            audio_rx: Mutex::new(audio_rx),
+            audio_dropped: Arc::default(),
+            file_failed: AtomicBool::new(open_error.is_some()),
+        });
+        if let Some(e) = open_error {
+            sink.warn_file(&path, &e);
+        }
+        if let Some(warning) = filter_warning {
+            sink.line(Level::Warn, "mudwright_core::logging", &warning);
+        }
+        sink
+    }
+
+    fn warn_file(&self, path: &Path, e: &io::Error) {
+        let message = format!(
+            "can't write the log file {}: {e}; logging continues to standard error only",
+            path.display()
+        );
+        self.line(Level::Warn, "mudwright_core::logging", &message);
+    }
+
+    /// Formats a line and sends it to every sink.
+    fn line(&self, level: Level, target: &str, message: &str) {
+        let at = self.start.elapsed().as_secs_f64();
+        let line = format!("{at:10.3} {level:<5} {target}: {message}\n");
+        {
+            let mut ring = lock(&self.ring);
+            if ring.len() == RING_LINES {
+                ring.pop_front();
+            }
+            ring.push_back(line.clone());
+        }
+        if let Some(stderr) = lock(&self.stderr).as_mut() {
+            // Standard error may be closed; the other sinks still have the line.
+            let _ = stderr.write_all(line.as_bytes());
+        }
+        lock(&self.buffer).push(line);
+    }
+
+    /// The ring buffer's lines, oldest first.
+    pub fn ring_lines(&self) -> Vec<String> {
+        lock(&self.ring).iter().cloned().collect()
+    }
+
+    /// The bytes waiting in the buffer for the writer.
+    pub fn buffered_bytes(&self) -> usize {
+        lock(&self.buffer).bytes
+    }
+
+    /// A sender for the audio callback, which must never wait: a message sent while the
+    /// queue holds [`AUDIO_QUEUE`] messages is dropped and counted.
+    pub fn audio_logger(&self) -> AudioLog {
+        AudioLog {
+            tx: self.audio_tx.clone(),
+            dropped: Arc::clone(&self.audio_dropped),
+        }
+    }
+
+    /// Logs the audio callback's queued messages; the main thread calls it in step 1.
+    pub fn drain_audio(&self) {
+        let messages: Vec<String> = lock(&self.audio_rx).try_iter().collect();
+        for message in messages {
+            self.line(Level::Info, "mudwright_audio::callback", &message);
+        }
+    }
+
+    /// Submits the log-writer job if the buffer isn't empty and none is queued or running;
+    /// the main thread calls it at the end of step 7 of every frame.
+    pub fn submit_writer<C>(self: &Arc<Self>, pool: &mut WorkerPool<C>) {
+        let dropped = self.audio_dropped.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            lock(&self.buffer).dropped += dropped;
+        }
+        if lock(&self.buffer).lines.is_empty() {
+            return;
+        }
+        {
+            let mut writing = lock(&self.writing);
+            if *writing {
+                return;
+            }
+            *writing = true;
+        }
+        let sink = Arc::clone(self);
+        pool.submit(
+            JobClass::LogWriter,
+            move || {
+                sink.wait_while_stalled();
+                sink.write_pending();
+                *lock(&sink.writing) = false;
+                sink.written.notify_all();
+            },
+            |(), _| {},
+        );
+    }
+
+    /// Writes the buffer to the file in batches until it is empty. If the file can't be
+    /// written, logs one warning and keeps logging to standard error and the ring buffer.
+    pub fn write_pending(&self) {
+        loop {
+            let batch = lock(&self.buffer).take(BATCH_LINES);
+            if batch.is_empty() {
+                return;
+            }
+            let mut file = lock(&self.file);
+            let Some(handle) = file.file.as_mut() else {
+                continue;
+            };
+            let result = batch
+                .iter()
+                .try_for_each(|line| handle.write_all(line.as_bytes()));
+            if let Err(e) = result {
+                file.file = None;
+                let path = file.path.clone();
+                drop(file);
+                if !self.file_failed.swap(true, Ordering::Relaxed) {
+                    self.warn_file(&path, &e);
+                }
+            }
+        }
+    }
+
+    /// Writes what the buffer holds on the calling thread: at a clean exit and an exit on a
+    /// fatal environment error, after the worker pool has stopped.
+    pub fn flush(&self) {
+        self.write_pending();
+    }
+
+    /// At a close request that ends Exit: waits up to `wait` for a running writer job, then
+    /// writes what is left on the calling thread through a handle of its own. Only a batch
+    /// that a writer still running holds can be lost.
+    pub fn flush_after_close(&self, wait: Duration) {
+        let writing = lock(&self.writing);
+        let (writing, _) = self
+            .written
+            .wait_timeout_while(writing, wait, |w| *w)
+            .unwrap_or_else(PoisonError::into_inner);
+        if !*writing {
+            drop(writing);
+            self.write_pending();
+            return;
+        }
+        drop(writing);
+        let path = lock(&self.file).path.clone();
+        let Ok(mut handle) = OpenOptions::new().append(true).open(path) else {
+            return;
+        };
+        let rest = {
+            let mut buffer = lock(&self.buffer);
+            let n = buffer.lines.len();
+            buffer.take(n)
+        };
+        for line in rest {
+            // The process is ending; nothing is left to report a failure to.
+            let _ = handle.write_all(line.as_bytes());
+        }
+    }
+
+    /// Stalls or releases the writer job: a test hook for ENG-CORE-053 and ENG-CORE-062.
+    #[doc(hidden)]
+    pub fn stall_writer(&self, stalled: bool) {
+        let (flag, cv) = &self.stalled;
+        *lock(flag) = stalled;
+        cv.notify_all();
+    }
+
+    /// Makes the log file unwritable from now on: a test hook for ENG-CORE-046.
+    #[doc(hidden)]
+    pub fn break_file(&self) {
+        let mut file = lock(&self.file);
+        if file.file.is_some() {
+            // A read-only handle fails every write, as a full or vanished disk does.
+            file.file = File::open(&file.path).ok();
+        }
+    }
+
+    fn wait_while_stalled(&self) {
+        let (flag, cv) = &self.stalled;
+        let mut stalled = lock(flag);
+        while *stalled {
+            stalled = cv.wait(stalled).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+impl Log for LogSink {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        self.filter.enabled(metadata.target(), metadata.level())
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        if self.enabled(record.metadata()) {
+            self.line(record.level(), record.target(), &record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// The audio callback's way to log: never waits.
+#[derive(Clone)]
+pub struct AudioLog {
+    dropped: Arc<AtomicU64>,
+    tx: SyncSender<String>,
+}
+
+impl AudioLog {
+    /// Queues a message; drops it when the queue is full. Returns whether it was queued.
+    pub fn log(&self, message: impl Into<String>) -> bool {
+        match self.tx.try_send(message.into()) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+}
+
+/// Opens the log file for appending after replacing it: the game's file keeps the previous
+/// one as its backup; cook mode's file is replaced without one.
+fn open_log(dir: &Path, path: &Path, cook: bool) -> io::Result<File> {
+    fs::create_dir_all(dir)?;
+    if !cook && path.exists() {
+        fs::rename(path, dir.join(LOG_BACKUP))?;
+    }
+    File::create(path)?;
+    OpenOptions::new().append(true).open(path)
+}
+
+/// Makes the sink the process's logger.
+///
+/// # Panics
+///
+/// If a logger is already installed.
+pub fn install(sink: Arc<LogSink>) {
+    let max = sink.filter.max_level();
+    // The logger lives as long as the process.
+    if let Err(e) = log::set_logger(Box::leak(Box::new(Installed(sink)))) {
+        panic!("a logger is already installed: {e}");
+    }
+    log::set_max_level(max);
+}
+
+struct Installed(Arc<LogSink>);
+
+impl Log for Installed {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        self.0.log(record);
+    }
+
+    fn flush(&self) {}
+}
+
+fn dropped_report(dropped: u64) -> String {
+    format!("{dropped} log lines dropped: the log buffer was full\n")
+}

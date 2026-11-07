@@ -23,6 +23,7 @@ ENG-CORE-017 = { reason = "ref-machine", note = "the 100,000-entity chain is bui
 ENG-CORE-032 = { reason = "later:M3", note = "the pool's shutdown keeps save writes and the log writer and drops the rest; the Exit state calling it, the real log writer, and the process exit come with the main loop" }
 ENG-CORE-041 = { reason = "later:M3", note = "results reach the context only through apply_results on the main thread; the frame sequence's step 2 and its per-step log come with the main loop" }
 ENG-CORE-049 = { reason = "later:M19", note = "core test runs; stopping a play test in the test game and comparing render objects needs the editor (M19) and render (M11)" }
+ENG-CORE-053 = { reason = "later:M3", note = "flush and flush_after_close keep every line once; the clean quit, the forced fatal error, and the close request during an Exit with a stalled save write come with the main loop" }
 ENG-CORE-054 = { reason = "later:M22", note = "replacement resets the allocator to ascending reuse, checked on a scripted world; loading a real save (M7) after 10 minutes of the benchmark scene (M22)" }
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses no engine crate yet, so it does not yet run on the engine; benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }

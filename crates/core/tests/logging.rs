@@ -207,6 +207,68 @@ fn exits_leave_every_line_in_the_file_once() {
         numbers.ends_with(&[19]),
         "the line just before the close is in the file"
     );
+
+    // A writer that stalls holding a batch past 100 ms: at most that batch is missing.
+    let dir = self::dir("held-batch");
+    let sink = LogSink::start(config(&dir, false, &Captured::default()));
+    let mut pool = WorkerPool::<()>::new();
+    sink.stall_writer_holding_batch(true);
+    for i in 0..600 {
+        info(&sink, &format!("line {i}"));
+    }
+    sink.submit_writer(&mut pool);
+    sink.wait_until_batch_held();
+    sink.flush_after_close(Duration::from_millis(100));
+    // The process ends here; the held batch never reaches the file.
+    let numbers = numbered(&read(dir.join(LOG_FILE)));
+    let mut unique = numbers.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(numbers.len(), unique.len(), "no line twice");
+    let missing: Vec<u64> = (0..600).filter(|i| !numbers.contains(i)).collect();
+    assert!(
+        !missing.is_empty() && missing.len() <= 256,
+        "only the held batch is missing"
+    );
+    assert!(
+        missing.windows(2).all(|w| w[0] + 1 == w[1]) && missing[0] == 0,
+        "one batch, the first"
+    );
+    assert!(numbers.ends_with(&[599]));
+    sink.stall_writer_holding_batch(false);
+    drop(pool);
+}
+
+// req: ENG-CORE-059
+#[test]
+fn a_malformed_mudwright_log_warns_once_through_the_sink() {
+    for (value, warnings) in [("loud", 1), ("warn,,render=trace", 1), ("", 0)] {
+        let stderr = Captured::default();
+        let sink = LogSink::start(LogConfig {
+            filter: Some(value.to_owned()),
+            ..config(&dir("filter"), false, &stderr)
+        });
+        let count = |lines: &str| lines.matches("MUDWRIGHT_LOG").count();
+        assert_eq!(
+            count(&stderr.text()),
+            warnings,
+            "`{value}` on standard error"
+        );
+        assert_eq!(
+            count(&sink.ring_lines().concat()),
+            warnings,
+            "`{value}` in the ring"
+        );
+        // The defaults apply: info passes in every build.
+        assert!(
+            sink.enabled(
+                &log::Metadata::builder()
+                    .level(Level::Info)
+                    .target("x")
+                    .build()
+            )
+        );
+    }
 }
 
 // req: ENG-CORE-046

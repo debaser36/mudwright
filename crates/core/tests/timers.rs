@@ -1,10 +1,12 @@
 //! The per-phase timers and timing captures (ENG-CORE, Per-phase timers). Frames are
-//! simulated as the frame sequence times them, with busy work of known length in each step.
+//! simulated as the frame sequence times them, on a fake clock that each piece of simulated
+//! work advances by its exact length.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, Once};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use log::{Level, Log, Metadata, Record};
 use mudwright_core::timers::{FrameTimes, capture_header};
@@ -16,10 +18,21 @@ fn dir(name: &str) -> PathBuf {
     dir
 }
 
+thread_local! {
+    /// The fake clock the timers read: simulated work advances it by exactly its length.
+    static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Simulated work of `micros` microseconds; returns its length.
 fn spin(micros: u64) -> Duration {
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_micros(micros) {}
-    start.elapsed()
+    let d = Duration::from_micros(micros);
+    CLOCK.with(|c| c.set(c.get() + d));
+    d
+}
+
+/// Timers on the fake clock.
+fn timers(root: impl AsRef<std::path::Path>) -> Timers {
+    Timers::with_clock(root, || CLOCK.with(Cell::get))
 }
 
 /// One simulated frame: every step does a little work, step 3 runs `ticks` ticks with a
@@ -76,7 +89,7 @@ fn csv_rows(path: &PathBuf) -> (String, Vec<Vec<String>>) {
 #[test]
 fn a_capture_s_header_lists_the_columns_in_order() {
     let root = dir("header");
-    let mut t = Timers::new(&root);
+    let mut t = timers(&root);
     let mut pool = WorkerPool::new();
     assert!(t.start_capture(10));
     for _ in 0..10 {
@@ -115,7 +128,7 @@ fn newest(captures: &PathBuf) -> PathBuf {
 #[test]
 fn a_capture_of_600_frames_has_every_column_of_every_frame() {
     let root = dir("600");
-    let mut t = Timers::new(&root);
+    let mut t = timers(&root);
     let mut pool = WorkerPool::new();
     assert!(t.start_capture(600));
     for i in 0..600 {
@@ -135,7 +148,7 @@ fn a_capture_of_600_frames_has_every_column_of_every_frame() {
 // req: ENG-CORE-051
 #[test]
 fn main_thread_time_equals_the_sum_of_steps_and_save_point() {
-    let mut t = Timers::new(dir("sum"));
+    let mut t = timers(dir("sum"));
     let mut pool = WorkerPool::new();
     for i in 0..60 {
         frame(&mut t, &mut pool, 1 + (i % 2), i == 30);
@@ -156,7 +169,7 @@ fn main_thread_time_equals_the_sum_of_steps_and_save_point() {
 // req: ENG-CORE-056
 #[test]
 fn the_rows_account_for_the_whole_main_thread_time() {
-    let mut t = Timers::new(dir("rows"));
+    let mut t = timers(dir("rows"));
     let mut pool = WorkerPool::new();
     for i in 0..60 {
         frame(&mut t, &mut pool, 1 + (i % 2), i == 30);
@@ -237,7 +250,7 @@ fn empty_frame(t: &mut Timers) {
 #[test]
 fn bad_capture_requests_are_dropped_with_a_warning() {
     let root = dir("bad");
-    let mut t = Timers::new(&root);
+    let mut t = timers(&root);
     let start = warnings();
     assert!(!t.start_capture(0));
     assert!(!t.start_capture(100_001));
@@ -254,7 +267,7 @@ fn bad_capture_requests_are_dropped_with_a_warning() {
     assert_eq!(rows.len(), 600, "the first capture's file is complete");
 
     let root = dir("unwritable");
-    let mut t = Timers::new(&root);
+    let mut t = timers(&root);
     t.fail_capture_writes();
     assert!(t.start_capture(5));
     for _ in 0..5 {
@@ -263,4 +276,32 @@ fn bad_capture_requests_are_dropped_with_a_warning() {
     assert_eq!(warnings(), start + 4);
     assert!(!root.join("captures").exists(), "no file");
     empty_frame(&mut t); // the game keeps running
+}
+
+// req: ENG-CORE-013
+#[test]
+#[ignore = "ref-machine: run on the reference machine with MUDWRIGHT_TIMER_PAIRS set to the timer pairs per frame of a benchmark-scene capture"]
+fn timer_cost_fits_its_budget() {
+    let pairs_per_frame: f64 = std::env::var("MUDWRIGHT_TIMER_PAIRS")
+        .expect("MUDWRIGHT_TIMER_PAIRS: the timer pairs per frame of a benchmark-scene capture")
+        .parse()
+        .expect("MUDWRIGHT_TIMER_PAIRS is a number");
+    let mut t = Timers::new(dir("cost"));
+    t.begin_frame();
+    // 1,000,000 pairs in 1,000 batches; the median batch gives the median pair cost.
+    let mut batches: Vec<Duration> = (0..1_000)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            for _ in 0..1_000 {
+                t.begin_step(3);
+                t.end_step();
+            }
+            start.elapsed() / 1_000
+        })
+        .collect();
+    batches.sort_unstable();
+    let median = batches[batches.len() / 2];
+    let per_frame = median.as_secs_f64() * 1_000.0 * pairs_per_frame;
+    println!("median pair {median:?}, {per_frame:.4} ms per frame");
+    assert!(per_frame <= 0.05, "{per_frame} ms per frame");
 }

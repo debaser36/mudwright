@@ -254,6 +254,13 @@ fn a_new_reader_starts_at_the_oldest_event_in_the_queue() {
         2,
         "no event from before the replacement"
     );
+    // An event sent after the replacement reaches the old reader once.
+    *now.borrow_mut() = 4;
+    w.send_event(Ping { tick: 4, n: 1 });
+    tick(&mut s, &mut w);
+    tick(&mut s, &mut w);
+    let after: Vec<Ping> = got.borrow()[2..].iter().map(|&(_, p)| p).collect();
+    assert_eq!(after, [Ping { tick: 4, n: 1 }]);
 }
 
 /// A logger that keeps the warnings, for the overflow warning.
@@ -356,13 +363,15 @@ fn after_a_replacement_every_consumer_sees_the_world_as_on_its_first_run() {
     let mut w = world();
     let old = spawn_with_a(&mut w, 100);
     let changed: Shared<Vec<usize>> = shared();
+    let last_runs: Shared<Vec<u64>> = shared();
     let removed: Shared<Vec<Removals>> = shared();
     let mut b = ScheduleBuilder::new();
-    let (c, r) = (changed.clone(), removed.clone());
+    let (c, r, l) = (changed.clone(), removed.clone(), last_runs.clone());
     b.add(
         Phase::RenderExtract,
         "extract",
         move |w: &mut World, ctx: &mut Context<'_>| {
+            l.borrow_mut().push(ctx.last_run());
             c.borrow_mut().push(w.query::<(&A, Changed<A>)>().count());
             r.borrow_mut().push(ctx.removed::<A>(w));
         },
@@ -386,6 +395,12 @@ fn after_a_replacement_every_consumer_sees_the_world_as_on_its_first_run() {
     s.run_phase(&mut w, Phase::RenderExtract);
 
     assert_eq!(changed.borrow()[..], [100, 30]);
+    assert_eq!(last_runs.borrow()[0], 0);
+    assert_eq!(
+        last_runs.borrow()[1],
+        0,
+        "the replacement reset its last-run epoch"
+    );
     assert_eq!(removed.borrow()[1], Removals::Overflow);
     assert_eq!(w.queued_events_total(), 0);
     assert_eq!(w.entity_count(), 30);

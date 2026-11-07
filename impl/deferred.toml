@@ -31,5 +31,5 @@ ENG-CORE-053 = { reason = "later:M3", note = "flush and flush_after_close keep e
 ENG-CORE-054 = { reason = "later:M22", note = "replacement resets the allocator to ascending reuse, checked on a scripted world; loading a real save (M7) after 10 minutes of the benchmark scene (M22)" }
 ENG-CORE-055 = { reason = "later:M5", note = "effects and the queue that applies them at phase ends come with ENG-DATA's effects" }
 ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
-ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses no engine crate yet, so it does not yet run on the engine; benchmark scene; CI building the shipped game from the same commit" }
+ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses the core and ECS crates in its tests but has no main loop to run on the engine yet (M3); benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }

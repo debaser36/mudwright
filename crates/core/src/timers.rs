@@ -91,13 +91,13 @@ struct Capture {
 /// The frame's running timers.
 #[derive(Default)]
 struct Running {
-    frame_start: Option<Instant>,
+    frame_start: Option<Duration>,
     waits: Duration,
-    step: Option<(usize, Instant)>,
+    step: Option<(usize, Duration)>,
     step_waits: Duration,
     /// Time nested timers claimed in the running step.
     step_claimed: Duration,
-    save_point: Option<Instant>,
+    save_point: Option<Duration>,
 }
 
 /// The per-phase timers of the main thread.
@@ -109,6 +109,8 @@ pub struct Timers {
     recent: VecDeque<FrameTimes>,
     capture: Option<Capture>,
     fail_writes: bool,
+    /// The time since a fixed point; the real clock, or a test's.
+    clock: Box<dyn Fn() -> Duration>,
 }
 
 impl Timers {
@@ -122,7 +124,25 @@ impl Timers {
             recent: VecDeque::with_capacity(RECENT_FRAMES),
             capture: None,
             fail_writes: false,
+            clock: {
+                let start = Instant::now();
+                Box::new(move || start.elapsed())
+            },
         }
+    }
+
+    /// Timers that read `clock` instead of the real one: a test hook, so a test knows every
+    /// time exactly.
+    #[doc(hidden)]
+    pub fn with_clock(user_data: impl AsRef<Path>, clock: impl Fn() -> Duration + 'static) -> Self {
+        Self {
+            clock: Box::new(clock),
+            ..Self::new(user_data)
+        }
+    }
+
+    fn now(&self) -> Duration {
+        (self.clock)()
     }
 
     /// Starts the frame: the first of the main-thread time's two clock reads, at the start of
@@ -130,14 +150,14 @@ impl Timers {
     pub fn begin_frame(&mut self) {
         self.current = FrameTimes::default();
         self.running = Running {
-            frame_start: Some(Instant::now()),
+            frame_start: Some(self.now()),
             ..Running::default()
         };
     }
 
     /// Starts timing a step. Steps don't overlap; step 3 is started once per tick.
     pub fn begin_step(&mut self, step: usize) {
-        self.running.step = Some((step, Instant::now()));
+        self.running.step = Some((step, self.now()));
         self.running.step_waits = Duration::ZERO;
         self.running.step_claimed = Duration::ZERO;
     }
@@ -148,7 +168,7 @@ impl Timers {
         let Some((step, start)) = self.running.step.take() else {
             return;
         };
-        let time = start.elapsed().saturating_sub(self.running.step_waits);
+        let time = (self.now() - start).saturating_sub(self.running.step_waits);
         self.current.steps[step] += time;
         if let Some(row) = STEP_ROWS[step] {
             self.current.rows[row.index()] += time.saturating_sub(self.running.step_claimed);
@@ -180,13 +200,13 @@ impl Timers {
 
     /// Starts timing the save point, between steps 3 and 4.
     pub fn begin_save_point(&mut self) {
-        self.running.save_point = Some(Instant::now());
+        self.running.save_point = Some(self.now());
     }
 
     /// Ends timing the save point.
     pub fn end_save_point(&mut self) {
         if let Some(start) = self.running.save_point.take() {
-            self.current.save_point += start.elapsed();
+            self.current.save_point += self.now() - start;
         }
     }
 
@@ -194,7 +214,7 @@ impl Timers {
     /// recent frames and a running capture, which is written once it is complete.
     pub fn end_frame(&mut self) {
         if let Some(start) = self.running.frame_start.take() {
-            self.current.main_thread = start.elapsed().saturating_sub(self.running.waits);
+            self.current.main_thread = (self.now() - start).saturating_sub(self.running.waits);
         }
         self.last = self.current;
         if self.recent.len() == RECENT_FRAMES {

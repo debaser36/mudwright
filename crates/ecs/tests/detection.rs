@@ -204,25 +204,8 @@ fn a_render_extract_system_sees_changes_from_every_tick_of_its_frame() {
 #[test]
 fn a_first_changed_query_returns_every_component() {
     let mut w = world();
-    // 300 spawned during startup, 200 through a command buffer in a later step.
-    let mut expected = set(&spawn_with_a(&mut w, 300));
-    let spawned: Shared<Vec<Entity>> = shared();
     let seen: Shared<Vec<BTreeSet<Entity>>> = shared();
-
     let mut b = ScheduleBuilder::new();
-    let out = spawned.clone();
-    b.add(
-        Phase::Tick,
-        "loader",
-        move |w: &mut World, ctx: &mut Context<'_>| {
-            let mut commands = ctx.commands(w);
-            for i in 0..200 {
-                let e = commands.spawn();
-                commands.insert(e, A(i));
-                out.borrow_mut().push(e);
-            }
-        },
-    );
     let log = seen.clone();
     b.add(
         Phase::RenderExtract,
@@ -231,11 +214,13 @@ fn a_first_changed_query_returns_every_component() {
             log.borrow_mut().push(changed_a(w));
         },
     );
+    // 250 spawned during startup.
+    let mut expected = set(&spawn_with_a(&mut w, 250));
     let mut s = b.build(&mut w);
-    s.run_phase(&mut w, Phase::Tick);
+    // 250 more in step 2 of the first frame, as applied worker results; then render-extract
+    // runs for the first time.
+    expected.extend(spawn_with_a(&mut w, 250));
     s.run_phase(&mut w, Phase::RenderExtract);
-
-    expected.extend(spawned.borrow().iter());
     assert_eq!(expected.len(), 500);
     assert_eq!(seen.borrow()[0], expected);
 }

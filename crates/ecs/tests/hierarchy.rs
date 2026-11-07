@@ -115,6 +115,7 @@ fn despawning_an_entity_despawns_its_descendants() {
 #[test]
 fn a_chain_of_100_000_propagates_teleports_and_despawns() {
     const N: usize = 100_000;
+    let start = std::time::Instant::now();
     let chain: Rc<RefCell<Vec<Entity>>> = Rc::default();
     let out = chain.clone();
     let mut sim = Sim::new(|b| {
@@ -148,10 +149,17 @@ fn a_chain_of_100_000_propagates_teleports_and_despawns() {
     assert!((world_x(&sim.w, chain[N - 1]) - (N as f32 - 6.0)).abs() < 1.0);
     sim.w.despawn(chain[0]);
     assert_eq!(sim.w.entity_count(), 0);
+    // The Accept's bound is for the reference machine; any slower machine meeting it is fine.
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
 }
 
 /// A logger that keeps the warnings.
-struct Warnings(Mutex<Vec<String>>);
+/// Each warning with the thread that logged it, so a test counts only its own.
+struct Warnings(Mutex<Vec<(std::thread::ThreadId, String)>>);
 
 static WARNINGS: Warnings = Warnings(Mutex::new(Vec::new()));
 
@@ -162,20 +170,30 @@ impl Log for Warnings {
 
     fn log(&self, r: &Record<'_>) {
         if r.level() <= Level::Warn {
-            self.0.lock().unwrap().push(r.args().to_string());
+            let thread = std::thread::current().id();
+            self.0.lock().unwrap().push((thread, r.args().to_string()));
         }
     }
 
     fn flush(&self) {}
 }
 
+/// The warnings this thread logged.
 fn warnings() -> Vec<String> {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         log::set_logger(&WARNINGS).unwrap();
         log::set_max_level(log::LevelFilter::Warn);
     });
-    WARNINGS.0.lock().unwrap().clone()
+    let me = std::thread::current().id();
+    WARNINGS
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _)| *t == me)
+        .map(|(_, w)| w.clone())
+        .collect()
 }
 
 // req: ENG-CORE-018

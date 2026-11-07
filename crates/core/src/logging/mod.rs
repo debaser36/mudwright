@@ -72,14 +72,17 @@ struct Buffer {
 
 impl Buffer {
     fn push(&mut self, line: String) {
-        if self.bytes + line.len() > BUFFER_LIMIT {
+        // The count of earlier dropped lines goes first, and only together with the line.
+        let report = (self.dropped > 0).then(|| dropped_report(self.dropped));
+        let needed = line.len() + report.as_ref().map_or(0, String::len);
+        if self.bytes + needed > BUFFER_LIMIT {
             self.dropped += 1;
             return;
         }
-        if self.dropped > 0 {
-            let report = dropped_report(self.dropped);
+        if let Some(report) = report {
             self.dropped = 0;
-            self.push(report);
+            self.bytes += report.len();
+            self.lines.push_back(report);
         }
         self.bytes += line.len();
         self.lines.push_back(line);
@@ -117,7 +120,7 @@ pub struct LogSink {
     /// Whether a writer job is queued or running.
     writing: Mutex<bool>,
     written: Condvar,
-    stalled: (Mutex<bool>, Condvar),
+    stalled: (Mutex<Stall>, Condvar),
     audio_tx: SyncSender<String>,
     audio_rx: Mutex<Receiver<String>>,
     audio_dropped: Arc<AtomicU64>,
@@ -156,7 +159,7 @@ impl LogSink {
             }),
             writing: Mutex::new(false),
             written: Condvar::new(),
-            stalled: (Mutex::new(false), Condvar::new()),
+            stalled: (Mutex::default(), Condvar::new()),
             audio_tx,
             audio_rx: Mutex::new(audio_rx),
             audio_dropped: Arc::default(),
@@ -322,6 +325,7 @@ impl LogSink {
             if batch.is_empty() {
                 return;
             }
+            self.hold_batch_if_stalled();
             let mut file = lock(&self.file);
             let Some(handle) = file.file.as_mut() else {
                 continue;
@@ -376,12 +380,32 @@ impl LogSink {
         }
     }
 
-    /// Stalls or releases the writer job: a test hook for ENG-CORE-053 and ENG-CORE-062.
+    /// Stalls or releases the writer job before it takes a batch: a test hook for
+    /// ENG-CORE-053 and ENG-CORE-062.
     #[doc(hidden)]
     pub fn stall_writer(&self, stalled: bool) {
         let (flag, cv) = &self.stalled;
-        *lock(flag) = stalled;
+        lock(flag).before = stalled;
         cv.notify_all();
+    }
+
+    /// Stalls or releases the writer job while it holds a batch it took out of the buffer,
+    /// as a stalled disk does: a test hook for ENG-CORE-053.
+    #[doc(hidden)]
+    pub fn stall_writer_holding_batch(&self, stalled: bool) {
+        let (flag, cv) = &self.stalled;
+        lock(flag).holding = stalled;
+        cv.notify_all();
+    }
+
+    /// Blocks until the writer job holds a batch under [`LogSink::stall_writer_holding_batch`].
+    #[doc(hidden)]
+    pub fn wait_until_batch_held(&self) {
+        let (flag, cv) = &self.stalled;
+        let mut s = lock(flag);
+        while !s.held {
+            s = cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
     }
 
     /// Makes the log file unwritable from now on: a test hook for ENG-CORE-046.
@@ -396,10 +420,24 @@ impl LogSink {
 
     fn wait_while_stalled(&self) {
         let (flag, cv) = &self.stalled;
-        let mut stalled = lock(flag);
-        while *stalled {
-            stalled = cv.wait(stalled).unwrap_or_else(PoisonError::into_inner);
+        let mut s = lock(flag);
+        while s.before {
+            s = cv.wait(s).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    fn hold_batch_if_stalled(&self) {
+        let (flag, cv) = &self.stalled;
+        let mut s = lock(flag);
+        if !s.holding {
+            return;
+        }
+        s.held = true;
+        cv.notify_all();
+        while s.holding {
+            s = cv.wait(s).unwrap_or_else(PoisonError::into_inner);
+        }
+        s.held = false;
     }
 }
 
@@ -484,4 +522,43 @@ fn dropped_report(dropped: u64) -> String {
 struct HoldState {
     armed: bool,
     holding: bool,
+}
+
+/// The writer's test-hook stalls.
+#[derive(Default)]
+struct Stall {
+    before: bool,
+    holding: bool,
+    held: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // req: ENG-CORE-062
+    #[test]
+    fn the_dropped_count_survives_lines_of_mixed_size_at_the_limit() {
+        let mut buffer = Buffer::default();
+        let big = "x".repeat(BUFFER_LIMIT / 4);
+        for _ in 0..4 {
+            buffer.push(big.clone());
+        }
+        buffer.push("a long line that doesn't fit\n".to_owned());
+        // A short line would fit alone, but not with the report ahead of it: dropped too.
+        let room = BUFFER_LIMIT - buffer.bytes;
+        assert_eq!(room, 0);
+        buffer.push("s\n".to_owned());
+        assert_eq!(buffer.dropped, 2);
+        buffer.take(1);
+        buffer.push("after\n".to_owned());
+        let tail: Vec<&String> = buffer.lines.iter().rev().take(2).collect();
+        assert_eq!(tail[0], "after\n");
+        assert_eq!(
+            tail[1],
+            &dropped_report(2),
+            "the count, before the line it precedes"
+        );
+        assert_eq!(buffer.dropped, 0);
+    }
 }

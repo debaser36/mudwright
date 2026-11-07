@@ -12,8 +12,10 @@ publish = false
 # `name.workspace = true` (.claude/rules/rust.md).
 [workspace.dependencies]
 mudwright-core = { path = "crates/core" }
+glam = "=0.34.1"
 serde_json = "=1.0.154"
 toml = "=1.2.1"
+trybuild = "=1.0.122"
 
 # Every profile that builds a runnable game aborts on panic (ENG-ARCH-011); test profiles
 # unwind, as Cargo requires.

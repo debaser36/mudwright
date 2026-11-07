@@ -3,7 +3,7 @@
 mod fixture;
 
 use archcheck::{
-    Allowlist, RELEASE_TARGETS, check_ecs_free, check_editor_feature, check_game_names,
+    Allowlist, RELEASE_TARGETS, check_ecs_free, check_editor_feature, check_game_names, check_glam,
     check_layers, check_native, check_panic_lints, check_release_tree,
 };
 use fixture::Fixture;
@@ -389,4 +389,51 @@ fn an_editor_reachable_another_way_fails() {
     );
     let errors = check_release_tree(&fx.root.join("Cargo.toml"), "game");
     assert_eq!(errors, ["the release build of game links mudwright-editor"]);
+}
+
+// req: ENG-CORE-047
+#[test]
+fn only_core_depends_on_glam_by_any_kind() {
+    let fx = Fixture::new("glam");
+    fx.vendor("glam", None, &[]);
+    fx.krate(
+        "mudwright-core",
+        "layer = 0",
+        &[("dependencies", "vendor/glam")],
+    );
+    fx.krate(
+        "mudwright-ecs",
+        "layer = 1",
+        &[
+            ("dependencies", "mudwright-core"),
+            ("dev-dependencies", "vendor/glam"),
+        ],
+    );
+    fx.krate(
+        "mudwright-render",
+        "layer = 2",
+        &[
+            ("dependencies", "mudwright-core"),
+            ("build-dependencies", "vendor/glam"),
+        ],
+    );
+    fx.krate(
+        "game",
+        "kind = \"game\"",
+        &[("dependencies", "vendor/glam")],
+    );
+    fx.krate(
+        "mudwright-ui",
+        "layer = 3",
+        &[("dependencies", "mudwright-core")],
+    );
+    let errors = check_glam(&fx.load());
+    assert_eq!(
+        errors,
+        [
+            "game depends on glam (normal); only mudwright-core may, the others use its re-exports",
+            "mudwright-ecs depends on glam (dev); only mudwright-core may, the others use its re-exports",
+            "mudwright-render depends on glam (build); only mudwright-core may, the others use its re-exports",
+        ]
+    );
 }

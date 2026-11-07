@@ -20,3 +20,17 @@ fn this_workspace_passes_every_check() {
         errors.join("\n")
     );
 }
+
+// req: ENG-CORE-047
+#[test]
+fn glam_is_a_direct_dependency_of_core_only() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let ws = Workspace::load(&manifest).expect("the workspace loads");
+    let declaring: Vec<&str> = ws
+        .member_packages()
+        .filter(|(_, p)| p.declared.iter().any(|d| d.name == archcheck::GLAM))
+        .map(|(_, p)| p.name.as_str())
+        .collect();
+    assert_eq!(declaring, [archcheck::GLAM_OWNER]);
+    assert_eq!(archcheck::check_glam(&ws), Vec::<String>::new());
+}

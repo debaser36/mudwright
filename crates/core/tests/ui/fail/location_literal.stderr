@@ -1,0 +1,22 @@
+error: cannot construct `ContentLocation` with struct literal syntax due to private fields
+ --> tests/ui/fail/location_literal.rs:4:13
+  |
+4 |     let _ = ContentLocation {
+  |             ^^^^^^^^^^^^^^^
+5 |         file: "items.ron".into(),
+  |         ------------------------ private field
+6 |         position: Position::KeyPath("sword".into()),
+  |         ------------------------------------------- private field
+7 |         mod_id: None,
+  |         ------------ private field
+  |
+  = note: ...and other private field `entry` that was not provided
+help: you might have meant to use the `new` associated function
+  |
+4 -     let _ = ContentLocation {
+5 -         file: "items.ron".into(),
+6 -         position: Position::KeyPath("sword".into()),
+7 -         mod_id: None,
+8 -     };
+4 +     let _ = ContentLocation::new(_, _, _);
+  |

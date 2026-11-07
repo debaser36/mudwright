@@ -3,6 +3,7 @@
 use std::any::{TypeId, type_name};
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
+use std::time::{Duration, Instant};
 
 use mudwright_core::BudgetRow;
 
@@ -333,7 +334,10 @@ impl ScheduleBuilder {
                 .collect(),
             commands: CommandBuffer::new(),
         });
-        let schedule = Schedule { phases };
+        let schedule = Schedule {
+            phases,
+            row_times: Default::default(),
+        };
         for phase in Phase::ALL {
             log::debug!("{}", schedule.describe(phase));
         }
@@ -483,6 +487,7 @@ struct PhaseList {
 /// The fixed system list of every phase, with each phase's command buffer.
 pub struct Schedule {
     phases: [PhaseList; 4],
+    row_times: [Duration; 12],
 }
 
 impl Schedule {
@@ -523,15 +528,36 @@ impl Schedule {
                 phase,
                 last_run: system.last_run,
             };
+            let start = Instant::now();
             world.set_since(system.last_run);
             (system.run)(world, &mut context);
             world.set_since(0);
+            self.row_times[system.row.index()] += start.elapsed();
             system.last_run = epoch;
         }
+        let start = Instant::now();
         list.commands.flush(world);
         if phase == Phase::PostTick {
             world.event_upkeep();
         }
+        // A tick phase's flush and upkeep are engine upkeep; render-extract's flush is part
+        // of render extraction (ENG-CORE, Per-phase timers).
+        let upkeep = if phase.is_per_tick() {
+            BudgetRow::EngineUpkeep
+        } else {
+            BudgetRow::Render
+        };
+        self.row_times[upkeep.index()] += start.elapsed();
+    }
+
+    /// The time each budget row's systems, flushes, and event upkeep took since the last
+    /// call, and resets them; the main loop adds them to the per-phase timers.
+    pub fn take_row_times(&mut self) -> impl Iterator<Item = (BudgetRow, Duration)> {
+        let times = std::mem::take(&mut self.row_times);
+        BudgetRow::ALL
+            .into_iter()
+            .zip(times)
+            .filter(|(_, d)| !d.is_zero())
     }
 }
 
@@ -781,5 +807,33 @@ mod tests {
         assert_eq!(runs[0].0, 0);
         assert_eq!(runs[1].0, runs[0].1);
         assert!(runs[1].1 > runs[0].1);
+    }
+
+    // req: ENG-CORE-056
+    #[test]
+    fn a_phase_s_time_goes_to_its_systems_rows_and_upkeep() {
+        let mut w = World::new();
+        let mut b = ScheduleBuilder::new();
+        b.add(
+            Phase::Tick,
+            "slow_physics",
+            |_: &mut World, _: &mut Context<'_>| {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_millis(2) {}
+            },
+        )
+        .counts_toward(BudgetRow::Physics);
+        b.add(
+            Phase::Tick,
+            "game_tick",
+            |_: &mut World, _: &mut Context<'_>| {},
+        );
+        let mut s = b.build(&mut w);
+        s.run_phase(&mut w, Phase::Tick);
+        let times: Vec<(BudgetRow, Duration)> = s.take_row_times().collect();
+        let row = |r| times.iter().find(|(x, _)| *x == r).map(|(_, d)| *d);
+        assert!(row(BudgetRow::Physics).is_some_and(|d| d >= Duration::from_millis(2)));
+        assert!(row(BudgetRow::EngineUpkeep).is_some(), "the flush");
+        assert_eq!(s.take_row_times().count(), 0, "taken");
     }
 }

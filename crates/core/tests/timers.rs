@@ -1,0 +1,266 @@
+//! The per-phase timers and timing captures (ENG-CORE, Per-phase timers). Frames are
+//! simulated as the frame sequence times them, with busy work of known length in each step.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Mutex, Once};
+use std::time::{Duration, Instant};
+
+use log::{Level, Log, Metadata, Record};
+use mudwright_core::timers::{FrameTimes, capture_header};
+use mudwright_core::{BudgetRow, JobClass, Timers, WorkerPool};
+
+fn dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mudwright-timers-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+fn spin(micros: u64) -> Duration {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_micros(micros) {}
+    start.elapsed()
+}
+
+/// One simulated frame: every step does a little work, step 3 runs `ticks` ticks with a
+/// physics system and engine work, step 5 has a visual-effects system, a save point when
+/// asked, and step 2 applies the pool's results.
+fn frame(t: &mut Timers, pool: &mut WorkerPool<()>, ticks: u32, save: bool) {
+    t.begin_frame();
+    for step in 0..8 {
+        if step == 3 {
+            for _ in 0..ticks {
+                t.count_tick();
+                t.begin_step(3);
+                let physics = spin(600);
+                t.add_row(BudgetRow::Physics, physics);
+                spin(200); // the tick loop's own work: engine upkeep
+                t.end_step();
+            }
+            if save {
+                t.begin_save_point();
+                spin(2_000);
+                t.end_save_point();
+            }
+            continue;
+        }
+        t.begin_step(step);
+        spin(400);
+        if step == 2 {
+            pool.apply_results(&mut (), || true);
+        }
+        if step == 5 {
+            let vfx = spin(300);
+            t.add_row(BudgetRow::Vfx, vfx);
+        }
+        t.end_step();
+    }
+    t.end_frame();
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1_000.0
+}
+
+fn csv_rows(path: &PathBuf) -> (String, Vec<Vec<String>>) {
+    let text = fs::read_to_string(path).unwrap();
+    let mut lines = text.lines();
+    let header = lines.next().unwrap().to_owned();
+    let rows = lines
+        .map(|l| l.split(',').map(str::to_owned).collect())
+        .collect();
+    (header, rows)
+}
+
+// req: ENG-CORE-063
+#[test]
+fn a_capture_s_header_lists_the_columns_in_order() {
+    let root = dir("header");
+    let mut t = Timers::new(&root);
+    let mut pool = WorkerPool::new();
+    assert!(t.start_capture(10));
+    for _ in 0..10 {
+        frame(&mut t, &mut pool, 1, false);
+    }
+    let (header, rows) = csv_rows(&newest(&root.join("captures")));
+    let expected = "frame,ticks,dropped_ticks,step_0,step_1,step_2,step_3,step_4,step_5,step_6,\
+                    step_7,save_point,main_thread,physics,ai,animation,content_logic,\
+                    other_gameplay,engine_upkeep,platform,worker_results,ui_update,audio,vfx,render";
+    assert_eq!(header, expected);
+    assert_eq!(capture_header(), expected);
+    assert_eq!(rows.len(), 10);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), 25);
+        assert_eq!(row[0], i.to_string(), "frames count from 0");
+        assert!(row.iter().all(|v| !v.is_empty()));
+        assert!(
+            row[3..]
+                .iter()
+                .all(|v| v.split_once('.').is_some_and(|(_, d)| d.len() == 3))
+        );
+    }
+}
+
+/// The newest capture file in a captures folder.
+fn newest(captures: &PathBuf) -> PathBuf {
+    let mut files: Vec<PathBuf> = fs::read_dir(captures)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    files.pop().unwrap()
+}
+
+// req: ENG-CORE-012
+#[test]
+fn a_capture_of_600_frames_has_every_column_of_every_frame() {
+    let root = dir("600");
+    let mut t = Timers::new(&root);
+    let mut pool = WorkerPool::new();
+    assert!(t.start_capture(600));
+    for i in 0..600 {
+        frame(&mut t, &mut pool, (i % 3) as u32, i == 300);
+    }
+    assert!(!t.capturing(), "written when complete");
+    let (_, rows) = csv_rows(&newest(&root.join("captures")));
+    assert_eq!(rows.len(), 600);
+    assert!(rows.iter().all(|r| r.len() == 25));
+    assert_eq!(rows[4][1], "1", "the tick count");
+    assert!(
+        rows[300][11].parse::<f64>().unwrap() > 0.0,
+        "the save point"
+    );
+}
+
+// req: ENG-CORE-051
+#[test]
+fn main_thread_time_equals_the_sum_of_steps_and_save_point() {
+    let mut t = Timers::new(dir("sum"));
+    let mut pool = WorkerPool::new();
+    for i in 0..60 {
+        frame(&mut t, &mut pool, 1 + (i % 2), i == 30);
+    }
+    let frames: Vec<FrameTimes> = t.recent().copied().collect();
+    for (i, f) in frames.iter().enumerate() {
+        let sum: Duration = f.steps.iter().sum::<Duration>() + f.save_point;
+        let error = (ms(f.main_thread) - ms(sum)).abs() / ms(f.main_thread);
+        assert!(
+            error < 0.01,
+            "frame {i}: {:?} against {sum:?}",
+            f.main_thread
+        );
+    }
+    assert!(frames[30].save_point > Duration::ZERO);
+}
+
+// req: ENG-CORE-056
+#[test]
+fn the_rows_account_for_the_whole_main_thread_time() {
+    let mut t = Timers::new(dir("rows"));
+    let mut pool = WorkerPool::new();
+    for i in 0..60 {
+        frame(&mut t, &mut pool, 1 + (i % 2), i == 30);
+    }
+    for (i, f) in t.recent().enumerate() {
+        let rows: Duration = f.rows.iter().sum();
+        let total = rows + f.steps[0] + f.save_point;
+        let error = (ms(f.main_thread) - ms(total)).abs() / ms(f.main_thread);
+        assert!(
+            error < 0.01,
+            "frame {i}: {:?} against {total:?}",
+            f.main_thread
+        );
+    }
+
+    // A job result that takes 2 ms to apply raises only the worker-results time.
+    frame(&mut t, &mut pool, 1, false);
+    let before = *t.last();
+    pool.submit(
+        JobClass::Urgent,
+        || (),
+        |(), ()| {
+            spin(2_000);
+        },
+    );
+    pool.wait_for_results(1);
+    frame(&mut t, &mut pool, 1, false);
+    let after = *t.last();
+    for row in BudgetRow::ALL {
+        let raise = ms(after.row(row)) - ms(before.row(row));
+        if row == BudgetRow::WorkerResults {
+            assert!((raise - 2.0).abs() <= 0.1, "worker results rose {raise} ms");
+        } else {
+            assert!(raise.abs() <= 0.1, "{row} rose {raise} ms");
+        }
+    }
+}
+
+/// A logger that keeps the warnings.
+struct Warnings(Mutex<Vec<String>>);
+
+static WARNINGS: Warnings = Warnings(Mutex::new(Vec::new()));
+
+impl Log for Warnings {
+    fn enabled(&self, m: &Metadata<'_>) -> bool {
+        m.level() <= Level::Warn
+    }
+
+    fn log(&self, r: &Record<'_>) {
+        if r.level() <= Level::Warn {
+            self.0.lock().unwrap().push(r.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn warnings() -> usize {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        log::set_logger(&WARNINGS).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+    });
+    WARNINGS.0.lock().unwrap().len()
+}
+
+/// A frame with no work.
+fn empty_frame(t: &mut Timers) {
+    t.begin_frame();
+    for step in 0..8 {
+        t.begin_step(step);
+        t.end_step();
+    }
+    t.end_frame();
+}
+
+// req: ENG-CORE-068
+#[test]
+fn bad_capture_requests_are_dropped_with_a_warning() {
+    let root = dir("bad");
+    let mut t = Timers::new(&root);
+    let start = warnings();
+    assert!(!t.start_capture(0));
+    assert!(!t.start_capture(100_001));
+    assert_eq!(warnings(), start + 2);
+
+    assert!(t.start_capture(600));
+    empty_frame(&mut t);
+    assert!(!t.start_capture(10));
+    assert_eq!(warnings(), start + 3);
+    for _ in 1..600 {
+        empty_frame(&mut t);
+    }
+    let (_, rows) = csv_rows(&newest(&root.join("captures")));
+    assert_eq!(rows.len(), 600, "the first capture's file is complete");
+
+    let root = dir("unwritable");
+    let mut t = Timers::new(&root);
+    t.fail_capture_writes();
+    assert!(t.start_capture(5));
+    for _ in 0..5 {
+        empty_frame(&mut t);
+    }
+    assert_eq!(warnings(), start + 4);
+    assert!(!root.join("captures").exists(), "no file");
+    empty_frame(&mut t); // the game keeps running
+}

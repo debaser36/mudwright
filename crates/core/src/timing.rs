@@ -93,3 +93,10 @@ impl fmt::Display for BudgetRow {
         f.write_str(self.column())
     }
 }
+
+impl BudgetRow {
+    /// The row's position in [`BudgetRow::ALL`], the capture's column order.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}

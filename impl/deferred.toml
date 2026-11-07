@@ -19,12 +19,17 @@ ENG-ARCH-043 = { reason = "later:M13", note = "importer-registering crates (M4) 
 ENG-ARCH-046 = { reason = "later:M19", note = "checked on fixtures; with the editor crate, the workspace check builds with the test game's editor feature on before cargo tree" }
 ENG-CORE-002 = { reason = "later:M7", note = "serialization functions follow ENG-SAVE's schema and closed field types (persistent IDs, entry and asset references), built with saves" }
 ENG-CORE-005 = { reason = "later:M7", note = "as ENG-CORE-002; until then the engine registers `Transform` as transient, and the registry has no serializable registration" }
+ENG-CORE-012 = { reason = "later:M22", note = "a 600-frame capture of simulated frames has every column; a release build of the test game in the benchmark scene comes with M22" }
+ENG-CORE-013 = { reason = "ref-machine", note = "the microbenchmark of one timer start and stop, times the timer pairs per frame of the benchmark scene, runs on the reference machine" }
 ENG-CORE-017 = { reason = "ref-machine", note = "the 100,000-entity chain is built, propagated, teleported, and despawned in a test; its 10 s bound is measured on the reference machine" }
 ENG-CORE-032 = { reason = "later:M3", note = "the pool's shutdown keeps save writes and the log writer and drops the rest; the Exit state calling it, the real log writer, and the process exit come with the main loop" }
 ENG-CORE-041 = { reason = "later:M3", note = "results reach the context only through apply_results on the main thread; the frame sequence's step 2 and its per-step log come with the main loop" }
 ENG-CORE-046 = { reason = "later:M17", note = "one warning, standard error, the ring buffer, and the crash report are checked on the sink; the test game reaching its main menu needs the main loop (M3) and the screens (M17)" }
 ENG-CORE-049 = { reason = "later:M19", note = "core test runs; stopping a play test in the test game and comparing render objects needs the editor (M19) and render (M11)" }
+ENG-CORE-051 = { reason = "later:M22", note = "checked on simulated frames with a save point; the 600-frame capture of the benchmark scene with one save comes with M22" }
 ENG-CORE-053 = { reason = "later:M3", note = "flush and flush_after_close keep every line once; the clean quit, the forced fatal error, and the close request during an Exit with a stalled save write come with the main loop" }
 ENG-CORE-054 = { reason = "later:M22", note = "replacement resets the allocator to ascending reuse, checked on a scripted world; loading a real save (M7) after 10 minutes of the benchmark scene (M22)" }
+ENG-CORE-055 = { reason = "later:M5", note = "effects and the queue that applies them at phase ends come with ENG-DATA's effects" }
+ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses no engine crate yet, so it does not yet run on the engine; benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }

@@ -187,6 +187,32 @@ impl<K> HandleAllocator<K> {
             .map(|s| Handle::new(index, s.generation))
     }
 
+    /// Frees every live handle, keeping every slot's generation rules, and orders the free
+    /// slots so they are reused in ascending index order. After it, the same sequence of
+    /// allocations hands out the same indices whatever the allocator held before.
+    pub fn free_all(&mut self) {
+        let mut free = vec![false; self.slots.len()];
+        for &index in &self.free {
+            free[index as usize] = true;
+        }
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if slot.live {
+                slot.live = false;
+                if let Some(next) = slot.generation.checked_add(1) {
+                    slot.generation = next;
+                    free[index] = true;
+                }
+            }
+        }
+        self.live = 0;
+        // Reuse pops from the end, so the lowest index goes last.
+        self.free = (0..self.slots.len())
+            .rev()
+            .filter(|&i| free[i])
+            .map(|i| i as u32)
+            .collect();
+    }
+
     /// Sets a live handle's slot to the maximum generation and returns the handle that now
     /// names it. Only for tests of slot retirement (ENG-ARCH-005), which would otherwise free
     /// a slot 2³² times.
@@ -301,5 +327,31 @@ mod tests {
         assert_eq!(first[0], Handle::new(3, 1));
         assert_eq!(first[1], Handle::new(1, 1));
         assert_eq!(first[2], Handle::new(5, 0));
+    }
+
+    #[test]
+    fn free_all_reuses_slots_in_ascending_order_and_keeps_generations() {
+        let mut slots = HandleAllocator::<Thing>::new();
+        let hs: Vec<_> = (0..4).map(|_| slots.allocate()).collect();
+        slots.free(hs[2]);
+        let retiring = slots.force_max_generation(hs[3]).unwrap();
+        slots.free_all();
+        assert_eq!(slots.live_count(), 0);
+        assert!(hs.iter().all(|&h| !slots.is_live(h)));
+        let again: Vec<_> = (0..4).map(|_| slots.allocate()).collect();
+        assert_eq!(
+            again,
+            [
+                Handle::new(0, 1),
+                Handle::new(1, 1),
+                Handle::new(2, 1),
+                Handle::new(4, 0)
+            ]
+        );
+        assert_eq!(
+            slots.live_at(retiring.index()),
+            None,
+            "the retired slot stays retired"
+        );
     }
 }

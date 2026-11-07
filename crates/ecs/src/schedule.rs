@@ -8,6 +8,7 @@ use mudwright_core::BudgetRow;
 
 use crate::World;
 use crate::commands::{CommandBuffer, Commands};
+use crate::events::Events;
 use crate::registry::{ComponentId, Registry};
 use crate::removal::Removals;
 
@@ -93,6 +94,7 @@ impl fmt::Display for Phase {
 pub struct Context<'a> {
     commands: &'a mut CommandBuffer,
     removals: &'a [RemovalReader],
+    readers: &'a mut HashMap<TypeId, u64>,
     system: &'static str,
     phase: Phase,
     last_run: u64,
@@ -125,6 +127,30 @@ impl Context<'_> {
             );
         };
         world.read_removals(reader.component, reader.consumer)
+    }
+
+    /// The events of `E` this system hasn't read yet, oldest first. The system's reader of
+    /// `E` is created on its first call and starts at the oldest event in the queue
+    /// (ENG-CORE, Events).
+    ///
+    /// # Panics
+    ///
+    /// If `E` isn't registered, or when a system in a per-frame phase creates a reader
+    /// (ENG-CORE-028).
+    pub fn read_events<'w, E: 'static>(&mut self, world: &'w World) -> Events<'w, E> {
+        let cursor = self.readers.get(&TypeId::of::<E>()).copied();
+        if cursor.is_none() && !self.phase.is_per_tick() {
+            panic!(
+                "system `{}` in the {} phase creates a reader of event `{}`; only per-tick \
+                 systems read events",
+                self.system,
+                self.phase,
+                type_name::<E>()
+            );
+        }
+        let (events, next) = world.read_events::<E>(cursor);
+        self.readers.insert(TypeId::of::<E>(), next);
+        events
     }
 
     /// The running system's registered name.
@@ -289,6 +315,8 @@ impl ScheduleBuilder {
                     name: r.name,
                     run: r.run,
                     last_run: 0,
+                    readers: HashMap::new(),
+                    replacements: world.replacements(),
                     removals: r
                         .removals
                         .iter()
@@ -441,6 +469,10 @@ struct SystemSlot {
     run: SystemFn,
     last_run: u64,
     removals: Vec<RemovalReader>,
+    /// Each event reader's cursor, by event type.
+    readers: HashMap<TypeId, u64>,
+    /// The world's replacement count at the system's last run.
+    replacements: u64,
 }
 
 struct PhaseList {
@@ -472,14 +504,21 @@ impl Schedule {
     }
 
     /// Runs the phase's systems in order, advancing the world's epoch before each, then
-    /// flushes the phase's command buffer.
+    /// flushes the phase's command buffer; after the post-tick phase, runs the event queue
+    /// upkeep.
     pub fn run_phase(&mut self, world: &mut World, phase: Phase) {
         let list = &mut self.phases[phase.index()];
         for system in &mut list.systems {
+            if system.replacements != world.replacements() {
+                // The world was replaced: see it as on the first run.
+                system.replacements = world.replacements();
+                system.last_run = 0;
+            }
             let epoch = world.advance_epoch();
             let mut context = Context {
                 commands: &mut list.commands,
                 removals: &system.removals,
+                readers: &mut system.readers,
                 system: system.name,
                 phase,
                 last_run: system.last_run,
@@ -490,6 +529,9 @@ impl Schedule {
             system.last_run = epoch;
         }
         list.commands.flush(world);
+        if phase == Phase::PostTick {
+            world.event_upkeep();
+        }
     }
 }
 

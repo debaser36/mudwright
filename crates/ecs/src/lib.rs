@@ -1,9 +1,10 @@
-//! The ECS: entities, the component registry, resources, queries, systems and phases, and
-//! the command buffer (ENG-CORE, ECS; the contract in ENG-ARCH, Data model; ADR-0002,
+//! The ECS: entities, the component registry, resources, queries, systems and phases, events,
+//! and the command buffer (ENG-CORE, ECS; the contract in ENG-ARCH, Data model; ADR-0002,
 //! ADR-0035).
 
 mod borrow;
 pub mod commands;
+pub mod events;
 pub mod query;
 pub mod registry;
 pub mod removal;
@@ -15,6 +16,7 @@ pub mod world;
 
 pub use borrow::{ExclusiveGuard, SharedGuard};
 pub use commands::{CommandBuffer, Commands};
+pub use events::{EVENT_LIMIT, Events};
 pub use query::{Changed, Query, QueryData, With, Without};
 pub use registry::{ComponentId, ComponentInfo, Registry};
 pub use removal::{REMOVAL_LIMIT, Removals};
@@ -23,7 +25,7 @@ pub use schedule::{
     TRANSFORM_PROPAGATION_LATE,
 };
 pub use storage::{Mut, Ref};
-pub use world::{Res, ResMut, World};
+pub use world::{Res, ResMut, Seen, World};
 
 /// The handle kind of entity IDs.
 pub enum EntityKind {}

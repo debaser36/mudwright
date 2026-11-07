@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use mudwright_core::HandleAllocator;
 
 use crate::borrow::{Held, conflict};
+use crate::events::{ErasedQueue, EventQueue, Events};
 use crate::query::{Query, QueryData};
 use crate::registry::{ComponentId, Registry};
 use crate::removal::{RemovalLog, Removals};
@@ -34,6 +35,23 @@ pub struct World {
     since: u64,
     /// The removal log of each component type a system declared, by component ID.
     removal_logs: Vec<Option<RefCell<RemovalLog>>>,
+    /// The event queue of each registered event type.
+    events: HashMap<TypeId, Box<dyn ErasedQueue>>,
+    /// The registered event names, with their Rust type names.
+    event_names: HashMap<&'static str, &'static str>,
+    /// The tick an event sent now counts as sent in; the post-tick upkeep advances it, so an
+    /// event sent outside a tick counts as sent in the next one.
+    tick: u64,
+    /// How many times the world's contents were replaced (ENG-CORE, Change detection).
+    replacements: u64,
+}
+
+/// What a consumer that isn't a system remembers of the world it last saw, for
+/// [`World::query_since`]. The default has seen nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seen {
+    epoch: u64,
+    replacements: u64,
 }
 
 impl Default for World {
@@ -54,6 +72,10 @@ impl World {
             epoch: 1,
             since: 0,
             removal_logs: Vec::new(),
+            events: HashMap::new(),
+            event_names: HashMap::new(),
+            tick: 0,
+            replacements: 0,
         }
     }
 
@@ -258,6 +280,131 @@ impl World {
         self.storage::<T>().contains(entity)
     }
 
+    // --- events ---
+
+    /// Registers the event type `E` under `name` and creates its queue.
+    ///
+    /// # Panics
+    ///
+    /// After startup has ended, for a name already in use, and for a type already registered.
+    pub fn register_event<E: 'static>(&mut self, name: &'static str) {
+        let ty = type_name::<E>();
+        if self.registry.startup_ended() {
+            panic!("event `{ty}` registered as `{name}` after startup has ended");
+        }
+        if let Some(other) = self.event_names.get(name) {
+            panic!("event name `{name}` registered for both `{other}` and `{ty}`");
+        }
+        if let Some(queue) = self.events.get(&TypeId::of::<E>()) {
+            let other = event_queue::<E>(queue.as_ref()).borrow().name();
+            panic!("event `{ty}` registered under both `{other}` and `{name}`");
+        }
+        self.event_names.insert(name, ty);
+        self.events.insert(
+            TypeId::of::<E>(),
+            Box::new(RefCell::new(EventQueue::<E>::new(name))),
+        );
+    }
+
+    fn queue<E: 'static>(&self) -> &RefCell<EventQueue<E>> {
+        match self.events.get(&TypeId::of::<E>()) {
+            Some(queue) => event_queue(queue.as_ref()),
+            None => panic!("event `{}` is not registered", type_name::<E>()),
+        }
+    }
+
+    /// Sends an event, from a system or from code outside one (ENG-CORE, Events).
+    ///
+    /// # Panics
+    ///
+    /// If `E` isn't registered (ENG-CORE-058), or while a read of `E` is live.
+    pub fn send_event<E: 'static>(&self, event: E) {
+        let queue = self.queue::<E>();
+        let Ok(mut queue) = queue.try_borrow_mut() else {
+            panic!(
+                "borrow conflict: event `{}` sent while a read of it is live",
+                type_name::<E>()
+            );
+        };
+        queue.push(self.tick, event);
+    }
+
+    /// The unread events of `E` for a reader at `cursor` (`None` for a new reader), with the
+    /// reader's new cursor.
+    pub(crate) fn read_events<E: 'static>(&self, cursor: Option<u64>) -> (Events<'_, E>, u64) {
+        let Ok(queue) = self.queue::<E>().try_borrow() else {
+            unreachable!("event queues are borrowed mutably only while sending");
+        };
+        Events::read(queue, cursor)
+    }
+
+    /// The number of events of `E` in its queue.
+    ///
+    /// # Panics
+    ///
+    /// If `E` isn't registered.
+    pub fn queued_events<E: 'static>(&self) -> usize {
+        ErasedQueue::len(self.queue::<E>())
+    }
+
+    /// The number of events in every queue together.
+    pub fn queued_events_total(&self) -> usize {
+        self.events.values().map(|q| q.len()).sum()
+    }
+
+    /// The event queue upkeep, after the last post-tick system and its flush: drops the
+    /// events sent before the current tick, then advances the tick (ENG-CORE-009).
+    pub(crate) fn event_upkeep(&mut self) {
+        for queue in self.events.values() {
+            queue.upkeep(self.tick);
+        }
+        self.tick += 1;
+    }
+
+    // --- world replacement ---
+
+    /// How many times the world's contents were replaced.
+    pub fn replacements(&self) -> u64 {
+        self.replacements
+    }
+
+    /// What a consumer that isn't a system saves after it has seen the world: the epoch and
+    /// the replacement count (ENG-CORE, Change detection).
+    pub fn seen(&self) -> Seen {
+        Seen {
+            epoch: self.epoch,
+            replacements: self.replacements,
+        }
+    }
+
+    /// Replaces the world's contents: despawns every entity, empties every event queue,
+    /// makes every removal log report an overflow, and counts the replacement, so every
+    /// consumer of change and removal detection then sees the world as on its first run. The
+    /// entity allocator then reuses slots in ascending order (ENG-CORE, Change detection).
+    ///
+    /// World-state resources are replaced here once the registry registers them.
+    ///
+    /// # Panics
+    ///
+    /// While a command buffer holds an unflushed spawn.
+    pub fn replace(&mut self) {
+        assert!(
+            self.reserved.get_mut().is_empty(),
+            "world replaced with buffered spawns unflushed"
+        );
+        for storage in &mut self.storages {
+            storage.clear();
+        }
+        self.entities.get_mut().free_all();
+        for queue in self.events.values() {
+            queue.clear();
+        }
+        for log in self.removal_logs.iter_mut().flatten() {
+            log.get_mut().overflow_all();
+        }
+        self.replacements += 1;
+    }
+
     // --- queries ---
 
     /// A query over every entity its terms select, such as `(Entity, &mut A, With<B>)`
@@ -272,13 +419,19 @@ impl World {
         Query::new(self, self.since)
     }
 
-    /// A query whose `Changed` terms compare against `since`, for consumers that aren't
-    /// systems and keep their own last-seen epoch (ENG-CORE, Change detection).
+    /// A query whose `Changed` terms compare against the epoch a consumer that isn't a system
+    /// saved with [`World::seen`]; after a world replacement since then, against 0, so the
+    /// consumer sees the new world as on its first run (ENG-CORE, Change detection).
     ///
     /// # Panics
     ///
     /// As [`World::query`].
-    pub fn query_since<Q: QueryData>(&self, since: u64) -> Query<'_, Q> {
+    pub fn query_since<Q: QueryData>(&self, seen: Seen) -> Query<'_, Q> {
+        let since = if seen.replacements == self.replacements {
+            seen.epoch
+        } else {
+            0
+        };
         Query::new(self, since)
     }
 
@@ -401,8 +554,12 @@ fn resource_conflict<R: 'static>(requested: Held, held: Held) -> ! {
     conflict(&requested.term(name), &held.term(name))
 }
 
-// The registry and the resource map key each box by its own type's `TypeId`, so these
-// downcasts can't fail.
+// The registry, the resource map, and the event map key each box by its own type's `TypeId`,
+// so these downcasts can't fail.
+fn event_queue<E: 'static>(queue: &dyn ErasedQueue) -> &RefCell<EventQueue<E>> {
+    downcast(queue.as_any())
+}
+
 fn downcast<T: 'static>(any: &dyn Any) -> &T {
     match any.downcast_ref() {
         Some(t) => t,

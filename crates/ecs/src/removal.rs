@@ -83,6 +83,16 @@ impl RemovalLog {
         result
     }
 
+    /// Makes every consumer's next query report an overflow, and empties the log.
+    pub(crate) fn overflow_all(&mut self) {
+        let end = self.end();
+        for cursor in &mut self.cursors {
+            cursor.next = end;
+            cursor.overflow = true;
+        }
+        self.trim();
+    }
+
     /// Drops the entries every cursor has passed.
     fn trim(&mut self) {
         let end = self.end();

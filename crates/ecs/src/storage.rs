@@ -139,6 +139,8 @@ fn outlived(name: &str, entity: Entity) -> ! {
 pub(crate) trait ErasedStorage {
     /// Removes the entity's instance, if any; returns whether it had one.
     fn remove_entity(&mut self, entity: Entity) -> bool;
+    /// Removes every instance.
+    fn clear(&mut self);
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -146,6 +148,13 @@ pub(crate) trait ErasedStorage {
 impl<T: 'static> ErasedStorage for Storage<T> {
     fn remove_entity(&mut self, entity: Entity) -> bool {
         self.remove(entity).is_some()
+    }
+
+    fn clear(&mut self) {
+        self.sparse.clear();
+        self.entities.clear();
+        self.values.clear();
+        self.stamps.clear();
     }
 
     fn as_any(&self) -> &dyn Any {

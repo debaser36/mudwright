@@ -19,11 +19,11 @@ fn no_structural_change_while_a_query_is_live() {
     t.compile_fail("tests/ui/fail/resource_during_query.rs");
 }
 
-// ENG-ARCH-010's Accept moves the world into a worker job; the worker pool's compile-fail case
-// adds the tag. Until then this checks the same `Send` bound through a plain thread.
+// req: ENG-ARCH-010
 #[test]
-fn the_world_stays_on_its_thread() {
+fn the_world_stays_on_the_main_thread() {
     let t = trybuild::TestCases::new();
-    t.compile_fail("tests/ui/fail/world_to_thread.rs");
-    t.compile_fail("tests/ui/fail/world_ref_to_thread.rs");
+    t.pass("tests/ui/pass/owned_input_to_job.rs");
+    t.compile_fail("tests/ui/fail/world_to_job.rs");
+    t.compile_fail("tests/ui/fail/world_ref_to_job.rs");
 }

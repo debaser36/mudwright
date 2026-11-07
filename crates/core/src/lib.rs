@@ -3,11 +3,13 @@
 
 pub mod error;
 pub mod handle;
+pub mod jobs;
 pub mod math;
 pub mod timing;
 pub mod transition;
 
 pub use error::{Classify, ContentLocation, Position, Severity};
 pub use handle::{Handle, HandleAllocator};
+pub use jobs::{JobClass, JobHandle, WorkerPool, worker_count};
 pub use timing::BudgetRow;
 pub use transition::TransitionQueue;

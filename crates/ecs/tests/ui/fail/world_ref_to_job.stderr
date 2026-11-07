@@ -1,12 +1,12 @@
-error[E0277]: `RefCell<mudwright_core::handle::HandleAllocator<EntityKind>>` cannot be shared between threads safely
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+error[E0277]: `RefCell<HandleAllocator<EntityKind>>` cannot be shared between threads safely
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |     ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RefCell<mudwright_core::handle::HandleAllocator<EntityKind>>` cannot be shared between threads safely
-  |     |
-  |     required by a bound introduced by this call
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |          ------                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RefCell<HandleAllocator<EntityKind>>` cannot be shared between threads safely
+  |          |
+  |          required by a bound introduced by this call
   |
-  = help: within `World`, the trait `Sync` is not implemented for `RefCell<mudwright_core::handle::HandleAllocator<EntityKind>>`
+  = help: within `World`, the trait `Sync` is not implemented for `RefCell<HandleAllocator<EntityKind>>`
   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
 note: required because it appears within the type `World`
  --> src/world.rs
@@ -15,28 +15,28 @@ note: required because it appears within the type `World`
   |            ^^^^^
   = note: required for `&World` to implement `Send`
 note: required because it's used within this closure
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |                        ^^^^^^^
-note: required by a bound in `spawn`
- --> $RUST/std/src/thread/functions.rs
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |                                       ^^^^^^^
+note: required by a bound in `WorkerPool::<C>::submit`
+ --> $WORKSPACE/crates/core/src/jobs.rs
   |
-  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
-  |        ----- required by a bound in this function
+  |     pub fn submit<O, W, A>(&mut self, class: JobClass, work: W, apply: A) -> JobHandle
+  |            ------ required by a bound in this associated function
 ...
-  |     F: Send + 'static,
-  |        ^^^^ required by this bound in `spawn`
+  |         W: FnOnce() -> O + Send + 'static,
+  |                            ^^^^ required by this bound in `WorkerPool::<C>::submit`
 
-error[E0277]: `RefCell<HashSet<mudwright_core::handle::Handle<EntityKind>>>` cannot be shared between threads safely
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+error[E0277]: `RefCell<HashSet<Handle<EntityKind>>>` cannot be shared between threads safely
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |     ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RefCell<HashSet<mudwright_core::handle::Handle<EntityKind>>>` cannot be shared between threads safely
-  |     |
-  |     required by a bound introduced by this call
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |          ------                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RefCell<HashSet<Handle<EntityKind>>>` cannot be shared between threads safely
+  |          |
+  |          required by a bound introduced by this call
   |
-  = help: within `World`, the trait `Sync` is not implemented for `RefCell<HashSet<mudwright_core::handle::Handle<EntityKind>>>`
+  = help: within `World`, the trait `Sync` is not implemented for `RefCell<HashSet<Handle<EntityKind>>>`
   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
 note: required because it appears within the type `World`
  --> src/world.rs
@@ -45,26 +45,26 @@ note: required because it appears within the type `World`
   |            ^^^^^
   = note: required for `&World` to implement `Send`
 note: required because it's used within this closure
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |                        ^^^^^^^
-note: required by a bound in `spawn`
- --> $RUST/std/src/thread/functions.rs
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |                                       ^^^^^^^
+note: required by a bound in `WorkerPool::<C>::submit`
+ --> $WORKSPACE/crates/core/src/jobs.rs
   |
-  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
-  |        ----- required by a bound in this function
+  |     pub fn submit<O, W, A>(&mut self, class: JobClass, work: W, apply: A) -> JobHandle
+  |            ------ required by a bound in this associated function
 ...
-  |     F: Send + 'static,
-  |        ^^^^ required by this bound in `spawn`
+  |         W: FnOnce() -> O + Send + 'static,
+  |                            ^^^^ required by this bound in `WorkerPool::<C>::submit`
 
 error[E0277]: `RefCell<removal::RemovalLog>` cannot be shared between threads safely
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |     ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RefCell<removal::RemovalLog>` cannot be shared between threads safely
-  |     |
-  |     required by a bound introduced by this call
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |          ------                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RefCell<removal::RemovalLog>` cannot be shared between threads safely
+  |          |
+  |          required by a bound introduced by this call
   |
   = help: within `World`, the trait `Sync` is not implemented for `RefCell<removal::RemovalLog>`
   = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
@@ -95,26 +95,26 @@ note: required because it appears within the type `World`
   |            ^^^^^
   = note: required for `&World` to implement `Send`
 note: required because it's used within this closure
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |                        ^^^^^^^
-note: required by a bound in `spawn`
- --> $RUST/std/src/thread/functions.rs
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |                                       ^^^^^^^
+note: required by a bound in `WorkerPool::<C>::submit`
+ --> $WORKSPACE/crates/core/src/jobs.rs
   |
-  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
-  |        ----- required by a bound in this function
+  |     pub fn submit<O, W, A>(&mut self, class: JobClass, work: W, apply: A) -> JobHandle
+  |            ------ required by a bound in this associated function
 ...
-  |     F: Send + 'static,
-  |        ^^^^ required by this bound in `spawn`
+  |         W: FnOnce() -> O + Send + 'static,
+  |                            ^^^^ required by this bound in `WorkerPool::<C>::submit`
 
 error[E0277]: `(dyn mudwright_ecs::storage::ErasedStorage + 'static)` cannot be shared between threads safely
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |     ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(dyn mudwright_ecs::storage::ErasedStorage + 'static)` cannot be shared between threads safely
-  |     |
-  |     required by a bound introduced by this call
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |          ------                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(dyn mudwright_ecs::storage::ErasedStorage + 'static)` cannot be shared between threads safely
+  |          |
+  |          required by a bound introduced by this call
   |
   = help: the trait `Sync` is not implemented for `(dyn mudwright_ecs::storage::ErasedStorage + 'static)`
   = note: required for `std::ptr::Unique<(dyn mudwright_ecs::storage::ErasedStorage + 'static)>` to implement `Sync`
@@ -145,26 +145,26 @@ note: required because it appears within the type `World`
   |            ^^^^^
   = note: required for `&World` to implement `Send`
 note: required because it's used within this closure
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |                        ^^^^^^^
-note: required by a bound in `spawn`
- --> $RUST/std/src/thread/functions.rs
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |                                       ^^^^^^^
+note: required by a bound in `WorkerPool::<C>::submit`
+ --> $WORKSPACE/crates/core/src/jobs.rs
   |
-  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
-  |        ----- required by a bound in this function
+  |     pub fn submit<O, W, A>(&mut self, class: JobClass, work: W, apply: A) -> JobHandle
+  |            ------ required by a bound in this associated function
 ...
-  |     F: Send + 'static,
-  |        ^^^^ required by this bound in `spawn`
+  |         W: FnOnce() -> O + Send + 'static,
+  |                            ^^^^ required by this bound in `WorkerPool::<C>::submit`
 
 error[E0277]: `(dyn Any + 'static)` cannot be shared between threads safely
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |     ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(dyn Any + 'static)` cannot be shared between threads safely
-  |     |
-  |     required by a bound introduced by this call
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |          ------                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(dyn Any + 'static)` cannot be shared between threads safely
+  |          |
+  |          required by a bound introduced by this call
   |
   = help: the trait `Sync` is not implemented for `(dyn Any + 'static)`
   = note: required for `std::ptr::Unique<(dyn Any + 'static)>` to implement `Sync`
@@ -189,26 +189,26 @@ note: required because it appears within the type `World`
   |            ^^^^^
   = note: required for `&World` to implement `Send`
 note: required because it's used within this closure
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |                        ^^^^^^^
-note: required by a bound in `spawn`
- --> $RUST/std/src/thread/functions.rs
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |                                       ^^^^^^^
+note: required by a bound in `WorkerPool::<C>::submit`
+ --> $WORKSPACE/crates/core/src/jobs.rs
   |
-  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
-  |        ----- required by a bound in this function
+  |     pub fn submit<O, W, A>(&mut self, class: JobClass, work: W, apply: A) -> JobHandle
+  |            ------ required by a bound in this associated function
 ...
-  |     F: Send + 'static,
-  |        ^^^^ required by this bound in `spawn`
+  |         W: FnOnce() -> O + Send + 'static,
+  |                            ^^^^ required by this bound in `WorkerPool::<C>::submit`
 
 error[E0277]: `(dyn events::ErasedQueue + 'static)` cannot be shared between threads safely
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |     ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(dyn events::ErasedQueue + 'static)` cannot be shared between threads safely
-  |     |
-  |     required by a bound introduced by this call
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |          ------                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `(dyn events::ErasedQueue + 'static)` cannot be shared between threads safely
+  |          |
+  |          required by a bound introduced by this call
   |
   = help: the trait `Sync` is not implemented for `(dyn events::ErasedQueue + 'static)`
   = note: required for `std::ptr::Unique<(dyn events::ErasedQueue + 'static)>` to implement `Sync`
@@ -233,15 +233,15 @@ note: required because it appears within the type `World`
   |            ^^^^^
   = note: required for `&World` to implement `Send`
 note: required because it's used within this closure
- --> tests/ui/fail/world_ref_to_thread.rs:5:24
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
   |
-5 |     std::thread::spawn(move || world.entity_count());
-  |                        ^^^^^^^
-note: required by a bound in `spawn`
- --> $RUST/std/src/thread/functions.rs
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |                                       ^^^^^^^
+note: required by a bound in `WorkerPool::<C>::submit`
+ --> $WORKSPACE/crates/core/src/jobs.rs
   |
-  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
-  |        ----- required by a bound in this function
+  |     pub fn submit<O, W, A>(&mut self, class: JobClass, work: W, apply: A) -> JobHandle
+  |            ------ required by a bound in this associated function
 ...
-  |     F: Send + 'static,
-  |        ^^^^ required by this bound in `spawn`
+  |         W: FnOnce() -> O + Send + 'static,
+  |                            ^^^^ required by this bound in `WorkerPool::<C>::submit`

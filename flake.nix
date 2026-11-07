@@ -42,13 +42,32 @@
             # Nix
             nixfmt
 
+            # GitHub: /milestone-close waits for CI with `gh run` (tools/ci-wait.sh)
+            gh
+
             # Engine toolchain. Version and components are pinned in rust-toolchain.toml (ADR-0001).
             (rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
             cargo-nextest # test runner; `just test` prints only failures
 
-            # Native libraries (SDL3, Vulkan, cmake for Recast) and cargo-xwin are added
-            # with the milestone that first needs them (impl/plan.md).
+            # Simulated GPU and display for `just test-devices` (tools/devices.sh): Mesa's
+            # software Vulkan driver (lavapipe, referenced below), the validation layers,
+            # and virtual X11 and Wayland displays.
+            vulkan-loader
+            vulkan-validation-layers
+            vulkan-tools # vulkaninfo, vkcube
+            xvfb
+            weston
+
+            # Other native libraries (SDL3, cmake for Recast) and cargo-xwin are added with
+            # the milestone that first needs them (impl/plan.md).
           ];
+
+          # Software Vulkan driver used by tools/devices.sh; the shell doesn't force it, so
+          # `DEVICES=host` still reaches a real GPU on a machine that has one.
+          MUDWRIGHT_LAVAPIPE_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
+          VK_LAYER_PATH = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
+          # wgpu loads libvulkan at run time; on NixOS it isn't on the default library path.
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader ];
         };
       });
 

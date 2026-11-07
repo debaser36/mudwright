@@ -1,0 +1,44 @@
+# CI on x86-64, the engine's only target architecture (ENG-GOAL-002); local development runs
+# on aarch64. Linux runs everything through the dev shell, as locally. Windows builds natively
+# and runs the tests; its build is the authoritative Windows build (ENG-PLAT).
+#
+# Runs when main is pushed: /milestone-close pushes once per milestone, and Nico pushes by hand.
+# Pushing a milestone tag doesn't run it again; the tagged commit was tested when main was pushed.
+# A head commit whose message contains [skip ci] is skipped.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - name: Gate
+        run: nix develop --command just gate
+      - name: Device tests on the simulated GPU and displays
+        run: nix develop --command just test-devices
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+      - name: Test
+        run: cargo nextest run --workspace --locked --no-tests pass
+      # Device tests need a software Vulkan driver on the runner; added with M11 (impl/plan.md).

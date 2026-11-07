@@ -8,12 +8,15 @@ Usage:
                            no git tag m<n> yet, or `nothing left`.
   trace.py milestone M<n>  Status of one milestone, with its open requirements.
   trace.py <doc ID>        Status of one spec: open, partly covered, and deferred requirements.
+  trace.py deferred [R]    Partial and deferred requirements, grouped by reason, or only reason R
+                           (e.g. `hardware` lists what waits for a session on a real machine).
   trace.py check           Validate tags, deferrals, and the plan; exit 1 on errors.
 
 Status of a requirement (retired ones are ignored):
   covered   a test carries its tag, and it has no deferral
   partial   a test carries its tag, and a deferral names what can't be checked yet
-  deferred  no test yet, and a deferral that isn't `later:` (blocked, ref-machine, windows, optional)
+  deferred  no test yet, and a deferral that isn't `later:` (blocked, ref-machine, windows, hardware,
+            optional)
   open      everything else, including `later:M<n>` deferrals, which move it to milestone M<n>
 """
 
@@ -38,7 +41,7 @@ REQ_ID = r"(?:ENG|GAME)-[A-Z]{2,5}-\d{3}"
 TAG_RE = re.compile(rf"\breq:\s*({REQ_ID}(?:\s*,\s*{REQ_ID})*)")
 MILESTONE_RE = re.compile(r"^## (M\d+): (\S.*)$")
 LIST_RE = re.compile(r"^(Specs|Requirements):\s*(.*)$")
-REASON_RE = re.compile(r"^(later:M\d+|blocked:Q-\d{3}|ref-machine|windows|optional)$")
+REASON_RE = re.compile(r"^(later:M\d+|blocked:Q-\d{3}|ref-machine|windows|hardware|optional)$")
 TEXT_WIDTH = 110
 NEXT_LIMIT = 80
 
@@ -255,6 +258,22 @@ def cmd_spec(t: Trace, doc_id: str) -> None:
                 print(f"{state:8} {t.home.get(r, '--'):4} {t.line(r)}")
 
 
+def cmd_deferred(t: Trace, reason: str | None) -> None:
+    groups: dict[str, list[str]] = {}
+    for rid, d in sorted(t.deferred.items()):
+        if rid in t.reqs and not d.reason.startswith("later:"):
+            key = d.reason.split(":")[0] if d.reason.startswith("blocked:") else d.reason
+            groups.setdefault(key, []).append(rid)
+    for key in sorted(groups):
+        if reason and key != reason:
+            continue
+        print(f"{key} ({len(groups[key])}):")
+        for rid in groups[key]:
+            print(f"  {t.status(rid):8} {t.line(rid)}")
+    if reason and reason not in groups:
+        print(f"nothing deferred as {reason}")
+
+
 def cmd_check(t: Trace) -> None:
     questions = load_questions()
     milestone_index = {m: i for i, m in enumerate(t.order)}
@@ -305,6 +324,8 @@ def main() -> int:
         cmd_summary(t)
     elif args == ["next"]:
         cmd_next(t)
+    elif args and args[0] == "deferred" and len(args) <= 2:
+        cmd_deferred(t, args[1] if len(args) == 2 else None)
     elif len(args) == 2 and args[0] == "milestone":
         cmd_milestone(t, args[1])
     elif len(args) == 1 and args[0] in t.docs:

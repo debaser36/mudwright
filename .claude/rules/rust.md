@@ -36,7 +36,10 @@ Specs say what the engine does; these rules say how its code is written. Where a
 - A test checks what the requirement's Accept observes, with the Accept's numbers. Scale down only what the Accept leaves open. If part of an Accept can't run yet, test the rest and add an `impl/deferred.toml` entry that names the missing part.
 - Unit tests live in the module (`#[cfg(test)] mod tests`); behavior across crates goes in a crate's `tests/`, and behavior the Accept places in the test game goes in `games/testgame`.
 - Tests are deterministic: seeded randomness, no sleeps to wait for other threads, and wall-clock assertions only where the Accept measures time, then with its bound.
-- Tests that need a display, a GPU, or an audio device are marked `#[ignore = "device: <what>"]`. `just test-devices` runs them; `/milestone-close` runs them for every milestone.
+- Tests that need a display, a GPU, or an audio device are marked `#[ignore = "device: <what>"]`. `just test-devices` runs them on a simulated GPU and displays (`tools/devices.sh`: Mesa's lavapipe, Xvfb for X11, a headless Weston for Wayland); `/milestone-close` runs them for every milestone. Lavapipe is slow, so device tests check behavior, never timing.
+- Code for one OS sits behind `#[cfg(windows)]` or `#[cfg(unix)]`, and so do its tests; they are tagged like any other and run in CI at milestone close. Development runs on aarch64, so never rely on x86-only behavior without a test that runs in CI.
+- Behavior that needs real hardware (a GPU and its driver, a gamepad, an audio device, a monitor) gets a `hardware` deferral naming the check to run, after testing what the simulated devices allow.
+- Render tests request the reference GPU's limits and features (ENG-GOAL, the GTX 1650), not the device's, so a test fails here wherever the reference card would. They run with the Vulkan validation layers on, and image comparisons allow a small per-pixel tolerance.
 
 ## Dev shell
 

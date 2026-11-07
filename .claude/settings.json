@@ -25,11 +25,17 @@
       "Bash(git tag:*)",
       "Bash(git describe:*)",
       "WebSearch",
-      "WebFetch"
+      "WebFetch",
+      "Bash(git push origin main)",
+      "Bash(git push origin m*)",
+      "Bash(git remote get-url:*)",
+      "Bash(gh run list:*)",
+      "Bash(gh run view:*)",
+      "Bash(tools/ci-wait.sh:*)",
+      "Bash(tools/devices.sh:*)"
     ],
     "deny": [
       "Read(/target/**)",
-      "Bash(git push:*)",
       "Bash(git reset --hard:*)",
       "Bash(git clean:*)",
       "Bash(git rebase:*)",
@@ -39,7 +45,16 @@
       "Bash(git tag -d:*)",
       "Bash(git stash drop:*)",
       "Bash(git stash clear:*)",
-      "Bash(git checkout -- :*)"
+      "Bash(git checkout -- :*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git push --force-with-lease:*)",
+      "Bash(git push --delete:*)",
+      "Bash(git push --mirror:*)",
+      "Bash(git push --all:*)",
+      "Bash(git remote set-url:*)",
+      "Bash(git remote add:*)",
+      "Bash(git remote remove:*)"
     ]
   },
   "hooks": {
@@ -47,6 +62,11 @@
       {
         "matcher": "Bash",
         "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-push.sh",
+            "timeout": 10
+          },
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/gate-commit.sh",

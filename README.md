@@ -15,10 +15,28 @@ Requires Nix with flakes enabled. With nix-direnv, run `direnv allow` once; othe
 | `just index` | Regenerate the index in `docs/README.md` |
 | `just links` | Check external links (needs network) |
 | `just build`, `just test [package]`, `just clippy` | Build, test, lint; quiet on success |
-| `just test-devices` | Tests that need a display, GPU, or audio device |
+| `just test-devices` | Tests that need a display, GPU, or audio device, on a simulated GPU (Mesa's lavapipe) and virtual X11 and Wayland displays; `DEVICES=host` uses the real ones |
+| `just devices <cmd>` | Run any command on the simulated GPU and displays, e.g. `just devices vkcube --c 30` |
 | `just gate` | Everything that must pass before a commit |
-| `just trace [next \| milestone M<n> \| <spec ID>]` | Requirement coverage per milestone or spec |
+| `just trace [next \| milestone M<n> \| <spec ID> \| deferred [reason]]` | Requirement coverage per milestone or spec, or what is deferred and why |
+| `just ci-wait [commit]` | Wait for GitHub CI on a commit and show failed steps |
 | `just auto [N] [budget] [mode]` | Let Claude implement N work units on its own (see below) |
+
+## Where things run
+
+Day-to-day development runs on an aarch64 server, with no real GPU. The engine targets x86-64, so:
+
+- **CI** (`.github/workflows/ci.yml`) checks x86-64: the gate and device tests on Linux, and a native build with the tests on Windows. It runs when `main` is pushed. `/milestone-close` pushes once per milestone and waits for the result, which keeps a private repository within GitHub's 2,000 free minutes a month.
+- **Laptop sessions** cover real hardware. `just trace deferred hardware` lists the requirements waiting for one. On Linux, run `DEVICES=host just test-devices`.
+- **The reference machine** (ENG-GOAL) covers the performance budgets, listed by `just trace deferred ref-machine`.
+
+To turn CI on:
+
+1. Create a private GitHub repository and add it as `origin`, then push `main` and its tags.
+2. Create a fine-grained personal access token for that repository only, with Contents read and write, Actions read, and Metadata read.
+3. In the dev shell on the server, run `gh auth login --with-token` with that token, then `gh auth setup-git`.
+
+Claude may push only `main` and milestone tags (`m<n>`); a hook blocks every other push.
 
 ## Working with Claude Code
 

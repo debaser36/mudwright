@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 025
+Next free number: 026
 
 ## Q-003: Does the full game publish a modding build with the editor?
 
@@ -23,3 +23,8 @@ Next free number: 025
 
 - Context: ENG-GOAL budgets the process at 6 GB peak RAM on an 8 GB reference machine, and a budget run that uses swap fails. A Windows 11 desktop alone often uses 3 to 4 GB, so a 6 GB process may push Windows into the page file. Once the benchmark scene runs, measure the reference machine's idle desktop use under Windows and Linux, then either keep 6 GB with the page-file rule on Windows, lower the budget, or allow paging on Windows.
 - Blocks: ENG-GOAL's RAM budget and its page-file rule on Windows; ENG-GOAL-004.
+
+## Q-025: May the Windows cross-build use cargo-xwin, which accepts Microsoft's license for the MSVC runtime and Windows SDK?
+
+- Context: ENG-PLAT cross-compiles the Windows build from the Linux dev shell, for example with cargo-xwin, which downloads Microsoft's C runtime and Windows SDK and requires accepting their license. Accepting a license in Nico's name is his decision (CLAUDE.md, Implementation authority). Without it, Windows builds come only from the CI runner. The aarch64 dev server can't run the result either way, since Wine there runs only ARM Windows programs.
+- Blocks: ENG-PLAT-003.

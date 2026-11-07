@@ -5,7 +5,9 @@
 # reason:  later:M<n>     built or finished in milestone M<n> (moves the requirement there)
 #          blocked:Q-NNN  waits on an open question in docs/open-questions.md
 #          ref-machine    needs a measurement on the reference machine
-#          windows        needs a Windows build or runner
+#          windows        needs a real Windows install beyond the CI runner (e.g. a fresh install)
+#          hardware       needs real hardware: a GPU and its driver, a gamepad, an audio device,
+#                         a monitor (a laptop session; `just trace deferred hardware` lists them)
 #          optional       a MAY requirement left out for now
 # note:    what is missing, in one line
 #

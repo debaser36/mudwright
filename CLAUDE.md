@@ -5,7 +5,7 @@ The repository directory still has the old placeholder name `crunchMunch`; Nico 
 
 ## Current phase: engine implementation
 
-The engine is built in Rust (ADR-0001) from its specs, milestone by milestone (`impl/plan.md`). The specs stay in `review` and remain the source of truth: code follows them, and when code exposes a gap, the spec is fixed in the same commit. Mudgrave's code waits until Nico starts it; the test game (`games/testgame`, ENG-GOAL-001) is part of the engine work.
+The engine is built in Rust (ADR-0001) from its specs, milestone by milestone (`impl/plan.md`). Development runs on an aarch64 server; x86-64 Linux and Windows are checked by GitHub CI at each milestone close, and real hardware (GPU, gamepad, audio) in Nico's occasional laptop sessions. The specs stay in `review` and remain the source of truth: code follows them, and when code exposes a gap, the spec is fixed in the same commit. Mudgrave's code waits until Nico starts it; the test game (`games/testgame`, ENG-GOAL-001) is part of the engine work.
 
 ## Working with Nico
 
@@ -22,7 +22,7 @@ The engine is built in Rust (ADR-0001) from its specs, milestone by milestone (`
 | decides | Anything the specs and ADRs leave open: module layout, internal types and APIs, algorithms, test design, a pure-Rust dependency under a permissive license | Code, commit message |
 | decides and records | A spec gap, ambiguity, or contradiction, or an Accept that can't work as written: make the smallest fix, written as plain spec text | The spec, in the same commit; a `spec` line in `impl/veto.md` |
 | writes and accepts an ADR | A costly-to-reverse choice between real alternatives that stays within the accepted ADRs and ENG-GOAL. Its context says it was decided by Claude during implementation | The ADR; an `adr` line in `impl/veto.md` |
-| parks the work and moves on | Changing an accepted ADR, ENG-GOAL's goals, budgets, platforms, or non-goals, or the engine/game boundary. A native-code dependency no ADR covers. Anything that spends money, creates accounts, accepts a license in Nico's name, or publishes, such as a push, a CI runner, or cargo-xwin's Microsoft SDK | An open question, plus `blocked:Q-NNN` in `impl/deferred.toml` |
+| parks the work and moves on | Changing an accepted ADR, ENG-GOAL's goals, budgets, platforms, or non-goals, or the engine/game boundary. A native-code dependency no ADR covers. Anything that spends money, creates accounts, accepts a license in Nico's name, or publishes, such as a CI runner or cargo-xwin's Microsoft SDK. The one exception: `/milestone-close` pushes `main` and milestone tags to `origin` (a hook allows nothing else) | An open question, plus `blocked:Q-NNN` in `impl/deferred.toml` |
 
 When Nico answers a parked question, record the answer in its doc or ADR, delete the question, and remove its `blocked:` deferrals.
 
@@ -34,7 +34,7 @@ When Nico answers a parked question, record the answer in its doc or ADR, delete
 - `docs/engine/` (game-agnostic), `docs/game/`, `docs/decisions/` (ADRs).
 - `impl/plan.md` (milestones), `impl/deferred.toml` (requirements not yet fully testable), `impl/veto.md` (choices for Nico to review).
 - `crates/` (engine crates), `games/testgame`. Rust rules: `.claude/rules/rust.md`, loaded with Rust files.
-- `tools/`: `check_docs.py` (doc checker, index), `spec.py` (spec slices), `trace.py` (coverage), `api.py` (public items of a crate), `quiet.sh`, `auto.sh` (the `just auto` loop).
+- `tools/`: `check_docs.py` (doc checker, index), `spec.py` (spec slices), `trace.py` (coverage), `api.py` (public items of a crate), `quiet.sh`, `auto.sh` (the `just auto` loop), `devices.sh` (simulated GPU and displays), `ci-wait.sh` (waits for CI). CI: `.github/workflows/ci.yml` (x86-64 Linux and Windows).
 
 ## Rules that always apply
 
@@ -56,5 +56,5 @@ When Nico answers a parked question, record the answer in its doc or ADR, delete
 
 ## Commands
 
-Dev shell (direnv or `nix develop`): docs `just check | fix | index | links`; Rust `just build | test [package] | test-devices | clippy | fmt | gate`; specs `just outline | section | req | api`; progress `just trace [next | milestone M<n> | <spec ID> | check]`; `just auto [N] [budget] [mode]`.
+Dev shell (direnv or `nix develop`): docs `just check | fix | index | links`; Rust `just build | test [package] | test-devices | devices <cmd> | clippy | fmt | gate`; specs `just outline | section | req | api`; progress `just trace [next | milestone M<n> | <spec ID> | deferred [reason] | check]`; CI `just ci-wait [commit]`; `just auto [N] [budget] [mode]`.
 Skills: `/status`, `/implement [next | <spec ID> | <IDs>]`, `/milestone-close M<n>`, `/interview <topic>`, `/decide <question>`, `/review <doc ID>`, `/review-batch <doc IDs> | all`.

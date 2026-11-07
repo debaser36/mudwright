@@ -64,9 +64,14 @@ build:
 test package="":
     @{{ quiet }} cargo nextest run {{ if package == "" { "--workspace" } else { "-p " + package } }} --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
 
-# Run only the tests that need a display, GPU, or audio device (marked #[ignore = "device: …"])
+# Run only the tests that need a display, GPU, or audio device (marked #[ignore = "device: …"]),
+# on the simulated GPU and displays of tools/devices.sh; DEVICES=host uses the real ones
 test-devices:
-    @{{ quiet }} cargo nextest run --workspace --run-ignored only --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
+    @{{ quiet }} tools/devices.sh cargo nextest run --workspace --run-ignored only --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
+
+# Run any command on the simulated GPU and displays, e.g. `just devices vkcube --c 30`
+devices +cmd:
+    tools/devices.sh {{ cmd }}
 
 # Clippy over every crate and target, warnings denied
 clippy:
@@ -87,9 +92,13 @@ gate:
 
 # --- Implementation progress ---
 
-# Requirement coverage: summary, `next`, `milestone M<n>`, a spec ID, or `check`
+# Requirement coverage: summary, `next`, `milestone M<n>`, a spec ID, `deferred [reason]`, or `check`
 trace *args:
     @python3 tools/trace.py {{ args }}
+
+# Wait for the GitHub CI run of a commit (default HEAD); prints failed steps' logs on failure
+ci-wait commit="HEAD":
+    @tools/ci-wait.sh {{ commit }}
 
 # Run up to N work units headless, each in a fresh Claude session (tools/auto.sh)
 auto n="1" budget="10" mode="auto":

@@ -4,7 +4,11 @@
 set -uo pipefail
 
 input=${HOOK_INPUT:-$(cat)}
-[[ $input == *'git commit'* ]] || exit 0
+# The command string from the hook's JSON, with JSON escapes (\n, \") left in place.
+cmd=$(sed -n 's/.*"command" *: *"\(\([^"\\]\|\\.\)*\)".*/\1/p' <<<"$input" | head -n 1)
+# `git [-C dir | -c key=value]... commit` at the start of the command or after ; & | ( \n $(
+runs_commit='(^|[;&|(]|\\n|\$\()[[:space:]]*(env[[:space:]]+([^[:space:]]+=[^[:space:]]*[[:space:]]+)*)?git([[:space:]]+-[Cc][[:space:]]+[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)'
+[[ $cmd =~ $runs_commit ]] || exit 0
 
 cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}" || exit 0
 

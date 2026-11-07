@@ -32,6 +32,7 @@ ENG-CORE-055 = { reason = "later:M5", note = "effects and the queue that applies
 ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses the core and ECS crates in its tests but has no main loop to run on the engine yet (M3); benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }
+ENG-LOOP-055 = { reason = "later:M11", note = "the factor keeps its value in frames without ticks and resets to 0 with the world; drawn positions of a moving entity need render extract (M11)" }
 ENG-PLAT-001 = { reason = "later:M17", note = "windows open natively on Weston without DISPLAY and on Xvfb, and the log names the server; the test game reaching its main menu and accepting input needs M3 and M17" }
 ENG-PLAT-002 = { reason = "later:M22", note = "the glibc-floor build path, its symbol-version and DT_NEEDED checks, and the runs on Ubuntu 20.04 and Fedora come with the release build of the test game (M22); the test game reaches no main menu before M17" }
 ENG-PLAT-003 = { reason = "blocked:Q-025", note = "the Windows cross-build needs cargo-xwin, which accepts Microsoft licenses; until Q-025 is answered, Windows builds come from the CI runner" }

@@ -1,0 +1,18 @@
+[package]
+name = "mudwright"
+description = "The engine facade: the main loop and the application states (ENG-LOOP)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+layer = 5
+
+[dependencies]
+mudwright-core.workspace = true
+mudwright-platform.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

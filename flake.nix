@@ -59,6 +59,7 @@
             weston
             setxkbmap # switches Xvfb's keyboard layout in layout tests
             xkbcomp
+            openbox # a window manager on private X11 displays, for fullscreen tests
 
             # Windowing and input (ADR-0005): SDL, pinned with nixpkgs to the version
             # sdl3-sys's `+SDL-` suffix names, found through pkg-config.

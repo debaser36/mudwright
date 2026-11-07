@@ -33,7 +33,9 @@ ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point 
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses the core and ECS crates in its tests but has no main loop to run on the engine yet (M3); benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }
 ENG-PLAT-001 = { reason = "later:M17", note = "windows open natively on Weston without DISPLAY and on Xvfb, and the log names the server; the test game reaching its main menu and accepting input needs M3 and M17" }
-ENG-PLAT-006 = { reason = "later:M17", note = "held input, capture, and unfocused pads are checked on the mapper; the window focus events come with the SDL back end (M2), the test game pause screen with the screens (M17)" }
+ENG-PLAT-005 = { reason = "later:M17", note = "switching both ways on X11 with a window manager, and into borderless fullscreen on Weston, is tested; the test game settings screen (M17), Windows, and leaving fullscreen on a real Wayland compositor (Weston headless never leaves it) remain" }
+ENG-PLAT-006 = { reason = "later:M17", note = "held input, capture release, unfocused pads, and the focus events are checked on the mapper and on X11; the test game pause screen comes with the screens (M17)" }
+ENG-PLAT-007 = { reason = "later:M11", note = "a hidden window is reported and takes the 20 fps hidden cap; rendering nothing, the timing capture, and the in-game clock need render (M11), and minimizing on Windows and GNOME a real desktop" }
 ENG-PLAT-013 = { reason = "hardware", note = "reconnecting under a new instance ID is tested; a real flight stick replugged into another USB port and a restart keep SDL's GUID" }
 ENG-PLAT-014 = { reason = "later:M17", note = "the mapper tracks and reports the last-used type; the test game switching prompts needs the screens (M17); gyroscope readings are not reported yet (ENG-PLAT-012)" }
 ENG-PLAT-015 = { reason = "later:M17", note = "repeats never reach ticks, checked on the mapper; Backspace repeating in a text field needs the UI toolkit (M17)" }
@@ -52,11 +54,16 @@ ENG-PLAT-035 = { reason = "hardware", note = "physical size and scale factor are
 ENG-PLAT-037 = { reason = "later:M17", note = "checked on the mapper; the test game dialogue screen closing while E is held comes with the screens (M17)" }
 ENG-PLAT-038 = { reason = "later:M17", note = "steps and repeat arming are checked on the mapper; the test game main menu moving focus and the toolkit repeating sticks need the UI (M17)" }
 ENG-PLAT-039 = { reason = "later:M17", note = "key groups on buttons fail the check; the rebinding screen (M17) and the bindings file reporting file and line (content crate, M5)" }
+ENG-PLAT-042 = { reason = "hardware", note = "a display-removed event leaves a fullscreen window fullscreen on a connected display; unplugging a real second display on Windows and X11" }
 ENG-PLAT-045 = { reason = "later:M17", note = "text input gating is checked on the mapper; the test game text field moving its caret needs the UI toolkit (M17)" }
 ENG-PLAT-046 = { reason = "later:M3", note = "no display server and a failed window are fatal errors naming the cause; standard error, the exit code, no crash report, and the message box need the facade (M3)" }
 ENG-PLAT-047 = { reason = "later:M3", note = "SIGTERM and SIGINT arrive as quit requests, not close requests; skipping the handler in Play and Windows logoff need the main loop (M3)" }
+ENG-PLAT-048 = { reason = "hardware", note = "windowed and fullscreen settings, and the primary-display fallback, are restored on X11 and Wayland; a window on a real second display on Windows and X11, and the settings file (M17)" }
 ENG-PLAT-051 = { reason = "later:M3", note = "folder and lock-file errors name the folder and are fatal; the message, exit code, and missing crash report of the test game need the main loop (M3)" }
+ENG-PLAT-052 = { reason = "hardware", note = "capture turns on relative mode, captured motion sums exactly, and focus loss ends capture until requested; device-level injection with OS acceleration on Windows, X11, and Wayland" }
 ENG-PLAT-056 = { reason = "later:M17", note = "the option sets both folders, also in portable mode; a release build writing its settings, log, and shader cache there needs M11 and M17" }
 ENG-PLAT-057 = { reason = "later:M17", note = "the option is parsed and range-checked, naming the option; the release build main menu at 33.33 ms and the settings file needs M11 and M17" }
+ENG-PLAT-058 = { reason = "hardware", note = "fitting is tested and a 2560x1440 window at x = 1500 opens on the 1920x1080 X11 display; the same on Windows" }
 ENG-PLAT-059 = { reason = "later:M17", note = "with a missing Wayland socket SDL falls back to X11 and the log names the failed connection; the test game reaching its main menu needs M3 and M17" }
+ENG-PLAT-060 = { reason = "later:M17", note = "UTF-8 text with Cyrillic and Greek round-trips through the X11 clipboard; pasting between another application and a test game text field (M17) on Windows, Wayland, and X11" }
 ENG-PLAT-064 = { reason = "hardware", note = "the X11 window opens at 1280x720 centered on 1920x1080 with the title and a 640x360 minimum; dragging its edge on Windows and X11 with a window manager" }

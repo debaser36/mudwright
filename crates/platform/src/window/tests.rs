@@ -19,6 +19,7 @@ fn config(driver: Option<&str>) -> WindowConfig {
         title: TITLE.to_owned(),
         video_driver: driver.map(str::to_owned),
         fail_window_creation: false,
+        restore: None,
     }
 }
 
@@ -47,6 +48,84 @@ fn run_child(name: &str, env: &[(&str, Option<&str>)]) {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(out.status.success() && text.contains("1 passed"), "{text}");
+}
+
+/// A private Xvfb display at 1920×1080 for one test, so focus changes from other tests'
+/// windows can't reach it, with a window manager (openbox) if asked; stopped on drop.
+struct PrivateDisplay {
+    name: String,
+    xvfb: std::process::Child,
+    wm: Option<std::process::Child>,
+}
+
+impl PrivateDisplay {
+    fn start(window_manager: bool) -> Self {
+        use std::io::{BufRead, BufReader};
+        let mut xvfb = Command::new("Xvfb")
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                "1920x1080x24",
+                "-nolisten",
+                "tcp",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("Xvfb runs (inside the dev shell)");
+        let mut line = String::new();
+        BufReader::new(xvfb.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let name = format!(":{}", line.trim());
+        let wm = window_manager.then(|| {
+            let marker = std::env::temp_dir().join(format!(
+                "mudwright-wm-{}-{}",
+                std::process::id(),
+                line.trim()
+            ));
+            let _ = std::fs::remove_file(&marker);
+            let wm = Command::new("openbox")
+                .args(["--sm-disable", "--startup"])
+                .arg(format!("touch {}", marker.display()))
+                .env("DISPLAY", &name)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("openbox runs (inside the dev shell)");
+            // Wait up to 5 s for the window manager to finish starting.
+            for _ in 0..500 {
+                if marker.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = std::fs::remove_file(&marker);
+            wm
+        });
+        Self { name, xvfb, wm }
+    }
+
+    /// Runs the test `name` as a child on this display, without Wayland.
+    fn run(&self, name: &str) {
+        run_child(
+            name,
+            &[("DISPLAY", Some(&self.name)), ("WAYLAND_DISPLAY", None)],
+        );
+    }
+}
+
+impl Drop for PrivateDisplay {
+    fn drop(&mut self) {
+        if let Some(wm) = &mut self.wm {
+            let _ = wm.kill();
+            let _ = wm.wait();
+        }
+        let _ = self.xvfb.kill();
+        let _ = self.xvfb.wait();
+    }
 }
 
 fn is_child() -> bool {
@@ -211,6 +290,10 @@ fn key_event(platform: &Platform, scancode: i32, down: bool) -> sdl::SDL_Event {
 #[test]
 #[ignore = "device: X11 display"]
 fn events_reach_the_mapper_and_the_close_request_is_an_event() {
+    if !is_child() {
+        return PrivateDisplay::start(false)
+            .run("window::tests::events_reach_the_mapper_and_the_close_request_is_an_event");
+    }
     let mut p = Platform::init(&config(Some("x11"))).unwrap();
     let mut r = ActionRegistry::new();
     let set = r.add_set("on_foot");
@@ -279,7 +362,10 @@ fn sigterm_and_sigint_are_quit_requests() {
 #[test]
 #[ignore = "device: X11 display"]
 fn the_keyboard_layout_is_read_from_the_os_and_follows_a_switch() {
-    // No other test reads the layout of the shared Xvfb; it is switched back at the end.
+    if !is_child() {
+        return PrivateDisplay::start(false)
+            .run("window::tests::the_keyboard_layout_is_read_from_the_os_and_follows_a_switch");
+    }
     let mut p = Platform::init(&config(Some("x11"))).unwrap();
     let layout = p.keyboard_layout();
     // Xvfb's default layout is US QWERTY.
@@ -334,9 +420,7 @@ fn the_keyboard_layout_is_read_from_the_os_and_follows_a_switch() {
         repeat: false,
     });
     m.route();
-    let presses = m.tick().button(by_label).presses;
-    let _ = Command::new("setxkbmap").args(["-layout", "us"]).status();
-    assert_eq!(presses, 1);
+    assert_eq!(m.tick().button(by_label).presses, 1);
 }
 
 // req: ENG-PLAT-025
@@ -347,4 +431,256 @@ fn the_precise_sleep_wakes_at_its_deadline() {
         sleep_until(deadline);
         assert!(Instant::now() >= deadline);
     }
+}
+
+fn window_event(platform: &Platform, ty: sdl::SDL_EventType) -> sdl::SDL_Event {
+    let mut e = sdl::SDL_Event::default();
+    e.window = sdl::SDL_WindowEvent {
+        r#type: ty,
+        // SAFETY: the window is valid.
+        windowID: unsafe { sdl::SDL_GetWindowID(platform.window) },
+        ..Default::default()
+    };
+    e
+}
+
+// req: ENG-PLAT-005, ENG-PLAT-048, ENG-PLAT-042
+#[test]
+#[ignore = "device: X11 display"]
+fn x11_modes_switch_at_run_time_and_are_restored() {
+    if !is_child() {
+        // Borderless fullscreen on X11 needs a window manager.
+        return PrivateDisplay::start(true)
+            .run("window::tests::x11_modes_switch_at_run_time_and_are_restored");
+    }
+    let mut p = Platform::init(&config(Some("x11"))).unwrap();
+    let windowed = (p.window_size(), p.window_position());
+    let start = Instant::now();
+    p.set_mode(WindowMode::BorderlessFullscreen);
+    assert_eq!(p.mode(), WindowMode::BorderlessFullscreen);
+    // The display's own resolution, not a mode change.
+    assert_eq!(p.size_in_pixels(), (1920, 1080));
+    p.set_mode(WindowMode::Windowed);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(p.mode(), WindowMode::Windowed);
+    assert_eq!((p.window_size(), p.window_position()), windowed);
+
+    // Borderless fullscreen is restored on the next start, keeping the windowed size.
+    p.set_mode(WindowMode::BorderlessFullscreen);
+    let saved = p.window_settings();
+    assert_eq!(saved.mode, WindowMode::BorderlessFullscreen);
+    assert_eq!(saved.size, (1280, 720));
+    drop(p);
+    let mut c = config(Some("x11"));
+    c.restore = Some(saved);
+    let mut p = Platform::init(&c).unwrap();
+    assert_eq!(p.mode(), WindowMode::BorderlessFullscreen);
+    assert_eq!(p.size_in_pixels(), (1920, 1080));
+
+    // ENG-PLAT-042: a display removed while fullscreen leaves the window in borderless
+    // fullscreen on a connected display, at its resolution.
+    let mut removed = sdl::SDL_Event::default();
+    removed.display = sdl::SDL_DisplayEvent {
+        r#type: sdl::SDL_EVENT_DISPLAY_REMOVED,
+        displayID: sdl::SDL_DisplayID(9999),
+        ..Default::default()
+    };
+    push(removed);
+    let mut m = InputMapper::new(ActionRegistry::new());
+    p.poll(&mut m);
+    assert_eq!(p.mode(), WindowMode::BorderlessFullscreen);
+    assert_eq!(p.size_in_pixels(), (1920, 1080));
+    p.set_mode(WindowMode::Windowed);
+    assert_eq!(p.window_size(), (1280, 720));
+}
+
+// req: ENG-PLAT-005
+#[test]
+#[ignore = "device: Wayland display"]
+fn borderless_fullscreen_covers_the_display_on_wayland() {
+    let mut p = Platform::init(&config(Some("wayland"))).unwrap();
+    p.set_mode(WindowMode::BorderlessFullscreen);
+    assert_eq!(p.mode(), WindowMode::BorderlessFullscreen);
+    assert_eq!(p.size_in_pixels(), (1920, 1080));
+}
+
+// req: ENG-PLAT-048
+#[test]
+#[ignore = "device: X11 display"]
+fn saved_window_settings_are_restored() {
+    let display = {
+        let p = Platform::init(&config(Some("x11"))).unwrap();
+        p.display_name()
+    };
+    let saved = WindowSettings {
+        mode: WindowMode::Windowed,
+        display: Some(display.clone()),
+        size: (1000, 600),
+        position: Some((100, 50)),
+    };
+    let mut c = config(Some("x11"));
+    c.restore = Some(saved.clone());
+    {
+        let p = Platform::init(&c).unwrap();
+        assert_eq!(p.window_size(), (1000, 600));
+        assert_eq!(p.window_position(), (100, 50));
+        assert_eq!(p.window_settings(), saved);
+    }
+    // A display no longer connected falls back to the primary display.
+    let mut gone = saved;
+    gone.display = Some("a display that was unplugged".to_owned());
+    gone.position = None;
+    c.restore = Some(gone);
+    let p = Platform::init(&c).unwrap();
+    assert_eq!(p.display_name(), display);
+    assert_eq!(p.window_position(), (460, 240));
+}
+
+// req: ENG-PLAT-048
+#[test]
+#[ignore = "device: Wayland display"]
+fn wayland_restores_the_mode_and_size() {
+    let mut c = config(Some("wayland"));
+    c.restore = Some(WindowSettings {
+        mode: WindowMode::Windowed,
+        display: None,
+        size: (1000, 600),
+        position: None,
+    });
+    let p = Platform::init(&c).unwrap();
+    assert_eq!(p.window_size(), (1000, 600));
+    let s = p.window_settings();
+    assert_eq!(
+        (s.mode, s.size, s.position, s.display),
+        (WindowMode::Windowed, (1000, 600), None, None)
+    );
+}
+
+// req: ENG-PLAT-058
+#[test]
+#[ignore = "device: X11 display"]
+fn a_restored_window_off_its_display_is_fitted() {
+    let mut c = config(Some("x11"));
+    c.restore = Some(WindowSettings {
+        mode: WindowMode::Windowed,
+        display: None,
+        size: (2560, 1440),
+        position: Some((1500, 0)),
+    });
+    let p = Platform::init(&c).unwrap();
+    let (x, y) = p.window_position();
+    let (w, h) = p.window_size();
+    assert!(
+        x >= 0 && y >= 0 && x + w as i32 <= 1920 && y + h as i32 <= 1080,
+        "{x},{y} {w}x{h}"
+    );
+}
+
+// req: ENG-PLAT-052, ENG-PLAT-006
+#[test]
+#[ignore = "device: X11 display"]
+fn capture_gives_relative_motion_and_ends_on_focus_loss() {
+    if !is_child() {
+        return PrivateDisplay::start(false)
+            .run("window::tests::capture_gives_relative_motion_and_ends_on_focus_loss");
+    }
+    let mut p = Platform::init(&config(Some("x11"))).unwrap();
+    let mut r = ActionRegistry::new();
+    let set = r.add_set("on_foot");
+    let look = r.add_action(set, "look", ValueType::Delta2, false);
+    let mut b = Bindings::new(&r);
+    b.set(
+        look,
+        Slot::Primary,
+        Some(Binding::input(crate::binding::Input::MouseMotion)),
+    );
+    let mut m = InputMapper::new(r);
+    m.set_bindings(b).unwrap();
+    m.enable(&EnabledSets {
+        screens: vec![],
+        state: vec![set],
+    });
+    p.poll(&mut m);
+    p.set_capture(&mut m, true);
+    assert!(p.is_captured());
+    // SAFETY: the window is valid.
+    assert!(unsafe { sdl::SDL_GetWindowRelativeMouseMode(p.window) });
+    // 1,000 counts of motion in 100 events sum to 1,000.
+    for _ in 0..100 {
+        let mut e = sdl::SDL_Event::default();
+        e.motion = sdl::SDL_MouseMotionEvent {
+            r#type: sdl::SDL_EVENT_MOUSE_MOTION,
+            // SAFETY: the window is valid.
+            windowID: unsafe { sdl::SDL_GetWindowID(p.window) },
+            xrel: 10.0,
+            ..Default::default()
+        };
+        push(e);
+    }
+    p.poll(&mut m);
+    m.route();
+    assert_eq!(m.tick().delta2(look).x, 1000.0);
+
+    // Focus lost releases capture; focus regained doesn't take it again.
+    push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_LOST));
+    let events = p.poll(&mut m);
+    assert!(events.contains(&PlatformEvent::FocusLost));
+    assert!(!p.is_captured());
+    // SAFETY: the window is valid.
+    assert!(!unsafe { sdl::SDL_GetWindowRelativeMouseMode(p.window) });
+    push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_GAINED));
+    let events = p.poll(&mut m);
+    assert!(events.contains(&PlatformEvent::FocusGained));
+    assert!(!p.is_captured());
+    // SAFETY: the window is valid.
+    assert!(!unsafe { sdl::SDL_GetWindowRelativeMouseMode(p.window) });
+}
+
+// req: ENG-PLAT-060
+#[test]
+#[ignore = "device: X11 display"]
+fn the_clipboard_keeps_utf8_text_on_x11() {
+    let mut p = Platform::init(&config(Some("x11"))).unwrap();
+    let text = "Привет, Γειά σου, café";
+    assert!(p.set_clipboard_text(text));
+    assert_eq!(p.clipboard_text().as_deref(), Some(text));
+}
+
+// req: ENG-PLAT-007
+#[test]
+#[ignore = "device: X11 display"]
+fn a_hidden_window_is_reported_and_takes_the_hidden_frame_cap() {
+    let mut p = Platform::init(&config(Some("x11"))).unwrap();
+    let mut m = InputMapper::new(ActionRegistry::new());
+    p.poll(&mut m);
+    assert!(!p.is_hidden());
+    // SAFETY: the window is valid.
+    unsafe { sdl::SDL_HideWindow(p.window) };
+    let events = p.poll(&mut m);
+    assert!(events.contains(&PlatformEvent::Hidden), "{events:?}");
+    assert!(p.is_hidden());
+    let cap = crate::pacing::FrameCap::Fps(144).effective(p.is_hidden());
+    assert_eq!(cap, crate::pacing::FrameCap::HIDDEN);
+    // SAFETY: the window is valid.
+    unsafe { sdl::SDL_ShowWindow(p.window) };
+    // SAFETY: the window is valid.
+    unsafe { sdl::SDL_SyncWindow(p.window) };
+    let events = p.poll(&mut m);
+    assert!(events.contains(&PlatformEvent::Shown), "{events:?}");
+}
+
+// req: ENG-PLAT-045
+#[test]
+#[ignore = "device: X11 display"]
+fn text_input_turns_on_sdl_and_the_mapper_together() {
+    let mut p = Platform::init(&config(Some("x11"))).unwrap();
+    let mut m = InputMapper::new(ActionRegistry::new());
+    p.set_text_input(&mut m, true);
+    assert!(p.text_input_active() && m.text_input());
+    p.set_text_input(&mut m, false);
+    assert!(!p.text_input_active() && !m.text_input());
 }

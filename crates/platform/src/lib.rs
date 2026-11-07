@@ -28,6 +28,6 @@ pub use pacing::{FrameCap, FramePacer};
 pub use paths::{Dirs, Environment, GameDir, InstanceLock, Os};
 pub use snapshot::{ActionValue, ButtonState, InputSnapshot};
 pub use window::{
-    DisplayServer, NativeHandles, Platform, PlatformEvent, PointerEvent, WindowConfig,
-    show_error_box, sleep_until,
+    DisplayServer, NativeHandles, Platform, PlatformEvent, PointerEvent, Rect, WindowConfig,
+    WindowMode, WindowSettings, fit, show_error_box, sleep_until,
 };

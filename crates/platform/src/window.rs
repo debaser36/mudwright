@@ -18,6 +18,10 @@ pub const FIRST_START_SIZE: (u32, u32) = (1280, 720);
 /// The smallest size of a windowed window.
 pub const MIN_SIZE: (u32, u32) = (640, 360);
 
+mod modes;
+
+pub use modes::{Rect, WindowMode, WindowSettings, fit};
+
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// What the window is created with.
@@ -29,6 +33,8 @@ pub struct WindowConfig {
     pub video_driver: Option<String>,
     /// Test hook: window creation fails (ENG-PLAT-046).
     pub fail_window_creation: bool,
+    /// The saved window settings, or `None` on a first start (ENG-PLAT-048, ENG-PLAT-064).
+    pub restore: Option<WindowSettings>,
 }
 
 /// The display server the window runs on.
@@ -112,6 +118,9 @@ pub enum PlatformEvent {
 #[derive(Debug)]
 pub struct Platform {
     window: *mut sdl::SDL_Window,
+    mode: WindowMode,
+    /// The last windowed rectangle, restored when leaving borderless fullscreen.
+    windowed: Rect,
     driver: DisplayServer,
     driver_name: String,
     hidden: bool,
@@ -243,9 +252,11 @@ impl Platform {
         }
         log::info!("display server: {driver_name}");
 
-        let window = Self::create_window(config)?;
+        let (window, windowed) = Self::create_window(config)?;
         let mut platform = Self {
             window,
+            mode: WindowMode::Windowed,
+            windowed,
             driver,
             driver_name,
             hidden: false,
@@ -253,49 +264,53 @@ impl Platform {
             size: (0, 0),
             captured: false,
         };
+        if config.restore.as_ref().map(|r| r.mode) == Some(WindowMode::BorderlessFullscreen) {
+            platform.set_mode(WindowMode::BorderlessFullscreen);
+        }
         platform.size = platform.size_in_pixels();
         platform.hidden = platform.window_hidden();
         Ok(platform)
     }
 
-    fn create_window(config: &WindowConfig) -> Result<*mut sdl::SDL_Window, PlatformError> {
+    fn create_window(config: &WindowConfig) -> Result<(*mut sdl::SDL_Window, Rect), PlatformError> {
         if config.fail_window_creation {
             return Err(PlatformError::Window {
                 cause: "window creation failed (test hook)".to_owned(),
             });
         }
-        // SAFETY: video is initialized.
-        let primary = unsafe { sdl::SDL_GetPrimaryDisplay() };
-        let mut usable = sdl::SDL_Rect::default();
-        // SAFETY: `usable` is a valid out pointer.
-        let have_bounds = unsafe { sdl::SDL_GetDisplayUsableBounds(primary, &mut usable) };
-        let (mut w, mut h) = (FIRST_START_SIZE.0 as i32, FIRST_START_SIZE.1 as i32);
-        if have_bounds && usable.w > 0 && usable.h > 0 {
-            w = w.min(usable.w);
-            h = h.min(usable.h);
-        }
+        let restore = config.restore.as_ref();
+        let display = modes::target_display(restore.and_then(|r| r.display.as_deref()));
+        let (w, h) = restore.map_or(FIRST_START_SIZE, |r| r.size);
+        let (w, h) = (w.max(MIN_SIZE.0) as i32, h.max(MIN_SIZE.1) as i32);
+        let bounds = modes::usable_bounds(display);
+        // Centered on the display, unless a saved position is restored.
+        let (x, y) = match (restore.and_then(|r| r.position), bounds) {
+            (Some(p), _) => p,
+            (None, Some(b)) => (b.x + (b.w - w) / 2, b.y + (b.h - h) / 2),
+            (None, None) => (0, 0),
+        };
+        let rect = match bounds {
+            Some(b) => modes::fit(Rect { x, y, w, h }, b),
+            None => Rect { x, y, w, h },
+        };
         let title = cstring(&config.title);
         // SAFETY: the properties are created, filled with valid names and values, used by
         // SDL_CreateWindowWithProperties, which copies them, and destroyed.
         let window = unsafe {
             let props = sdl::SDL_CreateProperties();
+            let number = |name, value: i32| sdl::SDL_SetNumberProperty(props, name, value.into());
+            let boolean = |name, value| sdl::SDL_SetBooleanProperty(props, name, value);
             sdl::SDL_SetStringProperty(
                 props,
                 sdl::SDL_PROP_WINDOW_CREATE_TITLE_STRING,
                 title.as_ptr(),
             );
-            sdl::SDL_SetNumberProperty(props, sdl::SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w.into());
-            sdl::SDL_SetNumberProperty(props, sdl::SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h.into());
-            let centered = i64::from(sdl::SDL_WINDOWPOS_CENTERED_DISPLAY(primary));
-            sdl::SDL_SetNumberProperty(props, sdl::SDL_PROP_WINDOW_CREATE_X_NUMBER, centered);
-            sdl::SDL_SetNumberProperty(props, sdl::SDL_PROP_WINDOW_CREATE_Y_NUMBER, centered);
-            sdl::SDL_SetBooleanProperty(props, sdl::SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
-            sdl::SDL_SetBooleanProperty(
-                props,
-                sdl::SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN,
-                true,
-            );
-            sdl::SDL_SetBooleanProperty(props, sdl::SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
+            number(sdl::SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, rect.w);
+            number(sdl::SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, rect.h);
+            number(sdl::SDL_PROP_WINDOW_CREATE_X_NUMBER, rect.x);
+            number(sdl::SDL_PROP_WINDOW_CREATE_Y_NUMBER, rect.y);
+            boolean(sdl::SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+            boolean(sdl::SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
             let window = sdl::SDL_CreateWindowWithProperties(props);
             sdl::SDL_DestroyProperties(props);
             window
@@ -304,8 +319,11 @@ impl Platform {
             return Err(PlatformError::Window { cause: sdl_error() });
         }
         // SAFETY: `window` is a valid window.
-        unsafe { sdl::SDL_SetWindowMinimumSize(window, MIN_SIZE.0 as i32, MIN_SIZE.1 as i32) };
-        Ok(window)
+        unsafe {
+            sdl::SDL_SetWindowMinimumSize(window, MIN_SIZE.0 as i32, MIN_SIZE.1 as i32);
+            sdl::SDL_SyncWindow(window);
+        }
+        Ok((window, rect))
     }
 
     /// The display server in use.
@@ -512,6 +530,7 @@ impl Platform {
                     }
                 }
                 sdl::SDL_EVENT_WINDOW_DISPLAY_CHANGED => out.push(PlatformEvent::DisplayChanged),
+                sdl::SDL_EVENT_DISPLAY_REMOVED => self.display_removed(),
                 sdl::SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => {
                     out.push(PlatformEvent::ScaleChanged(self.scale_factor()));
                 }

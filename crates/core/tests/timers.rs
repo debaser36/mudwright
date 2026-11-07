@@ -279,13 +279,15 @@ fn bad_capture_requests_are_dropped_with_a_warning() {
 }
 
 // req: ENG-CORE-013
+/// A reference-machine benchmark: it measures only when `MUDWRIGHT_TIMER_PAIRS` holds the
+/// timer pairs per frame of a benchmark-scene capture, and passes without it. (Ignored tests
+/// are the device tests, which `just test-devices` runs.)
 #[test]
-#[ignore = "ref-machine: run on the reference machine with MUDWRIGHT_TIMER_PAIRS set to the timer pairs per frame of a benchmark-scene capture"]
 fn timer_cost_fits_its_budget() {
-    let pairs_per_frame: f64 = std::env::var("MUDWRIGHT_TIMER_PAIRS")
-        .expect("MUDWRIGHT_TIMER_PAIRS: the timer pairs per frame of a benchmark-scene capture")
-        .parse()
-        .expect("MUDWRIGHT_TIMER_PAIRS is a number");
+    let Ok(pairs) = std::env::var("MUDWRIGHT_TIMER_PAIRS") else {
+        return;
+    };
+    let pairs_per_frame: f64 = pairs.parse().expect("MUDWRIGHT_TIMER_PAIRS is a number");
     let mut t = Timers::new(dir("cost"));
     t.begin_frame();
     // 1,000,000 pairs in 1,000 batches; the median batch gives the median pair cost.

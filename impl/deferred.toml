@@ -41,7 +41,16 @@ ENG-PLAT-016 = { reason = "later:M22", note = "compile-fail test and scripted sn
 ENG-PLAT-020 = { reason = "later:M17", note = "checked on the mapper with screen reads and consumption; the test game dialogue screen picking a reply with E comes with the screens (M17)" }
 ENG-PLAT-021 = { reason = "later:M17", note = "the check and the conflict query are tested; the rebinding screen (M17) and the bindings file reporting file and line (content crate, M5)" }
 ENG-PLAT-022 = { reason = "later:M3", note = "four inputs on jump and two key groups on move are tested on the mapper; the test game firing them needs the main loop (M3)" }
+ENG-PLAT-025 = { reason = "later:M17", note = "the pacer is checked on simulated frames; measuring the test game main menu with vsync off and on needs the main loop (M3), render (M11), and screens (M17)" }
+ENG-PLAT-026 = { reason = "later:M17", note = "the OS folders are resolved and tested; a save (M7), the shader cache (M11), and the settings (M17) appearing there come later" }
+ENG-PLAT-027 = { reason = "later:M17", note = "a deleted cache is created again with user data intact; the test game reaching its main menu and loading a save needs M7 and M17" }
+ENG-PLAT-028 = { reason = "later:M17", note = "portable resolution leaves the OS folders absent; the test game saving and changing settings in portable mode needs M7 and M17" }
+ENG-PLAT-029 = { reason = "later:M17", note = "no resolved folder lies in the install directory; the test game saving and changing settings with a read-only install needs M7 and M17" }
+ENG-PLAT-034 = { reason = "later:M3", note = "the lock refuses a second instance, which writes nothing; the message box and exit of a second test game instance need the main loop (M3)" }
 ENG-PLAT-037 = { reason = "later:M17", note = "checked on the mapper; the test game dialogue screen closing while E is held comes with the screens (M17)" }
 ENG-PLAT-038 = { reason = "later:M17", note = "steps and repeat arming are checked on the mapper; the test game main menu moving focus and the toolkit repeating sticks need the UI (M17)" }
 ENG-PLAT-039 = { reason = "later:M17", note = "key groups on buttons fail the check; the rebinding screen (M17) and the bindings file reporting file and line (content crate, M5)" }
 ENG-PLAT-045 = { reason = "later:M17", note = "text input gating is checked on the mapper; the test game text field moving its caret needs the UI toolkit (M17)" }
+ENG-PLAT-051 = { reason = "later:M3", note = "folder and lock-file errors name the folder and are fatal; the message, exit code, and missing crash report of the test game need the main loop (M3)" }
+ENG-PLAT-056 = { reason = "later:M17", note = "the option sets both folders, also in portable mode; a release build writing its settings, log, and shader cache there needs M11 and M17" }
+ENG-PLAT-057 = { reason = "later:M17", note = "the option is parsed and range-checked, naming the option; the release build main menu at 33.33 ms and the settings file needs M11 and M17" }

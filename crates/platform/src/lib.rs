@@ -5,7 +5,11 @@
 pub mod action;
 pub mod binding;
 pub mod device;
+pub mod error;
 pub mod mapper;
+pub mod options;
+pub mod pacing;
+pub mod paths;
 pub mod snapshot;
 
 pub use action::{ActionId, ActionRegistry, ActionSetId, AxisRange, ValueType};
@@ -16,5 +20,9 @@ pub use device::{
     DeviceEvent, DeviceId, DeviceType, Direction, GamepadAxis, GamepadButton, JoystickGuid,
     Keycode, MouseButton, Scancode, Stick,
 };
+pub use error::PlatformError;
 pub use mapper::{EnabledSets, InputMapper, ScreenRead, Tuning};
+pub use options::Options;
+pub use pacing::{FrameCap, FramePacer};
+pub use paths::{Dirs, Environment, GameDir, InstanceLock, Os};
 pub use snapshot::{ActionValue, ButtonState, InputSnapshot};

@@ -1,3 +1,63 @@
+error[E0277]: `RefCell<mudwright_core::handle::HandleAllocator<EntityKind>>` cannot be shared between threads safely
+ --> tests/ui/fail/world_ref_to_thread.rs:5:24
+  |
+5 |     std::thread::spawn(move || world.entity_count());
+  |     ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RefCell<mudwright_core::handle::HandleAllocator<EntityKind>>` cannot be shared between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: within `World`, the trait `Sync` is not implemented for `RefCell<mudwright_core::handle::HandleAllocator<EntityKind>>`
+  = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
+note: required because it appears within the type `World`
+ --> src/world.rs
+  |
+  | pub struct World {
+  |            ^^^^^
+  = note: required for `&World` to implement `Send`
+note: required because it's used within this closure
+ --> tests/ui/fail/world_ref_to_thread.rs:5:24
+  |
+5 |     std::thread::spawn(move || world.entity_count());
+  |                        ^^^^^^^
+note: required by a bound in `spawn`
+ --> $RUST/std/src/thread/functions.rs
+  |
+  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
+  |        ----- required by a bound in this function
+...
+  |     F: Send + 'static,
+  |        ^^^^ required by this bound in `spawn`
+
+error[E0277]: `RefCell<HashSet<mudwright_core::handle::Handle<EntityKind>>>` cannot be shared between threads safely
+ --> tests/ui/fail/world_ref_to_thread.rs:5:24
+  |
+5 |     std::thread::spawn(move || world.entity_count());
+  |     ------------------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RefCell<HashSet<mudwright_core::handle::Handle<EntityKind>>>` cannot be shared between threads safely
+  |     |
+  |     required by a bound introduced by this call
+  |
+  = help: within `World`, the trait `Sync` is not implemented for `RefCell<HashSet<mudwright_core::handle::Handle<EntityKind>>>`
+  = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock` instead
+note: required because it appears within the type `World`
+ --> src/world.rs
+  |
+  | pub struct World {
+  |            ^^^^^
+  = note: required for `&World` to implement `Send`
+note: required because it's used within this closure
+ --> tests/ui/fail/world_ref_to_thread.rs:5:24
+  |
+5 |     std::thread::spawn(move || world.entity_count());
+  |                        ^^^^^^^
+note: required by a bound in `spawn`
+ --> $RUST/std/src/thread/functions.rs
+  |
+  | pub fn spawn<F, T>(f: F) -> JoinHandle<T>
+  |        ----- required by a bound in this function
+...
+  |     F: Send + 'static,
+  |        ^^^^ required by this bound in `spawn`
+
 error[E0277]: `(dyn mudwright_ecs::storage::ErasedStorage + 'static)` cannot be shared between threads safely
  --> tests/ui/fail/world_ref_to_thread.rs:5:24
   |

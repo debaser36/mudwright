@@ -74,7 +74,7 @@ The core crate times each step of the frame sequence and each simulation subsyst
 
 - Step timers don't overlap. Subsystem timers nest inside the step that runs them: the simulation subsystems inside step 3, and visual effects simulation inside step 5.
 - Every system in the pre-tick, tick, and post-tick phases is registered with the simulation subsystem it counts toward, one row of ENG-ARCH's per-tick budget table. Engine systems name theirs; a game system that names none counts as other gameplay. A subsystem's time is the sum of its systems' times and of the engine work the table below assigns to it.
-- Every render-extract system is registered with one of two rows of the per-frame table: visual effects simulation, or render extraction and submission. A system that names none counts as render extraction and submission.
+- Every render-extract system is registered with one of two rows of the per-frame table: visual effects simulation, or render extraction and submission. A system that names none counts as render extraction and submission. A system registered with a row its phase doesn't allow is a bug and panics at startup, naming the system and the row.
 
 Every step and every piece of engine work that isn't a system counts toward one row of ENG-ARCH's frame budget tables:
 

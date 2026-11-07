@@ -2,7 +2,7 @@
 
 use std::any::{Any, TypeId, type_name};
 use std::cell::{self, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mudwright_core::HandleAllocator;
 
@@ -21,7 +21,10 @@ pub type ResMut<'w, R> = cell::RefMut<'w, R>;
 /// `&World` and check their borrows at run time (ADR-0035). It is neither `Send` nor `Sync`
 /// (ENG-ARCH-010).
 pub struct World {
-    entities: HandleAllocator<EntityKind>,
+    entities: RefCell<HandleAllocator<EntityKind>>,
+    /// IDs a command buffer reserved for a spawn not yet flushed: allocated, but missing
+    /// from the world until the flush (ENG-CORE-025).
+    reserved: RefCell<HashSet<Entity>>,
     registry: Registry,
     storages: Vec<Box<dyn ErasedStorage>>,
     resources: HashMap<TypeId, Box<dyn Any>>,
@@ -38,7 +41,8 @@ impl World {
     /// An empty world in startup, at change epoch 1.
     pub fn new() -> Self {
         Self {
-            entities: HandleAllocator::new(),
+            entities: RefCell::new(HandleAllocator::new()),
+            reserved: RefCell::new(HashSet::new()),
             registry: Registry::default(),
             storages: Vec::new(),
             resources: HashMap::new(),
@@ -115,18 +119,32 @@ impl World {
     ///
     /// When every one of the 2³² entity slots is in use or retired.
     pub fn spawn(&mut self) -> Entity {
-        self.entities.allocate()
+        self.entities.get_mut().allocate()
+    }
+
+    /// Reserves an entity ID for a spawn recorded in a command buffer. The ID refers to no
+    /// entity until [`World::commit_reserved`] runs at the flush.
+    pub(crate) fn reserve(&self) -> Entity {
+        let entity = self.entities.borrow_mut().allocate();
+        self.reserved.borrow_mut().insert(entity);
+        entity
+    }
+
+    /// Turns a reserved ID into a live entity with no components.
+    pub(crate) fn commit_reserved(&mut self, entity: Entity) {
+        let was_reserved = self.reserved.get_mut().remove(&entity);
+        debug_assert!(was_reserved, "{entity:?} was not reserved");
     }
 
     /// Whether the entity is alive: spawned and not despawned. A stale ID never is
-    /// (ENG-ARCH-005).
+    /// (ENG-ARCH-005), nor is an ID reserved by a command buffer before its flush.
     pub fn is_alive(&self, entity: Entity) -> bool {
-        self.entities.is_live(entity)
+        self.entities.borrow().is_live(entity) && !self.reserved.borrow().contains(&entity)
     }
 
     /// The number of live entities.
     pub fn entity_count(&self) -> usize {
-        self.entities.live_count()
+        self.entities.borrow().live_count() - self.reserved.borrow().len()
     }
 
     /// Despawns the entity and removes all its components; returns false for a despawned or
@@ -139,7 +157,7 @@ impl World {
         for storage in &mut self.storages {
             storage.remove_entity(entity);
         }
-        self.entities.free(entity)
+        self.entities.get_mut().free(entity)
     }
 
     /// Inserts or replaces the entity's `T`, stamped with the current epoch; returns the old
@@ -312,7 +330,7 @@ impl World {
 
     #[cfg(test)]
     pub(crate) fn force_max_generation(&mut self, entity: Entity) -> Option<Entity> {
-        self.entities.force_max_generation(entity)
+        self.entities.get_mut().force_max_generation(entity)
     }
 }
 
@@ -415,11 +433,11 @@ mod tests {
         let e = w.spawn();
         let e = w.force_max_generation(e).unwrap();
         assert!(w.despawn(e));
-        let slots = w.entities.slot_count();
+        let slots = w.entities.borrow().slot_count();
         for _ in 0..4 {
             assert_ne!(w.spawn().index(), e.index());
         }
-        assert_eq!(w.entities.slot_count(), slots + 4);
+        assert_eq!(w.entities.borrow().slot_count(), slots + 4);
         assert!(!w.is_alive(e));
     }
 
@@ -482,7 +500,7 @@ mod tests {
         assert_eq!(queries.len() + resources.len(), 16);
     }
 
-    // ENG-CORE-004 also needs the command-buffer insert; the command buffer's tests add the tag.
+    // req: ENG-CORE-004
     #[test]
     fn inserting_an_unregistered_component_panics_naming_it() {
         let mut w = world();

@@ -1,0 +1,672 @@
+//! Systems, phases, and the fixed per-phase system lists (ENG-CORE, Systems and phases).
+
+use std::any::type_name;
+use std::collections::HashMap;
+use std::fmt::{self, Write as _};
+
+use mudwright_core::BudgetRow;
+
+use crate::World;
+use crate::commands::{CommandBuffer, Commands};
+
+/// The name of the engine's transform propagation system, the last engine system of the
+/// post-tick phase. Systems can be inserted after it, not before it (ENG-CORE-048).
+pub const TRANSFORM_PROPAGATION: &str = "transform_propagation";
+
+/// The name of transform propagation's second pass, the first system of the render-extract
+/// phase. Systems can be inserted after it, not before it (ENG-CORE-048).
+pub const TRANSFORM_PROPAGATION_LATE: &str = "transform_propagation_late";
+
+/// The systems that no system can be inserted before.
+const NOTHING_BEFORE: [&str; 2] = [TRANSFORM_PROPAGATION, TRANSFORM_PROPAGATION_LATE];
+
+/// One of the four phases of ENG-ARCH (Data model).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Phase {
+    /// Runs once per tick, before the tick phase.
+    PreTick,
+    /// Runs once per tick: gameplay, AI, physics, animation, and content logic.
+    Tick,
+    /// Runs once per tick, after the tick phase.
+    PostTick,
+    /// Runs once per frame.
+    RenderExtract,
+}
+
+impl Phase {
+    /// Every phase, in the order a frame runs them.
+    pub const ALL: [Self; 4] = [
+        Self::PreTick,
+        Self::Tick,
+        Self::PostTick,
+        Self::RenderExtract,
+    ];
+
+    /// Whether the phase runs once per tick rather than once per frame.
+    pub fn is_per_tick(self) -> bool {
+        self != Self::RenderExtract
+    }
+
+    /// The budget rows the phase's systems can count toward (ENG-CORE-037).
+    pub fn rows(self) -> &'static [BudgetRow] {
+        if self.is_per_tick() {
+            &BudgetRow::PER_TICK
+        } else {
+            &BudgetRow::RENDER_EXTRACT
+        }
+    }
+
+    /// The row of a system in this phase that names none.
+    pub fn default_row(self) -> BudgetRow {
+        if self.is_per_tick() {
+            BudgetRow::OtherGameplay
+        } else {
+            BudgetRow::Render
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::PreTick => 0,
+            Self::Tick => 1,
+            Self::PostTick => 2,
+            Self::RenderExtract => 3,
+        }
+    }
+}
+
+impl fmt::Display for Phase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::PreTick => "pre-tick",
+            Self::Tick => "tick",
+            Self::PostTick => "post-tick",
+            Self::RenderExtract => "render-extract",
+        })
+    }
+}
+
+/// What a system receives besides the world: its phase's command buffer and the epoch of its
+/// last run (ENG-CORE, Systems and phases).
+pub struct Context<'a> {
+    commands: &'a mut CommandBuffer,
+    system: &'static str,
+    phase: Phase,
+    last_run: u64,
+}
+
+impl Context<'_> {
+    /// Records structural changes into the phase's command buffer, flushed at the end of the
+    /// phase. Takes the world shared, so it works while queries are live.
+    pub fn commands<'c>(&'c mut self, world: &'c World) -> Commands<'c> {
+        Commands::new(self.commands, world)
+    }
+
+    /// The running system's registered name.
+    pub fn system(&self) -> &'static str {
+        self.system
+    }
+
+    /// The running system's phase.
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// The world's epoch during the system's previous run, 0 before its first
+    /// (ENG-CORE, Change detection).
+    pub fn last_run(&self) -> u64 {
+        self.last_run
+    }
+}
+
+type SystemFn = Box<dyn FnMut(&mut World, &mut Context<'_>)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anchor {
+    End,
+    Before(&'static str),
+    After(&'static str),
+}
+
+struct Registration {
+    name: &'static str,
+    /// The registering function's type name, which tells two registrations apart.
+    origin: &'static str,
+    phase: Phase,
+    anchor: Anchor,
+    row: Option<BudgetRow>,
+    run: SystemFn,
+}
+
+impl Registration {
+    fn describe(&self) -> String {
+        format!("`{}` ({}, {} phase)", self.name, self.origin, self.phase)
+    }
+}
+
+/// Collects the systems registered during startup. [`ScheduleBuilder::build`] fixes the
+/// order when startup ends; the engine registers its systems first.
+#[derive(Default)]
+pub struct ScheduleBuilder {
+    registrations: Vec<Registration>,
+}
+
+/// Sets where a just-registered system goes and which budget row it counts toward.
+pub struct SystemConfig<'b>(&'b mut Registration);
+
+impl SystemConfig<'_> {
+    /// Inserts the system directly before the named system of its phase.
+    pub fn before(self, name: &'static str) -> Self {
+        self.0.anchor = Anchor::Before(name);
+        self
+    }
+
+    /// Inserts the system after the named system of its phase, after the systems already
+    /// inserted after it.
+    pub fn after(self, name: &'static str) -> Self {
+        self.0.anchor = Anchor::After(name);
+        self
+    }
+
+    /// Counts the system toward a budget row; without one it counts toward its phase's
+    /// [`Phase::default_row`].
+    pub fn counts_toward(self, row: BudgetRow) -> Self {
+        self.0.row = Some(row);
+        self
+    }
+}
+
+impl ScheduleBuilder {
+    /// A builder with no systems.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a system at the end of `phase` under `name`; the returned config can
+    /// insert it before or after a named system instead.
+    ///
+    /// # Panics
+    ///
+    /// If a system is already registered under `name`, naming both registrations
+    /// (ENG-CORE-024).
+    pub fn add<F>(&mut self, phase: Phase, name: &'static str, system: F) -> SystemConfig<'_>
+    where
+        F: FnMut(&mut World, &mut Context<'_>) + 'static,
+    {
+        let registration = Registration {
+            name,
+            origin: type_name::<F>(),
+            phase,
+            anchor: Anchor::End,
+            row: None,
+            run: Box::new(system),
+        };
+        if let Some(other) = self.registrations.iter().find(|r| r.name == name) {
+            panic!(
+                "system name `{name}` registered twice: by {} and by {}",
+                other.describe(),
+                registration.describe()
+            );
+        }
+        self.registrations.push(registration);
+        let last = self.registrations.len() - 1;
+        SystemConfig(&mut self.registrations[last])
+    }
+
+    /// Resolves every insertion and fixes each phase's system list, logging it at debug
+    /// level. Runs when startup ends.
+    ///
+    /// # Panics
+    ///
+    /// On an insertion relative to a name missing from its phase (ENG-CORE-023), before a
+    /// transform propagation system (ENG-CORE-048), on insertions that form a cycle
+    /// (ENG-CORE-069), and on a budget row its phase doesn't allow (ENG-CORE-037).
+    pub fn build(self) -> Schedule {
+        let mut by_phase: [Vec<Registration>; 4] = Default::default();
+        for registration in self.registrations {
+            by_phase[registration.phase.index()].push(registration);
+        }
+        let phases = by_phase.map(|registrations| PhaseList {
+            systems: resolve(registrations)
+                .into_iter()
+                .map(|r| SystemSlot {
+                    row: row_of(&r),
+                    name: r.name,
+                    run: r.run,
+                    last_run: 0,
+                })
+                .collect(),
+            commands: CommandBuffer::new(),
+        });
+        let schedule = Schedule { phases };
+        for phase in Phase::ALL {
+            log::debug!("{}", schedule.describe(phase));
+        }
+        schedule
+    }
+}
+
+fn row_of(registration: &Registration) -> BudgetRow {
+    let phase = registration.phase;
+    let row = registration.row.unwrap_or_else(|| phase.default_row());
+    if !phase.rows().contains(&row) {
+        let allowed: Vec<_> = phase.rows().iter().map(|r| r.column()).collect();
+        panic!(
+            "system `{}` counts toward `{row}`, which isn't a row of the {phase} phase \
+             (allowed: {})",
+            registration.name,
+            allowed.join(", ")
+        );
+    }
+    row
+}
+
+/// Orders one phase's registrations: around each system, the groups anchored before it in
+/// registration order, then the system, then the groups anchored after it in registration
+/// order; the groups anchored to the end of the phase form the list, in registration order.
+fn resolve(registrations: Vec<Registration>) -> Vec<Registration> {
+    let index: HashMap<&str, usize> = registrations
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.name, i))
+        .collect();
+    let anchors: Vec<Option<usize>> = registrations
+        .iter()
+        .map(|r| {
+            let (target, relation) = match r.anchor {
+                Anchor::End => return None,
+                Anchor::Before(target) => (target, "before"),
+                Anchor::After(target) => (target, "after"),
+            };
+            let Some(&i) = index.get(target) else {
+                panic!(
+                    "system `{}` is inserted {relation} `{target}`, which doesn't exist in the \
+                     {} phase",
+                    r.name, r.phase
+                );
+            };
+            if relation == "before" && NOTHING_BEFORE.contains(&target) {
+                panic!(
+                    "system `{}` is inserted before `{target}`; systems can only be inserted \
+                     after `{target}`",
+                    r.name
+                );
+            }
+            Some(i)
+        })
+        .collect();
+    check_cycles(&registrations, &anchors);
+
+    let mut before = vec![Vec::new(); registrations.len()];
+    let mut after = vec![Vec::new(); registrations.len()];
+    let mut roots = Vec::new();
+    for (i, r) in registrations.iter().enumerate() {
+        match (r.anchor, anchors[i]) {
+            (Anchor::Before(_), Some(a)) => before[a].push(i),
+            (Anchor::After(_), Some(a)) => after[a].push(i),
+            _ => roots.push(i),
+        }
+    }
+    let mut order = Vec::with_capacity(registrations.len());
+    for root in roots {
+        emit(root, &before, &after, &mut order);
+    }
+    let mut slots: Vec<Option<Registration>> = registrations.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+fn emit(i: usize, before: &[Vec<usize>], after: &[Vec<usize>], order: &mut Vec<usize>) {
+    for &b in &before[i] {
+        emit(b, before, after, order);
+    }
+    order.push(i);
+    for &a in &after[i] {
+        emit(a, before, after, order);
+    }
+}
+
+/// Panics, naming the systems, if following anchors from some system leads back to it.
+fn check_cycles(registrations: &[Registration], anchors: &[Option<usize>]) {
+    const NEW: u8 = 0;
+    const ON_PATH: u8 = 1;
+    const DONE: u8 = 2;
+    let mut state = vec![NEW; registrations.len()];
+    for start in 0..registrations.len() {
+        let mut path = Vec::new();
+        let mut at = Some(start);
+        while let Some(i) = at {
+            match state[i] {
+                NEW => {
+                    state[i] = ON_PATH;
+                    path.push(i);
+                    at = anchors[i];
+                }
+                ON_PATH => {
+                    let first = path.iter().position(|&p| p == i).unwrap_or(0);
+                    let mut message = format!(
+                        "system insertions in the {} phase can't all be satisfied:",
+                        registrations[i].phase
+                    );
+                    for &p in &path[first..] {
+                        let r = &registrations[p];
+                        let (relation, target) = match r.anchor {
+                            Anchor::Before(t) => ("before", t),
+                            Anchor::After(t) => ("after", t),
+                            Anchor::End => ("at the end", ""),
+                        };
+                        let _ = write!(message, " `{}` is inserted {relation} `{target}`;", r.name);
+                    }
+                    message.pop();
+                    panic!("{message}");
+                }
+                _ => break,
+            }
+        }
+        for p in path {
+            state[p] = DONE;
+        }
+    }
+}
+
+struct SystemSlot {
+    name: &'static str,
+    row: BudgetRow,
+    run: SystemFn,
+    last_run: u64,
+}
+
+struct PhaseList {
+    systems: Vec<SystemSlot>,
+    commands: CommandBuffer,
+}
+
+/// The fixed system list of every phase, with each phase's command buffer.
+pub struct Schedule {
+    phases: [PhaseList; 4],
+}
+
+impl Schedule {
+    /// The phase's systems in run order, each with the budget row it counts toward.
+    pub fn order(&self, phase: Phase) -> impl Iterator<Item = (&'static str, BudgetRow)> + '_ {
+        self.phases[phase.index()]
+            .systems
+            .iter()
+            .map(|s| (s.name, s.row))
+    }
+
+    /// The phase's system list as [`ScheduleBuilder::build`] logs it.
+    pub fn describe(&self, phase: Phase) -> String {
+        let systems: Vec<String> = self
+            .order(phase)
+            .map(|(name, row)| format!("{name} [{row}]"))
+            .collect();
+        format!("{phase} phase systems: {}", systems.join(", "))
+    }
+
+    /// Runs the phase's systems in order, advancing the world's epoch before each, then
+    /// flushes the phase's command buffer.
+    pub fn run_phase(&mut self, world: &mut World, phase: Phase) {
+        let list = &mut self.phases[phase.index()];
+        for system in &mut list.systems {
+            let epoch = world.advance_epoch();
+            let mut context = Context {
+                commands: &mut list.commands,
+                system: system.name,
+                phase,
+                last_run: system.last_run,
+            };
+            (system.run)(world, &mut context);
+            system.last_run = epoch;
+        }
+        list.commands.flush(world);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use log::Level;
+
+    use super::*;
+    use crate::testutil::{self, panic_message};
+
+    /// The names each run appends to, in run order.
+    struct Ran(Vec<&'static str>);
+
+    fn world() -> World {
+        let mut w = World::new();
+        w.insert_resource(Ran(Vec::new()));
+        w.end_startup();
+        w
+    }
+
+    /// Registers a system that records its name when it runs.
+    fn add<'b>(b: &'b mut ScheduleBuilder, phase: Phase, name: &'static str) -> SystemConfig<'b> {
+        b.add(phase, name, move |w: &mut World, _: &mut Context<'_>| {
+            w.resource_mut::<Ran>().0.push(name);
+        })
+    }
+
+    fn names(s: &Schedule, phase: Phase) -> Vec<&'static str> {
+        s.order(phase).map(|(n, _)| n).collect()
+    }
+
+    /// The debug line the build logged for `phase`.
+    fn logged(phase: Phase) -> String {
+        let prefix = format!("{phase} phase systems: ");
+        testutil::lines()
+            .into_iter()
+            .find(|(level, line)| *level == Level::Debug && line.starts_with(&prefix))
+            .map(|(_, line)| line)
+            .unwrap_or_else(|| panic!("no debug line for the {phase} phase"))
+    }
+
+    // req: ENG-CORE-014
+    #[test]
+    fn game_systems_go_before_and_after_named_systems() {
+        testutil::start();
+        let mut b = ScheduleBuilder::new();
+        // The engine's systems come first, at the end of their phase.
+        add(&mut b, Phase::Tick, "engine_e");
+        add(&mut b, Phase::Tick, "engine_f");
+        // The game's.
+        add(&mut b, Phase::Tick, "game_before").before("engine_e");
+        add(&mut b, Phase::Tick, "game_after_1").after("engine_e");
+        add(&mut b, Phase::Tick, "game_after_2").after("engine_e");
+        add(&mut b, Phase::Tick, "game_after_late").after("game_late");
+        add(&mut b, Phase::Tick, "game_late");
+        let mut s = b.build();
+        let expected = [
+            "game_before",
+            "engine_e",
+            "game_after_1",
+            "game_after_2",
+            "engine_f",
+            "game_late",
+            "game_after_late",
+        ];
+        assert_eq!(names(&s, Phase::Tick), expected);
+        let listed: Vec<_> = expected
+            .iter()
+            .map(|n| format!("{n} [other_gameplay]"))
+            .collect();
+        assert_eq!(
+            logged(Phase::Tick),
+            format!("tick phase systems: {}", listed.join(", "))
+        );
+        let mut w = world();
+        s.run_phase(&mut w, Phase::Tick);
+        assert_eq!(w.resource::<Ran>().0, expected);
+    }
+
+    // req: ENG-CORE-014
+    #[test]
+    fn a_group_runs_with_its_system() {
+        testutil::start();
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::PostTick, "e");
+        add(&mut b, Phase::PostTick, "x").after("e");
+        add(&mut b, Phase::PostTick, "y").after("e");
+        add(&mut b, Phase::PostTick, "z").after("x");
+        let s = b.build();
+        assert_eq!(names(&s, Phase::PostTick), ["e", "x", "z", "y"]);
+        assert_eq!(
+            logged(Phase::PostTick),
+            "post-tick phase systems: e [other_gameplay], x [other_gameplay], \
+             z [other_gameplay], y [other_gameplay]"
+        );
+    }
+
+    // req: ENG-CORE-023
+    #[test]
+    fn an_insertion_relative_to_a_missing_name_panics_naming_both() {
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::Tick, "present");
+        add(&mut b, Phase::PreTick, "elsewhere");
+        add(&mut b, Phase::Tick, "inserted").after("missing_system");
+        let msg = panic_message(|| drop(b.build()));
+        assert!(
+            msg.contains("`inserted`") && msg.contains("`missing_system`"),
+            "{msg}"
+        );
+
+        // A name in another phase doesn't exist in this one.
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::PreTick, "elsewhere");
+        add(&mut b, Phase::Tick, "inserted").before("elsewhere");
+        let msg = panic_message(|| drop(b.build()));
+        assert!(
+            msg.contains("`inserted`") && msg.contains("`elsewhere`"),
+            "{msg}"
+        );
+    }
+
+    fn first(_: &mut World, _: &mut Context<'_>) {}
+    fn second(_: &mut World, _: &mut Context<'_>) {}
+
+    // req: ENG-CORE-024
+    #[test]
+    fn two_systems_under_one_name_panic_naming_both() {
+        let mut b = ScheduleBuilder::new();
+        b.add(Phase::Tick, "shared_name", first);
+        let msg = panic_message(|| {
+            b.add(Phase::PostTick, "shared_name", second);
+        });
+        assert!(msg.contains("`shared_name`"), "{msg}");
+        assert!(
+            msg.contains("tests::first") && msg.contains("tests::second"),
+            "{msg}"
+        );
+    }
+
+    // req: ENG-CORE-069
+    #[test]
+    fn insertions_that_cannot_all_be_satisfied_panic_naming_the_cycle() {
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::Tick, "anchor");
+        add(&mut b, Phase::Tick, "sys_a").before("sys_b");
+        add(&mut b, Phase::Tick, "sys_b").before("sys_a");
+        let msg = panic_message(|| drop(b.build()));
+        assert!(msg.contains("`sys_a`") && msg.contains("`sys_b`"), "{msg}");
+        assert!(!msg.contains("`anchor`"), "{msg}");
+
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::Tick, "outside");
+        add(&mut b, Phase::Tick, "lead").after("sys_p");
+        add(&mut b, Phase::Tick, "sys_p").after("sys_q");
+        add(&mut b, Phase::Tick, "sys_q").after("sys_r");
+        add(&mut b, Phase::Tick, "sys_r").after("sys_p");
+        let msg = panic_message(|| drop(b.build()));
+        for name in ["`sys_p`", "`sys_q`", "`sys_r`"] {
+            assert!(msg.contains(name), "{msg}");
+        }
+        assert!(
+            !msg.contains("`lead`") && !msg.contains("`outside`"),
+            "{msg}"
+        );
+    }
+
+    // req: ENG-CORE-048
+    #[test]
+    fn nothing_goes_before_transform_propagation() {
+        for (phase, name) in [
+            (Phase::PostTick, TRANSFORM_PROPAGATION),
+            (Phase::RenderExtract, TRANSFORM_PROPAGATION_LATE),
+        ] {
+            let mut b = ScheduleBuilder::new();
+            add(&mut b, phase, name);
+            add(&mut b, phase, "game_early").before(name);
+            let msg = panic_message(|| drop(b.build()));
+            assert!(
+                msg.contains("`game_early`") && msg.contains(&format!("`{name}`")),
+                "{msg}"
+            );
+
+            let mut b = ScheduleBuilder::new();
+            add(&mut b, phase, name);
+            add(&mut b, phase, "game_late").after(name);
+            let mut s = b.build();
+            let mut w = world();
+            s.run_phase(&mut w, phase);
+            assert_eq!(w.resource::<Ran>().0, [name, "game_late"]);
+        }
+    }
+
+    // req: ENG-CORE-037
+    #[test]
+    fn every_system_counts_toward_one_row_of_its_phase() {
+        testutil::start();
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::PreTick, "input").counts_toward(BudgetRow::ContentLogic);
+        add(&mut b, Phase::Tick, "physics_step").counts_toward(BudgetRow::Physics);
+        add(&mut b, Phase::Tick, "game_tick");
+        add(&mut b, Phase::PostTick, TRANSFORM_PROPAGATION);
+        add(&mut b, Phase::RenderExtract, TRANSFORM_PROPAGATION_LATE);
+        add(&mut b, Phase::RenderExtract, "particles").counts_toward(BudgetRow::Vfx);
+        add(&mut b, Phase::RenderExtract, "game_extract");
+        let s = b.build();
+        for phase in Phase::ALL {
+            let line = logged(phase);
+            for (name, row) in s.order(phase) {
+                assert!(phase.rows().contains(&row), "{name} counts toward {row}");
+                assert!(line.contains(&format!("{name} [{row}]")), "{line}");
+            }
+        }
+        assert!(logged(Phase::Tick).contains("game_tick [other_gameplay]"));
+        assert!(logged(Phase::RenderExtract).contains("game_extract [render]"));
+        assert!(logged(Phase::RenderExtract).contains("particles [vfx]"));
+
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::RenderExtract, "misplaced").counts_toward(BudgetRow::Ai);
+        let msg = panic_message(|| drop(b.build()));
+        assert!(msg.contains("`misplaced`") && msg.contains("`ai`"), "{msg}");
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::Tick, "misplaced").counts_toward(BudgetRow::Audio);
+        let msg = panic_message(|| drop(b.build()));
+        assert!(
+            msg.contains("`misplaced`") && msg.contains("`audio`"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn each_system_sees_the_epoch_of_its_previous_run() {
+        let mut b = ScheduleBuilder::new();
+        b.add(
+            Phase::Tick,
+            "watcher",
+            |w: &mut World, ctx: &mut Context<'_>| {
+                let seen = (ctx.last_run(), w.epoch());
+                w.resource_mut::<Vec<(u64, u64)>>().push(seen);
+            },
+        );
+        let mut s = b.build();
+        let mut w = World::new();
+        w.insert_resource(Vec::<(u64, u64)>::new());
+        s.run_phase(&mut w, Phase::Tick);
+        s.run_phase(&mut w, Phase::Tick);
+        let runs = w.resource::<Vec<(u64, u64)>>().clone();
+        assert_eq!(runs[0].0, 0);
+        assert_eq!(runs[1].0, runs[0].1);
+        assert!(runs[1].1 > runs[0].1);
+    }
+}

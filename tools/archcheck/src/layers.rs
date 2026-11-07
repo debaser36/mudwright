@@ -23,6 +23,10 @@ pub fn check_layers(ws: &Workspace) -> Vec<String> {
                 "{}: no [package.metadata.mudwright] declaration (a layer, or kind = \"game\" or \"tool\")",
                 p.name
             )),
+            Decl::Tool if !p.dir.starts_with(ws.root.join("tools")) => out.push(format!(
+                "{}: declares kind = \"tool\" outside tools/",
+                p.name
+            )),
             Decl::Invalid(why) => {
                 out.push(format!("{}: invalid [package.metadata.mudwright]: {why}", p.name));
             }
@@ -71,7 +75,13 @@ pub fn check_layers(ws: &Workspace) -> Vec<String> {
 /// kind (ENG-ARCH-037).
 pub fn check_ecs_free(ws: &Workspace) -> Vec<String> {
     let Some(ecs) = ws.member_named(ECS) else {
-        return Vec::new();
+        // The ECS comes before all four crates (impl/plan.md), so one without it means the
+        // ECS crate was renamed and this check would pass unnoticed.
+        return ECS_FREE
+            .iter()
+            .filter(|name| ws.member_named(name).is_some())
+            .map(|name| format!("{name} exists, but no {ECS} crate to check it against"))
+            .collect();
     };
     ECS_FREE
         .iter()

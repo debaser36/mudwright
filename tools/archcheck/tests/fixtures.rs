@@ -36,10 +36,10 @@ fn engine_crates_depend_only_on_lower_layers_of_every_kind() {
 #[test]
 fn engine_crates_never_depend_on_games_or_tools() {
     let fx = Fixture::new("games-and-tools");
-    fx.krate("game", "kind = \"game\"", &[("dependencies", "tool")]);
-    fx.krate("tool", "kind = \"tool\"", &[]);
+    fx.krate("game", "kind = \"game\"", &[("dependencies", "tools/tool")]);
+    fx.tool("tool", &[]);
     fx.krate("core", "layer = 0", &[("dev-dependencies", "game")]);
-    fx.krate("ecs", "layer = 1", &[("build-dependencies", "tool")]);
+    fx.krate("ecs", "layer = 1", &[("build-dependencies", "tools/tool")]);
     let errors = check_layers(&fx.load());
     assert_eq!(errors.len(), 3, "{errors:?}");
     assert!(errors[0].starts_with("core depends on game (dev), which is a game crate"));
@@ -55,8 +55,10 @@ fn a_crate_without_a_declaration_fails() {
     fx.krate("both", "layer = 1\nkind = \"game\"", &[]);
     fx.krate("odd", "kind = \"plugin\"", &[]);
     fx.krate("negative", "layer = -1", &[]);
+    fx.krate("sneaky", "kind = \"tool\"", &[]);
     let errors = check_layers(&fx.load());
-    assert_eq!(errors.len(), 4, "{errors:?}");
+    assert_eq!(errors.len(), 5, "{errors:?}");
+    assert_eq!(errors[4], "sneaky: declares kind = \"tool\" outside tools/");
     assert!(errors[0].starts_with("both: invalid"), "{errors:?}");
     assert!(errors[1].starts_with("negative: invalid"), "{errors:?}");
     assert!(errors[2].starts_with("odd: invalid"), "{errors:?}");
@@ -98,6 +100,17 @@ fn render_audio_physics_and_ui_reach_no_ecs_by_any_kind() {
         "layer = 2",
         &[("dependencies", "mudwright-ecs")],
     );
+    let renamed = Fixture::new("ecs-renamed");
+    renamed.krate("mudwright-entities", "layer = 1", &[]);
+    renamed.krate(
+        "mudwright-render",
+        "layer = 2",
+        &[("dependencies", "mudwright-entities")],
+    );
+    assert_eq!(
+        check_ecs_free(&renamed.load()),
+        ["mudwright-render exists, but no mudwright-ecs crate to check it against"]
+    );
     let errors = check_ecs_free(&fx.load());
     assert_eq!(
         errors,
@@ -111,17 +124,19 @@ fn render_audio_physics_and_ui_reach_no_ecs_by_any_kind() {
 
 // req: ENG-ARCH-043
 #[test]
-fn untrusted_input_crates_deny_unwrap_and_expect() {
+fn untrusted_input_crates_forbid_unwrap_and_expect() {
     let fx = Fixture::new("panic-lints");
     for name in ["mudwright-content", "mudwright-assets", "mudwright-terrain"] {
         fx.krate(name, "layer = 1", &[]);
     }
-    let deny = "#![deny(clippy::unwrap_used, clippy::expect_used)]\n";
-    fx.file("crates/mudwright-content/src/lib.rs", deny);
+    let forbid = "#![forbid(clippy::unwrap_used, clippy::expect_used)]\n";
+    fx.file("crates/mudwright-content/src/lib.rs", forbid);
     fx.file(
         "crates/mudwright-assets/src/lib.rs",
-        "#![deny(clippy::unwrap_used)]\n",
+        "#![forbid(clippy::unwrap_used)]\n",
     );
+    let deny = "#![deny(clippy::unwrap_used, clippy::expect_used)]\n";
+    fx.file("crates/mudwright-terrain/src/lib.rs", deny);
     let errors = check_panic_lints(&fx.load());
     assert_eq!(errors.len(), 3, "{errors:?}");
     assert!(
@@ -134,26 +149,45 @@ fn untrusted_input_crates_deny_unwrap_and_expect() {
         errors[2].starts_with("mudwright-terrain:") && errors[2].ends_with("clippy::expect_used")
     );
 
-    // A commit adding an `unwrap` call to such a crate fails Clippy, as CI runs it.
+    // Clippy as CI runs it, with the workspace's clippy.toml, which lets test code unwrap.
     let clippy = [
         "clippy",
         "--quiet",
         "--workspace",
+        "--all-targets",
         "--offline",
         "--",
         "-D",
         "warnings",
     ];
+    let clippy_toml =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../clippy.toml"))
+            .expect("the workspace has a clippy.toml");
+    fx.file("clippy.toml", &clippy_toml);
+    let tests = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        \
+                 assert_eq!(\"1\".parse::<u32>().unwrap(), 1);\n    }\n}\n";
+    fx.file(
+        "crates/mudwright-content/src/lib.rs",
+        &format!("{forbid}{tests}"),
+    );
     let (ok, stderr) = fx.cargo(&clippy);
     assert!(ok, "the fixture fails Clippy before the unwrap:\n{stderr}");
+
+    // A commit adding an `unwrap` call to such a crate fails Clippy, and so does one that
+    // also allows the lint where it adds the call.
     let unwrap = "pub fn parse(s: &str) -> u32 { s.parse().unwrap() }\n";
     fx.file(
         "crates/mudwright-content/src/lib.rs",
-        &format!("{deny}{unwrap}"),
+        &format!("{forbid}{unwrap}{tests}"),
     );
     let (ok, stderr) = fx.cargo(&clippy);
     assert!(!ok, "an unwrap in mudwright-content passes Clippy");
     assert!(stderr.contains("clippy::unwrap_used"), "{stderr}");
+    let allowed = format!("{forbid}#[allow(clippy::unwrap_used)]\n{unwrap}");
+    fx.file("crates/mudwright-content/src/lib.rs", &allowed);
+    let (ok, stderr) = fx.cargo(&clippy);
+    assert!(!ok, "an allowed unwrap in mudwright-content passes Clippy");
+    assert!(stderr.contains("forbid"), "{stderr}");
 }
 
 // req: ENG-GOAL-001
@@ -237,11 +271,7 @@ fn native_code_crates_are_wrapped_once_per_target() {
         (windows, "vendor/win-sys"),
     ];
     fx.krate("ui", "layer = 2", &ui);
-    fx.krate(
-        "xtask",
-        "kind = \"tool\"",
-        &[("dependencies", "vendor/zlib-sys")],
-    );
+    fx.tool("xtask", &[("dependencies", "vendor/zlib-sys")]);
     let allow = Allowlist::parse(
         "tools = [\"cc\"]\n[shared]\nshared-sys = \"used by assets and physics\"\n",
     )

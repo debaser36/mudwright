@@ -1,0 +1,3 @@
+# Test code may unwrap, also in crates that forbid `unwrap` and `expect` (ENG-ARCH-043).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

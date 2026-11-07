@@ -41,7 +41,7 @@ Dependency rules:
 - Render, audio, physics, and the UI toolkit do not depend on the ECS. The world layer extracts what they need, for example what to draw, and passes it through their APIs, so they can be built and tested without a world.
 - Games depend on the facade crate, plus any lower crates they need directly.
 
-Every crate in the workspace declares itself in its `Cargo.toml` under `[package.metadata.mudwright]`: an engine crate with its layer, a game crate (such as the test game) with `kind = "game"`, and a workspace tool, such as the crate holding these CI checks, with `kind = "tool"`. No engine or game crate depends on a tool. The CI check reads these declarations, and a crate without one fails the check. Native-code crates that more than one third-party crate legitimately share, such as a compression library, are listed in an allowlist file that the check reads.
+Every crate in the workspace declares itself in its `Cargo.toml` under `[package.metadata.mudwright]`: an engine crate with its layer, a game crate (such as the test game) with `kind = "game"`, and a workspace tool in `tools/`, such as the crate holding these CI checks, with `kind = "tool"`. No engine or game crate depends on a tool. The CI check reads these declarations, and a crate without one fails the check. Native-code crates that more than one third-party crate legitimately share, such as a compression library, are listed in an allowlist file that the check reads.
 
 The crates and layers below follow from the subsystem specs. Splitting a crate later may add layers.
 

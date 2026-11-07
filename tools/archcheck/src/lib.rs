@@ -19,9 +19,9 @@ use std::path::Path;
 pub use editor::{EDITOR, EDITOR_FEATURE, FACADE, check_editor_feature, check_release_tree};
 pub use games::{cfg_names, check_game_names};
 pub use layers::{ECS, ECS_FREE, check_ecs_free, check_layers};
-pub use lints::{PANIC_LINTS, UNTRUSTED_INPUT, check_panic_lints, denied_lints};
+pub use lints::{PANIC_LINTS, UNTRUSTED_INPUT, check_panic_lints, forbidden_lints};
 pub use native::{ALLOWLIST, Allowlist, RELEASE_TARGETS, check_native};
-pub use profiles::{check_build_commands, check_profiles, panic_strategies};
+pub use profiles::{check_build_commands, check_config_profiles, check_profiles, panic_strategies};
 pub use workspace::{Decl, DeclaredDep, DepKind, Package, Workspace};
 
 /// Every check over the workspace whose root manifest is `manifest`: [`check_all`], the
@@ -54,6 +54,11 @@ pub fn check_all(ws: &Workspace) -> Vec<String> {
     out.extend(check_game_names(ws));
     let manifest = read(&ws.root.join("Cargo.toml"), &mut out);
     out.extend(check_profiles(&manifest));
+    for config in [".cargo/config.toml", ".cargo/config"] {
+        if let Ok(text) = std::fs::read_to_string(ws.root.join(config)) {
+            out.extend(check_config_profiles(config, &text));
+        }
+    }
     for file in command_files(&ws.root) {
         let text = read(&file, &mut out);
         let label = file

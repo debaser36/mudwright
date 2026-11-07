@@ -13,7 +13,7 @@ Specs say what the engine does; these rules say how its code is written. Where a
 
 - One crate per subsystem in `crates/<name>`, package `mudwright-<name>`; the facade is `mudwright`. Every crate declares `[package.metadata.mudwright]`: `layer = N` for an engine crate (ENG-ARCH, Crate layering), `kind = "game"` for a crate in `games/`, `kind = "tool"` for a workspace tool in `tools/` (such as `tools/archcheck`). Engine crates depend only on lower layers.
 - `lib.rs` starts with a crate doc comment naming the spec ID, and re-exports the public API, so `just api <crate>` shows it.
-- Every crate has `[lints] workspace = true`. Crates that ENG-ARCH-043 names also deny `clippy::unwrap_used` and `clippy::expect_used`.
+- Every crate has `[lints] workspace = true`. Crates that ENG-ARCH-043 names also put `#![forbid(clippy::unwrap_used, clippy::expect_used)]` in `lib.rs`: `forbid`, so no `allow` can undo it. Test code may unwrap (`clippy.toml`).
 
 ## Dependencies
 

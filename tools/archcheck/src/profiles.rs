@@ -101,16 +101,15 @@ pub fn check_build_commands(manifest: &str, file: &str, text: &str) -> Vec<Strin
             .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '`'))
             .collect();
         for (i, token) in tokens.iter().enumerate() {
-            if *token != "cargo" && !token.ends_with("/cargo") {
+            let program = token.rsplit(['/', '\\']).next().unwrap_or_default();
+            let program = program.strip_suffix(".exe").unwrap_or(program);
+            if !matches!(program, "cargo" | "cargo-xwin" | "cargo-zigbuild") {
                 continue;
             }
-            let mut rest = tokens[i + 1..]
-                .iter()
-                .copied()
-                .skip_while(|t| t.starts_with('+'));
-            let mut sub = rest.next().unwrap_or_default();
+            let mut rest = tokens[i + 1..].iter().copied();
+            let mut sub = next_word(&mut rest);
             if sub == "xwin" || sub == "zigbuild" {
-                sub = rest.next().unwrap_or_default();
+                sub = next_word(&mut rest);
             }
             if !BUILD_COMMANDS.contains(&sub) {
                 continue;
@@ -129,6 +128,43 @@ pub fn check_build_commands(manifest: &str, file: &str, text: &str) -> Vec<Strin
         }
     }
     out
+}
+
+/// Cargo's global options that take a value as the next word.
+const GLOBAL_OPTIONS_WITH_VALUE: [&str; 5] = ["-Z", "-C", "--config", "--color", "--manifest-path"];
+
+/// The next word that is neither a `+toolchain` nor a global option (with its value).
+fn next_word<'a>(words: &mut impl Iterator<Item = &'a str>) -> &'a str {
+    while let Some(word) = words.next() {
+        if GLOBAL_OPTIONS_WITH_VALUE.contains(&word) {
+            words.next();
+        } else if !word.starts_with('+') && !word.starts_with('-') {
+            return word;
+        }
+    }
+    ""
+}
+
+/// `panic` settings of profiles in a Cargo configuration file (`.cargo/config.toml`), which
+/// override the manifest's: each must be `abort`.
+pub fn check_config_profiles(file: &str, config: &str) -> Vec<String> {
+    let table: toml::Table = match config.parse() {
+        Ok(t) => t,
+        Err(e) => return vec![format!("{file} doesn't parse: {e}")],
+    };
+    let profiles = table
+        .get("profile")
+        .and_then(|p| p.as_table())
+        .cloned()
+        .unwrap_or_default();
+    profiles
+        .iter()
+        .filter_map(|(name, p)| Some((name, p.get("panic")?.as_str().unwrap_or("invalid"))))
+        .filter(|(name, panic)| !TEST_PROFILES.contains(&name.as_str()) && *panic != "abort")
+        .map(|(name, panic)| {
+            format!("{file}: profile {name} has panic = \"{panic}\", not \"abort\"")
+        })
+        .collect()
 }
 
 /// The profile named by a build command's arguments.
@@ -235,5 +271,15 @@ lto = true
             "{errors:?}"
         );
         assert_eq!(check_build_commands("", "justfile", "cargo build").len(), 1);
+        let hidden = "cargo --locked build --profile test\ncargo -Z unstable-options build --profile loose\n\
+                      cargo-xwin build --profile loose\n/usr/bin/cargo --color always run --profile test\n\
+                      cargo --config x=1 build --release\n";
+        let errors = check_build_commands(&manifest, "ci.yml", hidden);
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        let config = "[profile.dev]\npanic = \"unwind\"\n[profile.release]\nopt-level = 3\n";
+        assert_eq!(
+            check_config_profiles(".cargo/config.toml", config),
+            [".cargo/config.toml: profile dev has panic = \"unwind\", not \"abort\""]
+        );
     }
 }

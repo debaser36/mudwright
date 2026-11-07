@@ -6,7 +6,7 @@ use std::process::Command;
 
 use archcheck::Workspace;
 
-/// A fixture workspace with members under `crates/`.
+/// A fixture workspace with members under `crates/` and `tools/`.
 pub struct Fixture {
     pub root: PathBuf,
 }
@@ -42,6 +42,17 @@ impl Fixture {
         self.package(&format!("crates/{name}"), name, &head, deps);
     }
 
+    /// A workspace tool under `tools/`, declared `kind = "tool"`; members refer to it as
+    /// `tools/<name>`.
+    pub fn tool(&self, name: &str, deps: &[(&str, &str)]) {
+        self.file(
+            "Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"tools/*\"]\nexclude = [\"vendor\"]\n",
+        );
+        let head = "[package.metadata.mudwright]\nkind = \"tool\"\n";
+        self.package(&format!("tools/{name}"), name, head, deps);
+    }
+
     /// A third-party crate outside the workspace, with a `links` key if given, and these
     /// dependencies on other third-party crates, as (section, crate name) pairs.
     pub fn vendor(&self, name: &str, links: Option<&str>, deps: &[(&str, &str)]) {
@@ -68,9 +79,10 @@ impl Fixture {
         for section in sections {
             manifest.push_str(&format!("\n[{section}]\n"));
             for (_, dep) in deps.iter().filter(|(s, _)| *s == section) {
-                let (key, path) = match dep.strip_prefix("vendor/") {
-                    Some(v) => (v, self.root.join("vendor").join(v)),
-                    None => (*dep, self.root.join("crates").join(dep)),
+                let (key, path) = match (dep.strip_prefix("vendor/"), dep.strip_prefix("tools/")) {
+                    (Some(v), _) => (v, self.root.join("vendor").join(v)),
+                    (_, Some(t)) => (t, self.root.join("tools").join(t)),
+                    _ => (*dep, self.root.join("crates").join(dep)),
                 };
                 let path = path.display().to_string().replace('\\', "/");
                 manifest.push_str(&format!("{key} = {{ path = \"{path}\" }}\n"));

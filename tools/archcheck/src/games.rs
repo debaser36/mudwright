@@ -17,7 +17,7 @@ pub fn check_game_names(ws: &Workspace) -> Vec<String> {
         .member_packages()
         .filter(|(_, p)| matches!(p.decl, Decl::Layer(_)))
     {
-        for feature in &p.features {
+        for feature in p.features.keys() {
             if let Some(game) = games
                 .iter()
                 .find(|g| normalize(feature).contains(g.as_str()))

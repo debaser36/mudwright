@@ -42,10 +42,31 @@ pub struct Package {
     pub dir: PathBuf,
     /// The declaration; `Missing` for packages outside the workspace.
     pub decl: Decl,
-    /// Feature names.
-    pub features: BTreeSet<String>,
+    /// Features, each with what it enables.
+    pub features: BTreeMap<String, Vec<String>>,
     /// Source file of the library target, if it has one.
     pub lib_src: Option<PathBuf>,
+    /// The `links` key.
+    pub links: Option<String>,
+    /// Dependencies as the manifest declares them.
+    pub declared: Vec<DeclaredDep>,
+}
+
+/// A dependency as a manifest declares it.
+#[derive(Clone, Debug)]
+pub struct DeclaredDep {
+    /// Name of the package depended on.
+    pub name: String,
+    /// The name it is used under: the rename, or the package name.
+    pub key: String,
+    /// Its kind.
+    pub kind: DepKind,
+    /// Whether it is optional.
+    pub optional: bool,
+    /// Whether it uses the dependency's default features.
+    pub default_features: bool,
+    /// Features it enables in the dependency.
+    pub features: Vec<String>,
 }
 
 /// The workspace and its resolved dependency graph.
@@ -62,12 +83,21 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Runs `cargo metadata` on the workspace whose root manifest is `manifest`.
+    /// Runs `cargo metadata` on the workspace whose root manifest is `manifest`, with the
+    /// graph resolved for all targets.
     pub fn load(manifest: &Path) -> Result<Workspace, String> {
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let out = Command::new(cargo)
-            .args(["metadata", "--format-version", "1", "--manifest-path"])
-            .arg(manifest)
+        Self::load_for(manifest, None)
+    }
+
+    /// Like [`Workspace::load`], with the graph resolved for one target triple, or for all.
+    pub fn load_for(manifest: &Path, target: Option<&str>) -> Result<Workspace, String> {
+        let mut cmd = Command::new(cargo());
+        cmd.args(["metadata", "--format-version", "1", "--manifest-path"])
+            .arg(manifest);
+        if let Some(target) = target {
+            cmd.args(["--filter-platform", target]);
+        }
+        let out = cmd
             .output()
             .map_err(|e| format!("can't run cargo metadata: {e}"))?;
         if !out.status.success() {
@@ -121,9 +151,26 @@ impl Workspace {
                 },
                 features: p["features"]
                     .as_object()
-                    .map(|f| f.keys().cloned().collect())
+                    .map(|f| f.iter().map(|(k, v)| (k.clone(), strings(v))).collect())
                     .unwrap_or_default(),
                 lib_src,
+                links: p["links"].as_str().map(str::to_owned),
+                declared: p["dependencies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|d| {
+                        let name = d["name"].as_str().unwrap_or_default().to_owned();
+                        DeclaredDep {
+                            key: d["rename"].as_str().unwrap_or(&name).to_owned(),
+                            name,
+                            kind: dep_kind(&d["kind"]),
+                            optional: d["optional"].as_bool().unwrap_or(false),
+                            default_features: d["uses_default_features"].as_bool().unwrap_or(true),
+                            features: strings(&d["features"]),
+                        }
+                    })
+                    .collect(),
             };
             packages.insert(id.to_owned(), package);
         }
@@ -139,11 +186,7 @@ impl Workspace {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .map(|k| match k["kind"].as_str() {
-                        Some("dev") => DepKind::Dev,
-                        Some("build") => DepKind::Build,
-                        _ => DepKind::Normal,
-                    })
+                    .map(|k| dep_kind(&k["kind"]))
                     .collect();
                 edges.push((d["pkg"].as_str().unwrap_or_default().to_owned(), kinds));
             }
@@ -195,6 +238,27 @@ impl Workspace {
         seen.remove(id);
         seen
     }
+}
+
+/// The Cargo binary running this process, or `cargo` from the path.
+pub fn cargo() -> std::ffi::OsString {
+    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
+}
+
+fn dep_kind(v: &Value) -> DepKind {
+    match v.as_str() {
+        Some("dev") => DepKind::Dev,
+        Some("build") => DepKind::Build,
+        _ => DepKind::Normal,
+    }
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect()
 }
 
 fn parse_decl(v: &Value) -> Decl {

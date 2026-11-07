@@ -21,7 +21,7 @@ impl Fixture {
         let fixture = Fixture { root };
         fixture.file(
             "Cargo.toml",
-            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\nexclude = [\"vendor\"]\n",
         );
         fixture
     }
@@ -35,28 +35,59 @@ impl Fixture {
     }
 
     /// A member crate with this metadata declaration (such as `layer = 1`) and these
-    /// dependencies on other members, as (section, crate name) pairs.
+    /// dependencies, as (section, crate name) pairs. A name `vendor/x` is the third-party
+    /// crate `x` from [`Fixture::vendor`]; other names are members.
     pub fn krate(&self, name: &str, decl: &str, deps: &[(&str, &str)]) {
+        let head = format!("[package.metadata.mudwright]\n{decl}\n");
+        self.package(&format!("crates/{name}"), name, &head, deps);
+    }
+
+    /// A third-party crate outside the workspace, with a `links` key if given, and these
+    /// dependencies on other third-party crates, as (section, crate name) pairs.
+    pub fn vendor(&self, name: &str, links: Option<&str>, deps: &[(&str, &str)]) {
+        let deps: Vec<(&str, String)> = deps
+            .iter()
+            .map(|(s, d)| (*s, format!("vendor/{d}")))
+            .collect();
+        let deps: Vec<(&str, &str)> = deps.iter().map(|(s, d)| (*s, d.as_str())).collect();
+        let head = links
+            .map(|l| format!("links = \"{l}\"\n"))
+            .unwrap_or_default();
+        self.package(&format!("vendor/{name}"), name, &head, &deps);
+        if links.is_some() {
+            self.file(&format!("vendor/{name}/build.rs"), "fn main() {}\n");
+        }
+    }
+
+    fn package(&self, dir: &str, name: &str, head: &str, deps: &[(&str, &str)]) {
         let mut manifest = format!(
-            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-             [package.metadata.mudwright]\n{decl}\n"
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{head}"
         );
-        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
-            let in_section: Vec<_> = deps.iter().filter(|(s, _)| *s == section).collect();
-            if !in_section.is_empty() {
-                manifest.push_str(&format!("\n[{section}]\n"));
-                for (_, dep) in in_section {
-                    manifest.push_str(&format!("{dep} = {{ path = \"../{dep}\" }}\n"));
-                }
+        let mut sections: Vec<&str> = deps.iter().map(|(s, _)| *s).collect();
+        sections.dedup();
+        for section in sections {
+            manifest.push_str(&format!("\n[{section}]\n"));
+            for (_, dep) in deps.iter().filter(|(s, _)| *s == section) {
+                let (key, path) = match dep.strip_prefix("vendor/") {
+                    Some(v) => (v, self.root.join("vendor").join(v)),
+                    None => (*dep, self.root.join("crates").join(dep)),
+                };
+                let path = path.display().to_string().replace('\\', "/");
+                manifest.push_str(&format!("{key} = {{ path = \"{path}\" }}\n"));
             }
         }
-        self.file(&format!("crates/{name}/Cargo.toml"), &manifest);
-        self.file(&format!("crates/{name}/src/lib.rs"), "");
+        self.file(&format!("{dir}/Cargo.toml"), &manifest);
+        self.file(&format!("{dir}/src/lib.rs"), "");
     }
 
     /// Runs `cargo metadata` on the fixture.
     pub fn load(&self) -> Workspace {
         Workspace::load(&self.root.join("Cargo.toml")).expect("fixture loads")
+    }
+
+    /// Runs `cargo metadata` on the fixture, resolved for one target.
+    pub fn load_for(&self, target: &str) -> Workspace {
+        Workspace::load_for(&self.root.join("Cargo.toml"), Some(target)).expect("fixture loads")
     }
 
     /// Runs Cargo in the fixture with its own target directory: whether it succeeded, and

@@ -2,7 +2,10 @@
 
 mod fixture;
 
-use archcheck::{check_ecs_free, check_game_names, check_layers, check_panic_lints};
+use archcheck::{
+    Allowlist, RELEASE_TARGETS, check_ecs_free, check_editor_feature, check_game_names,
+    check_layers, check_native, check_panic_lints, check_release_tree,
+};
 use fixture::Fixture;
 
 // req: ENG-ARCH-001
@@ -194,4 +197,166 @@ fn engine_crates_name_no_game_in_features_or_cfg_flags() {
         errors[2].ends_with("build.rs:1: cfg flag `for_mud_grave` names game mud_grave"),
         "{errors:?}"
     );
+}
+
+// req: ENG-ARCH-012
+#[test]
+fn native_code_crates_are_wrapped_once_per_target() {
+    let fx = Fixture::new("native");
+    fx.vendor("cc", None, &[]);
+    fx.vendor("zlib-sys", Some("z"), &[]);
+    fx.vendor("gl-sys", None, &[("build-dependencies", "cc")]);
+    fx.vendor("gl", None, &[("dependencies", "gl-sys")]);
+    fx.vendor("glue-sys", Some("glue"), &[]);
+    fx.vendor("glue", None, &[("dependencies", "glue-sys")]);
+    fx.vendor("spread-sys", Some("spread"), &[]);
+    fx.vendor("shared-sys", Some("shared"), &[]);
+    fx.vendor("win-sys", Some("win"), &[]);
+    let windows = "target.'cfg(windows)'.dependencies";
+    fx.krate("core", "layer = 0", &[]);
+    let assets = [
+        ("dependencies", "vendor/zlib-sys"),
+        ("dependencies", "vendor/shared-sys"),
+        (windows, "vendor/win-sys"),
+    ];
+    fx.krate("assets", "layer = 1", &assets);
+    fx.krate("render", "layer = 2", &[("dependencies", "vendor/gl")]);
+    let audio = [
+        ("dependencies", "vendor/spread-sys"),
+        ("dependencies", "vendor/glue"),
+    ];
+    fx.krate("audio", "layer = 2", &audio);
+    let physics = [
+        ("dependencies", "vendor/spread-sys"),
+        ("dependencies", "vendor/shared-sys"),
+        ("dependencies", "vendor/glue"),
+    ];
+    fx.krate("physics", "layer = 2", &physics);
+    let ui = [
+        ("dev-dependencies", "vendor/zlib-sys"),
+        (windows, "vendor/win-sys"),
+    ];
+    fx.krate("ui", "layer = 2", &ui);
+    fx.krate(
+        "xtask",
+        "kind = \"tool\"",
+        &[("dependencies", "vendor/zlib-sys")],
+    );
+    let allow = Allowlist::parse(
+        "tools = [\"cc\"]\n[shared]\nshared-sys = \"used by assets and physics\"\n",
+    )
+    .expect("allowlist parses");
+
+    let linux = check_native(&fx.load_for(RELEASE_TARGETS[0]), &allow, "linux");
+    assert_eq!(linux.len(), 2, "{linux:?}");
+    assert!(
+        linux[0].starts_with(
+            "linux: native-code crate glue-sys is used by glue (used by audio, physics)"
+        )
+    );
+    assert!(linux[1].starts_with("linux: native-code crate spread-sys is used by audio, physics"));
+    let windows = check_native(&fx.load_for(RELEASE_TARGETS[1]), &allow, "windows");
+    assert_eq!(windows.len(), 3, "{windows:?}");
+    assert!(windows[2].starts_with("windows: native-code crate win-sys is used by assets, ui"));
+
+    // gl-sys counts as native only through its build-dependency on a listed tool.
+    let no_tools = Allowlist {
+        tools: Default::default(),
+        shared: allow.shared.clone(),
+    };
+    let mut other = check_native(&fx.load_for(RELEASE_TARGETS[0]), &no_tools, "linux");
+    other.retain(|e| e.contains("gl-sys") && !e.contains("glue"));
+    assert!(other.is_empty(), "{other:?}");
+    fx.krate("world", "layer = 3", &[("dependencies", "vendor/gl-sys")]);
+    let errors = check_native(&fx.load_for(RELEASE_TARGETS[0]), &allow, "linux");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("crate gl-sys is used by world, gl,")),
+        "{errors:?}"
+    );
+}
+
+/// A facade with an optional editor, and a game with an `editor` feature of its own.
+fn editor_fixture(name: &str, facade_features: &str, game: &str) -> Fixture {
+    let fx = Fixture::new(name);
+    let package = |name: &str, decl: &str, rest: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [package.metadata.mudwright]\n{decl}\n{rest}"
+        )
+    };
+    fx.krate("mudwright-editor", "layer = 4", &[]);
+    let facade = format!(
+        "[dependencies]\nmudwright-editor = {{ path = \"../mudwright-editor\", optional = true }}\n\n\
+         [features]\neditor = [\"dep:mudwright-editor\"]\n{facade_features}"
+    );
+    fx.file(
+        "crates/mudwright/Cargo.toml",
+        &package("mudwright", "layer = 5", &facade),
+    );
+    fx.file("crates/mudwright/src/lib.rs", "");
+    fx.file(
+        "crates/game/Cargo.toml",
+        &package("game", "kind = \"game\"", game),
+    );
+    fx.file("crates/game/src/main.rs", "fn main() {}\n");
+    fx
+}
+
+// req: ENG-ARCH-046, ENG-GOAL-017
+#[test]
+fn the_editor_is_only_an_optional_feature_of_the_facade() {
+    let game = "[dependencies]\nmudwright = { path = \"../mudwright\" }\n\n\
+                [features]\neditor = [\"mudwright/editor\"]\n";
+    let fx = editor_fixture("editor-ok", "", game);
+    let errors = check_editor_feature(&fx.load());
+    assert!(errors.is_empty(), "{errors:?}");
+
+    // Building the workspace with the game's editor feature on doesn't put the editor into
+    // the game's release build.
+    let build = [
+        "build",
+        "--quiet",
+        "--workspace",
+        "--features",
+        "game/editor",
+        "--offline",
+    ];
+    let (ok, stderr) = fx.cargo(&build);
+    assert!(ok, "the fixture builds:\n{stderr}");
+    let errors = check_release_tree(&fx.root.join("Cargo.toml"), "game");
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+// req: ENG-ARCH-046, ENG-GOAL-017
+#[test]
+fn an_editor_reachable_another_way_fails() {
+    let game = "[dependencies]\nmudwright = { path = \"../mudwright\" }\n\n\
+                [features]\ndefault = [\"tools\"]\ntools = [\"editor\"]\neditor = [\"mudwright/editor\"]\n";
+    let fx = editor_fixture("editor-leaks", "extra = [\"dep:mudwright-editor\"]\n", game);
+    fx.krate("game2", "kind = \"game\"", &[]);
+    fx.file(
+        "crates/game2/Cargo.toml",
+        "[package]\nname = \"game2\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [package.metadata.mudwright]\nkind = \"game\"\n\n\
+         [dependencies]\nmudwright = { path = \"../mudwright\", features = [\"editor\"] }\n",
+    );
+    fx.krate(
+        "mudwright-screens",
+        "layer = 4",
+        &[("dependencies", "mudwright-editor")],
+    );
+    let errors = check_editor_feature(&fx.load());
+    assert_eq!(
+        errors,
+        [
+            "mudwright-screens depends on mudwright-editor; only mudwright may",
+            "mudwright: feature `extra` enables mudwright-editor; only `editor` may",
+            "game: the default features enable mudwright's `editor` feature",
+            "game2: enables mudwright's `editor` feature always",
+        ]
+    );
+    let errors = check_release_tree(&fx.root.join("Cargo.toml"), "game");
+    assert_eq!(errors, ["the release build of game links mudwright-editor"]);
 }

@@ -1,0 +1,8 @@
+# The allowlist file of the native-code check (ENG-ARCH-012, ENG-ARCH Crate layering).
+
+# Native build tools: a crate with a build-dependency on one of these builds native code.
+tools = ["cc", "cmake", "cxx-build", "nasm-rs", "autotools"]
+
+# Native-code crates that more than one crate may use, each with the reason, such as
+# `libz-sys = "compression, shared by the PNG and archive decoders"`.
+[shared]

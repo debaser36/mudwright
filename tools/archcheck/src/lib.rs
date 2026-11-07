@@ -1,23 +1,49 @@
 //! Workspace checks that ENG-ARCH and ENG-GOAL require of CI: crate declarations and layers
 //! (ENG-ARCH-001, ENG-ARCH-037), panic strategy (ENG-ARCH-011), panic lints in crates that
-//! parse untrusted input (ENG-ARCH-043), and no game names in engine crates (ENG-GOAL-001).
+//! parse untrusted input (ENG-ARCH-043), native code wrapped once (ENG-ARCH-012), no editor
+//! in release builds (ENG-ARCH-046), and no game names in engine crates (ENG-GOAL-001).
 //!
 //! The checks run as tests: `tests/workspace.rs` checks this workspace, so `just gate` and CI
 //! run them with every other test.
 
+mod editor;
 mod games;
 mod layers;
 mod lints;
+mod native;
 mod profiles;
 mod workspace;
 
 use std::path::Path;
 
+pub use editor::{EDITOR, EDITOR_FEATURE, FACADE, check_editor_feature, check_release_tree};
 pub use games::{cfg_names, check_game_names};
 pub use layers::{ECS, ECS_FREE, check_ecs_free, check_layers};
 pub use lints::{PANIC_LINTS, UNTRUSTED_INPUT, check_panic_lints, denied_lints};
+pub use native::{ALLOWLIST, Allowlist, RELEASE_TARGETS, check_native};
 pub use profiles::{check_build_commands, check_profiles, panic_strategies};
-pub use workspace::{Decl, DepKind, Package, Workspace};
+pub use workspace::{Decl, DeclaredDep, DepKind, Package, Workspace};
+
+/// Every check over the workspace whose root manifest is `manifest`: [`check_all`], the
+/// native-code check for each of [`RELEASE_TARGETS`] with the workspace's allowlist file, and
+/// the release dependency tree of each game. Returns one message per violation.
+pub fn check_workspace(manifest: &Path) -> Result<Vec<String>, String> {
+    let ws = Workspace::load(manifest)?;
+    let mut out = check_all(&ws);
+    out.extend(check_editor_feature(&ws));
+    let allow = Allowlist::parse(&read(&ws.root.join(ALLOWLIST), &mut out))?;
+    for target in RELEASE_TARGETS {
+        out.extend(check_native(
+            &Workspace::load_for(manifest, Some(target))?,
+            &allow,
+            target,
+        ));
+    }
+    for (_, game) in ws.member_packages().filter(|(_, p)| p.decl == Decl::Game) {
+        out.extend(check_release_tree(manifest, &game.name));
+    }
+    Ok(out)
+}
 
 /// Every check over a loaded workspace, including its root manifest, `justfile`, and CI
 /// workflows. Returns one message per violation.

@@ -12,3 +12,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `spec` ENG-ARCH-001: workspace tools declare `kind = "tool"` and no engine or game crate may depend on one, so the checker crate `tools/archcheck` can live in the workspace and run with `just test`.
 - `dep` serde_json: reads `cargo metadata` output in `tools/archcheck`.
 - `dep` toml: reads the root manifest's profiles in `tools/archcheck` (`cargo metadata` doesn't report them).
+- `spec` ENG-ARCH Crate layering: names the native-code allowlist file (`tools/archcheck/native-allowlist.toml`) and makes a workspace crate that builds native code itself its own wrapper, since the spec named no path and a wrapper such as navigation may compile its C++ itself.

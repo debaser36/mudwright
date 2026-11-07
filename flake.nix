@@ -57,9 +57,16 @@
             vulkan-tools # vulkaninfo, vkcube
             xvfb
             weston
+            setxkbmap # switches Xvfb's keyboard layout in layout tests
+            xkbcomp
 
-            # Other native libraries (SDL3, cmake for Recast) and cargo-xwin are added with
-            # the milestone that first needs them (impl/plan.md).
+            # Windowing and input (ADR-0005): SDL, pinned with nixpkgs to the version
+            # sdl3-sys's `+SDL-` suffix names, found through pkg-config.
+            sdl3
+            pkg-config
+
+            # Other native libraries (cmake for Recast) and cargo-xwin are added with the
+            # milestone that first needs them (impl/plan.md).
           ];
 
           # Software Vulkan driver used by tools/devices.sh; the shell doesn't force it, so
@@ -67,7 +74,12 @@
           MUDWRIGHT_LAVAPIPE_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
           VK_LAYER_PATH = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
           # wgpu loads libvulkan at run time; on NixOS it isn't on the default library path.
-          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader ];
+          # SDL loads its display-server libraries at run time too; the nixpkgs build finds
+          # them itself, and the engine finds SDL through this path when run outside cargo.
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+            pkgs.vulkan-loader
+            pkgs.sdl3
+          ];
         };
       });
 

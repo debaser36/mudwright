@@ -34,3 +34,22 @@ fn glam_is_a_direct_dependency_of_core_only() {
     assert_eq!(declaring, [archcheck::GLAM_OWNER]);
     assert_eq!(archcheck::check_glam(&ws), Vec::<String>::new());
 }
+
+// req: ENG-ARCH-012
+#[test]
+fn sdl_is_native_code_wrapped_by_the_platform_crate_alone() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let ws = Workspace::load(&manifest).expect("the workspace loads");
+    let (sdl, _) = ws
+        .packages
+        .iter()
+        .find(|(_, p)| p.name == "sdl3-sys")
+        .expect("sdl3-sys is in the graph");
+    assert_eq!(ws.package(sdl).unwrap().links.as_deref(), Some("SDL3"));
+    let users: Vec<&str> = ws
+        .member_packages()
+        .filter(|(id, _)| ws.deps_of(id).iter().any(|(d, _)| d == sdl))
+        .map(|(_, p)| p.name.as_str())
+        .collect();
+    assert_eq!(users, ["mudwright-platform"]);
+}

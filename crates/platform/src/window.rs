@@ -1,0 +1,665 @@
+//! The SDL back end: SDL's lifetime, the one window, and step 1's event pump (ENG-PLAT,
+//! Windowing and input library; Window and display; OS events). This module and its
+//! children hold the engine's SDL `unsafe` code; no SDL type leaves them.
+
+use std::ffi::{CStr, CString, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use mudwright_core::math::Vec2;
+use sdl3_sys::everything as sdl;
+
+use crate::device::{DeviceEvent, DeviceId, DeviceType, Keycode, MouseButton, Scancode};
+use crate::error::PlatformError;
+use crate::mapper::InputMapper;
+
+/// The size of the window on a first start, before it is shrunk to fit its display.
+pub const FIRST_START_SIZE: (u32, u32) = (1280, 720);
+/// The smallest size of a windowed window.
+pub const MIN_SIZE: (u32, u32) = (640, 360);
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// What the window is created with.
+#[derive(Debug, Clone, Default)]
+pub struct WindowConfig {
+    /// The game's name in the active language.
+    pub title: String,
+    /// Forces SDL's video driver, such as `x11` or `wayland`; normally unset.
+    pub video_driver: Option<String>,
+    /// Test hook: window creation fails (ENG-PLAT-046).
+    pub fail_window_creation: bool,
+}
+
+/// The display server the window runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayServer {
+    Wayland,
+    X11,
+    Windows,
+    /// Another SDL video driver, such as the offscreen one.
+    Other,
+}
+
+/// The window's native handles, for creating a GPU surface without SDL (ADR-0005). They stay
+/// valid until the [`Platform`] is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeHandles {
+    /// A Win32 window.
+    Win32 {
+        hwnd: *mut c_void,
+        hinstance: *mut c_void,
+    },
+    /// An X11 window.
+    Xlib { display: *mut c_void, window: u64 },
+    /// A Wayland surface.
+    Wayland {
+        display: *mut c_void,
+        surface: *mut c_void,
+    },
+    /// No handles the engine knows.
+    None,
+}
+
+/// Pointer input for the UI toolkit, in physical pixels (ENG-PLAT, Bindings).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PointerEvent {
+    /// The cursor moved.
+    Moved(Vec2),
+    /// A button went down or up at a position.
+    Button {
+        button: MouseButton,
+        down: bool,
+        position: Vec2,
+    },
+    /// Wheel motion in steps.
+    Wheel(Vec2),
+}
+
+/// An engine event from step 1's event pump.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlatformEvent {
+    /// The window's close button or the OS shortcut, such as Alt+F4.
+    CloseRequested,
+    /// An OS quit request: SIGTERM or SIGINT, or logoff or shutdown on Windows.
+    QuitRequested,
+    /// The window's size in physical pixels changed; never 0×0.
+    Resized { width: u32, height: u32 },
+    /// The window moved to another display.
+    DisplayChanged,
+    /// The display's scale factor changed.
+    ScaleChanged(f32),
+    /// The window gained focus.
+    FocusGained,
+    /// The window lost focus; held input was released without edges.
+    FocusLost,
+    /// The window became hidden: minimized or occluded.
+    Hidden,
+    /// The window is visible again.
+    Shown,
+    /// The device type the player last used changed.
+    LastUsedChanged(DeviceType),
+    /// Composed text for the focused text field.
+    Text(String),
+    /// Pointer input for the UI toolkit.
+    Pointer(PointerEvent),
+    /// Raw device input, for the readers ENG-PLAT, Bindings, lists.
+    Device(DeviceEvent),
+}
+
+/// SDL, initialized, with the engine's one window. Only the main thread uses it: it is
+/// neither `Send` nor `Sync`.
+#[derive(Debug)]
+pub struct Platform {
+    window: *mut sdl::SDL_Window,
+    driver: DisplayServer,
+    driver_name: String,
+    hidden: bool,
+    focused: bool,
+    size: (u32, u32),
+    captured: bool,
+}
+
+/// The message of SDL's last error.
+pub(crate) fn sdl_error() -> String {
+    let ptr = sdl::SDL_GetError();
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: SDL_GetError returns a valid NUL-terminated string owned by SDL.
+    unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn cstring(text: &str) -> CString {
+    CString::new(text.replace('\0', " ")).unwrap_or_default()
+}
+
+/// Shows an error in SDL's native message box, which needs no initialized SDL. Returns
+/// whether it could be shown; with no display server, it can't.
+pub fn show_error_box(title: &str, message: &str) -> bool {
+    let (title, message) = (cstring(title), cstring(message));
+    // SAFETY: both strings are valid and NUL-terminated for the call; a null window means
+    // the box has no parent.
+    unsafe {
+        sdl::SDL_ShowSimpleMessageBox(
+            sdl::SDL_MESSAGEBOX_ERROR,
+            title.as_ptr(),
+            message.as_ptr(),
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+/// Sleeps until `deadline` with SDL's precise sleep, which sleeps coarsely and then spins.
+pub fn sleep_until(deadline: Instant) {
+    let now = Instant::now();
+    if deadline > now {
+        let ns = u64::try_from((deadline - now).as_nanos()).unwrap_or(u64::MAX);
+        // SAFETY: SDL_DelayPrecise only sleeps; it needs no initialized SDL.
+        unsafe { sdl::SDL_DelayPrecise(ns) };
+    }
+}
+
+fn set_hint(name: *const std::ffi::c_char, value: &str) {
+    let value = cstring(value);
+    // SAFETY: `name` is one of SDL's static hint names and `value` lives for the call;
+    // SDL copies it.
+    unsafe { sdl::SDL_SetHint(name, value.as_ptr()) };
+}
+
+impl Platform {
+    /// Initializes SDL and opens the window (ENG-PLAT, Startup order). A failure to
+    /// initialize SDL, reach a display server, or create the window is a fatal environment
+    /// error. Gamepad and joystick subsystems that fail are logged, and the game runs with
+    /// keyboard and mouse only. Only one may exist at a time; a second is a bug and panics.
+    pub fn init(config: &WindowConfig) -> Result<Self, PlatformError> {
+        assert!(
+            !RUNNING.swap(true, Ordering::SeqCst),
+            "the platform is already initialized"
+        );
+        match Self::init_inner(config) {
+            Ok(p) => Ok(p),
+            Err(e) => {
+                // SAFETY: SDL_Quit is safe to call at any point, also after a failed init.
+                unsafe { sdl::SDL_Quit() };
+                RUNNING.store(false, Ordering::SeqCst);
+                Err(e)
+            }
+        }
+    }
+
+    fn init_inner(config: &WindowConfig) -> Result<Self, PlatformError> {
+        if let Some(driver) = &config.video_driver {
+            set_hint(sdl::SDL_HINT_VIDEO_DRIVER, driver);
+        }
+        // A close button gives a close request, never a quit; gamepads drive nothing while
+        // the window is unfocused (ENG-PLAT, OS events).
+        set_hint(sdl::SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
+        set_hint(sdl::SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+
+        // SAFETY: SDL_Init is called from the main thread before any other SDL use.
+        if !unsafe { sdl::SDL_Init(sdl::SDL_INIT_EVENTS) } {
+            return Err(PlatformError::SdlInit { cause: sdl_error() });
+        }
+        // SAFETY: as above; SDL tries Wayland, then X11, on Linux.
+        if !unsafe { sdl::SDL_InitSubSystem(sdl::SDL_INIT_VIDEO) } {
+            return Err(PlatformError::NoDisplay { cause: sdl_error() });
+        }
+        // SAFETY: as above.
+        if !unsafe { sdl::SDL_InitSubSystem(sdl::SDL_INIT_GAMEPAD | sdl::SDL_INIT_JOYSTICK) } {
+            log::warn!(
+                "gamepads and joysticks are unavailable, keyboard and mouse only: {}",
+                sdl_error()
+            );
+        }
+
+        // SAFETY: video is initialized; the returned string is static in SDL.
+        let driver_ptr = unsafe { sdl::SDL_GetCurrentVideoDriver() };
+        let driver_name = if driver_ptr.is_null() {
+            String::new()
+        } else {
+            // SAFETY: a non-null driver name is a valid NUL-terminated static string.
+            unsafe { CStr::from_ptr(driver_ptr) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        let driver = match driver_name.as_str() {
+            "wayland" => DisplayServer::Wayland,
+            "x11" => DisplayServer::X11,
+            "windows" => DisplayServer::Windows,
+            _ => DisplayServer::Other,
+        };
+        if cfg!(target_os = "linux")
+            && driver != DisplayServer::Wayland
+            && let Some(socket) = std::env::var_os("WAYLAND_DISPLAY").filter(|s| !s.is_empty())
+            && config.video_driver.is_none()
+        {
+            log::warn!(
+                "the Wayland connection to `{}` failed; trying X11",
+                socket.to_string_lossy()
+            );
+        }
+        log::info!("display server: {driver_name}");
+
+        let window = Self::create_window(config)?;
+        let mut platform = Self {
+            window,
+            driver,
+            driver_name,
+            hidden: false,
+            focused: true,
+            size: (0, 0),
+            captured: false,
+        };
+        platform.size = platform.size_in_pixels();
+        platform.hidden = platform.window_hidden();
+        Ok(platform)
+    }
+
+    fn create_window(config: &WindowConfig) -> Result<*mut sdl::SDL_Window, PlatformError> {
+        if config.fail_window_creation {
+            return Err(PlatformError::Window {
+                cause: "window creation failed (test hook)".to_owned(),
+            });
+        }
+        // SAFETY: video is initialized.
+        let primary = unsafe { sdl::SDL_GetPrimaryDisplay() };
+        let mut usable = sdl::SDL_Rect::default();
+        // SAFETY: `usable` is a valid out pointer.
+        let have_bounds = unsafe { sdl::SDL_GetDisplayUsableBounds(primary, &mut usable) };
+        let (mut w, mut h) = (FIRST_START_SIZE.0 as i32, FIRST_START_SIZE.1 as i32);
+        if have_bounds && usable.w > 0 && usable.h > 0 {
+            w = w.min(usable.w);
+            h = h.min(usable.h);
+        }
+        let title = cstring(&config.title);
+        // SAFETY: the properties are created, filled with valid names and values, used by
+        // SDL_CreateWindowWithProperties, which copies them, and destroyed.
+        let window = unsafe {
+            let props = sdl::SDL_CreateProperties();
+            sdl::SDL_SetStringProperty(
+                props,
+                sdl::SDL_PROP_WINDOW_CREATE_TITLE_STRING,
+                title.as_ptr(),
+            );
+            sdl::SDL_SetNumberProperty(props, sdl::SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w.into());
+            sdl::SDL_SetNumberProperty(props, sdl::SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h.into());
+            let centered = i64::from(sdl::SDL_WINDOWPOS_CENTERED_DISPLAY(primary));
+            sdl::SDL_SetNumberProperty(props, sdl::SDL_PROP_WINDOW_CREATE_X_NUMBER, centered);
+            sdl::SDL_SetNumberProperty(props, sdl::SDL_PROP_WINDOW_CREATE_Y_NUMBER, centered);
+            sdl::SDL_SetBooleanProperty(props, sdl::SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+            sdl::SDL_SetBooleanProperty(
+                props,
+                sdl::SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN,
+                true,
+            );
+            sdl::SDL_SetBooleanProperty(props, sdl::SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
+            let window = sdl::SDL_CreateWindowWithProperties(props);
+            sdl::SDL_DestroyProperties(props);
+            window
+        };
+        if window.is_null() {
+            return Err(PlatformError::Window { cause: sdl_error() });
+        }
+        // SAFETY: `window` is a valid window.
+        unsafe { sdl::SDL_SetWindowMinimumSize(window, MIN_SIZE.0 as i32, MIN_SIZE.1 as i32) };
+        Ok(window)
+    }
+
+    /// The display server in use.
+    pub fn display_server(&self) -> DisplayServer {
+        self.driver
+    }
+
+    /// SDL's name for the video driver in use, as the log names it.
+    pub fn video_driver(&self) -> &str {
+        &self.driver_name
+    }
+
+    /// The window's size in physical pixels.
+    pub fn size_in_pixels(&self) -> (u32, u32) {
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: the window is valid and the out pointers point to locals.
+        unsafe { sdl::SDL_GetWindowSizeInPixels(self.window, &mut w, &mut h) };
+        (w.max(0) as u32, h.max(0) as u32)
+    }
+
+    /// The window's size in SDL's window coordinates, which are physical pixels on
+    /// Windows and X11.
+    pub fn window_size(&self) -> (u32, u32) {
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: the window is valid and the out pointers point to locals.
+        unsafe { sdl::SDL_GetWindowSize(self.window, &mut w, &mut h) };
+        (w.max(0) as u32, h.max(0) as u32)
+    }
+
+    /// The window's position in SDL's window coordinates; Wayland reports none.
+    pub fn window_position(&self) -> (i32, i32) {
+        let (mut x, mut y) = (0, 0);
+        // SAFETY: the window is valid and the out pointers point to locals.
+        unsafe { sdl::SDL_GetWindowPosition(self.window, &mut x, &mut y) };
+        (x, y)
+    }
+
+    /// The smallest size a windowed window can be resized to.
+    pub fn minimum_size(&self) -> (u32, u32) {
+        let (mut w, mut h) = (0, 0);
+        // SAFETY: the window is valid and the out pointers point to locals.
+        unsafe { sdl::SDL_GetWindowMinimumSize(self.window, &mut w, &mut h) };
+        (w.max(0) as u32, h.max(0) as u32)
+    }
+
+    /// The window's title.
+    pub fn title(&self) -> String {
+        // SAFETY: the window is valid; the title is a NUL-terminated string owned by SDL.
+        let ptr = unsafe { sdl::SDL_GetWindowTitle(self.window) };
+        if ptr.is_null() {
+            return String::new();
+        }
+        // SAFETY: as above.
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The display's scale factor, including fractional factors on Wayland; on X11, from
+    /// `Xft.dpi` divided by 96.
+    pub fn scale_factor(&self) -> f32 {
+        // SAFETY: the window is valid.
+        let scale = unsafe { sdl::SDL_GetWindowDisplayScale(self.window) };
+        if scale > 0.0 { scale } else { 1.0 }
+    }
+
+    /// Whether the window counts as hidden: minimized or occluded (ENG-PLAT, Background
+    /// throttling).
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Whether the window has focus.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    fn window_hidden(&self) -> bool {
+        // SAFETY: the window is valid.
+        let flags = unsafe { sdl::SDL_GetWindowFlags(self.window) };
+        let hidden = sdl::SDL_WINDOW_MINIMIZED | sdl::SDL_WINDOW_OCCLUDED | sdl::SDL_WINDOW_HIDDEN;
+        (flags & hidden) != sdl::SDL_WindowFlags(0) || self.size_in_pixels().0 == 0
+    }
+
+    /// The window's native handles.
+    pub fn native_handles(&self) -> NativeHandles {
+        // SAFETY: the window is valid; the property names are SDL's static strings, and
+        // a missing property gives the default.
+        unsafe {
+            let props = sdl::SDL_GetWindowProperties(self.window);
+            let pointer = |name| sdl::SDL_GetPointerProperty(props, name, std::ptr::null_mut());
+            match self.driver {
+                DisplayServer::Wayland => NativeHandles::Wayland {
+                    display: pointer(sdl::SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER),
+                    surface: pointer(sdl::SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER),
+                },
+                DisplayServer::X11 => NativeHandles::Xlib {
+                    display: pointer(sdl::SDL_PROP_WINDOW_X11_DISPLAY_POINTER),
+                    window: sdl::SDL_GetNumberProperty(
+                        props,
+                        sdl::SDL_PROP_WINDOW_X11_WINDOW_NUMBER,
+                        0,
+                    ) as u64,
+                },
+                DisplayServer::Windows => NativeHandles::Win32 {
+                    hwnd: pointer(sdl::SDL_PROP_WINDOW_WIN32_HWND_POINTER),
+                    hinstance: pointer(sdl::SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER),
+                },
+                DisplayServer::Other => NativeHandles::None,
+            }
+        }
+    }
+
+    /// Turns mouse capture on or off: the cursor hidden and locked to the window, and raw
+    /// relative motion (ENG-PLAT-052). Capture can't be taken while unfocused.
+    pub fn set_capture(&mut self, mapper: &mut InputMapper, captured: bool) {
+        let captured = captured && self.focused;
+        // SAFETY: the window is valid.
+        unsafe { sdl::SDL_SetWindowRelativeMouseMode(self.window, captured) };
+        self.captured = captured;
+        mapper.set_captured(captured);
+    }
+
+    /// Whether mouse capture is on.
+    pub fn is_captured(&self) -> bool {
+        self.captured
+    }
+
+    /// The active keyboard layout: the label of every key that has one.
+    pub fn keyboard_layout(&self) -> std::collections::HashMap<Scancode, Keycode> {
+        let mut layout = std::collections::HashMap::new();
+        for code in 0..sdl::SDL_SCANCODE_COUNT.0 {
+            // SAFETY: SDL_GetKeyFromScancode reads only the keymap of the initialized
+            // video subsystem.
+            let key = unsafe {
+                sdl::SDL_GetKeyFromScancode(sdl::SDL_Scancode(code), sdl::SDL_KMOD_NONE, false)
+            };
+            if key.0 != 0 {
+                layout.insert(Scancode(code as u16), Keycode(key.0));
+            }
+        }
+        layout
+    }
+
+    /// The pixel density: physical pixels per window coordinate.
+    fn density(&self) -> f32 {
+        // SAFETY: the window is valid.
+        let d = unsafe { sdl::SDL_GetWindowPixelDensity(self.window) };
+        if d > 0.0 { d } else { 1.0 }
+    }
+
+    /// Reads every pending OS event (step 1), feeds device input to `mapper`, and returns
+    /// the engine events.
+    pub fn poll(&mut self, mapper: &mut InputMapper) -> Vec<PlatformEvent> {
+        let mut out = Vec::new();
+        let mut event = sdl::SDL_Event::default();
+        // SAFETY: `event` is a valid out pointer; SDL_PollEvent runs on the main thread.
+        while unsafe { sdl::SDL_PollEvent(&mut event) } {
+            self.translate(&event, mapper, &mut out);
+        }
+        let hidden = self.window_hidden();
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            out.push(if hidden {
+                PlatformEvent::Hidden
+            } else {
+                PlatformEvent::Shown
+            });
+        }
+        if let Some(t) = mapper.take_last_used_change() {
+            out.push(PlatformEvent::LastUsedChanged(t));
+        }
+        out
+    }
+
+    fn device(&self, mapper: &mut InputMapper, out: &mut Vec<PlatformEvent>, e: DeviceEvent) {
+        mapper.handle(&e);
+        out.push(PlatformEvent::Device(e));
+    }
+
+    fn translate(
+        &mut self,
+        event: &sdl::SDL_Event,
+        mapper: &mut InputMapper,
+        out: &mut Vec<PlatformEvent>,
+    ) {
+        // SAFETY: every SDL_Event starts with its type, and each arm reads only the union
+        // member that type names.
+        unsafe {
+            let ty = sdl::SDL_EventType(event.r#type);
+            match ty {
+                sdl::SDL_EVENT_QUIT | sdl::SDL_EVENT_TERMINATING => {
+                    out.push(PlatformEvent::QuitRequested);
+                }
+                sdl::SDL_EVENT_WINDOW_CLOSE_REQUESTED => out.push(PlatformEvent::CloseRequested),
+                sdl::SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => {
+                    let (w, h) = (event.window.data1, event.window.data2);
+                    if w > 0 && h > 0 && (w as u32, h as u32) != self.size {
+                        self.size = (w as u32, h as u32);
+                        out.push(PlatformEvent::Resized {
+                            width: w as u32,
+                            height: h as u32,
+                        });
+                    }
+                }
+                sdl::SDL_EVENT_WINDOW_DISPLAY_CHANGED => out.push(PlatformEvent::DisplayChanged),
+                sdl::SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED => {
+                    out.push(PlatformEvent::ScaleChanged(self.scale_factor()));
+                }
+                sdl::SDL_EVENT_WINDOW_FOCUS_GAINED => {
+                    self.focused = true;
+                    mapper.focus_gained(&self.held_now());
+                    out.push(PlatformEvent::FocusGained);
+                }
+                sdl::SDL_EVENT_WINDOW_FOCUS_LOST => {
+                    self.focused = false;
+                    sdl::SDL_SetWindowRelativeMouseMode(self.window, false);
+                    self.captured = false;
+                    mapper.focus_lost();
+                    out.push(PlatformEvent::FocusLost);
+                }
+                sdl::SDL_EVENT_KEYMAP_CHANGED => mapper.set_layout(self.keyboard_layout()),
+                sdl::SDL_EVENT_KEY_DOWN | sdl::SDL_EVENT_KEY_UP => {
+                    let k = event.key;
+                    let e = DeviceEvent::Key {
+                        scancode: Scancode(k.scancode.0 as u16),
+                        keycode: Keycode(k.key.0),
+                        down: k.down,
+                        repeat: k.repeat,
+                    };
+                    self.device(mapper, out, e);
+                }
+                sdl::SDL_EVENT_TEXT_INPUT => {
+                    if !event.text.text.is_null() {
+                        let text = CStr::from_ptr(event.text.text)
+                            .to_string_lossy()
+                            .into_owned();
+                        out.push(PlatformEvent::Text(text));
+                    }
+                }
+                sdl::SDL_EVENT_MOUSE_MOTION => {
+                    let m = event.motion;
+                    let d = self.density();
+                    out.push(PlatformEvent::Pointer(PointerEvent::Moved(Vec2::new(
+                        m.x * d,
+                        m.y * d,
+                    ))));
+                    let e = DeviceEvent::MouseMotion {
+                        mouse: DeviceId(m.which.0),
+                        delta: Vec2::new(m.xrel, -m.yrel),
+                    };
+                    self.device(mapper, out, e);
+                }
+                sdl::SDL_EVENT_MOUSE_BUTTON_DOWN | sdl::SDL_EVENT_MOUSE_BUTTON_UP => {
+                    let b = event.button;
+                    let Some(button) = mouse_button(b.button) else {
+                        return;
+                    };
+                    let d = self.density();
+                    out.push(PlatformEvent::Pointer(PointerEvent::Button {
+                        button,
+                        down: b.down,
+                        position: Vec2::new(b.x * d, b.y * d),
+                    }));
+                    self.device(
+                        mapper,
+                        out,
+                        DeviceEvent::MouseButton {
+                            button,
+                            down: b.down,
+                        },
+                    );
+                }
+                sdl::SDL_EVENT_MOUSE_WHEEL => {
+                    let w = event.wheel;
+                    let flip = if w.direction == sdl::SDL_MOUSEWHEEL_FLIPPED {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    let delta = Vec2::new(w.x, w.y) * flip;
+                    out.push(PlatformEvent::Pointer(PointerEvent::Wheel(delta)));
+                    self.device(mapper, out, DeviceEvent::Wheel { delta });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The keys and mouse buttons held now, as events, for reading held state fresh when
+    /// focus returns.
+    fn held_now(&self) -> Vec<DeviceEvent> {
+        let mut held = Vec::new();
+        let mut count = 0;
+        // SAFETY: SDL_GetKeyboardState returns an array of `count` booleans owned by SDL,
+        // valid until the next event pump; it is read at once.
+        unsafe {
+            let state = sdl::SDL_GetKeyboardState(&mut count);
+            if !state.is_null() {
+                let keys = std::slice::from_raw_parts(state, count.max(0) as usize);
+                for (code, &down) in keys.iter().enumerate() {
+                    if down {
+                        let key = sdl::SDL_GetKeyFromScancode(
+                            sdl::SDL_Scancode(code as i32),
+                            sdl::SDL_KMOD_NONE,
+                            false,
+                        );
+                        held.push(DeviceEvent::Key {
+                            scancode: Scancode(code as u16),
+                            keycode: Keycode(key.0),
+                            down: true,
+                            repeat: false,
+                        });
+                    }
+                }
+            }
+            let buttons = sdl::SDL_GetMouseState(std::ptr::null_mut(), std::ptr::null_mut());
+            for (index, button) in [
+                (1u32, MouseButton::Left),
+                (2, MouseButton::Middle),
+                (3, MouseButton::Right),
+                (4, MouseButton::X1),
+                (5, MouseButton::X2),
+            ] {
+                if buttons.0 & (1 << (index - 1)) != 0 {
+                    held.push(DeviceEvent::MouseButton { button, down: true });
+                }
+            }
+        }
+        held
+    }
+}
+
+fn mouse_button(index: u8) -> Option<MouseButton> {
+    match index {
+        1 => Some(MouseButton::Left),
+        2 => Some(MouseButton::Middle),
+        3 => Some(MouseButton::Right),
+        4 => Some(MouseButton::X1),
+        5 => Some(MouseButton::X2),
+        _ => None,
+    }
+}
+
+impl Drop for Platform {
+    fn drop(&mut self) {
+        // SAFETY: the window is valid and destroyed once, then SDL shuts down.
+        unsafe {
+            sdl::SDL_DestroyWindow(self.window);
+            sdl::SDL_Quit();
+        }
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests;

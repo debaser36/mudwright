@@ -12,6 +12,7 @@ layer = 1
 [dependencies]
 mudwright-core.workspace = true
 log.workspace = true
+sdl3-sys.workspace = true
 
 [dev-dependencies]
 trybuild.workspace = true

@@ -23,6 +23,12 @@ pub enum PlatformError {
     LockFile { path: PathBuf, source: io::Error },
     /// Another instance holds the user data directory's lock.
     AlreadyRunning { path: PathBuf },
+    /// SDL failed to initialize.
+    SdlInit { cause: String },
+    /// No display server is reachable: on Linux, neither Wayland nor X11.
+    NoDisplay { cause: String },
+    /// The window can't be created.
+    Window { cause: String },
 }
 
 impl fmt::Display for PlatformError {
@@ -46,6 +52,9 @@ impl fmt::Display for PlatformError {
                 "the game is already running with the user data folder {}",
                 path.display()
             ),
+            Self::SdlInit { cause } => write!(f, "SDL failed to initialize: {cause}"),
+            Self::NoDisplay { cause } => write!(f, "no display server is reachable: {cause}"),
+            Self::Window { cause } => write!(f, "the window can't be created: {cause}"),
         }
     }
 }

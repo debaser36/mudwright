@@ -37,6 +37,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      - name: SDL, as tools/sdl.toml pins it
+        shell: pwsh
+        run: tools/fetch-sdl.ps1
       - name: Build
         run: cargo build --workspace --all-targets --locked
       - name: Test

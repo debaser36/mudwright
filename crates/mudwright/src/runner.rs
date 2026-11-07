@@ -1,0 +1,250 @@
+//! The frame driver: steps 0, 1, and 3 of the frame sequence, with the two application
+//! points, input routing to ticks, and freeze and step (ENG-LOOP, Frame sequence; Tick
+//! debugging; ENG-ARCH, Input routing). It takes its frame times and device events from
+//! the caller, so the main loop feeds it from the platform and tests inject both.
+
+use std::time::Duration;
+
+use mudwright_platform::{
+    ActionRegistry, ActionSetId, DeviceEvent, EnabledSets, InputMapper, InputSnapshot,
+};
+
+use crate::states::{Applied, Request, States};
+use crate::timing::{Accumulator, TickSettings};
+
+/// Whether this is a development build, which has freeze and step (ENG-LOOP-008). It
+/// follows the core crate's choice of `debug_assertions`.
+pub const DEVELOPMENT: bool = cfg!(debug_assertions);
+
+/// A tick-debugging request, applied at the next frame's step 0 in request order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugRequest {
+    Freeze,
+    Unfreeze,
+    Step,
+}
+
+/// What a tick receives.
+pub struct TickCx<'a> {
+    /// The tick's input snapshot: action values only.
+    pub input: &'a InputSnapshot,
+    /// The tick length, constant for the run.
+    pub tick_length: Duration,
+    /// The number of this tick in the run, from 0.
+    pub tick: u64,
+    /// The current state.
+    pub states: &'a States,
+    /// Transition requests made during the tick, resolved right after it.
+    pub requests: &'a mut Vec<Request>,
+}
+
+/// What one frame did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FrameReport {
+    /// Ticks run.
+    pub ticks: u32,
+    /// Whether the frame was an entry frame.
+    pub entry_frame: bool,
+    /// The transitions applied, at step 0 and after ticks.
+    pub applied: Vec<Applied>,
+    /// The interpolation factor for render-extract.
+    pub factor: f32,
+}
+
+/// The frame driver.
+pub struct Runner {
+    /// The state machine.
+    pub states: States,
+    accumulator: Accumulator,
+    /// The input mapping.
+    pub mapper: InputMapper,
+    /// Requests made outside a tick, for the next step 0.
+    requests: Vec<Request>,
+    debug: Vec<DebugRequest>,
+    frozen: bool,
+    ticks: u64,
+    screen_sets: Vec<Vec<ActionSetId>>,
+    enabled: EnabledSets,
+}
+
+impl Runner {
+    /// A driver in Boot.
+    pub fn new(states: States, registry: ActionRegistry, settings: TickSettings) -> Self {
+        let mut runner = Self {
+            states,
+            accumulator: Accumulator::new(settings),
+            mapper: InputMapper::new(registry),
+            requests: Vec::new(),
+            debug: Vec::new(),
+            frozen: false,
+            ticks: 0,
+            screen_sets: Vec::new(),
+            enabled: EnabledSets::default(),
+        };
+        runner.update_sets();
+        runner
+    }
+
+    /// Queues a request made outside a tick, for the next frame's step 0.
+    pub fn request(&mut self, request: Request) {
+        self.requests.push(request);
+    }
+
+    /// Queues a freeze, unfreeze, or step. In release builds they don't exist: the request
+    /// is ignored with a warning.
+    pub fn debug(&mut self, request: DebugRequest) {
+        if DEVELOPMENT {
+            self.debug.push(request);
+        } else {
+            log::warn!("{request:?} is not available in release builds");
+        }
+    }
+
+    /// Sets the action sets of the active screens, the top screen first.
+    pub fn set_screen_sets(&mut self, sets: Vec<Vec<ActionSetId>>) {
+        self.screen_sets = sets;
+        self.update_sets();
+    }
+
+    /// Whether the simulation is frozen.
+    pub fn frozen(&self) -> bool {
+        self.frozen
+    }
+
+    /// Ticks run so far.
+    pub fn tick_count(&self) -> u64 {
+        self.ticks
+    }
+
+    /// The accumulator.
+    pub fn accumulator(&self) -> &Accumulator {
+        &self.accumulator
+    }
+
+    fn update_sets(&mut self) {
+        let sets = EnabledSets {
+            screens: self.screen_sets.clone(),
+            state: self.states.decl(self.states.current()).action_sets.clone(),
+        };
+        if sets != self.enabled {
+            self.mapper.enable(&sets);
+            self.enabled = sets;
+        }
+    }
+
+    /// Runs steps 0, 1, and 3 of one frame. `screens` is step 1's UI: it reads and consumes
+    /// the actions of its sets. `tick` is step 3's simulation, called once per tick.
+    pub fn frame(
+        &mut self,
+        frame_time: Duration,
+        events: &[DeviceEvent],
+        screens: &mut dyn FnMut(&mut InputMapper),
+        tick: &mut dyn FnMut(&mut TickCx<'_>),
+    ) -> FrameReport {
+        let mut report = FrameReport::default();
+        // Step 0: the batch made outside a tick, then freeze, unfreeze, and step.
+        let batch = std::mem::take(&mut self.requests);
+        if let Some(applied) = self.states.resolve(batch) {
+            self.after_transition(&applied, &mut report);
+        }
+        let mut step = false;
+        for request in std::mem::take(&mut self.debug) {
+            match request {
+                DebugRequest::Freeze => self.frozen = true,
+                DebugRequest::Unfreeze => {
+                    if self.frozen {
+                        self.frozen = false;
+                        if self.states.runs_ticks() {
+                            report.entry_frame = true;
+                        }
+                    }
+                }
+                DebugRequest::Step => {
+                    if step {
+                        log::debug!("step ignored: one step per frame");
+                    } else if !self.frozen || !self.states.runs_ticks() || report.entry_frame {
+                        log::debug!(
+                            "step ignored: the simulation isn't frozen in a state that runs ticks, or this is an entry frame"
+                        );
+                    } else {
+                        step = true;
+                    }
+                }
+            }
+        }
+        if step && report.entry_frame {
+            log::debug!("step ignored: this frame is an entry frame");
+            step = false;
+        }
+        if report.entry_frame {
+            self.accumulator.enter();
+        }
+
+        // Step 1: input. Screens handle their edges first; the rest go to ticks.
+        for e in events {
+            self.mapper.handle(e);
+        }
+        screens(&mut self.mapper);
+        self.mapper.route();
+        let runs_ticks = self.states.runs_ticks();
+        if !runs_ticks {
+            self.mapper.discard_tick_edges();
+        }
+
+        // Before step 3: the frame time becomes ticks.
+        let due = if report.entry_frame || !runs_ticks {
+            0
+        } else if self.frozen {
+            u32::from(step)
+        } else {
+            self.accumulator.advance(frame_time)
+        };
+        if step {
+            self.accumulator.stepped();
+        }
+
+        // Step 3, with the application point after each tick.
+        for _ in 0..due {
+            let input = self.mapper.tick();
+            let mut requests = Vec::new();
+            let mut cx = TickCx {
+                input: &input,
+                tick_length: self.accumulator.settings().tick(),
+                tick: self.ticks,
+                states: &self.states,
+                requests: &mut requests,
+            };
+            tick(&mut cx);
+            self.ticks += 1;
+            report.ticks += 1;
+            if let Some(applied) = self.states.resolve(requests) {
+                self.after_transition(&applied, &mut report);
+                if report.entry_frame {
+                    self.accumulator.enter();
+                }
+                // No further tick in this frame (ENG-ARCH-030).
+                break;
+            }
+        }
+        report.factor = self.accumulator.factor();
+        report
+    }
+
+    fn after_transition(&mut self, applied: &Applied, report: &mut FrameReport) {
+        if applied.unloads_world {
+            self.accumulator.reset();
+        }
+        if applied.entry_frame {
+            report.entry_frame = true;
+        }
+        if !self.states.runs_ticks() {
+            // Leaving a state that runs ticks discards the edges still queued for it.
+            self.mapper.discard_tick_edges();
+        }
+        self.update_sets();
+        report.applied.push(applied.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests;

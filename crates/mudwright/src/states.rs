@@ -425,6 +425,12 @@ impl States {
         self.allowed.insert((from, to));
     }
 
+    /// Sets the action sets a state enables, in priority order; the game supplies them for
+    /// the built-in states.
+    pub fn set_action_sets(&mut self, state: StateId, sets: Vec<ActionSetId>) {
+        self.states[state.index()].decl.action_sets = sets;
+    }
+
     /// Adds the game's on-enter hook to a built-in state; it runs after the engine's work.
     pub fn on_enter(&mut self, state: StateId, hook: Hook) {
         self.states[state.index()].game_enter = Some(hook);

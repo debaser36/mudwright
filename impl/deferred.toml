@@ -33,3 +33,9 @@ ENG-CORE-055 = { reason = "later:M5", note = "effects and the queue that applies
 ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses the core and ECS crates in its tests but has no main loop to run on the engine yet (M3); benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }
+ENG-PLAT-016 = { reason = "later:M22", note = "compile-fail test and scripted snapshots; the test game moving, attacking, and talking from scripted actions comes with M22" }
+ENG-PLAT-020 = { reason = "later:M17", note = "checked on the mapper with screen reads and consumption; the test game dialogue screen picking a reply with E comes with the screens (M17)" }
+ENG-PLAT-021 = { reason = "later:M17", note = "the check and the conflict query are tested; the rebinding screen (M17) and the bindings file reporting file and line (content crate, M5)" }
+ENG-PLAT-022 = { reason = "later:M3", note = "four inputs on jump and two key groups on move are tested on the mapper; the test game firing them needs the main loop (M3)" }
+ENG-PLAT-037 = { reason = "later:M17", note = "checked on the mapper; the test game dialogue screen closing while E is held comes with the screens (M17)" }
+ENG-PLAT-039 = { reason = "later:M17", note = "key groups on buttons fail the check; the rebinding screen (M17) and the bindings file reporting file and line (content crate, M5)" }

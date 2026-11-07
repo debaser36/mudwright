@@ -1,0 +1,5 @@
+error[E0599]: no variant, associated function, or constant named `Key` found for enum `ActionValue` in the current scope
+ --> tests/ui/fail/snapshot_device_value.rs:8:25
+  |
+8 |     if let ActionValue::Key(_) = input.value(jump) {}
+  |                         ^^^ variant, associated function, or constant not found in `ActionValue`

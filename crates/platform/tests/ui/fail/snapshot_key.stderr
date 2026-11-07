@@ -1,0 +1,5 @@
+error[E0599]: no method named `key_down` found for struct `InputSnapshot` in the current scope
+ --> tests/ui/fail/snapshot_key.rs:5:19
+  |
+5 |     let _ = input.key_down(Scancode::SPACE);
+  |                   ^^^^^^^^ method not found in `InputSnapshot`

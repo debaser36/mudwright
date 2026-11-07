@@ -1,0 +1,20 @@
+[package]
+name = "mudwright-platform"
+description = "Window, OS events, input devices, bindings, timing, and paths (ENG-PLAT)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+layer = 1
+
+[dependencies]
+mudwright-core.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+trybuild.workspace = true
+
+[lints]
+workspace = true

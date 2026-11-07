@@ -180,7 +180,7 @@ A **binding** is one source: a single input, or a group of keys that drives an a
 | Sensitivity | Player setting | Scales the result, by one factor per axis or delta action, from 0.1 to 10, default 1. A 1D axis is then clamped to its range, and a 2D axis's length to 1, keeping its direction. |
 | Invert | Player setting | Per action and per component, x or y, for example inverted vertical look. Off by default. |
 
-Player settings for tuning are stored with the binding overrides.
+A binding of an analog input that sets no tuning in the default bindings has a dead zone of 0.15 and a linear curve, besides the thresholds above. Player settings for tuning are stored with the binding overrides.
 
 When inputs combined by largest magnitude tie, the one that sorts first wins. The sort key is the slot first, primary before secondary, then the device type, keyboard and mouse before gamepads before joysticks, then the order of connection.
 

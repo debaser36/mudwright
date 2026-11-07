@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 mudwright-core = { path = "crates/core" }
 mudwright-ecs = { path = "crates/ecs" }
+mudwright-platform = { path = "crates/platform" }
 glam = "=0.34.1"
 jiff = "=0.2.39"
 log = "=0.4.35"

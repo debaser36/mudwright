@@ -211,3 +211,27 @@ fn a_failed_read_of_an_entry_returns_an_error_naming_it() {
             .contains("nests too deeply")
     );
 }
+
+// req: ENG-DATA-001
+#[test]
+fn three_items_in_one_file_cook_and_read_back_by_id() {
+    let root = Dir::new();
+    root.write(
+        "items.toml",
+        "[[item]]\nid = \"sword\"\nvalue = 1\n\n[[item]]\nid = \"shield\"\nvalue = 2\n\n[[item]]\nid = \"letter\"\nvalue = 3\n",
+    );
+    let out = Dir::new();
+    let package = out.0.join("content.mwpk");
+    assert_eq!(
+        cook_content_mode(&root.0, &kinds(), &logic(), &package).unwrap(),
+        3
+    );
+    let p = Package::open(&package).unwrap();
+    for (id, value) in [("sword", 1), ("shield", 2), ("letter", 3)] {
+        let entry = read_entry(&p, "item", id).unwrap();
+        assert_eq!(
+            entry.entry.fields.get("value").map(|v| &v.kind),
+            Some(&ValueKind::Int(value))
+        );
+    }
+}

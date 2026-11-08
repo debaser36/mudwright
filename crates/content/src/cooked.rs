@@ -17,7 +17,7 @@ use crate::value::{Value, ValueKind};
 /// The package kind of data content entries.
 pub const CONTENT_PACKAGE_KIND: &str = "content";
 /// The cooked form's format version; bumped when the encoding changes.
-const FORMAT: u8 = 1;
+pub(crate) const FORMAT: u8 = 1;
 /// The deepest value or logic tree a cooked entry may hold, so damaged bytes can't recurse
 /// without bound.
 const MAX_DEPTH: usize = 1024;

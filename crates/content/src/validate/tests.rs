@@ -300,3 +300,55 @@ fn effects_compile_in_written_order() {
         .collect();
     assert_eq!(order, [1, 2, 3, 4, 5]);
 }
+
+// req: ENG-DATA-018, ENG-DATA-028, ENG-DATA-043, ENG-DATA-050
+#[test]
+fn logic_errors_fail_validation_giving_the_position() {
+    let deep = |n: usize| format!("{}true{}", "(".repeat(n), ")".repeat(n));
+    let cases = [
+        // An undeclared variable.
+        ("when = 'nope > 1'", 9),
+        // A boolean variable compared with an integer.
+        ("vars = { asked = false }\nwhen = 'asked > 1'", 9),
+        // Multiplication, division, and modulo.
+        ("when = '1 * 2 > 0'", 11),
+        ("when = '1 / 2 > 0'", 11),
+        ("when = '1 % 2 > 0'", 11),
+        // A quantifier inside a quantifier.
+        (
+            "when = 'any(n in nearby_npcs(): any(m in nearby_npcs(): is_hostile(m)))'",
+            33,
+        ),
+        // 33 levels of parentheses.
+        (&*format!("when = '{}'", deep(33)), 41),
+    ];
+    for (fields, column) in cases {
+        let text = format!("[[quest]]\nid = \"q\"\n{fields}\n");
+        let v = run(&[("q.toml", &text)]);
+        assert_eq!(v.errors.len(), 1, "{fields}: {:?}", v.errors);
+        let (line, col) = line_col(&v.errors[0]);
+        let expected_line = 2 + fields.lines().count() as u32;
+        assert_eq!(line, expected_line, "{fields}: {}", v.errors[0]);
+        assert!(
+            col >= column && col < column + 30,
+            "{fields}: column {col}: {}",
+            v.errors[0]
+        );
+    }
+    // 32 levels cook.
+    let text = format!("[[quest]]\nid = \"q\"\nwhen = '{}'\n", deep(32));
+    assert!(run(&[("q.toml", &text)]).errors.is_empty());
+    // A named condition holding a quantifier, used inside one: at the use.
+    let v = run(&[
+        (
+            "c.toml",
+            "[[condition]]\nid = \"crowd\"\nwhen = 'count(n in nearby_npcs(): is_hostile(n)) > 2'\n",
+        ),
+        (
+            "q.toml",
+            "[[quest]]\nid = \"q\"\nwhen = 'any(n in nearby_npcs(): crowd)'\n",
+        ),
+    ]);
+    let e = v.errors.iter().find(|e| e.location.entry() == "q").unwrap();
+    assert_eq!(line_col(e), (3, 33), "{e}");
+}

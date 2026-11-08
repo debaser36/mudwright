@@ -410,3 +410,33 @@ fn the_watcher_reports_changed_added_and_removed_files() {
     std::fs::remove_file(dir.0.join("a.toml")).unwrap();
     assert_eq!(w.poll(), [("a.toml".to_owned(), None)]);
 }
+
+// req: ENG-DATA-015
+#[test]
+fn an_invalid_edit_keeps_the_previous_version_of_its_own_kind_only() {
+    let mut store = load(&[(
+        "f.toml",
+        "[[item]]\nid = \"sword\"\nvalue = 1\n\n[[quest]]\nid = \"sword\"\nsteps = [{ id = \"a\" }]\n",
+    )]);
+    let report = reload(
+        &mut store,
+        &[(
+            "f.toml",
+            Some(
+                "[[item]]\nid = \"sword\"\nvalue = \"sharp\"\n\n[[quest]]\nid = \"sword\"\nsteps = [{ id = \"b\" }]\n",
+            ),
+        )],
+    );
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert_eq!(
+        value(&store, "sword"),
+        Some(1),
+        "the item keeps its previous version"
+    );
+    assert_eq!(
+        store.resolve("quest", "sword", Some("b")),
+        Ok(()),
+        "the quest applies"
+    );
+    assert_eq!(report.applied, [("quest".to_owned(), "sword".to_owned())]);
+}

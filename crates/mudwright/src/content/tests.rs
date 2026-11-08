@@ -107,3 +107,116 @@ fn changing_jump_from_space_to_j_in_the_bindings_file_makes_j_jump_within_2_s() 
     );
     pool.shutdown();
 }
+
+fn item_kinds() -> Arc<KindRegistry> {
+    use mudwright_content::{ContentKind, Field, FieldType, Schema};
+    let mut kinds = KindRegistry::with_engine_kinds();
+    kinds.register(ContentKind {
+        name: "item".to_owned(),
+        schema: Schema::new(vec![Field::optional("value", FieldType::Int)]),
+        cook_version: 1,
+        check: None,
+    });
+    Arc::new(kinds)
+}
+
+/// Runs frames 10 ms apart in simulated time until a batch applies, returning it and the
+/// simulated time it took.
+fn frames_until_applied(
+    content: &mut DevContent,
+    pool: &mut WorkerPool<()>,
+    now: &mut Instant,
+) -> ReloadReport {
+    for _ in 0..300 {
+        content.poll(*now, pool);
+        if pool.pending() > 0 {
+            pool.wait_for_results(1);
+        }
+        pool.apply_results(&mut (), || true);
+        if let Some(report) = content.take_applied() {
+            return report;
+        }
+        *now += Duration::from_millis(10);
+    }
+    panic!("no batch applied");
+}
+
+// req: ENG-DATA-030
+#[test]
+fn an_entry_moved_between_two_files_written_40_ms_apart_is_one_change() {
+    let root = Dir::new();
+    let gem = "[[item]]\nid = \"gem\"\nvalue = 7\n";
+    std::fs::write(root.0.join("a.toml"), gem).unwrap();
+    std::fs::write(root.0.join("b.toml"), "[[item]]\nid = \"rock\"\n").unwrap();
+    let (mut content, errors) =
+        DevContent::boot(&root.0, item_kinds(), Arc::new(LogicRegistry::new()));
+    assert!(errors.is_empty());
+    let mut pool: WorkerPool<()> = WorkerPool::new();
+    let mut now = Instant::now();
+    content.poll(now, &mut pool);
+    // The paste into b.toml, then 40 ms later the removal from a.toml.
+    std::fs::write(
+        root.0.join("b.toml"),
+        format!("[[item]]\nid = \"rock\"\n\n{gem}"),
+    )
+    .unwrap();
+    now += POLL_INTERVAL;
+    content.poll(now, &mut pool);
+    std::fs::write(root.0.join("a.toml"), "").unwrap();
+    now += Duration::from_millis(40);
+    let report = frames_until_applied(&mut content, &mut pool, &mut now);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.removed.is_empty(), "no absence");
+    let gem = content.store().unwrap().get("item", "gem").unwrap();
+    assert_eq!(gem.entry.file, "b.toml");
+    pool.shutdown();
+}
+
+// req: ENG-DATA-030
+#[test]
+fn writes_every_50_ms_give_batches_that_never_split_a_write() {
+    let root = Dir::new();
+    let write = |i: u32| {
+        std::fs::write(
+            root.0.join("pair.toml"),
+            format!(
+                "[[item]]\nid = \"left\"\nvalue = {i}\n\n[[item]]\nid = \"right\"\nvalue = {i}\n"
+            ),
+        )
+        .unwrap();
+    };
+    write(0);
+    let (mut content, _) = DevContent::boot(&root.0, item_kinds(), Arc::new(LogicRegistry::new()));
+    let mut pool: WorkerPool<()> = WorkerPool::new();
+    let start = Instant::now();
+    let mut batches = 0;
+    let value = |c: &DevContent, id: &str| {
+        c.store()
+            .and_then(|s| s.get("item", id))
+            .and_then(|e| e.entry.fields.get("value").map(|v| v.kind.clone()))
+    };
+    // 2 s of frames 10 ms apart, with a write every 50 ms.
+    for frame in 0..=200u32 {
+        let now = start + Duration::from_millis(u64::from(frame) * 10);
+        if frame % 5 == 0 {
+            // A distinct length each time, so the watcher's size stamp changes.
+            write(1000 + frame);
+        }
+        content.poll(now, &mut pool);
+        if pool.pending() > 0 {
+            pool.wait_for_results(1);
+        }
+        pool.apply_results(&mut (), || true);
+        if content.take_applied().is_some() {
+            batches += 1;
+            assert_eq!(
+                value(&content, "left"),
+                value(&content, "right"),
+                "frame {frame}"
+            );
+        }
+    }
+    // Batches close 500 ms after their first change while writes keep coming.
+    assert!((3..=5).contains(&batches), "{batches} batches");
+    pool.shutdown();
+}

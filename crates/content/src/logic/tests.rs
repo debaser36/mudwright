@@ -118,6 +118,11 @@ impl Env for World {
     fn named(&self, _: &str) -> Option<&Compiled> {
         None
     }
+    fn query_name(&self, index: usize) -> String {
+        registry()
+            .query_sig(index)
+            .map_or_else(String::new, |q| q.name.clone())
+    }
 }
 
 fn world() -> World {
@@ -160,6 +165,9 @@ fn float_results_stay_finite() {
     let Compiled::Compare(_, call, _) = &c.tree else {
         panic!()
     };
+    assert_eq!(eval(call, &w), RunValue::Float(f64::MAX));
+    // It was reported naming `big`, once per process run: a second call reports nothing.
+    assert!(!report_non_finite("big"), "`big` was reported already");
     assert_eq!(eval(call, &w), RunValue::Float(f64::MAX));
 }
 
@@ -232,6 +240,27 @@ fn variables_are_declared_and_typed_and_read_by_full_name_anywhere() {
         )
         .is_ok()
     );
+    // The other entry's effect changes the quest's variable, and the quest's own
+    // condition sees the new value.
+    let bump = compile_effect(
+        &parse_effect("quest.missing_smith.tries = quest.missing_smith.tries + 1").unwrap(),
+        &r,
+        &n,
+        &other,
+    )
+    .unwrap();
+    let quest_condition = condition("tries > 2").unwrap();
+    let mut w = world();
+    w.vars
+        .insert("quest.missing_smith.tries".to_owned(), RunValue::Int(2));
+    assert_eq!(eval(&quest_condition.tree, &w), RunValue::Bool(false));
+    let CompiledEffect::Assign { var, value } = bump else {
+        panic!("an assignment");
+    };
+    assert_eq!(var, "quest.missing_smith.tries");
+    let new = eval(&value, &w);
+    w.vars.insert(var, new);
+    assert_eq!(eval(&quest_condition.tree, &w), RunValue::Bool(true));
     // Undeclared, or of the wrong type.
     let e = effect("quest.missing_smith.askd = true").unwrap_err();
     assert!(e.message.contains("unknown variable"));

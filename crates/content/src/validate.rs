@@ -262,8 +262,13 @@ fn logic_value(
                     let at = located(p, value, at);
                     p.fail(entry, Some(at), message);
                 }
-                Ok(c) => {
+                Ok(mut c) => {
                     tree_refs(&c.tree, &mut refs.entries);
+                    // From here on, a use's offset is in the source file, for the errors
+                    // of the cycle and quantifier checks.
+                    for (_, at) in c.named.iter_mut().chain(c.named_in_quantifier.iter_mut()) {
+                        *at = located(p, value, *at);
+                    }
                     checked.conditions.push((path.to_owned(), c));
                 }
             },
@@ -650,8 +655,7 @@ fn named_checks(p: &mut Pipeline<'_>, checked: &BTreeMap<(String, String), Check
             for (name, at) in &cc.named_in_quantifier {
                 if quantified.contains(name) {
                     let entry = c.entry.clone();
-                    let _ = at;
-                    p.fail(&entry, None, format!("the named condition `{name}` contains a quantifier and is used inside another"));
+                    p.fail(&entry, Some(*at), format!("the named condition `{name}` contains a quantifier and is used inside another"));
                 }
             }
         }

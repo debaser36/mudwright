@@ -3,7 +3,7 @@
 //! content; ENG-ARCH, Logic in content). Compiled trees are what runs; [`eval`] evaluates one
 //! with numbers that can't fail.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::condition::{CompareOp, Effect, Expr, Node, Quantifier};
 
@@ -686,6 +686,27 @@ pub trait Env {
     fn kind_name(&self, name: &str) -> RunValue;
     /// A named condition's compiled tree.
     fn named(&self, id: &str) -> Option<&Compiled>;
+    /// A query function's name, for the error about a non-finite result; an environment
+    /// built on a [`LogicRegistry`] answers from its signatures.
+    fn query_name(&self, index: usize) -> String {
+        format!("query function #{index}")
+    }
+}
+
+/// Reports a query function that returned a non-finite float: one error per function and
+/// process run (ENG-DATA, Condition language). Returns whether this call reported it.
+pub fn report_non_finite(function: &str) -> bool {
+    static REPORTED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    let mut reported = REPORTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !reported.insert(function.to_owned()) {
+        return false;
+    }
+    log::error!(
+        "the query function `{function}` returned a float that isn't finite; it is clamped"
+    );
+    true
 }
 
 /// A float that is finite: a non-finite result clamps to the largest finite value of its
@@ -733,7 +754,10 @@ fn eval_in(c: &Compiled, env: &dyn Env, bound: &mut Vec<RunValue>) -> RunValue {
         Compiled::Call { query, args } => {
             let args: Vec<V> = args.iter().map(|a| eval_in(a, env, bound)).collect();
             match env.query(*query, &args) {
-                V::Float(f) => V::Float(finite(f)),
+                V::Float(f) if !f.is_finite() => {
+                    report_non_finite(&env.query_name(*query));
+                    V::Float(finite(f))
+                }
                 v => v,
             }
         }

@@ -243,14 +243,16 @@ impl ContentStore {
                 failed.insert(name.clone());
                 continue;
             }
-            for e in parsed.errors {
-                // An entry that fails the schema keeps its previous version.
-                if let Some((k, prev)) = old.iter().find(|(k, _)| k.1 == e.location.entry()) {
-                    candidate.entry(k.clone()).or_insert_with(|| prev.clone());
+            // An entry that fails the schema keeps its previous version.
+            for key in &parsed.failed {
+                if let Some(prev) = old.get(key) {
+                    candidate.entry(key.clone()).or_insert_with(|| prev.clone());
                 }
-                report.errors.push(e);
+            }
+            if !parsed.errors.is_empty() {
                 failed.insert(name.clone());
             }
+            report.errors.extend(parsed.errors);
             for entry in parsed.entries {
                 let key = (entry.kind.clone(), entry.id.clone());
                 match candidate.get(&key) {

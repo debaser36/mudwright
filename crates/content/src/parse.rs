@@ -93,6 +93,8 @@ pub struct ParsedFile {
     pub entries: Vec<Entry>,
     /// The errors of stages 1 and 2, in file order.
     pub errors: Vec<ContentError>,
+    /// The entries that failed stage 2, by kind and ID, where the ID could be read.
+    pub failed: Vec<(String, String)>,
 }
 
 /// A table's keys with their spans and values.
@@ -177,10 +179,12 @@ pub fn parse_file(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
             return ParsedFile {
                 entries: Vec::new(),
                 errors: cx.errors,
+                failed: Vec::new(),
             };
         }
     };
     let mut entries = Vec::new();
+    let mut failed = Vec::new();
     for (key, value) in table.get_ref().iter() {
         let kind_name = key.get_ref().to_string();
         let Some(kind) = kinds.get(&kind_name) else {
@@ -207,14 +211,21 @@ pub fn parse_file(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
                     continue;
                 }
             };
-            if let Some(entry) = check_entry(&mut cx, &kind_name, &kind.schema, value) {
-                entries.push(entry);
+            match check_entry(&mut cx, &kind_name, &kind.schema, value) {
+                Some(entry) => entries.push(entry),
+                None => {
+                    let id = cx.errors.last().map(|e| e.location.entry().to_owned());
+                    if let Some(id) = id.filter(|id| !id.is_empty()) {
+                        failed.push((kind_name.clone(), id));
+                    }
+                }
             }
         }
     }
     ParsedFile {
         entries,
         errors: cx.errors,
+        failed,
     }
 }
 

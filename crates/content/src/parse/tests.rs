@@ -187,6 +187,14 @@ fn content_cant_hold_a_non_finite_float() {
         );
         assert_eq!(parsed.errors.len(), 1, "{f}");
         assert!(parsed.errors[0].message.contains("isn't finite"));
+        // A variable default the same.
+        let parsed = parse_file(
+            "i.toml",
+            &format!("[[item]]\nid = \"a\"\nvalue = 1\nvars = {{ w = {f} }}\n"),
+            &kinds(),
+        );
+        assert_eq!(parsed.errors.len(), 1, "vars {f}: {:?}", parsed.errors);
+        assert!(parsed.errors[0].message.contains("isn't finite"));
     }
 }
 

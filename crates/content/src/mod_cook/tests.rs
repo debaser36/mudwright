@@ -218,3 +218,83 @@ fn a_cooked_mod_is_reused_until_the_game_build_changes() {
     assert!(cached.reused);
     assert_eq!(cached.mods, new_build.mods);
 }
+
+// req: ENG-DATA-049
+#[test]
+fn a_bumped_cook_version_cooks_the_mods_again() {
+    let dir = Dir::new();
+    let shipped = shipped(&dir);
+    let cache = dir.0.join("cache");
+    let gift = layer("gift", "[[item]]\nid = \"gem\"\nvalue = 3\n");
+    let mods = std::slice::from_ref(&gift);
+    assert!(!cook_mods(&shipped, mods, &kinds(), &logic(true), &cache).reused);
+    assert!(cook_mods(&shipped, mods, &kinds(), &logic(true), &cache).reused);
+    // The same kinds, but one kind's cook version is bumped, as a changed check function
+    // requires.
+    let mut bumped = KindRegistry::with_engine_kinds();
+    let mut item = None;
+    for k in ["item", "quest"] {
+        let mut kind = kinds().get(k).unwrap().clone();
+        if k == "item" {
+            kind.cook_version += 1;
+            item = Some(kind.cook_version);
+        }
+        bumped.register(kind);
+    }
+    assert_eq!(item, Some(2));
+    assert!(!cook_mods(&shipped, mods, &bumped, &logic(true), &cache).reused);
+}
+
+// req: ENG-DATA-053, ENG-DATA-054
+#[test]
+fn with_no_game_sources_a_mod_is_checked_against_the_decoded_game_entries() {
+    let dir = Dir::new();
+    let root = dir.0.join("sources");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("game.toml"),
+        "[[quest]]\nid = \"smith\"\nvars = { tries = 0 }\n\n[[quest]]\nid = \"talk\"\nwhen = 'quest.smith.tries > 2 and is_late'\n\n[[condition]]\nid = \"is_late\"\nwhen = 'hour() > 20'\n",
+    )
+    .unwrap();
+    let package = dir.0.join("game.mwpk");
+    cook_content_mode(&root, &kinds(), &logic(true), &package).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let shipped = read_all(&Package::open(&package).unwrap()).unwrap();
+    // A mod that retypes the variable the game's quest uses is disabled naming that quest.
+    let retype = layer(
+        "retype",
+        "[[quest]]\nid = \"smith\"\nreplace = true\nvars = { tries = false }\n",
+    );
+    let cook = cook_mods(
+        &shipped,
+        &[retype],
+        &kinds(),
+        &logic(true),
+        &dir.0.join("c1"),
+    );
+    assert!(!cook.mods[0].active);
+    let e = &cook.mods[0].errors[0];
+    assert_eq!(e.location.entry(), "talk", "{e}");
+    // A mod that replaces the named condition changes it for the game's quest, which keeps
+    // using it by name.
+    let late = layer(
+        "late",
+        "[[condition]]\nid = \"is_late\"\nreplace = true\nwhen = 'hour() > 18'\n",
+    );
+    let cook = cook_mods(&shipped, &[late], &kinds(), &logic(true), &dir.0.join("c2"));
+    assert!(cook.mods[0].active, "{:?}", cook.mods[0].errors);
+    let talk = cook.content.iter().find(|c| c.entry.id == "talk").unwrap();
+    assert!(
+        talk.conditions[0]
+            .1
+            .named
+            .iter()
+            .any(|(n, _)| n == "is_late")
+    );
+    let late = cook
+        .content
+        .iter()
+        .find(|c| c.entry.id == "is_late")
+        .unwrap();
+    assert!(late.entry.file.starts_with("mods/late/"));
+}

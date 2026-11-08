@@ -23,11 +23,20 @@ pub const MODS_INDEX: &str = "mods.index";
 /// The index format version.
 const INDEX_FORMAT: u8 = 1;
 
-/// The identity of a game build as data content sees it: every content kind's schema and
-/// cook version, and every query function and effect type signature. A game update that
-/// changes any of them cooks the mods again (ENG-DATA-049).
+/// The identity of a game build as data content sees it: the engine version and cooked
+/// format, every content kind's schema and cook version, and every query function and
+/// effect type signature in registration order. A game update that changes any of them cooks
+/// the mods again (ENG-DATA-049). A kind's check function isn't comparable, so changing what
+/// it accepts needs a cook version bump, as a changed cooked form does.
 pub fn build_id(kinds: &KindRegistry, logic: &LogicRegistry) -> u64 {
-    XxHash3_64::oneshot(format!("{}|{kinds:?}|{logic:?}", env!("CARGO_PKG_VERSION")).as_bytes())
+    XxHash3_64::oneshot(
+        format!(
+            "{}|{}|{kinds:?}|{logic:?}",
+            env!("CARGO_PKG_VERSION"),
+            crate::cooked::FORMAT
+        )
+        .as_bytes(),
+    )
 }
 
 /// The cache key of a mod cook: the build, the game's shipped entries, the mod list in load

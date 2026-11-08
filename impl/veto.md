@@ -41,3 +41,6 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `spec` ENG-DATA Default bindings: a gamepad `stick` binding takes an optional `direction`, so one direction of a stick can drive a button action as ENG-PLAT allows; the source table had no field for it.
 - `spec` ENG-DATA Condition language: an expression holds at most 1,024 tokens, since a long chain of `and`, `or`, `+`, or `-` built a tree deep enough to overflow the stack while compiling or decoding it; the 32-level limit counted only parentheses, `not`, and unary minus.
 - `spec` ENG-DATA Cooked form: the release mod cooker re-checks the decoded game entries in full instead of separate stored use lists; the cooked field tree already holds everything those lists would, so storing both would duplicate it.
+- `defer` ENG-ARCH-044, ENG-CORE-055: moved from M5 to M6: ENG-ARCH places effect implementations and their queue in the world layer, with ENG-ARCH-035 and ENG-ARCH-038, which the plan puts in M6.
+- `defer` ENG-ARCH-015: to M8: content sets components only on entities that entries define (ENG-ENT), through serializable component registrations that come with saves (M7).
+- `defer` ENG-DATA-042: to M6: its Accept needs Loading with place entries and the surroundings check.

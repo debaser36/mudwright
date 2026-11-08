@@ -13,13 +13,14 @@
 #
 # One entry per line, sorted by ID:
 # ENG-CORE-001 = { reason = "later:M22", note = "Accept runs in the test game" }
+ENG-ARCH-015 = { reason = "later:M8", note = "the ECS registry finds components by registered name; content setting a component needs serializable components with their functions (ENG-SAVE, M7) and entities defined by entries (ENG-ENT, M8), where the unknown-name check runs" }
 ENG-ARCH-022 = { reason = "later:M17", note = "world state in Paused and Hold changing only through worker results and UI commands needs the world (M6), streaming, and UI commands (M17)" }
 ENG-ARCH-028 = { reason = "later:M17", note = "games register states declaring ticks, and a ticking state without action sets gets no player input, a held key included; NPCs moving (M12) and the cutscene screen (M17) remain" }
 ENG-ARCH-030 = { reason = "later:M11", note = "the transition right after the tick is tested; the teleport fade without world geometry and the 20-teleport check need render (M11) and areas (M6)" }
 ENG-ARCH-037 = { reason = "later:M17", note = "checked on fixtures; render, audio, physics, and UI crates arrive in M11-M17" }
 ENG-ARCH-040 = { reason = "later:M22", note = "hook options without --test-hooks are ignored and logged once each, with no panic and no crash report, in a debug build; the release build and the scripted-input hook come with the test game scenes (M22)" }
 ENG-ARCH-043 = { reason = "later:M13", note = "importer-registering crates (M4) and the world save-reading module (M7) join the check; assets, content, terrain crates arrive M4-M13" }
-ENG-ARCH-044 = { reason = "later:M5", note = "render-extract systems queueing effects need the effect queue (M5); the check on serializable components comes with it" }
+ENG-ARCH-044 = { reason = "later:M6", note = "effects are applied by the world layer (ENG-ARCH, Logic in content), whose effect queue comes with ENG-WORLD (M6) alongside ENG-ARCH-035 and ENG-ARCH-038; the check on serializable components needs those registrations (M7)" }
 ENG-ARCH-046 = { reason = "later:M19", note = "checked on fixtures; with the editor crate, the workspace check builds with the test game's editor feature on before cargo tree" }
 ENG-ASSET-009 = { reason = "later:M20", note = "cook mode, the on-demand cache, and a cache of another root give identical bytes for test assets; every test game asset and a cooked test mod need mods (M20)" }
 ENG-ASSET-010 = { reason = "later:M22", note = "an empty cache cooks every asset on demand without errors; the test game reaching Play from an empty cache comes with its scenes (M22)" }
@@ -60,7 +61,7 @@ ENG-CORE-049 = { reason = "later:M19", note = "core test runs; stopping a play t
 ENG-CORE-051 = { reason = "later:M22", note = "checked on simulated frames with a save point; the 600-frame capture of the benchmark scene with one save comes with M22" }
 ENG-CORE-053 = { reason = "later:M7", note = "a clean quit and a fatal window error leave every line in the log file once; a close request 3 s into an Exit with a stalled save write needs saves (M7)" }
 ENG-CORE-054 = { reason = "later:M22", note = "replacement resets the allocator to ascending reuse, checked on a scripted world; loading a real save (M7) after 10 minutes of the benchmark scene (M22)" }
-ENG-CORE-055 = { reason = "later:M5", note = "effects and the queue that applies them at phase ends come with ENG-DATA's effects" }
+ENG-CORE-055 = { reason = "later:M6", note = "effects and the queue that applies them at phase ends live in the world layer (ENG-ARCH, Logic in content), which comes with ENG-WORLD (M6)" }
 ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
 ENG-DATA-001 = { reason = "later:M10", note = "tested: one TOML file holds 3 items, each read by ID; missing: a dialogue file with 2 entries, which comes with dialogue (M10)" }
 ENG-DATA-003 = { reason = "later:M7", note = "tested: the same entries in other files cook to identical bytes under the same package keys; missing: entities placed in a test place keeping their persistent IDs, and a save loading after the move, which need places (M6) and saves (M7)" }
@@ -76,6 +77,7 @@ ENG-DATA-026 = { reason = "later:M10", note = "tested: compiled effects and cond
 ENG-DATA-027 = { reason = "later:M6", note = "tested: effects compile in written order; missing: the world applying 5 assignments and 5 logging effects in that order, which comes with the world (M6)" }
 ENG-DATA-033 = { reason = "later:M20", note = "tested: the stack reports the disabled mod with its errors; missing: the mod list screen, with mods (M20) and screens (M17)" }
 ENG-DATA-034 = { reason = "later:M22", note = "tested: a syntax error in the fourth of 5 entries drops all 5 with one error at its position; missing: the test game reaching Play with it, which comes with its scenes (M22)" }
+ENG-DATA-042 = { reason = "later:M6", note = "dropping invalid entries is tested (ENG-DATA-011); Loading with a dropped test item and a dropped place entry under the start position need places and the surroundings check (ENG-WORLD, M6)" }
 ENG-DATA-049 = { reason = "later:M20", note = "tested: the mod cooker reuses its cached result while the build, the shipped entries, the mod list, and the mod sources are unchanged, and a changed effect signature cooks the mod again and disables it with the error; missing: a release build of the test game doing this across restarts at Boot, which comes with mods (M20)" }
 ENG-DATA-053 = { reason = "later:M20", note = "tested: the game quest keeps a reference to the named condition, which is the mod replacement; missing: a release build with cooked content, with mods (M20)" }
 ENG-DATA-054 = { reason = "later:M20", note = "tested: a mod that retypes a variable a game dialogue uses is disabled naming the dialogue; missing: a release build with no game sources, checked against cooked lists (M20)" }

@@ -7,7 +7,7 @@ pub mod runner;
 pub mod states;
 pub mod timing;
 
-pub use app::{Game, Simulation, TEST_HOOKS, TestHooks, fatal, run, run_with_args};
+pub use app::{COOK_CONTENT, Game, Simulation, TEST_HOOKS, TestHooks, fatal, run, run_with_args};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, FrameSteps, Runner, TickCx};
 pub use states::{

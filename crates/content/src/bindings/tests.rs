@@ -137,6 +137,21 @@ fn invalid_bindings_are_reported_naming_file_line_entry_and_action() {
             &kinds(&r),
             &LogicRegistry::new(),
         );
+        // Cook mode reports the same error and writes nothing.
+        let root =
+            std::env::temp_dir().join(format!("mudwright-bindings-{}-{file}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(file), text).unwrap();
+        let package = root.join("out.mwpk");
+        let cooked =
+            crate::cooked::cook_content_mode(&root, &kinds(&r), &LogicRegistry::new(), &package);
+        let _ = std::fs::remove_dir_all(&root);
+        match cooked {
+            Err(crate::cooked::CookFailure::Invalid(errors)) => {
+                assert_eq!(errors, v.errors, "{file}")
+            }
+            other => panic!("{file}: {other:?}"),
+        }
         assert_eq!(v.errors.len(), 1, "{file}: {:?}", v.errors);
         assert!(v.entries.is_empty(), "{file}: the entry is dropped");
         let e = v.errors[0].to_string();

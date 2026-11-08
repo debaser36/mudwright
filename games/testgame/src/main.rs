@@ -2,6 +2,7 @@
 //! goal as the engine implements it (ENG-GOAL-039).
 
 use mudwright::{Game, StateId};
+use mudwright_content::{ContentKind, Field, FieldType, Schema};
 use mudwright_platform::{Binding, KeyMatch, Scancode, Slot, Source, ValueType};
 
 /// The test game's registration: on-foot actions with keyboard bindings, and a simulation
@@ -29,6 +30,15 @@ fn game() -> Game {
         })),
     );
     game.bindings = bindings;
+    game.content_kinds.register(ContentKind {
+        name: "item".to_owned(),
+        schema: Schema::new(vec![
+            Field::optional("value", FieldType::Int),
+            Field::optional("name", FieldType::PlayerText),
+        ]),
+        cook_version: 1,
+        check: None,
+    });
     game.states.set_action_sets(StateId::PLAY, vec![on_foot]);
     game.states.on_exit(
         StateId::EXIT,

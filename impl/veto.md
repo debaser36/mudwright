@@ -39,3 +39,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `defer` ENG-DATA-021: the nightly one-hour CI fuzz job waits on Q-026 (runner minutes may cost money); the robustness test runs a short pass in every gate.
 - `spec` ENG-DATA Condition language and World-state variables: the named-condition kind is `condition`, holding its condition in the required field `when`, and a `vars` entry has no fields besides its `vars` table, since the spec named neither.
 - `spec` ENG-DATA Default bindings: a gamepad `stick` binding takes an optional `direction`, so one direction of a stick can drive a button action as ENG-PLAT allows; the source table had no field for it.
+- `spec` ENG-DATA Condition language: an expression holds at most 1,024 tokens, since a long chain of `and`, `or`, `+`, or `-` built a tree deep enough to overflow the stack while compiling or decoding it; the 32-level limit counted only parentheses, `not`, and unary minus.

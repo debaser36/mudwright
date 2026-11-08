@@ -116,6 +116,10 @@ mod tests {
         assert!(parse_condition(&deep).is_err());
         assert!(parse_condition(&"not ".repeat(100_000)).is_err());
         assert!(parse_effect(&format!("f({}", "g(".repeat(100_000))).is_err());
+        // Long operator chains: bounded by the token limit, so no tree is deep.
+        assert!(parse_condition(&vec!["a"; 100_000].join(" and ")).is_err());
+        assert!(parse_effect(&format!("x = {}", vec!["1"; 100_000].join(" + "))).is_err());
+        assert!(parse_condition(&vec!["a"; 512].join(" or ")).is_ok());
         let deep_toml = format!(
             "[[item]]\nid = \"a\"\nv = {}1{}\n",
             "[".repeat(2_000),

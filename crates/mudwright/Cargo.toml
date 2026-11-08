@@ -11,6 +11,7 @@ layer = 5
 
 [dependencies]
 mudwright-assets.workspace = true
+mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-platform.workspace = true
 log.workspace = true

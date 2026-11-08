@@ -42,7 +42,6 @@ ENG-ASSET-039 = { reason = "later:M22", note = "the file watcher and on-demand c
 ENG-ASSET-040 = { reason = "later:M20", note = "a changed .bin, settings, or format version cooks again; reaching the running game needs hot reload, and the cooked mod mods (M20)" }
 ENG-ASSET-045 = { reason = "later:M16", note = "wish lists have their own priority and read limit, and an urgent list loads beside a full background one; a track playing without a gap during Hold needs audio (M16)" }
 ENG-ASSET-046 = { reason = "later:M6", note = "a failed asset of a kind without a placeholder fails its dependents; the load failure for the surroundings needs areas (M6)" }
-ENG-ASSET-047 = { reason = "later:M5", note = "data content entries come with ENG-DATA (M5)" }
 ENG-ASSET-048 = { reason = "later:M22", note = "a changed source of a failed asset retries it in a development build; the release build reading a corrupt asset once comes with M22" }
 ENG-ASSET-049 = { reason = "later:M22", note = "cook jobs run at most half the workers at once (2 of 4); the test game first start per-job log comes with its scenes (M22)" }
 ENG-ASSET-050 = { reason = "later:M22", note = "required packages missing or damaged are fatal naming them, optional ones are skipped, and the test game exits non-zero on a missing one; a release build of the test game with its own packages comes with M22" }
@@ -64,10 +63,12 @@ ENG-CORE-054 = { reason = "later:M22", note = "replacement resets the allocator 
 ENG-CORE-055 = { reason = "later:M5", note = "effects and the queue that applies them at phase ends come with ENG-DATA's effects" }
 ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
 ENG-DATA-001 = { reason = "later:M10", note = "tested: one TOML file holds 3 items, each read by ID; missing: a dialogue file with 2 entries, which comes with dialogue (M10)" }
+ENG-DATA-003 = { reason = "later:M7", note = "tested: the same entries in other files cook to identical bytes under the same package keys; missing: entities placed in a test place keeping their persistent IDs, and a save loading after the move, which need places (M6) and saves (M7)" }
 ENG-DATA-007 = { reason = "later:M10", note = "tested: an unknown name points into the file in a literal, a multi-line, and an escaped basic string, with CRLF, and after non-ASCII text; missing: the dialogue syntax (M10)" }
 ENG-DATA-009 = { reason = "later:M20", note = "tested: a mod with 10 valid and 1 invalid entry has none active and the game content stays; missing: the game reaching Play with it, with mods (M20)" }
 ENG-DATA-011 = { reason = "later:M22", note = "tested: one invalid entry among 100 is dropped with one error naming it, and 99 stay; missing: a development build of the test game reaching Play (M22)" }
 ENG-DATA-021 = { reason = "blocked:Q-026", note = "tested: a seeded robustness pass over malformed and 100,000-level nested input finds no panic in every gate, and runs for MUDWRIGHT_FUZZ_SECONDS; missing: the nightly one-hour CI job, which waits on Q-026, and the dialogue parser (M10)" }
+ENG-DATA-026 = { reason = "later:M10", note = "tested: compiled effects and conditions survive the cooked form unchanged; missing: the same effect list written in the dialogue syntax, which comes with dialogue (M10)" }
 ENG-DATA-027 = { reason = "later:M6", note = "tested: effects compile in written order; missing: the world applying 5 assignments and 5 logging effects in that order, which comes with the world (M6)" }
 ENG-DATA-033 = { reason = "later:M20", note = "tested: the stack reports the disabled mod with its errors; missing: the mod list screen, with mods (M20) and screens (M17)" }
 ENG-DATA-034 = { reason = "later:M22", note = "tested: a syntax error in the fourth of 5 entries drops all 5 with one error at its position; missing: the test game reaching Play with it, which comes with its scenes (M22)" }

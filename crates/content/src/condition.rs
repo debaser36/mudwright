@@ -16,6 +16,9 @@ use std::fmt;
 
 /// How deep an expression may nest, counting parentheses, `not`, and unary minus.
 pub const MAX_DEPTH: usize = 32;
+/// The most tokens one expression holds, which bounds the depth of its tree for every pass
+/// that recurses over it.
+pub const MAX_TOKENS: usize = 1024;
 
 /// A syntax error at a byte offset in the condition's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +123,18 @@ enum Tok {
     Str(String),
     Sym(&'static str),
     End,
+}
+
+fn lex_bounded(text: &str) -> Result<Vec<(Tok, usize)>, SyntaxError> {
+    let toks = lex(text)?;
+    // The last token is the end marker.
+    if toks.len() > MAX_TOKENS + 1 {
+        return Err(SyntaxError {
+            at: toks[MAX_TOKENS].1,
+            message: format!("the expression is longer than {MAX_TOKENS} tokens"),
+        });
+    }
+    Ok(toks)
 }
 
 fn lex(text: &str) -> Result<Vec<(Tok, usize)>, SyntaxError> {
@@ -535,7 +550,7 @@ impl Parser {
 /// Parses a condition.
 pub fn parse_condition(text: &str) -> Result<Node, SyntaxError> {
     let mut p = Parser {
-        toks: lex(text)?,
+        toks: lex_bounded(text)?,
         pos: 0,
         depth: 0,
     };
@@ -547,7 +562,7 @@ pub fn parse_condition(text: &str) -> Result<Node, SyntaxError> {
 /// Parses one effect: a call, or `name = expr`.
 pub fn parse_effect(text: &str) -> Result<Effect, SyntaxError> {
     let mut p = Parser {
-        toks: lex(text)?,
+        toks: lex_bounded(text)?,
         pos: 0,
         depth: 0,
     };

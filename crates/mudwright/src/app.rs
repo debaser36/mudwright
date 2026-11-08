@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use mudwright_assets::{ShippedPackage, open_shipped};
+use mudwright_content::{KindRegistry, LogicRegistry, cook_content_mode};
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
@@ -39,6 +40,10 @@ pub struct Game {
     pub simulation: Simulation,
     /// The packages the game ships, opened at Boot from the install directory.
     pub packages: Vec<ShippedPackage>,
+    /// The data content kinds, the engine's included.
+    pub content_kinds: KindRegistry,
+    /// The query functions and effect types content may name.
+    pub logic: LogicRegistry,
 }
 
 impl Game {
@@ -56,6 +61,8 @@ impl Game {
             states: States::new(),
             simulation: Box::new(|_| {}),
             packages: Vec::new(),
+            content_kinds: KindRegistry::with_engine_kinds(),
+            logic: LogicRegistry::new(),
         }
     }
 }
@@ -142,8 +149,38 @@ fn fatal_early(title: &str, error: &PlatformError) -> i32 {
     1
 }
 
+/// The command line of cook mode for data content: `--cook-content <root> <package>`.
+pub const COOK_CONTENT: &str = "--cook-content";
+
+/// Cook mode for data content: validates the root and writes the package, or reports every
+/// error on standard error and exits with code 1, writing nothing (ENG-DATA-008).
+fn cook_mode(game: &Game, args: &[OsString]) -> i32 {
+    let [root, package] = args else {
+        eprintln!("usage: {COOK_CONTENT} <content root> <package>");
+        return 2;
+    };
+    match cook_content_mode(
+        std::path::Path::new(root),
+        &game.content_kinds,
+        &game.logic,
+        std::path::Path::new(package),
+    ) {
+        Ok(count) => {
+            println!("cooked {count} entries");
+            0
+        }
+        Err(e) => {
+            eprint!("{e}");
+            1
+        }
+    }
+}
+
 /// Runs the game with the given arguments and returns its exit code.
 pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
+    if args.first().is_some_and(|a| a == COOK_CONTENT) {
+        return cook_mode(&game, &args[1..]);
+    }
     // Startup order (ENG-PLAT, File system paths): options, directories, lock, log.
     let (options, rest) = match Options::parse(args) {
         Ok(parsed) => parsed,

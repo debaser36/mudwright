@@ -5,6 +5,7 @@
 
 pub mod bindings;
 pub mod condition;
+pub mod cooked;
 pub mod index;
 pub mod lines;
 pub mod logic;
@@ -20,6 +21,10 @@ pub use bindings::{BINDINGS_KIND, bindings_kind, collect_bindings};
 pub use condition::{
     CompareOp, Effect, Expr, MAX_DEPTH, Node, Quantifier, SyntaxError, parse_condition,
     parse_effect,
+};
+pub use cooked::{
+    CONTENT_PACKAGE_KIND, CookFailure, ReadError, cook_content_mode, cook_entries, decode, encode,
+    entry_key, read_all, read_entry, read_root,
 };
 pub use index::{RootReport, check_root};
 pub use lines::LineIndex;

@@ -276,7 +276,7 @@ Entry names have no quotes, so conditions need no escaping inside TOML strings.
 
 A **named condition** is an entry of the engine's condition kind, `condition`, which holds its condition in the required field `when`, and is used by its ID wherever a condition is expected. A cycle among named conditions is invalid content, which keeps termination true by construction (ADR-0003).
 
-An expression nests at most 32 levels deep, counting parentheses, `not`, and unary minus. `and` and `or` evaluate from left to right and stop early. A query function that returns a float that isn't finite has it clamped at the call, like a float result, and one error names the function, once per process run.
+An expression nests at most 32 levels deep, counting parentheses, `not`, and unary minus. It holds at most 1,024 tokens, so no chain of `and`, `or`, `+`, or `-` builds a tree deep enough to exhaust the stack of a pass over it. `and` and `or` evaluate from left to right and stop early. A query function that returns a float that isn't finite has it clamped at the call, like a float result, and one error names the function, once per process run.
 
 ### Effects in content
 

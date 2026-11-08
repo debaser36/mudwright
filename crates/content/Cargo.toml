@@ -12,6 +12,7 @@ layer = 2
 [dependencies]
 mudwright-core.workspace = true
 mudwright-platform.workspace = true
+mudwright-assets.workspace = true
 log.workspace = true
 toml.workspace = true
 

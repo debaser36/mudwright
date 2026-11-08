@@ -81,6 +81,8 @@ fn kinds() -> KindRegistry {
             out.assets.extend(subs);
             Ok(out)
         }),
+        load: None,
+        placeholder: true,
     });
     kinds
 }

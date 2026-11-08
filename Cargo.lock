@@ -170,6 +170,7 @@ dependencies = [
  "mudwright-core",
  "ruzstd",
  "toml",
+ "trybuild",
  "twox-hash",
 ]
 

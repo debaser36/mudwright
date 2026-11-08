@@ -1,0 +1,334 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+use super::*;
+use crate::kinds::{AssetKind, CookOutput};
+use crate::package::{CookedAsset, KindId, Package, write_package};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "mudwright-loader-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Two kinds: `texture`, with a placeholder, and `collision`, without; each load function
+/// counts its calls.
+fn kinds(loads: Arc<AtomicUsize>) -> KindRegistry {
+    let mut kinds = KindRegistry::new();
+    for (name, placeholder) in [("texture", true), ("collision", false)] {
+        let loads = loads.clone();
+        kinds.register(AssetKind {
+            name: name.to_owned(),
+            extensions: vec![name.to_owned()],
+            cook_version: 1,
+            settings: Default::default(),
+            cook: Box::new(|_, _| Ok(CookOutput::default())),
+            load: Some(Arc::new(move |_, bytes| {
+                loads.fetch_add(1, Ordering::Relaxed);
+                Ok(Arc::new(bytes) as Value)
+            })),
+            placeholder,
+        });
+    }
+    kinds
+}
+
+fn asset(name: &str, kind: &str, bytes: &[u8], deps: &[&str]) -> CookedAsset {
+    CookedAsset {
+        id: AssetId::of(name),
+        name: name.to_owned(),
+        kind: KindId::of(kind),
+        parts: vec![bytes.to_vec()],
+        dependencies: deps.iter().map(|d| AssetId::of(d)).collect(),
+        sub_assets: Vec::new(),
+        file_level: true,
+    }
+}
+
+struct World {
+    _dir: Dir,
+    pool: WorkerPool<Assets>,
+    assets: Assets,
+    stack: Arc<PackageStack>,
+    loads: Arc<AtomicUsize>,
+}
+
+fn world(list: &[CookedAsset]) -> World {
+    let dir = Dir::new();
+    let path = dir.0.join("base.pak");
+    write_package(&path, list).unwrap();
+    let mut stack = PackageStack::new();
+    stack.push(Package::open(&path).unwrap());
+    let stack = Arc::new(stack);
+    let loads = Arc::new(AtomicUsize::new(0));
+    let assets = Assets::new(Arc::new(kinds(loads.clone())), stack.clone());
+    World {
+        _dir: dir,
+        pool: WorkerPool::with_logical_cores(4),
+        assets,
+        stack,
+        loads,
+    }
+}
+
+impl World {
+    fn r(name: &str) -> AssetRef {
+        AssetRef::parse(name).unwrap()
+    }
+
+    /// Runs step 2 until nothing is pending.
+    fn settle(&mut self) {
+        for _ in 0..100 {
+            step2(&mut self.pool, &mut self.assets);
+            if self.pool.pending() == 0 {
+                step2(&mut self.pool, &mut self.assets);
+                if self.pool.pending() == 0 {
+                    return;
+                }
+            }
+            self.pool.wait_for_results(1);
+        }
+        panic!("loading didn't settle");
+    }
+
+    fn bytes_read(&self) -> u64 {
+        self.stack.package(0).unwrap().bytes_read()
+    }
+
+    fn state(&self, name: &str) -> AssetState {
+        self.assets.state(AssetId::of(name))
+    }
+}
+
+// req: ENG-ASSET-014
+#[test]
+fn an_asset_unloads_when_its_last_owning_handle_drops() {
+    let mut w = world(&[
+        asset("models/crate", "texture", b"crate", &["textures/wood"]),
+        asset("textures/wood", "texture", b"wood", &[]),
+    ]);
+    let h = w
+        .assets
+        .request(&World::r("models/crate"), Priority::Urgent);
+    let h2 = h.clone();
+    w.settle();
+    assert_eq!(w.state("models/crate"), AssetState::Ready);
+    drop(h);
+    w.settle();
+    assert!(w.assets.is_loaded(AssetId::of("models/crate")));
+    drop(h2);
+    w.settle();
+    // The asset and, through its dependency handles, its dependency are unloaded.
+    assert_eq!(w.assets.loaded_count(), 0);
+}
+
+// req: ENG-ASSET-015
+#[test]
+fn requests_for_a_loading_or_loaded_asset_read_it_once() {
+    let mut w = world(&[asset("textures/wood", "texture", &[7; 100_000], &[])]);
+    let toc = w.bytes_read();
+    let mut handles = Vec::new();
+    // 100 requests across 10 frames.
+    for _ in 0..10 {
+        for _ in 0..10 {
+            handles.push(
+                w.assets
+                    .request(&World::r("textures/wood"), Priority::Urgent),
+            );
+        }
+        step2(&mut w.pool, &mut w.assets);
+    }
+    w.settle();
+    let entry = w
+        .stack
+        .package(0)
+        .unwrap()
+        .entry(AssetId::of("textures/wood"))
+        .unwrap()
+        .clone();
+    assert_eq!(w.bytes_read() - toc, entry.parts[0].stored_size());
+    assert_eq!(w.loads.load(Ordering::Relaxed), 1);
+}
+
+// req: ENG-ASSET-016
+#[test]
+fn a_thousand_requests_take_under_a_millisecond_and_read_nothing() {
+    let list: Vec<CookedAsset> = (0..1000)
+        .map(|i| asset(&format!("small/a{i}"), "texture", &[i as u8; 64], &[]))
+        .collect();
+    let mut w = world(&list);
+    let refs: Vec<AssetRef> = (0..1000)
+        .map(|i| World::r(&format!("small/a{i}")))
+        .collect();
+    let toc = w.bytes_read();
+    let start = std::time::Instant::now();
+    let handles: Vec<OwningHandle> = refs
+        .iter()
+        .map(|r| w.assets.request(r, Priority::Urgent))
+        .collect();
+    let took = start.elapsed();
+    // No read happens on the main thread, whatever a read costs.
+    assert_eq!(w.bytes_read(), toc);
+    assert!(took < std::time::Duration::from_millis(1), "{took:?}");
+    drop(handles);
+}
+
+// req: ENG-ASSET-017
+#[test]
+fn an_asset_is_ready_only_with_its_dependencies() {
+    let mut w = world(&[
+        asset("models/crate", "texture", b"crate", &["materials/wood"]),
+        asset("materials/wood", "texture", b"m", &["textures/wood"]),
+        asset("textures/wood", "texture", &[1; 3_000_000], &[]),
+        asset("models/wall", "collision", b"wall", &["shapes/missing"]),
+    ]);
+    let _crate = w
+        .assets
+        .request(&World::r("models/crate"), Priority::Urgent);
+    // Step 2 once: the crate's own small block can be ready while the big texture isn't.
+    step2(&mut w.pool, &mut w.assets);
+    assert_eq!(w.state("models/crate"), AssetState::Loading);
+    w.settle();
+    assert_eq!(w.state("models/crate"), AssetState::Ready);
+    // A dependency that fails without a placeholder fails its dependents, with its error.
+    let _wall = w.assets.request(&World::r("models/wall"), Priority::Urgent);
+    w.settle();
+    match w.state("models/wall") {
+        AssetState::Failed(e) => assert!(
+            e.contains("shapes/missing") || e.contains("doesn't exist"),
+            "{e}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+// req: ENG-ASSET-018, ENG-ASSET-044
+#[test]
+fn a_group_reports_progress_and_keeps_its_assets() {
+    let mut w = world(&[
+        asset("a/one", "texture", b"1", &[]),
+        asset("a/two", "texture", b"2", &[]),
+        asset("a/three", "collision", b"3", &[]),
+    ]);
+    let list: Vec<AssetRef> = ["a/one", "a/two", "a/missing"]
+        .iter()
+        .map(|n| World::r(n))
+        .collect();
+    let group = LoadGroup::request(&mut w.assets, &list, Priority::Background);
+    assert_eq!(
+        group.progress(&w.assets),
+        (1, 3),
+        "the missing asset is finished at once"
+    );
+    w.settle();
+    assert_eq!(group.progress(&w.assets), (3, 3));
+    let failed = group.failures(&w.assets);
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].1.contains("a/missing"));
+    // Kept loaded until the group is dropped.
+    for _ in 0..3 {
+        w.settle();
+    }
+    assert!(w.assets.is_loaded(AssetId::of("a/one")));
+    drop(group);
+    w.settle();
+    assert_eq!(w.assets.loaded_count(), 0);
+}
+
+// req: ENG-ASSET-021, ENG-ASSET-023
+#[test]
+fn a_failed_asset_with_a_placeholder_counts_as_ready_and_its_load_function_isnt_called() {
+    let dir = Dir::new();
+    let path = dir.0.join("base.pak");
+    write_package(
+        &path,
+        &[asset("textures/wood", "texture", &[9; 50_000], &[])],
+    )
+    .unwrap();
+    // Corrupt one stored byte.
+    let package = Package::open(&path).unwrap();
+    let block = package.entry(AssetId::of("textures/wood")).unwrap().parts[0].blocks[0];
+    drop(package);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[block.offset as usize + 3] ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+    let mut stack = PackageStack::new();
+    stack.push(Package::open(&path).unwrap());
+    let loads = Arc::new(AtomicUsize::new(0));
+    let mut w = World {
+        assets: Assets::new(Arc::new(kinds(loads.clone())), Arc::new(stack)),
+        stack: Arc::new(PackageStack::new()),
+        pool: WorkerPool::with_logical_cores(4),
+        _dir: dir,
+        loads,
+    };
+    let _h = w
+        .assets
+        .request(&World::r("textures/wood"), Priority::Urgent);
+    w.settle();
+    assert_eq!(w.state("textures/wood"), AssetState::Ready);
+    assert!(w.assets.value(AssetId::of("textures/wood")).is_none());
+    assert_eq!(w.loads.load(Ordering::Relaxed), 0);
+}
+
+// req: ENG-ASSET-043
+#[test]
+fn a_higher_priority_request_raises_the_load_and_its_dependencies() {
+    let mut w = world(&[
+        asset("models/crate", "texture", b"crate", &["textures/wood"]),
+        asset("textures/wood", "texture", &[3; 2_000_000], &[]),
+    ]);
+    let _bg = w
+        .assets
+        .request(&World::r("models/crate"), Priority::Background);
+    step2(&mut w.pool, &mut w.assets);
+    assert_eq!(
+        w.assets.priority(AssetId::of("textures/wood")),
+        Some(Priority::Background)
+    );
+    let _urgent = w
+        .assets
+        .request(&World::r("models/crate"), Priority::Urgent);
+    assert_eq!(
+        w.assets.priority(AssetId::of("models/crate")),
+        Some(Priority::Urgent)
+    );
+    assert_eq!(
+        w.assets.priority(AssetId::of("textures/wood")),
+        Some(Priority::Urgent)
+    );
+    w.settle();
+    assert_eq!(w.state("models/crate"), AssetState::Ready);
+    assert_eq!(
+        w.loads.load(Ordering::Relaxed),
+        2,
+        "each asset loaded once, also when raised"
+    );
+}
+
+// req: ENG-ASSET-052
+#[test]
+fn a_request_for_an_asset_that_doesnt_exist_is_failed() {
+    let mut w = world(&[asset("a/one", "collision", b"1", &[])]);
+    let _h = w.assets.request(&World::r("a/gone"), Priority::Urgent);
+    w.settle();
+    match w.state("a/gone") {
+        AssetState::Failed(e) => assert!(e.contains("`a/gone` doesn't exist"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+}

@@ -51,6 +51,14 @@ pub type CookFn = Box<
         + Sync,
 >;
 
+/// A load function: turns a part's cooked bytes into the kind's runtime value. Part 0 is
+/// the base part; detail parts follow.
+pub type LoadFn = std::sync::Arc<
+    dyn Fn(usize, Vec<u8>) -> Result<std::sync::Arc<dyn std::any::Any + Send + Sync>, String>
+        + Send
+        + Sync,
+>;
+
 /// A registered asset kind.
 pub struct AssetKind {
     /// The unique name.
@@ -63,6 +71,11 @@ pub struct AssetKind {
     pub settings: BTreeMap<String, Setting>,
     /// The cook function; it may read other files through the reader it is given.
     pub cook: CookFn,
+    /// The load function; without one, the runtime value is the part's bytes.
+    pub load: Option<LoadFn>,
+    /// Whether the kind has a placeholder, which its owning subsystem uses for a failed
+    /// asset (ENG-ASSET, Failure handling).
+    pub placeholder: bool,
 }
 
 impl std::fmt::Debug for AssetKind {
@@ -108,6 +121,11 @@ impl KindRegistry {
             );
         }
         self.kinds.push(kind);
+    }
+
+    /// The kind with this ID.
+    pub fn by_id(&self, id: KindId) -> Option<&AssetKind> {
+        self.kinds.iter().find(|k| k.id() == id)
     }
 
     /// The kind that cooks files with this extension.

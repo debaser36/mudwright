@@ -30,6 +30,9 @@ trybuild = "=1.0.122"
 # unwind, as Cargo requires.
 [profile.dev]
 panic = "abort"
+# Development builds run the game: unoptimized code misses frame and main-thread budgets
+# that development builds share with release (ENG-ASSET-016), so they optimize a little.
+opt-level = 1
 
 [profile.release]
 panic = "abort"

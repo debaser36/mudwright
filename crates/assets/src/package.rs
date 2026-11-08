@@ -304,7 +304,7 @@ fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
 pub struct Package {
     path: PathBuf,
     file: File,
-    entries: BTreeMap<AssetId, Entry>,
+    entries: BTreeMap<AssetId, std::sync::Arc<Entry>>,
     /// Each sub-asset's file-level asset.
     files: BTreeMap<AssetId, AssetId>,
     bytes_read: AtomicU64,
@@ -344,7 +344,11 @@ impl Package {
         if XxHash3_64::oneshot(&toc) != checksum {
             return Err(damaged("table of contents checksum"));
         }
-        let entries = parse_toc(&toc).ok_or_else(|| damaged("table of contents malformed"))?;
+        let entries: BTreeMap<AssetId, std::sync::Arc<Entry>> = parse_toc(&toc)
+            .ok_or_else(|| damaged("table of contents malformed"))?
+            .into_iter()
+            .map(|(id, e)| (id, std::sync::Arc::new(e)))
+            .collect();
         let files = entries
             .values()
             .filter(|e| e.file_level)
@@ -366,12 +370,12 @@ impl Package {
 
     /// The entry of an asset.
     pub fn entry(&self, id: AssetId) -> Option<&Entry> {
-        self.entries.get(&id)
+        self.entries.get(&id).map(|e| &**e)
     }
 
     /// Every entry, by ID.
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.entries.values()
+        self.entries.values().map(|e| &**e)
     }
 
     /// The file-level asset whose sub-asset `id` is, as this package lists it.
@@ -541,6 +545,22 @@ impl PackageStack {
             return Some((e, package));
         }
         None
+    }
+
+    /// The package at a place in the stack.
+    pub fn package(&self, index: usize) -> Option<&Package> {
+        self.packages.get(index).map(|(p, _)| p)
+    }
+
+    /// Where an asset loads from, as the package's place in the stack and its entry.
+    pub fn locate(&self, id: AssetId) -> Option<(usize, std::sync::Arc<Entry>)> {
+        let (entry, package) = self.find_with_package(id)?;
+        let index = self
+            .packages
+            .iter()
+            .position(|(p, _)| std::ptr::eq(p, package))?;
+        let shared = self.packages[index].0.entries.get(&entry.id)?.clone();
+        Some((index, shared))
     }
 
     /// Where an asset loads from: the latest package that holds it, unless a later package

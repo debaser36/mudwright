@@ -6,6 +6,7 @@
 pub mod cooker;
 pub mod identity;
 pub mod kinds;
+pub mod loader;
 pub mod package;
 pub mod rules;
 
@@ -14,7 +15,10 @@ pub use identity::{
     AssetId, AssetRef, CookError, CookedFile, LogicalPath, PathError, check_references,
     check_sources, normalize_name, sub_asset_names,
 };
-pub use kinds::{AssetKind, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, Setting};
+pub use kinds::{
+    AssetKind, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, LoadFn, Setting,
+};
+pub use loader::{AssetState, Assets, LoadGroup, OwningHandle, Priority, Value, step2};
 pub use package::{
     Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError, PackageStack, Part,
     write_package,

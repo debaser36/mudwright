@@ -1,0 +1,615 @@
+//! Background loading: owning handles, load stages through the worker pool, readiness,
+//! load groups, priorities, and failures (ENG-ASSET, Lifetime and memory; Background
+//! loading; Failure handling).
+//!
+//! [`Assets`] is the context the pool applies results to. An apply function never
+//! submits a job itself: it queues the next stage, and [`step2`] submits the queue once
+//! the frame's results are applied.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+
+use mudwright_core::{JobClass, JobHandle, WorkerPool};
+
+use crate::identity::{AssetId, AssetRef};
+use crate::kinds::KindRegistry;
+use crate::package::{Entry, PackageStack};
+
+/// A loaded asset's runtime value, as its kind's load function made it.
+pub type Value = Arc<dyn Any + Send + Sync>;
+
+/// The priority a load runs at; every stage inherits it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Priority {
+    /// Streaming prefetch and detail that can wait.
+    Background,
+    /// What the player waits for.
+    Urgent,
+}
+
+impl Priority {
+    fn class(self) -> JobClass {
+        match self {
+            Self::Background => JobClass::Background,
+            Self::Urgent => JobClass::Urgent,
+        }
+    }
+}
+
+struct Token {
+    id: AssetId,
+    dropped: Rc<RefCell<Vec<AssetId>>>,
+}
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        self.dropped.borrow_mut().push(self.id);
+    }
+}
+
+/// An owning handle: the asset stays loaded while one exists. It counts on clone and drop
+/// on the main thread only, without atomics, so it is neither `Send` nor `Sync`.
+#[derive(Clone)]
+pub struct OwningHandle(Rc<Token>);
+
+impl OwningHandle {
+    /// The asset's ID.
+    pub fn id(&self) -> AssetId {
+        self.0.id
+    }
+}
+
+impl std::fmt::Debug for OwningHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OwningHandle({})", self.0.id)
+    }
+}
+
+/// An asset's state, as subsystems and load groups read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetState {
+    /// Its base part or a dependency's is still loading.
+    Loading,
+    /// Its base part and its dependencies' are loaded, or failed with a placeholder.
+    Ready,
+    /// It, or a dependency, failed and its kind has no placeholder: the error of the asset
+    /// that failed first.
+    Failed(String),
+}
+
+#[derive(Debug)]
+enum Part {
+    Reading {
+        blocks: Vec<Option<Vec<u8>>>,
+        left: usize,
+    },
+    Loading,
+    Loaded(Value),
+    Failed(String),
+}
+
+struct Slot {
+    name: String,
+    generation: u64,
+    token: Weak<Token>,
+    priority: Priority,
+    entry: Option<(usize, Arc<Entry>)>,
+    base: Part,
+    details: HashMap<usize, Part>,
+    dependencies: Vec<OwningHandle>,
+    placeholder: bool,
+    jobs: Vec<(JobHandle, Stage)>,
+}
+
+#[derive(Debug, Clone)]
+enum Stage {
+    Block {
+        part: usize,
+        index: usize,
+    },
+    Load {
+        part: usize,
+        bytes: Arc<Vec<u8>>,
+    },
+    /// Cancel a queued job and submit its stage again at the slot's new priority.
+    Cancel(JobHandle, Box<Stage>),
+}
+
+/// A stage to submit at the end of step 2.
+struct Next {
+    id: AssetId,
+    generation: u64,
+    stage: Stage,
+}
+
+/// The asset runtime: what is requested, loading, and loaded.
+pub struct Assets {
+    kinds: Arc<KindRegistry>,
+    stack: Arc<PackageStack>,
+    slots: HashMap<AssetId, Slot>,
+    dropped: Rc<RefCell<Vec<AssetId>>>,
+    outbox: Vec<Next>,
+    next_generation: u64,
+    reported: BTreeSet<AssetId>,
+}
+
+impl Assets {
+    /// A runtime reading from a package stack.
+    pub fn new(kinds: Arc<KindRegistry>, stack: Arc<PackageStack>) -> Self {
+        Self {
+            kinds,
+            stack,
+            slots: HashMap::new(),
+            dropped: Rc::default(),
+            outbox: Vec::new(),
+            next_generation: 0,
+            reported: BTreeSet::new(),
+        }
+    }
+
+    /// Requests an asset: returns an owning handle at once, starting the load on the first
+    /// request and sharing it on later ones (ENG-ASSET-015, ENG-ASSET-016). A later request
+    /// at a higher priority raises the load.
+    pub fn request(&mut self, asset: &AssetRef, priority: Priority) -> OwningHandle {
+        let id = asset.id();
+        if let Some(slot) = self.slots.get(&id)
+            && let Some(token) = slot.token.upgrade()
+        {
+            self.raise(id, priority);
+            return OwningHandle(token);
+        }
+        let token = Rc::new(Token {
+            id,
+            dropped: self.dropped.clone(),
+        });
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        let entry = self.stack.locate(id);
+        let placeholder = entry
+            .as_ref()
+            .and_then(|(_, e)| self.kinds.by_id(e.kind))
+            .is_some_and(|k| k.placeholder);
+        let mut slot = Slot {
+            name: asset.to_string(),
+            generation,
+            token: Rc::downgrade(&token),
+            priority,
+            entry: entry.clone(),
+            base: Part::Loading,
+            details: HashMap::new(),
+            dependencies: Vec::new(),
+            placeholder,
+            jobs: Vec::new(),
+        };
+        match entry {
+            None => {
+                // A request for an asset that doesn't exist is a failed asset (ENG-ASSET-052).
+                slot.base = Part::Failed(format!("the asset `{asset}` doesn't exist"));
+            }
+            Some((_, e)) => {
+                slot.base = self.start_part(id, generation, &e, 0);
+                let deps: Vec<AssetId> = e.dependencies.clone();
+                self.slots.insert(id, slot);
+                for dep in deps {
+                    let handle = match self.stack.locate(dep) {
+                        Some((_, e)) => match AssetRef::parse(&e.name) {
+                            Ok(r) => self.request(&r, priority),
+                            Err(_) => self.request_id(dep, &e.name, priority),
+                        },
+                        None => self.request_id(dep, &format!("{dep}"), priority),
+                    };
+                    if let Some(s) = self.slots.get_mut(&id) {
+                        s.dependencies.push(handle);
+                    }
+                }
+                return OwningHandle(token);
+            }
+        }
+        self.slots.insert(id, slot);
+        OwningHandle(token)
+    }
+
+    fn request_id(&mut self, id: AssetId, name: &str, priority: Priority) -> OwningHandle {
+        let token = Rc::new(Token {
+            id,
+            dropped: self.dropped.clone(),
+        });
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        self.slots.insert(
+            id,
+            Slot {
+                name: name.to_owned(),
+                generation,
+                token: Rc::downgrade(&token),
+                priority,
+                entry: None,
+                base: Part::Failed(format!("the asset `{name}` doesn't exist")),
+                details: HashMap::new(),
+                dependencies: Vec::new(),
+                placeholder: false,
+                jobs: Vec::new(),
+            },
+        );
+        OwningHandle(token)
+    }
+
+    /// Queues the block reads of one part.
+    fn start_part(&mut self, id: AssetId, generation: u64, entry: &Entry, part: usize) -> Part {
+        let Some(p) = entry.parts.get(part) else {
+            return Part::Failed(format!("`{}` has no part {part}", entry.name));
+        };
+        if p.blocks.is_empty() {
+            self.outbox.push(Next {
+                id,
+                generation,
+                stage: Stage::Load {
+                    part,
+                    bytes: Arc::new(Vec::new()),
+                },
+            });
+            return Part::Loading;
+        }
+        for index in 0..p.blocks.len() {
+            self.outbox.push(Next {
+                id,
+                generation,
+                stage: Stage::Block { part, index },
+            });
+        }
+        Part::Reading {
+            blocks: vec![None; p.blocks.len()],
+            left: p.blocks.len(),
+        }
+    }
+
+    /// Raises a load to a higher priority: its queued jobs are cancelled and submitted
+    /// again at that level, in every stage (ENG-ASSET-043). Dependencies follow.
+    pub fn raise(&mut self, id: AssetId, priority: Priority) {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        if priority <= slot.priority {
+            return;
+        }
+        slot.priority = priority;
+        let generation = slot.generation;
+        let jobs = std::mem::take(&mut slot.jobs);
+        let deps: Vec<AssetId> = slot.dependencies.iter().map(OwningHandle::id).collect();
+        // Cancelling happens in `submit`, which has the pool: mark the jobs for resubmission.
+        for (job, stage) in jobs {
+            self.outbox.push(Next {
+                id,
+                generation,
+                stage: Stage::Cancel(job, Box::new(stage)),
+            });
+        }
+        for dep in deps {
+            self.raise(dep, priority);
+        }
+    }
+
+    /// The state of an asset (ENG-ASSET-017): ready once its base part and its
+    /// dependencies' base parts are loaded, or failed on a placeholder.
+    pub fn state(&self, id: AssetId) -> AssetState {
+        let mut seen = BTreeSet::new();
+        self.state_inner(id, &mut seen)
+    }
+
+    fn state_inner(&self, id: AssetId, seen: &mut BTreeSet<AssetId>) -> AssetState {
+        if !seen.insert(id) {
+            return AssetState::Ready;
+        }
+        let Some(slot) = self.slots.get(&id) else {
+            return AssetState::Failed(format!("the asset {id} isn't requested"));
+        };
+        let own = match &slot.base {
+            Part::Loaded(_) => AssetState::Ready,
+            Part::Failed(_) if slot.placeholder => AssetState::Ready,
+            Part::Failed(e) => AssetState::Failed(e.clone()),
+            _ => AssetState::Loading,
+        };
+        if let AssetState::Failed(_) = own {
+            return own;
+        }
+        let mut state = own;
+        for dep in &slot.dependencies {
+            match self.state_inner(dep.id(), seen) {
+                AssetState::Failed(e) => return AssetState::Failed(e),
+                AssetState::Loading => state = AssetState::Loading,
+                AssetState::Ready => {}
+            }
+        }
+        state
+    }
+
+    /// The error of an asset whose base part failed, also one shown on its placeholder.
+    pub fn error(&self, id: AssetId) -> Option<String> {
+        match &self.slots.get(&id)?.base {
+            Part::Failed(e) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    /// The priority an asset's load runs at, if it is requested.
+    pub fn priority(&self, id: AssetId) -> Option<Priority> {
+        self.slots.get(&id).map(|s| s.priority)
+    }
+
+    /// The loaded base value of an asset; `None` while loading or when it failed, so the
+    /// owning subsystem uses the placeholder.
+    pub fn value(&self, id: AssetId) -> Option<Value> {
+        match &self.slots.get(&id)?.base {
+            Part::Loaded(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether an asset is in memory: requested and not unloaded.
+    pub fn is_loaded(&self, id: AssetId) -> bool {
+        self.slots.contains_key(&id)
+    }
+
+    /// The number of assets in memory.
+    pub fn loaded_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn fail(&mut self, id: AssetId, part: usize, error: String) {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        if part == 0 {
+            if slot.placeholder && self.reported.insert(id) {
+                log::error!("{error}; the placeholder is used for `{}`", slot.name);
+            } else if !slot.placeholder {
+                log::error!("{error}");
+            }
+            slot.base = Part::Failed(error);
+        } else {
+            // A failed detail part leaves the asset at the detail it has (ENG-ASSET-024).
+            log::warn!("{error}");
+            slot.details.insert(part, Part::Failed(error));
+        }
+    }
+
+    fn block_done(
+        &mut self,
+        id: AssetId,
+        generation: u64,
+        part: usize,
+        index: usize,
+        result: Result<Vec<u8>, String>,
+    ) {
+        let Some(slot) = self
+            .slots
+            .get_mut(&id)
+            .filter(|s| s.generation == generation)
+        else {
+            return;
+        };
+        let state = if part == 0 {
+            &mut slot.base
+        } else {
+            match slot.details.get_mut(&part) {
+                Some(p) => p,
+                None => return,
+            }
+        };
+        let bytes = match result {
+            Ok(b) => b,
+            Err(e) => {
+                if !matches!(state, Part::Failed(_)) {
+                    self.fail(id, part, e);
+                }
+                return;
+            }
+        };
+        let Part::Reading { blocks, left } = state else {
+            return;
+        };
+        blocks[index] = Some(bytes);
+        *left -= 1;
+        if *left == 0 {
+            let whole: Vec<u8> = blocks
+                .iter_mut()
+                .flat_map(|b| b.take().unwrap_or_default())
+                .collect();
+            *state = Part::Loading;
+            self.outbox.push(Next {
+                id,
+                generation,
+                stage: Stage::Load {
+                    part,
+                    bytes: Arc::new(whole),
+                },
+            });
+        }
+    }
+
+    fn load_done(
+        &mut self,
+        id: AssetId,
+        generation: u64,
+        part: usize,
+        result: Result<Value, String>,
+    ) {
+        if !self
+            .slots
+            .get(&id)
+            .is_some_and(|s| s.generation == generation)
+        {
+            return;
+        }
+        match result {
+            Err(e) => self.fail(id, part, e),
+            Ok(value) => {
+                if let Some(slot) = self.slots.get_mut(&id) {
+                    if part == 0 {
+                        slot.base = Part::Loaded(value);
+                    } else {
+                        slot.details.insert(part, Part::Loaded(value));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Unloads assets whose last owning handle is gone (ENG-ASSET-014); runs in step 2.
+    fn unload_dropped(&mut self, pool: &mut WorkerPool<Assets>) {
+        loop {
+            let ids: Vec<AssetId> = self.dropped.borrow_mut().drain(..).collect();
+            if ids.is_empty() {
+                return;
+            }
+            for id in ids {
+                let alive = self
+                    .slots
+                    .get(&id)
+                    .is_some_and(|s| s.token.strong_count() > 0);
+                if alive {
+                    continue;
+                }
+                if let Some(slot) = self.slots.remove(&id) {
+                    for (job, _) in slot.jobs {
+                        pool.cancel(job);
+                    }
+                    // Dropping the slot drops its dependencies' handles in turn.
+                    drop(slot.dependencies);
+                }
+            }
+        }
+    }
+
+    fn submit(&mut self, pool: &mut WorkerPool<Assets>) {
+        for next in std::mem::take(&mut self.outbox) {
+            let Some(slot) = self
+                .slots
+                .get(&next.id)
+                .filter(|s| s.generation == next.generation)
+            else {
+                continue;
+            };
+            let class = slot.priority.class();
+            let (id, generation) = (next.id, next.generation);
+            let stage = match next.stage {
+                Stage::Cancel(job, stage) => {
+                    if !pool.cancel(job) {
+                        // Already running or done: its result still arrives.
+                        if let Some(s) = self.slots.get_mut(&id) {
+                            s.jobs.retain(|(j, _)| *j != job);
+                        }
+                        continue;
+                    }
+                    *stage
+                }
+                other => other,
+            };
+            let job = match stage.clone() {
+                Stage::Block { part, index } => {
+                    let Some((package, entry)) = slot.entry.clone() else {
+                        continue;
+                    };
+                    let stack = self.stack.clone();
+                    pool.submit(
+                        class,
+                        move || {
+                            let p = stack.package(package).ok_or("the package is gone")?;
+                            let block = entry
+                                .parts
+                                .get(part)
+                                .and_then(|p| p.blocks.get(index))
+                                .copied()
+                                .ok_or("no such block")?;
+                            p.read_block(&entry, &block).map_err(|e| e.to_string())
+                        },
+                        move |result: Result<Vec<u8>, String>, assets: &mut Assets| {
+                            assets.block_done(id, generation, part, index, result);
+                        },
+                    )
+                }
+                Stage::Load { part, bytes } => {
+                    let kind = slot
+                        .entry
+                        .as_ref()
+                        .and_then(|(_, e)| self.kinds.by_id(e.kind))
+                        .and_then(|k| k.load.clone());
+                    let name = slot.name.clone();
+                    pool.submit(
+                        class,
+                        move || {
+                            let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|b| (*b).clone());
+                            match kind {
+                                Some(load) => load(part, bytes)
+                                    .map_err(|e| format!("the asset `{name}` failed to load: {e}")),
+                                None => Ok(Arc::new(bytes) as Value),
+                            }
+                        },
+                        move |result: Result<Value, String>, assets: &mut Assets| {
+                            assets.load_done(id, generation, part, result);
+                        },
+                    )
+                }
+                Stage::Cancel(..) => continue,
+            };
+            if let Some(s) = self.slots.get_mut(&id) {
+                s.jobs.push((job, stage));
+            }
+        }
+    }
+}
+
+/// Step 2 for assets: applies finished results, unloads assets without owning handles,
+/// and submits the stages that results queued.
+pub fn step2(pool: &mut WorkerPool<Assets>, assets: &mut Assets) {
+    pool.apply_results(assets, || true);
+    assets.unload_dropped(pool);
+    assets.submit(pool);
+}
+
+/// A set of assets requested together, such as everything an area needs. It keeps them
+/// loaded until it is dropped (ENG-ASSET-044).
+#[derive(Debug, Default)]
+pub struct LoadGroup {
+    handles: Vec<OwningHandle>,
+}
+
+impl LoadGroup {
+    /// Requests every asset of the group.
+    pub fn request(assets: &mut Assets, list: &[AssetRef], priority: Priority) -> Self {
+        Self {
+            handles: list.iter().map(|r| assets.request(r, priority)).collect(),
+        }
+    }
+
+    /// Finished assets out of the total; a failed asset counts as finished (ENG-ASSET-018).
+    pub fn progress(&self, assets: &Assets) -> (usize, usize) {
+        let finished = self
+            .handles
+            .iter()
+            .filter(|h| assets.state(h.id()) != AssetState::Loading)
+            .count();
+        (finished, self.handles.len())
+    }
+
+    /// The assets of the group that failed, placeholder or not, with their errors.
+    pub fn failures(&self, assets: &Assets) -> Vec<(AssetId, String)> {
+        self.handles
+            .iter()
+            .filter_map(|h| assets.error(h.id()).map(|e| (h.id(), e)))
+            .collect()
+    }
+
+    /// Raises every asset of the group, as Hold does for the group the player waits for.
+    pub fn raise(&self, assets: &mut Assets, priority: Priority) {
+        for h in &self.handles {
+            assets.raise(h.id(), priority);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

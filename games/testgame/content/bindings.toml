@@ -1,0 +1,12 @@
+# The test game's default bindings (ENG-PLAT-017): hot reloaded in development builds.
+
+[[bindings]]
+id = "on_foot"
+
+[bindings.actions.jump]
+keyboard_mouse = [{ key = "Space", match = "position" }]
+gamepad = [{ button = "south" }]
+
+[bindings.actions.move]
+keyboard_mouse = [{ keys = { up = "W", down = "S", left = "A", right = "D" }, match = "position" }]
+gamepad = [{ stick = "left" }]

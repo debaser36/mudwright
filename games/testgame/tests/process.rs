@@ -336,3 +336,41 @@ fn a_base_package_with_a_damaged_header_is_fatal_naming_it() {
     assert!(stderr.contains("mudwright-damaged-base.pak"), "{stderr}");
     assert_eq!(crash_reports(&dir.0), 0);
 }
+
+// req: ENG-PLAT-017
+#[test]
+fn editing_the_bindings_file_while_running_reloads_the_bindings_within_2_s() {
+    let dir = Dir::new("bindings-reload");
+    let content = dir.0.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    let original = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/content/bindings.toml"
+    ))
+    .unwrap();
+    std::fs::write(content.join("bindings.toml"), &original).unwrap();
+    let child = game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-content-root",
+            content.to_str().unwrap(),
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    assert!(wait_for_log(&dir.0, "main_menu"));
+    let edited = original.replace("key = \"Space\"", "key = \"J\"");
+    assert_ne!(edited, original);
+    let written = Instant::now();
+    std::fs::write(content.join("bindings.toml"), edited).unwrap();
+    let reloaded = wait_for_log(&dir.0, "bindings reloaded");
+    let elapsed = written.elapsed();
+    let log = log_of(&dir.0);
+    kill(child);
+    assert!(reloaded, "{log}");
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    assert!(!log.contains("ERROR"), "{log}");
+}

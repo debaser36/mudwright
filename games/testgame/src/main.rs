@@ -3,7 +3,12 @@
 
 use mudwright::{Game, StateId};
 use mudwright_content::{ContentKind, Field, FieldType, Schema};
-use mudwright_platform::{Binding, KeyMatch, Scancode, Slot, Source, ValueType};
+use mudwright_platform::ValueType;
+
+/// The test game's data content sources, hot reloaded in development builds.
+fn content_root() -> std::path::PathBuf {
+    std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/content"))
+}
 
 /// The test game's registration: on-foot actions with keyboard bindings, and a simulation
 /// that logs the actions it sees.
@@ -13,23 +18,10 @@ fn game() -> Game {
     let jump = game
         .registry
         .add_action(on_foot, "jump", ValueType::Button, false);
-    let movement = game
-        .registry
+    game.registry
         .add_action(on_foot, "move", ValueType::Axis2, false);
-    let mut bindings = mudwright_platform::Bindings::new(&game.registry);
-    bindings.set(jump, Slot::Primary, Some(Binding::key(Scancode::SPACE)));
-    bindings.set(jump, Slot::Secondary, Some(Binding::key(Scancode::J)));
-    bindings.set(
-        movement,
-        Slot::Primary,
-        Some(Binding::new(Source::KeyVector {
-            up: KeyMatch::Position(Scancode::W),
-            down: KeyMatch::Position(Scancode::S),
-            left: KeyMatch::Position(Scancode::A),
-            right: KeyMatch::Position(Scancode::D),
-        })),
-    );
-    game.bindings = bindings;
+    // The default bindings are data content (ENG-PLAT-017).
+    game.content_sources = Some(content_root());
     game.content_kinds.register(ContentKind {
         name: "item".to_owned(),
         schema: Schema::new(vec![

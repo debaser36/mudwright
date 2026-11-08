@@ -2,10 +2,11 @@
 //! (ENG-PLAT, File system paths; ENG-LOOP, Frame sequence and Exit; ENG-ARCH, Test hooks).
 
 use std::ffi::OsString;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mudwright_assets::{ShippedPackage, open_shipped};
-use mudwright_content::{KindRegistry, LogicRegistry, cook_content_mode};
+use mudwright_content::{KindRegistry, LogicRegistry, bindings_kind, cook_content_mode};
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
@@ -14,8 +15,9 @@ use mudwright_platform::{
     sleep_until,
 };
 
+use crate::content::{DevContent, content_bindings, touches_bindings};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
-use crate::runner::{FrameSteps, Runner, TickCx};
+use crate::runner::{DEVELOPMENT, FrameSteps, Runner, TickCx};
 use crate::states::{FatalError, Request, StateId, States};
 use crate::timing::TickSettings;
 
@@ -32,7 +34,7 @@ pub struct Game {
     pub tick: TickSettings,
     /// The actions and action sets.
     pub registry: ActionRegistry,
-    /// The default bindings, until the content crate supplies them (ENG-DATA).
+    /// The default bindings when the data content holds no `bindings` entry.
     pub bindings: Bindings,
     /// The application states.
     pub states: States,
@@ -44,6 +46,8 @@ pub struct Game {
     pub content_kinds: KindRegistry,
     /// The query functions and effect types content may name.
     pub logic: LogicRegistry,
+    /// The data content sources a development build loads and hot reloads, if any.
+    pub content_sources: Option<std::path::PathBuf>,
 }
 
 impl Game {
@@ -63,6 +67,7 @@ impl Game {
             packages: Vec::new(),
             content_kinds: KindRegistry::with_engine_kinds(),
             logic: LogicRegistry::new(),
+            content_sources: None,
         }
     }
 }
@@ -86,6 +91,8 @@ pub struct TestHooks {
     pub panic_at_frame: Option<u64>,
     /// Extra required packages, by file name, to test missing ones (ENG-LOOP-048).
     pub require_packages: Vec<String>,
+    /// Another data content source root, to hot reload a copy (ENG-PLAT-017).
+    pub content_root: Option<String>,
     /// The hook options given without [`TEST_HOOKS`], ignored.
     pub ignored: Vec<String>,
 }
@@ -116,6 +123,9 @@ impl TestHooks {
                     if let Some(name) = args.next().and_then(|v| v.into_string().ok()) {
                         hooks.require_packages.push(name);
                     }
+                }
+                "--test-content-root" => {
+                    hooks.content_root = args.next().and_then(|v| v.into_string().ok());
                 }
                 _ => {
                     rest.push(arg);
@@ -178,6 +188,9 @@ fn cook_mode(game: &Game, args: &[OsString]) -> i32 {
 
 /// Runs the game with the given arguments and returns its exit code.
 pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
+    // The engine's content kinds that need the game's registrations.
+    game.content_kinds
+        .register(bindings_kind(Arc::new(game.registry.clone())));
     if args.first().is_some_and(|a| a == COOK_CONTENT) {
         return cook_mode(&game, &args[1..]);
     }
@@ -255,6 +268,30 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
     };
 
+    // Boot: data content from sources in a development build.
+    let kinds = Arc::new(std::mem::take(&mut game.content_kinds));
+    let logic = Arc::new(std::mem::take(&mut game.logic));
+    let sources = hooks
+        .content_root
+        .clone()
+        .map(std::path::PathBuf::from)
+        .or_else(|| game.content_sources.clone())
+        .filter(|_| DEVELOPMENT);
+    let mut content = sources.map(|root| {
+        let (content, errors) = DevContent::boot(&root, kinds.clone(), logic.clone());
+        for e in errors {
+            log::error!("{e}");
+        }
+        content
+    });
+    if let Some(b) = content
+        .as_ref()
+        .and_then(DevContent::store)
+        .and_then(|s| content_bindings(s, &game.registry))
+    {
+        game.bindings = b;
+    }
+
     let states = std::mem::take(&mut game.states);
     let mut runner = Runner::new(states, game.registry.clone(), game.tick);
     if let Err(errors) = runner.mapper.set_bindings(game.bindings.clone()) {
@@ -273,6 +310,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         let start = Instant::now();
         let frame_time = baseline.map_or(Duration::ZERO, |b| start - b);
         baseline = Some(start);
+        if let Some(c) = &mut content {
+            c.poll(start, &mut pool);
+        }
         let mut steps = AppSteps {
             platform: &mut platform,
             events: Vec::new(),
@@ -281,6 +321,20 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         };
         let report = runner.frame(frame_time, &mut steps);
         let events = steps.events;
+        // A reload batch applied in step 2: kinds pick up their new content. New bindings
+        // apply at the next step 1 (ENG-PLAT-017).
+        if let Some(reload) = content.as_mut().and_then(DevContent::take_applied)
+            && touches_bindings(&reload)
+            && let Some(store) = content.as_ref().and_then(DevContent::store)
+        {
+            let bindings =
+                content_bindings(store, &game.registry).unwrap_or_else(|| game.bindings.clone());
+            if let Err(errors) = runner.mapper.set_bindings(bindings) {
+                log::error!("the reloaded bindings are invalid: {errors:?}");
+            } else {
+                log::info!("bindings reloaded");
+            }
+        }
 
         // Close requests and OS quit requests.
         let mut ended = None;

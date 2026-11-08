@@ -136,7 +136,6 @@ ENG-PLAT-013 = { reason = "hardware", note = "reconnecting under a new instance 
 ENG-PLAT-014 = { reason = "later:M17", note = "the mapper tracks and reports the last-used type; the test game switching prompts needs the screens (M17); gyroscope readings are not reported yet (ENG-PLAT-012)" }
 ENG-PLAT-015 = { reason = "later:M17", note = "repeats never reach ticks, checked on the mapper; Backspace repeating in a text field needs the UI toolkit (M17)" }
 ENG-PLAT-016 = { reason = "later:M22", note = "compile-fail test and scripted snapshots; the test game moving, attacking, and talking from scripted actions comes with M22" }
-ENG-PLAT-017 = { reason = "later:M5", note = "new bindings apply while running, unbinding held inputs without edges, and the bindings content kind parses into them; missing: the content hot reload and the test game bindings file (M5)" }
 ENG-PLAT-019 = { reason = "later:M17", note = "overrides apply on top of unchanged defaults; storing them with the settings, the rebinding screen, and the restart come with ENG-UI Storage (M17)" }
 ENG-PLAT-020 = { reason = "later:M17", note = "checked on the mapper with screen reads and consumption; the test game dialogue screen picking a reply with E comes with the screens (M17)" }
 ENG-PLAT-021 = { reason = "later:M17", note = "the check, the conflict query, and the bindings file reporting file and line are tested; missing: the rebinding screen (M17)" }

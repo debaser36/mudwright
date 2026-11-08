@@ -102,6 +102,8 @@ struct Slot {
     dependencies: Vec<OwningHandle>,
     placeholder: bool,
     jobs: Vec<(JobHandle, Stage)>,
+    /// In development builds, the cooked asset its parts load from.
+    cooked: Option<Arc<crate::package::CookedAsset>>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +117,8 @@ enum Stage {
         part: usize,
         bytes: Arc<Vec<u8>>,
         list: Option<usize>,
+        /// A hot reload: on failure the previous version stays.
+        reload: bool,
     },
     /// Cancel a queued job and submit its stage again at the slot's new priority.
     Cancel(JobHandle, Box<Stage>),
@@ -152,6 +156,9 @@ pub struct Assets {
     read_log: Vec<(usize, AssetId, usize)>,
     next_generation: u64,
     reported: BTreeSet<AssetId>,
+    reloaded: Vec<AssetId>,
+    #[cfg(debug_assertions)]
+    dev: Option<dev::DevSource>,
 }
 
 impl Assets {
@@ -168,6 +175,9 @@ impl Assets {
             read_log: Vec::new(),
             next_generation: 0,
             reported: BTreeSet::new(),
+            reloaded: Vec::new(),
+            #[cfg(debug_assertions)]
+            dev: None,
         }
     }
 
@@ -189,6 +199,10 @@ impl Assets {
         let generation = self.next_generation;
         self.next_generation += 1;
         let entry = self.stack.locate(id);
+        #[cfg(debug_assertions)]
+        if entry.is_none() && self.dev.is_some() {
+            return self.request_dev(asset, priority, token);
+        }
         let placeholder = entry
             .as_ref()
             .and_then(|(_, e)| self.kinds.by_id(e.kind))
@@ -204,6 +218,7 @@ impl Assets {
             dependencies: Vec::new(),
             placeholder,
             jobs: Vec::new(),
+            cooked: None,
         };
         match entry {
             None => {
@@ -253,6 +268,7 @@ impl Assets {
                 dependencies: Vec::new(),
                 placeholder: false,
                 jobs: Vec::new(),
+                cooked: None,
             },
         );
         OwningHandle(token)
@@ -271,6 +287,7 @@ impl Assets {
                     part,
                     bytes: Arc::new(Vec::new()),
                     list: None,
+                    reload: false,
                 },
             });
             return Part::Loading;
@@ -465,6 +482,7 @@ impl Assets {
                     part,
                     bytes: Arc::new(whole),
                     list,
+                    reload: false,
                 },
             });
         }
@@ -496,6 +514,33 @@ impl Assets {
                 }
             }
         }
+    }
+
+    /// A reloaded version finished loading: swap it in, dropping the detail parts, or keep
+    /// the previous version and report the error (ENG-ASSET-038).
+    fn reload_done(&mut self, id: AssetId, generation: u64, result: Result<Value, String>) {
+        let Some(slot) = self
+            .slots
+            .get_mut(&id)
+            .filter(|s| s.generation == generation)
+        else {
+            return;
+        };
+        match result {
+            Ok(value) => {
+                slot.base = Part::Loaded(value);
+                slot.details.clear();
+                log::info!("reloaded `{}`", slot.name);
+                self.reloaded.push(id);
+            }
+            Err(e) => log::error!("{e}; the previous version stays"),
+        }
+    }
+
+    /// Assets whose contents a hot reload swapped since the last call, so their
+    /// subsystems request detail parts again.
+    pub fn take_reloaded(&mut self) -> Vec<AssetId> {
+        std::mem::take(&mut self.reloaded)
     }
 
     /// Unloads assets whose last owning handle is gone (ENG-ASSET-014); runs in step 2.
@@ -541,6 +586,24 @@ impl Assets {
                     continue;
                 };
                 if slot.details.contains_key(&part) {
+                    continue;
+                }
+                if let Some(cooked) = slot.cooked.clone() {
+                    let Some(bytes) = cooked.parts.get(part) else {
+                        continue;
+                    };
+                    let generation = slot.generation;
+                    slot.details.insert(part, Part::Loading);
+                    self.outbox.push(Next {
+                        id,
+                        generation,
+                        stage: Stage::Load {
+                            part,
+                            bytes: Arc::new(bytes.clone()),
+                            list: Some(l),
+                            reload: false,
+                        },
+                    });
                     continue;
                 }
                 let Some((_, entry)) = slot.entry.clone() else {
@@ -666,11 +729,18 @@ impl Assets {
                         },
                     )
                 }
-                Stage::Load { part, bytes, .. } => {
+                Stage::Load {
+                    part,
+                    bytes,
+                    reload,
+                    ..
+                } => {
                     let kind = slot
                         .entry
                         .as_ref()
-                        .and_then(|(_, e)| self.kinds.by_id(e.kind))
+                        .map(|(_, e)| e.kind)
+                        .or(slot.cooked.as_ref().map(|c| c.kind))
+                        .and_then(|k| self.kinds.by_id(k))
                         .and_then(|k| k.load.clone());
                     let name = slot.name.clone();
                     pool.submit(
@@ -684,7 +754,11 @@ impl Assets {
                             }
                         },
                         move |result: Result<Value, String>, assets: &mut Assets| {
-                            assets.load_done(id, generation, part, result);
+                            if reload {
+                                assets.reload_done(id, generation, result);
+                            } else {
+                                assets.load_done(id, generation, part, result);
+                            }
                         },
                     )
                 }
@@ -703,6 +777,8 @@ pub fn step2(pool: &mut WorkerPool<Assets>, assets: &mut Assets) {
     pool.apply_results(assets, || true);
     assets.unload_dropped(pool);
     assets.submit(pool);
+    #[cfg(debug_assertions)]
+    assets.submit_cooks(pool);
 }
 
 /// A set of assets requested together, such as everything an area needs. It keeps them
@@ -746,5 +822,7 @@ impl LoadGroup {
     }
 }
 
+#[cfg(debug_assertions)]
+mod dev;
 #[cfg(test)]
 mod tests;

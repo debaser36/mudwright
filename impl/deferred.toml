@@ -28,10 +28,22 @@ ENG-ASSET-012 = { reason = "later:M22", note = "a deleted cache gives the same r
 ENG-ASSET-013 = { reason = "later:M22", note = "release builds read packages through the stack; the benchmark scene with a file access log comes with M22" }
 ENG-ASSET-017 = { reason = "later:M11", note = "readiness waits for dependencies, and a corrupt dependency with a placeholder counts as ready; a mesh showing the placeholder needs render (M11)" }
 ENG-ASSET-021 = { reason = "later:M11", note = "a corrupt asset with a placeholder counts as ready, its load function isn't called, and one error names it; the object showing the placeholder needs render (M11)" }
+ENG-ASSET-022 = { reason = "later:M6", note = "a failed asset with a placeholder counts as ready in load groups; Loading and Hold come with areas (M6)" }
 ENG-ASSET-023 = { reason = "later:M17", note = "a changed byte in a stored block fails its checksum, naming the asset, before decompression; the per-kind check that no load function is called needs the kinds, registered by render (M11) to the UI (M17)" }
+ENG-ASSET-025 = { reason = "later:M12", note = "an asset being cooked isn't ready, so a load group waits for it; the test game first frame of Play with the character on the ground needs movement (M12)" }
+ENG-ASSET-026 = { reason = "ref-machine", note = "block jobs handle at most 1 MiB each; the 5 ms 99.9th-percentile job length is measured on the reference machine" }
+ENG-ASSET-027 = { reason = "ref-machine", note = "the 300 MB/s sustained streaming rate is measured on the reference machine" }
+ENG-ASSET-028 = { reason = "later:M22", note = "step 2 applies asset results through the pool; the per-frame slice over a benchmark scene run comes with M22" }
 ENG-ASSET-029 = { reason = "later:M6", note = "readiness counts base parts only, so an asset is ready without its detail parts; Hold ending on a teleport needs areas (M6)" }
+ENG-ASSET-037 = { reason = "later:M17", note = "a changed source of a loaded asset is cooked, loaded, and swapped in place with handles kept; every asset kind of the test game comes with the subsystems up to the UI (M17)" }
+ENG-ASSET-038 = { reason = "later:M11", note = "a changed asset that fails to load keeps the previous version and reports the error; the texture on screen needs render (M11)" }
+ENG-ASSET-039 = { reason = "later:M22", note = "the file watcher and on-demand cooking are compiled only into debug_assertions builds; the release build system-call trace comes with M22" }
 ENG-ASSET-040 = { reason = "later:M20", note = "a changed .bin, settings, or format version cooks again; reaching the running game needs hot reload, and the cooked mod mods (M20)" }
 ENG-ASSET-045 = { reason = "later:M16", note = "wish lists have their own priority and read limit, and an urgent list loads beside a full background one; a track playing without a gap during Hold needs audio (M16)" }
+ENG-ASSET-046 = { reason = "later:M6", note = "a failed asset of a kind without a placeholder fails its dependents; the load failure for the surroundings needs areas (M6)" }
+ENG-ASSET-047 = { reason = "later:M5", note = "data content entries come with ENG-DATA (M5)" }
+ENG-ASSET-048 = { reason = "later:M22", note = "a changed source of a failed asset retries it in a development build; the release build reading a corrupt asset once comes with M22" }
+ENG-ASSET-049 = { reason = "later:M22", note = "cook jobs run at most half the workers at once (2 of 4); the test game first start per-job log comes with its scenes (M22)" }
 ENG-ASSET-050 = { reason = "later:M22", note = "required packages missing or damaged are fatal naming them, optional ones are skipped, and the test game exits non-zero on a missing one; a release build of the test game with its own packages comes with M22" }
 ENG-ASSET-051 = { reason = "later:M20", note = "cooked mod packages come with mods (M20)" }
 ENG-ASSET-052 = { reason = "later:M20", note = "a request for an asset that doesn't exist fails naming it; a save naming a disabled mod's asset needs saves (M7) and mods (M20)" }

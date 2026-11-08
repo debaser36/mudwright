@@ -167,6 +167,30 @@ impl<'a> Cooker<'a> {
         report
     }
 
+    /// Cooks one source file, as on-demand cooking does: the rules files above it apply,
+    /// and the cache is used where its inputs are unchanged. Returns whether it cooked.
+    pub fn cook_one(&self, file: &Path) -> Result<(CookResult, bool), String> {
+        let path = LogicalPath::of_source(file).map_err(|e| format!("{}: {e}", shown(file)))?;
+        let mut rules = RuleSet::new();
+        let mut dirs: Vec<&Path> = file.ancestors().skip(1).collect();
+        dirs.reverse();
+        for dir in dirs {
+            let rules_file = dir.join(RULES_FILE);
+            if let Ok(text) = std::fs::read_to_string(self.root.join(&rules_file)) {
+                let parsed =
+                    parse_rules(&shown(&rules_file), &text, self.kinds).map_err(|errors| {
+                        errors
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    })?;
+                rules.insert(dir, parsed);
+            }
+        }
+        self.cook_file(file, &path, &rules)
+    }
+
     fn kind_of(&self, file: &Path) -> Option<&AssetKind> {
         self.kinds.for_extension(file.extension()?.to_str()?)
     }

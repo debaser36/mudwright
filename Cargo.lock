@@ -159,6 +159,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "mudwright-assets",
+ "mudwright-content",
  "mudwright-core",
  "mudwright-platform",
 ]
@@ -180,8 +181,11 @@ name = "mudwright-content"
 version = "0.1.0"
 dependencies = [
  "log",
+ "mudwright-assets",
  "mudwright-core",
+ "mudwright-platform",
  "toml",
+ "twox-hash",
 ]
 
 [[package]]
@@ -362,6 +366,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "mudwright",
+ "mudwright-content",
  "mudwright-core",
  "mudwright-ecs",
  "mudwright-platform",

@@ -74,6 +74,7 @@ pub struct Runner {
     ticks: u64,
     screen_sets: Vec<Vec<ActionSetId>>,
     enabled: EnabledSets,
+    end_hold: bool,
 }
 
 impl Runner {
@@ -89,9 +90,16 @@ impl Runner {
             ticks: 0,
             screen_sets: Vec::new(),
             enabled: EnabledSets::default(),
+            end_hold: false,
         };
         runner.update_sets();
         runner
+    }
+
+    /// Ends Hold at the next step 0, once the surroundings the player needs are loaded
+    /// (ENG-LOOP-032).
+    pub fn end_hold(&mut self) {
+        self.end_hold = true;
     }
 
     /// Queues a request made outside a tick, for the next frame's step 0.
@@ -145,7 +153,13 @@ impl Runner {
     /// and the ticks.
     pub fn frame(&mut self, frame_time: Duration, steps: &mut dyn FrameSteps) -> FrameReport {
         let mut report = FrameReport::default();
-        // Step 0: the batch made outside a tick, then freeze, unfreeze, and step.
+        // Step 0: Hold ending, the batch made outside a tick, then freeze, unfreeze, and
+        // step.
+        if std::mem::take(&mut self.end_hold)
+            && let Some(applied) = self.states.end_hold()
+        {
+            self.after_transition(&applied, &mut report);
+        }
         let batch = std::mem::take(&mut self.requests);
         if let Some(applied) = self.states.resolve(batch) {
             self.after_transition(&applied, &mut report);

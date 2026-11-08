@@ -5,6 +5,7 @@ pub mod app;
 pub mod content;
 pub mod exit;
 pub mod runner;
+pub mod session;
 pub mod states;
 pub mod timing;
 
@@ -12,6 +13,9 @@ pub use app::{COOK_CONTENT, Game, Simulation, TEST_HOOKS, TestHooks, fatal, run,
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, FrameSteps, Runner, TickCx};
+pub use session::{
+    Focus, GATE_WARNING, LOAD_SET_TICKS, PLAY_SLICE, PLAYER_ID, ReadyGate, Session, WorldSource,
+};
 pub use states::{
     Applied, FatalError, Hook, HookCx, LoadTarget, PayloadDecl, Request, RequestKind,
     RequestStatus, ShownError, StateDecl, StateId, States, Target, Ticket,

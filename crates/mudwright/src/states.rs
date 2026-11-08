@@ -431,6 +431,12 @@ impl States {
         self.states[state.index()].decl.action_sets = sets;
     }
 
+    /// Sets the engine's own on-enter work for a built-in state, which runs before the
+    /// game's hook (ENG-LOOP-060).
+    pub fn engine_on_enter(&mut self, state: StateId, hook: Hook) {
+        self.states[state.index()].decl.on_enter = Some(hook);
+    }
+
     /// Adds the game's on-enter hook to a built-in state; it runs after the engine's work.
     pub fn on_enter(&mut self, state: StateId, hook: Hook) {
         self.states[state.index()].game_enter = Some(hook);

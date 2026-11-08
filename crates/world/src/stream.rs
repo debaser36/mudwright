@@ -112,6 +112,8 @@ pub(crate) struct Area {
     pub(crate) arrivals: Vec<u64>,
     /// Whether its live entities' holders were re-checked before unloading.
     pub(crate) rechecked: bool,
+    /// Why it failed, if it did.
+    error: Option<String>,
 }
 
 fn number(v: &Value) -> f32 {
@@ -268,14 +270,21 @@ impl Streaming {
             match self.areas.get_mut(&info.id) {
                 None if relation != Relation::Unwanted => {
                     let area = Self::start(info, assets, reader, false);
+                    self.note_failure(&area, relation);
                     self.areas.insert(info.id.clone(), area);
                 }
                 Some(a) if a.stage == AreaStage::Unloading && relation != Relation::Unwanted => {
                     a.again = true;
                 }
-                Some(a) if a.stage == AreaStage::Failed && relation == Relation::Required => {
+                Some(a)
+                    if a.stage == AreaStage::Failed
+                        && relation == Relation::Required
+                        && !a.retry =>
+                {
                     // A failed area loads again once required, reading its assets afresh.
-                    *a = Self::start(info, assets, reader, true);
+                    let area = Self::start(info, assets, reader, true);
+                    self.note_failure(&area, relation);
+                    self.areas.insert(info.id.clone(), area);
                 }
                 _ => {}
             }
@@ -306,10 +315,22 @@ impl Streaming {
         }
     }
 
+    /// A required area that failed at once, its entry unreadable, is a load failure.
+    fn note_failure(&mut self, area: &Area, relation: Relation) {
+        if area.stage == AreaStage::Failed
+            && relation == Relation::Required
+            && let Some(e) = &area.error
+        {
+            self.load_failures.push(e.clone());
+        }
+    }
+
     fn start(info: &AreaInfo, assets: &mut Assets, reader: &dyn PlaceReader, retry: bool) -> Area {
         let failed = |message: String| {
-            log::error!("the area `{}` failed to load: {message}", info.id);
+            let message = format!("the area `{}` failed to load: {message}", info.id);
+            log::error!("{message}");
             Area {
+                error: Some(message),
                 stage: AreaStage::Failed,
                 group: None,
                 placed: Vec::new(),
@@ -347,6 +368,7 @@ impl Streaming {
             retry,
             arrivals: Vec::new(),
             rechecked: false,
+            error: None,
         }
     }
 
@@ -364,8 +386,14 @@ impl Streaming {
     /// Whether every required area is loaded: the surroundings the player needs, terrain
     /// aside (ENG-WORLD, Surroundings the player needs).
     pub fn surroundings_loaded(&self) -> bool {
+        self.surroundings_loaded_at(self.focus)
+    }
+
+    /// The same, measured from where the focus is now: the Hold check runs every tick and
+    /// doesn't wait for the next load-set update (ENG-WORLD, Surroundings the player needs).
+    pub fn surroundings_loaded_at(&self, focus: Vec3) -> bool {
         self.table.areas.values().all(|info| {
-            self.relation(info, self.focus) != Relation::Required
+            self.relation(info, focus) != Relation::Required
                 || self.stage(&info.id) == Some(AreaStage::Loaded)
         })
     }
@@ -474,6 +502,7 @@ impl Streaming {
                                 group: area.group.take(),
                                 arrivals: Vec::new(),
                                 rechecked: false,
+                                error: None,
                             };
                             area.queue = self.spawn_order(&info.id.clone(), &area);
                             self.areas.insert(id, area);

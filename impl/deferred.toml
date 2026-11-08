@@ -32,19 +32,17 @@ ENG-ASSET-013 = { reason = "later:M22", note = "release builds read packages thr
 ENG-ASSET-016 = { reason = "ref-machine", note = "tested: with every read delayed 500 ms, requests and the frame wait for none of them, and requests read nothing; the 1 ms bound for 1,000 requests and the hitch check are measured on the reference machine with MUDWRIGHT_REQUEST_BENCH set, in a development and a release build" }
 ENG-ASSET-017 = { reason = "later:M11", note = "readiness waits for dependencies, and a corrupt dependency with a placeholder counts as ready; a mesh showing the placeholder needs render (M11)" }
 ENG-ASSET-021 = { reason = "later:M11", note = "a corrupt asset with a placeholder counts as ready, its load function isn't called, and one error names it; the object showing the placeholder needs render (M11)" }
-ENG-ASSET-022 = { reason = "later:M6", note = "a failed asset with a placeholder counts as ready in load groups; Loading and Hold come with areas (M6)" }
 ENG-ASSET-023 = { reason = "later:M17", note = "a changed byte in a stored block fails its checksum, naming the asset, before decompression; the per-kind check that no load function is called needs the kinds, registered by render (M11) to the UI (M17)" }
 ENG-ASSET-025 = { reason = "later:M12", note = "an asset being cooked isn't ready, so a load group waits for it; the test game first frame of Play with the character on the ground needs movement (M12)" }
 ENG-ASSET-026 = { reason = "ref-machine", note = "block jobs handle at most 1 MiB each; the 5 ms 99.9th-percentile job length is measured on the reference machine" }
 ENG-ASSET-027 = { reason = "ref-machine", note = "the 300 MB/s sustained streaming rate is measured on the reference machine" }
 ENG-ASSET-028 = { reason = "later:M22", note = "tested: step 2 applies results only within the slice it is given, leftovers wait; missing: the per-frame slice over a benchmark scene run (M22)" }
-ENG-ASSET-029 = { reason = "later:M6", note = "readiness counts base parts only, so an asset is ready without its detail parts; Hold ending on a teleport needs areas (M6)" }
+ENG-ASSET-029 = { reason = "later:M11", note = "load groups count base parts only, so Hold ends when they are loaded (tested with ENG-ASSET); missing: the area showing its low mip levels with detail parts delayed, which needs rendering (M11)" }
 ENG-ASSET-037 = { reason = "later:M17", note = "a changed source of a loaded asset is cooked, loaded, and swapped in place with handles kept; every asset kind of the test game comes with the subsystems up to the UI (M17)" }
 ENG-ASSET-038 = { reason = "later:M11", note = "a changed asset that fails to load keeps the previous version and reports the error; the texture on screen needs render (M11)" }
 ENG-ASSET-039 = { reason = "later:M22", note = "the file watcher and on-demand cooking are compiled only into debug_assertions builds; the release build system-call trace comes with M22" }
 ENG-ASSET-040 = { reason = "later:M20", note = "a changed .bin, settings, or format version cooks again; reaching the running game needs hot reload, and the cooked mod mods (M20)" }
 ENG-ASSET-045 = { reason = "later:M16", note = "wish lists have their own priority and read limit, and an urgent list loads beside a full background one; a track playing without a gap during Hold needs audio (M16)" }
-ENG-ASSET-046 = { reason = "later:M6", note = "a failed asset of a kind without a placeholder fails its dependents; the load failure for the surroundings needs areas (M6)" }
 ENG-ASSET-048 = { reason = "later:M22", note = "a changed source of a failed asset retries it in a development build; the release build reading a corrupt asset once comes with M22" }
 ENG-ASSET-049 = { reason = "later:M22", note = "cook jobs run at most half the workers at once (2 of 4); the test game first start per-job log comes with its scenes (M22)" }
 ENG-ASSET-050 = { reason = "later:M22", note = "required packages missing or damaged are fatal naming them, optional ones are skipped, and the test game exits non-zero on a missing one; a release build of the test game with its own packages comes with M22" }
@@ -78,7 +76,7 @@ ENG-DATA-021 = { reason = "blocked:Q-026", note = "tested: a seeded robustness p
 ENG-DATA-026 = { reason = "later:M10", note = "tested: compiled effects and conditions survive the cooked form unchanged; missing: the same effect list written in the dialogue syntax, which comes with dialogue (M10)" }
 ENG-DATA-033 = { reason = "later:M20", note = "tested: the stack reports the disabled mod with its errors; missing: the mod list screen, with mods (M20) and screens (M17)" }
 ENG-DATA-034 = { reason = "later:M22", note = "tested: a syntax error in the fourth of 5 entries drops all 5 with one error at its position; missing: the test game reaching Play with it, which comes with its scenes (M22)" }
-ENG-DATA-042 = { reason = "later:M6", note = "dropping invalid entries is tested (ENG-DATA-011); Loading with a dropped test item and a dropped place entry under the start position need places and the surroundings check (ENG-WORLD, M6)" }
+ENG-DATA-042 = { reason = "later:M8", note = "tested: a dropped place entry under the start position ends Loading in Main menu with an error naming it; missing: a dropped test item leaving Loading to end normally, which needs items (M8)" }
 ENG-DATA-049 = { reason = "later:M20", note = "tested: the mod cooker reuses its cached result while the build, the shipped entries, the mod list, and the mod sources are unchanged, and a changed effect signature cooks the mod again and disables it with the error; missing: a release build of the test game doing this across restarts at Boot, which comes with mods (M20)" }
 ENG-DATA-053 = { reason = "later:M20", note = "tested over sources and, with no game sources, over the decoded game entries: the game quest keeps using the named condition by name, which is the mod replacement; missing: a release build of the test game doing this at Boot, with mods (M20)" }
 ENG-DATA-054 = { reason = "later:M20", note = "tested over sources and, with no game sources, over the decoded game entries: a mod that retypes a variable a game entry uses is disabled naming that entry; missing: a release build of the test game doing this at Boot, with mods (M20)" }
@@ -87,10 +85,8 @@ ENG-DATA-059 = { reason = "later:M7", note = "tested: a reference variable holdi
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses the core and ECS crates in its tests but has no main loop to run on the engine yet (M3); benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }
 ENG-LOOP-008 = { reason = "later:M22", note = "freeze and step requests are ignored with a warning in release builds; the test hook script rejecting them (M22) and the console command list (M21) come later" }
-ENG-LOOP-009 = { reason = "later:M6", note = "a load failure in Hold entering Main menu is resolved by the state machine; corrupted area data and teleports need areas (M6)" }
 ENG-LOOP-010 = { reason = "later:M7", note = "saves held back while the surroundings are missing need saves (M7)" }
 ENG-LOOP-011 = { reason = "later:M7", note = "Exit waits while saves are pending or jobs run, then shows its reports until confirmed, and ends with its exit code; the save write slowed by a test hook and the complete save file need saves (M7)" }
-ENG-LOOP-012 = { reason = "later:M6", note = "Loading entering Play when the surroundings are loaded and the ready gates pass needs world loading (M6)" }
 ENG-LOOP-013 = { reason = "later:M17", note = "the pre-tick queue needs deferred effects (M5) and UI commands (M17)" }
 ENG-LOOP-014 = { reason = "later:M19", note = "the edit-mode snapshot of a play test comes with the editor (M19)" }
 ENG-LOOP-019 = { reason = "later:M7", note = "held-back saves dropped on entering Exit need saves (M7)" }
@@ -100,14 +96,9 @@ ENG-LOOP-022 = { reason = "later:M7", note = "rejecting save requests needs save
 ENG-LOOP-023 = { reason = "later:M7", note = "the deferred-effect queue in saves needs effects (M5) and saves (M7)" }
 ENG-LOOP-024 = { reason = "later:M7", note = "the save check before unloading needs saves (M7)" }
 ENG-LOOP-025 = { reason = "later:M7", note = "a load failure in Loading entering Main menu is resolved by the state machine; a save referring to a corrupted area needs saves (M7) and areas (M6)" }
-ENG-LOOP-027 = { reason = "later:M6", note = "ready gates come with world loading (M6)" }
-ENG-LOOP-028 = { reason = "later:M6", note = "ready gates come with world loading (M6)" }
 ENG-LOOP-030 = { reason = "later:M7", note = "writing a pending save in Exit needs saves (M7)" }
-ENG-LOOP-032 = { reason = "later:M6", note = "Hold ends by a resume or the carried request, and Paused during Hold stays current; a teleport whose area finishes loading in step 2 needs areas (M6)" }
 ENG-LOOP-033 = { reason = "later:M20", note = "Boot waits for base content (M4) and the mod cook (M20)" }
 ENG-LOOP-036 = { reason = "later:M17", note = "unloading clears the deferred-effect queue (M5) and the UI commands (M17)" }
-ENG-LOOP-037 = { reason = "later:M6", note = "Exit cancelling loading jobs needs world loading (M6)" }
-ENG-LOOP-038 = { reason = "later:M6", note = "failed prefetches need areas (M6)" }
 ENG-LOOP-039 = { reason = "later:M7", note = "a failed save write in Exit needs saves (M7); Exit already reports failed saves before exiting non-zero" }
 ENG-LOOP-040 = { reason = "later:M19", note = "stopping a play test and restoring the snapshot comes with the editor (M19)" }
 ENG-LOOP-042 = { reason = "later:M19", note = "Main menu becomes Edit during a play test, keeping its payload, also for a load failure in Hold; a play test and its error display come with the editor (M19)" }
@@ -116,14 +107,12 @@ ENG-LOOP-044 = { reason = "later:M7", note = "a fatal error is shown after pendi
 ENG-LOOP-045 = { reason = "later:M7", note = "pending saves need saves (M7)" }
 ENG-LOOP-046 = { reason = "later:M11", note = "a hold request outranks a game request in the same batch, and Hold then applies the converted request; no frame drawing geometry from the unloaded area needs render (M11)" }
 ENG-LOOP-050 = { reason = "later:M7", note = "fatal errors of every Exit request are kept in request order, also ones made in Exit; showing them after a slowed save write needs saves (M7)" }
-ENG-LOOP-051 = { reason = "later:M6", note = "ticking requests become Hold while the surroundings are missing, carrying payload and resume; teleports into unloaded areas need areas (M6)" }
 ENG-LOOP-052 = { reason = "later:M20", note = "the mod cook in Boot comes with mods (M20)" }
 ENG-LOOP-053 = { reason = "later:M11", note = "drawing no world geometry while the surroundings are missing needs render (M11)" }
 ENG-LOOP-055 = { reason = "later:M11", note = "the factor keeps its value in frames without ticks and resets to 0 with the world; drawn positions of a moving entity need render extract (M11)" }
 ENG-LOOP-056 = { reason = "later:M17", note = "queued UI commands come with the UI (M17)" }
 ENG-LOOP-058 = { reason = "later:M7", note = "one pending save per slot needs saves (M7)" }
 ENG-LOOP-059 = { reason = "later:M7", note = "the exit code is 0 unless a save failed, was dropped, or was abandoned, or a fatal error came; quits with real failed and dropped saves need saves (M7)" }
-ENG-LOOP-060 = { reason = "later:M6", note = "engine unloading runs before the game hook on enter, and Exit hook runs before the logged subsystem shutdown; hooks finding no world entity need the world (M6)" }
 ENG-PLAT-001 = { reason = "later:M17", note = "windows open natively on Weston without DISPLAY and on Xvfb, and the log names the server; the test game reaching its main menu and accepting input needs M3 and M17" }
 ENG-PLAT-002 = { reason = "later:M22", note = "the glibc-floor build path, its symbol-version and DT_NEEDED checks, and the runs on Ubuntu 20.04 and Fedora come with the release build of the test game (M22); the test game reaches no main menu before M17" }
 ENG-PLAT-003 = { reason = "blocked:Q-025", note = "the Windows cross-build needs cargo-xwin, which accepts Microsoft licenses; until Q-025 is answered, Windows builds come from the CI runner" }

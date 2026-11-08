@@ -294,7 +294,7 @@ fn a_destroyed_entity_doesnt_spawn_again_and_resolves_as_gone() {
     assert_eq!(f.world.entity_count(), 5);
 }
 
-// req: ENG-WORLD-024
+// req: ENG-WORLD-024, ENG-WORLD-041
 #[test]
 fn an_unchanged_entity_spawned_during_play_is_stored_and_returns() {
     let mut f = Fixture::new(&place(
@@ -308,7 +308,11 @@ fn an_unchanged_entity_spawned_during_play_is_stored_and_returns() {
     f.settle();
     let dropped = 7;
     let t = Transform::from_translation(Vec3::new(3.0, 0.0, 0.0));
-    f.streaming.spawn_at(&mut f.world, dropped, "yard", t);
+    f.streaming.spawn_at(&mut f.world, dropped, t);
+    assert_eq!(
+        f.streaming.holder(dropped),
+        Some(Holder::Area("yard".to_owned()))
+    );
     assert_eq!(f.world.entity_count(), 3);
     f.update(500.0);
     f.settle();
@@ -523,9 +527,11 @@ fn walk(f: &mut Fixture, npc: u64, x: f32) {
     f.world.teleport(e, t);
 }
 
+/// Spawns an NPC during play; `area` is the holder the rules give it there.
 fn npc_at(f: &mut Fixture, id: u64, area: &str, x: f32) {
     let t = Transform::from_translation(Vec3::new(x, 0.0, 0.0));
-    f.streaming.spawn_at(&mut f.world, id, area, t);
+    f.streaming.spawn_at(&mut f.world, id, t);
+    assert_eq!(f.streaming.holder(id), Some(Holder::Area(area.to_owned())));
 }
 
 fn held(f: &Fixture, id: u64) -> Option<Holder> {
@@ -637,7 +643,8 @@ fn a_stored_entity_moved_to_a_loaded_area_spawns_there_next_step() {
     let mut f = Fixture::new(&content);
     f.update(1000.0);
     f.settle();
-    npc_at(&mut f, 1, "yard", 0.0);
+    f.streaming
+        .store(1, "yard", Transform::from_translation(Vec3::ZERO));
     assert!(matches!(
         f.streaming.state_of(1),
         Some(EntityState::Stored { .. })
@@ -756,4 +763,175 @@ fn holders_are_rechecked_just_before_an_area_unloads() {
         Resolved::Live(before),
         "not despawned"
     );
+}
+
+const VARIANTS: &str = "[[place]]\nid = \"intact\"\nregion = \"vale\"\nload_distance = 100\nwhen = 'not vars.world.burned'\nscenery = [{ position = [0, 0, 0], asset = \"tex/other\" }]\nentities = [{ id = \"house\", position = [0, 0, 0] }]\n\n[[place]]\nid = \"ruins\"\nregion = \"vale\"\nload_distance = 100\nwhen = 'vars.world.burned'\nscenery = [{ position = [0, 0, 0], asset = \"tex/shared\" }]\nentities = [{ id = \"ashes\", position = [0, 0, 0] }]\n\n[[vars]]\nid = \"world\"\nvars = { burned = false }\n";
+
+/// The test's conditions are `vars.world.burned` and its negation.
+fn holds(burned: bool) -> impl Fn(&mudwright_content::CompiledCondition) -> bool {
+    move |c| matches!(c.tree, mudwright_content::Compiled::Not(_)) != burned
+}
+
+fn variants() -> Fixture {
+    let mut f = Fixture::new(VARIANTS);
+    f.streaming.check_conditions(&holds(false));
+    f
+}
+
+// req: ENG-WORLD-020
+#[test]
+fn an_inactive_area_isnt_wanted_and_world_state_alone_changes_nothing() {
+    let mut f = variants();
+    f.update(0.0);
+    f.settle();
+    assert_eq!(f.stage("intact"), Some(AreaStage::Loaded));
+    assert_eq!(
+        f.stage("ruins"),
+        None,
+        "inactive, with the player inside its bounds"
+    );
+    // The variable flips, but nothing checks: walking away and back changes nothing.
+    for x in [0.0, 500.0, 0.0] {
+        f.update(x);
+        f.settle();
+        f.settle();
+    }
+    assert_eq!(f.stage("intact"), Some(AreaStage::Loaded));
+    assert_eq!(f.stage("ruins"), None);
+    // Entering the region or loading a world checks the conditions again.
+    f.streaming.check_conditions(&holds(true));
+    f.update(0.0);
+    f.settle();
+    f.settle();
+    assert_eq!(
+        (f.stage("intact"), f.stage("ruins")),
+        (None, Some(AreaStage::Loaded))
+    );
+}
+
+// req: ENG-WORLD-022
+#[test]
+fn the_refresh_effect_swaps_variants_without_drawing_both() {
+    let mut f = variants();
+    f.update(0.0);
+    f.settle();
+    f.streaming.refresh(&holds(true), &mut f.assets, &f.places);
+    // The player waits in Hold: a required area is missing.
+    assert!(!f.streaming.surroundings_loaded());
+    let mut frames = 0;
+    while !f.streaming.surroundings_loaded() {
+        f.settle();
+        let both =
+            !f.streaming.live_in("intact").is_empty() && !f.streaming.live_in("ruins").is_empty();
+        assert!(!both, "a frame with both");
+        frames += 1;
+        assert!(frames < 100);
+    }
+    assert_eq!(
+        (f.stage("intact"), f.stage("ruins")),
+        (None, Some(AreaStage::Loaded))
+    );
+    // Beyond both load distances, a refresh enters no Hold.
+    let mut f = variants();
+    f.update(1000.0);
+    f.settle();
+    f.streaming.refresh(&holds(true), &mut f.assets, &f.places);
+    assert!(f.streaming.surroundings_loaded());
+    assert_eq!((f.stage("intact"), f.stage("ruins")), (None, None));
+}
+
+use crate::bound::BoundCheck;
+
+fn at(e: Entity, w: &World) -> Vec3 {
+    w.get::<Transform>(e).unwrap().translation
+}
+
+// req: ENG-WORLD-005
+#[test]
+fn an_entity_that_leaves_the_bound_is_destroyed_for_good() {
+    let mut f = Fixture::new(&place(
+        "yard",
+        0.0,
+        "load_distance = 50\n",
+        "{ id = \"coin\", position = [1, 0, 0] }",
+        "tex/other",
+    ));
+    f.update(0.0);
+    f.settle();
+    let player = f
+        .streaming
+        .spawn_player(&mut f.world, 99, Transform::IDENTITY);
+    let coin = placed_id("yard", "coin");
+    let Resolved::Live(e) = f.streaming.resolve(coin) else {
+        panic!()
+    };
+    f.world
+        .teleport(e, Transform::from_translation(Vec3::new(1.0, -4001.0, 0.0)));
+    let mut bound = BoundCheck::new();
+    let warnings = bound.check(&mut f.world, &mut f.streaming, player);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(&format!("{coin:#x}")));
+    assert_eq!(f.streaming.resolve(coin), Resolved::Gone);
+    f.update(500.0);
+    f.settle();
+    f.update(0.0);
+    f.settle();
+    assert!(f.streaming.live_in("yard").is_empty(), "it doesn't return");
+}
+
+// req: ENG-WORLD-004
+#[test]
+fn a_player_who_leaves_the_bound_returns_to_the_last_safe_position() {
+    let mut f = Fixture::new(&place(
+        "yard",
+        0.0,
+        "load_distance = 50\n",
+        "{ id = \"horse\", position = [2, 0, 0] }",
+        "tex/other",
+    ));
+    f.update(0.0);
+    f.settle();
+    let player = f
+        .streaming
+        .spawn_player(&mut f.world, 99, Transform::IDENTITY);
+    let mut bound = BoundCheck::new();
+    let fall = |f: &mut Fixture, e: Entity| {
+        let p = at(e, &f.world);
+        f.world
+            .teleport(e, Transform::from_translation(Vec3::new(p.x, -4100.0, p.z)));
+    };
+    // The last on-ground sample.
+    bound.sample(Vec3::new(5.0, 0.0, 3.0), true);
+    bound.sample(Vec3::new(6.0, 20.0, 3.0), false);
+    fall(&mut f, player);
+    let warnings = bound.check(&mut f.world, &mut f.streaming, player);
+    assert_eq!(warnings.len(), 1);
+    assert!(at(player, &f.world).distance(Vec3::new(5.0, 0.0, 3.0)) < 1.0);
+    // Right after a teleport: the arrival position.
+    bound.arrived(Vec3::new(-30.0, 2.0, 7.0));
+    fall(&mut f, player);
+    bound.check(&mut f.world, &mut f.streaming, player);
+    assert!(at(player, &f.world).distance(Vec3::new(-30.0, 2.0, 7.0)) < 1.0);
+    // A rider on a mount that falls through the world: detached and returned, and the
+    // mount is gone.
+    let horse = placed_id("yard", "horse");
+    let Resolved::Live(mount) = f.streaming.resolve(horse) else {
+        panic!()
+    };
+    f.world.attach(player, mount);
+    fall(&mut f, mount);
+    let warnings = bound.check(&mut f.world, &mut f.streaming, player);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(f.world.is_alive(player) && f.world.parent(player).is_none());
+    assert!(at(player, &f.world).distance(Vec3::new(-30.0, 2.0, 7.0)) < 1.0);
+    assert_eq!(f.streaming.resolve(horse), Resolved::Gone);
+    // A game hook that handles the case: the player stays where it puts them.
+    bound.set_hook(Box::new(|world, e| {
+        world.teleport(e, Transform::from_translation(Vec3::new(100.0, 0.0, 0.0)));
+        true
+    }));
+    fall(&mut f, player);
+    let warnings = bound.check(&mut f.world, &mut f.streaming, player);
+    assert!(warnings.is_empty());
+    assert_eq!(at(player, &f.world), Vec3::new(100.0, 0.0, 0.0));
 }

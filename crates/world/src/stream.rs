@@ -568,36 +568,64 @@ impl Streaming {
         }
     }
 
-    /// Spawns an entity during play with a fresh persistent ID, live at once, held by the
-    /// area `holder` (ENG-WORLD, Area record).
-    pub fn spawn_at(
-        &mut self,
-        world: &mut World,
-        id: u64,
-        holder: &str,
-        transform: Transform,
-    ) -> Entity {
+    /// Spawns an entity during play, live at once in the simulation whether or not its
+    /// assets are loaded, and gives it a holder by the area-record rules (ENG-WORLD-041,
+    /// ENG-WORLD-044).
+    pub fn spawn_at(&mut self, world: &mut World, id: u64, transform: Transform) -> Entity {
         let e = world.spawn();
         world.insert(e, Persistent(id));
         world.insert(e, transform);
         world.teleport(e, transform);
         self.states.insert(id, EntityState::Live(e));
         self.entities.insert(id, e);
-        if let Some(a) = self.areas.get_mut(holder) {
-            a.live.push(id);
-        } else {
-            // No loaded holder: stored there at once.
-            world.despawn(e);
-            self.entities.remove(&id);
-            self.states.insert(
-                id,
-                EntityState::Stored {
-                    transform,
-                    holder: holder.to_owned(),
-                },
-            );
-        }
+        self.region_live.push(id);
+        self.recheck(world, id, None);
         e
+    }
+
+    /// Records a stored entity held by `holder`, as a loaded save or plausible simulation
+    /// does; it spawns when that area loads.
+    pub fn store(&mut self, id: u64, holder: &str, transform: Transform) {
+        self.states.insert(
+            id,
+            EntityState::Stored {
+                transform,
+                holder: holder.to_owned(),
+            },
+        );
+    }
+
+    /// Checks every area's condition, as at a world load, a region entry, or the refresh
+    /// effect; the result stands until the next check (ENG-WORLD, Conditional areas).
+    pub fn check_conditions(
+        &mut self,
+        holds: &dyn Fn(&mudwright_content::CompiledCondition) -> bool,
+    ) {
+        self.active = self
+            .table
+            .areas
+            .values()
+            .filter(|a| a.condition.as_ref().is_none_or(holds))
+            .map(|a| a.id.clone())
+            .collect();
+    }
+
+    /// The refresh effect: re-checks conditions and updates the load set at once, so areas
+    /// no longer active unload and newly active ones that are wanted load.
+    pub fn refresh(
+        &mut self,
+        holds: &dyn Fn(&mudwright_content::CompiledCondition) -> bool,
+        assets: &mut Assets,
+        reader: &dyn PlaceReader,
+    ) {
+        self.check_conditions(holds);
+        let focus = self.focus;
+        self.update(focus, assets, reader);
+    }
+
+    /// Whether an area is active: its condition held at the last check, or it has none.
+    pub fn is_active(&self, area: &str) -> bool {
+        self.active.contains(area)
     }
 
     /// Destroys a persistent entity: despawned if live, and in the destroyed record for good.

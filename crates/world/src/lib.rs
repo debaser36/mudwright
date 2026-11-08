@@ -3,6 +3,7 @@
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod area;
+pub mod bound;
 pub mod bounds;
 pub mod effects;
 pub mod holder;
@@ -14,6 +15,7 @@ pub use area::{
     AreaInfo, AreaTable, LEAD, MARGIN, REPORT_GRID, RegionReport, Relation, area_tables,
     loaded_set_at, region_report,
 };
+pub use bound::{BoundCheck, OutOfBoundsHook};
 pub use bounds::{Aabb, BOUND};
 pub use effects::{
     DEFERRED_LIMIT, DEFERRED_WARNING, Effect, EffectCx, EffectFn, EffectQueue, LogicFns, QueryFn,

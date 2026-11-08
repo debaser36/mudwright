@@ -28,7 +28,9 @@ ENG-ASSET-012 = { reason = "later:M22", note = "a deleted cache gives the same r
 ENG-ASSET-017 = { reason = "later:M11", note = "readiness waits for dependencies, and a corrupt dependency with a placeholder counts as ready; a mesh showing the placeholder needs render (M11)" }
 ENG-ASSET-021 = { reason = "later:M11", note = "a corrupt asset with a placeholder counts as ready, its load function isn't called, and one error names it; the object showing the placeholder needs render (M11)" }
 ENG-ASSET-023 = { reason = "later:M17", note = "a changed byte in a stored block fails its checksum, naming the asset, before decompression; the per-kind check that no load function is called needs the kinds, registered by render (M11) to the UI (M17)" }
+ENG-ASSET-029 = { reason = "later:M6", note = "readiness counts base parts only, so an asset is ready without its detail parts; Hold ending on a teleport needs areas (M6)" }
 ENG-ASSET-040 = { reason = "later:M20", note = "a changed .bin, settings, or format version cooks again; reaching the running game needs hot reload, and the cooked mod mods (M20)" }
+ENG-ASSET-045 = { reason = "later:M16", note = "wish lists have their own priority and read limit, and an urgent list loads beside a full background one; a track playing without a gap during Hold needs audio (M16)" }
 ENG-ASSET-052 = { reason = "later:M20", note = "a request for an asset that doesn't exist fails naming it; a save naming a disabled mod's asset needs saves (M7) and mods (M20)" }
 ENG-ASSET-055 = { reason = "later:M20", note = "rules cook only files of their own content root; a test mod in a development build comes with mods (M20)" }
 ENG-ASSET-056 = { reason = "later:M11", note = "glTF import and its meshes come with render (M11)" }

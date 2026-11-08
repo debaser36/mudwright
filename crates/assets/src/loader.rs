@@ -109,13 +109,28 @@ enum Stage {
     Block {
         part: usize,
         index: usize,
+        list: Option<usize>,
     },
     Load {
         part: usize,
         bytes: Arc<Vec<u8>>,
+        list: Option<usize>,
     },
     /// Cancel a queued job and submit its stage again at the slot's new priority.
     Cancel(JobHandle, Box<Stage>),
+}
+
+/// The most detail reads one wish list has submitted and unfinished.
+pub const LIST_READS: usize = 8;
+
+/// A subsystem's wish list of detail parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WishListId(usize);
+
+struct WishList {
+    priority: Priority,
+    wishes: std::collections::VecDeque<(AssetId, usize)>,
+    in_flight: usize,
 }
 
 /// A stage to submit at the end of step 2.
@@ -132,6 +147,9 @@ pub struct Assets {
     slots: HashMap<AssetId, Slot>,
     dropped: Rc<RefCell<Vec<AssetId>>>,
     outbox: Vec<Next>,
+    lists: Vec<WishList>,
+    #[cfg(test)]
+    read_log: Vec<(usize, AssetId, usize)>,
     next_generation: u64,
     reported: BTreeSet<AssetId>,
 }
@@ -145,6 +163,9 @@ impl Assets {
             slots: HashMap::new(),
             dropped: Rc::default(),
             outbox: Vec::new(),
+            lists: Vec::new(),
+            #[cfg(test)]
+            read_log: Vec::new(),
             next_generation: 0,
             reported: BTreeSet::new(),
         }
@@ -249,6 +270,7 @@ impl Assets {
                 stage: Stage::Load {
                     part,
                     bytes: Arc::new(Vec::new()),
+                    list: None,
                 },
             });
             return Part::Loading;
@@ -257,7 +279,11 @@ impl Assets {
             self.outbox.push(Next {
                 id,
                 generation,
-                stage: Stage::Block { part, index },
+                stage: Stage::Block {
+                    part,
+                    index,
+                    list: None,
+                },
             });
         }
         Part::Reading {
@@ -280,6 +306,15 @@ impl Assets {
         let jobs = std::mem::take(&mut slot.jobs);
         let deps: Vec<AssetId> = slot.dependencies.iter().map(OwningHandle::id).collect();
         // Cancelling happens in `submit`, which has the pool: mark the jobs for resubmission.
+        let (detail, jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|(_, stage)| {
+            matches!(
+                stage,
+                Stage::Block { list: Some(_), .. } | Stage::Load { list: Some(_), .. }
+            )
+        });
+        if let Some(s) = self.slots.get_mut(&id) {
+            s.jobs = detail;
+        }
         for (job, stage) in jobs {
             self.outbox.push(Next {
                 id,
@@ -382,8 +417,12 @@ impl Assets {
         generation: u64,
         part: usize,
         index: usize,
+        list: Option<usize>,
         result: Result<Vec<u8>, String>,
     ) {
+        if let Some(l) = list.and_then(|l| self.lists.get_mut(l)) {
+            l.in_flight = l.in_flight.saturating_sub(1);
+        }
         let Some(slot) = self
             .slots
             .get_mut(&id)
@@ -425,6 +464,7 @@ impl Assets {
                 stage: Stage::Load {
                     part,
                     bytes: Arc::new(whole),
+                    list,
                 },
             });
         }
@@ -474,8 +514,14 @@ impl Assets {
                     continue;
                 }
                 if let Some(slot) = self.slots.remove(&id) {
-                    for (job, _) in slot.jobs {
-                        pool.cancel(job);
+                    for (job, stage) in slot.jobs {
+                        // A cancelled detail read gives its wish list the read back.
+                        if pool.cancel(job)
+                            && let Stage::Block { list: Some(l), .. } = stage
+                            && let Some(list) = self.lists.get_mut(l)
+                        {
+                            list.in_flight = list.in_flight.saturating_sub(1);
+                        }
                     }
                     // Dropping the slot drops its dependencies' handles in turn.
                     drop(slot.dependencies);
@@ -484,7 +530,84 @@ impl Assets {
         }
     }
 
+    /// Starts detail reads from each wish list's front, up to its read limit.
+    fn fill_lists(&mut self) {
+        for l in 0..self.lists.len() {
+            while self.lists[l].in_flight < LIST_READS {
+                let Some((id, part)) = self.lists[l].wishes.pop_front() else {
+                    break;
+                };
+                let Some(slot) = self.slots.get_mut(&id) else {
+                    continue;
+                };
+                if slot.details.contains_key(&part) {
+                    continue;
+                }
+                let Some((_, entry)) = slot.entry.clone() else {
+                    continue;
+                };
+                let Some(p) = entry.parts.get(part) else {
+                    continue;
+                };
+                let generation = slot.generation;
+                slot.details.insert(
+                    part,
+                    Part::Reading {
+                        blocks: vec![None; p.blocks.len()],
+                        left: p.blocks.len(),
+                    },
+                );
+                for index in 0..p.blocks.len() {
+                    self.lists[l].in_flight += 1;
+                    self.outbox.push(Next {
+                        id,
+                        generation,
+                        stage: Stage::Block {
+                            part,
+                            index,
+                            list: Some(l),
+                        },
+                    });
+                }
+            }
+        }
+    }
+
+    /// Creates a subsystem's wish list, at the priority it chooses (ENG-ASSET-045).
+    pub fn wish_list(&mut self, priority: Priority) -> WishListId {
+        self.lists.push(WishList {
+            priority,
+            wishes: Default::default(),
+            in_flight: 0,
+        });
+        WishListId(self.lists.len() - 1)
+    }
+
+    /// Replaces a wish list with a new ordered one of (asset, detail part) pairs. Reads
+    /// already submitted finish; the new list starts as they do (ENG-ASSET-020).
+    pub fn set_wishes(&mut self, list: WishListId, wishes: Vec<(AssetId, usize)>) {
+        if let Some(l) = self.lists.get_mut(list.0) {
+            l.wishes = wishes.into();
+        }
+    }
+
+    /// A loaded detail part's value.
+    pub fn detail(&self, id: AssetId, part: usize) -> Option<Value> {
+        match self.slots.get(&id)?.details.get(&part)? {
+            Part::Loaded(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
+    /// Releases a detail part; the asset and its base part stay loaded (ENG-ASSET-019).
+    pub fn release_detail(&mut self, id: AssetId, part: usize) {
+        if let Some(slot) = self.slots.get_mut(&id) {
+            slot.details.remove(&part);
+        }
+    }
+
     fn submit(&mut self, pool: &mut WorkerPool<Assets>) {
+        self.fill_lists();
         for next in std::mem::take(&mut self.outbox) {
             let Some(slot) = self
                 .slots
@@ -493,7 +616,6 @@ impl Assets {
             else {
                 continue;
             };
-            let class = slot.priority.class();
             let (id, generation) = (next.id, next.generation);
             let stage = match next.stage {
                 Stage::Cancel(job, stage) => {
@@ -508,8 +630,21 @@ impl Assets {
                 }
                 other => other,
             };
+            let list_of = |stage: &Stage| match stage {
+                Stage::Block { list, .. } | Stage::Load { list, .. } => *list,
+                Stage::Cancel(..) => None,
+            };
+            // Detail reads run at their wish list's priority, everything else at the load's.
+            let class = list_of(&stage)
+                .and_then(|l| self.lists.get(l))
+                .map_or(slot.priority, |l| l.priority)
+                .class();
             let job = match stage.clone() {
-                Stage::Block { part, index } => {
+                Stage::Block { part, index, list } => {
+                    #[cfg(test)]
+                    if let Some(l) = list {
+                        self.read_log.push((l, id, part));
+                    }
                     let Some((package, entry)) = slot.entry.clone() else {
                         continue;
                     };
@@ -527,11 +662,11 @@ impl Assets {
                             p.read_block(&entry, &block).map_err(|e| e.to_string())
                         },
                         move |result: Result<Vec<u8>, String>, assets: &mut Assets| {
-                            assets.block_done(id, generation, part, index, result);
+                            assets.block_done(id, generation, part, index, list, result);
                         },
                     )
                 }
-                Stage::Load { part, bytes } => {
+                Stage::Load { part, bytes, .. } => {
                     let kind = slot
                         .entry
                         .as_ref()

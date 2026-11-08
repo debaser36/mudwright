@@ -18,7 +18,9 @@ pub use identity::{
 pub use kinds::{
     AssetKind, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, LoadFn, Setting,
 };
-pub use loader::{AssetState, Assets, LoadGroup, OwningHandle, Priority, Value, step2};
+pub use loader::{
+    AssetState, Assets, LIST_READS, LoadGroup, OwningHandle, Priority, Value, WishListId, step2,
+};
 pub use package::{
     Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError, PackageStack, Part,
     write_package,

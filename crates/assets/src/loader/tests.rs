@@ -93,7 +93,7 @@ impl World {
 
     /// Runs step 2 until nothing is pending.
     fn settle(&mut self) {
-        for _ in 0..100 {
+        for _ in 0..10_000 {
             step2(&mut self.pool, &mut self.assets);
             if self.pool.pending() == 0 {
                 step2(&mut self.pool, &mut self.assets);
@@ -331,4 +331,150 @@ fn a_request_for_an_asset_that_doesnt_exist_is_failed() {
         AssetState::Failed(e) => assert!(e.contains("`a/gone` doesn't exist"), "{e}"),
         other => panic!("{other:?}"),
     }
+}
+
+fn textured(name: &str, details: usize, seed: u8) -> CookedAsset {
+    let mut a = asset(name, "texture", &[seed; 64], &[]);
+    for d in 1..=details {
+        a.parts.push(vec![seed.wrapping_add(d as u8); 20_000 * d]);
+    }
+    a
+}
+
+// req: ENG-ASSET-019, ENG-ASSET-029
+#[test]
+fn a_detail_part_loads_and_releases_alone() {
+    let mut w = world(&[textured("textures/wall", 3, 10)]);
+    let id = AssetId::of("textures/wall");
+    let _h = w
+        .assets
+        .request(&World::r("textures/wall"), Priority::Urgent);
+    w.settle();
+    // Ready on the base part alone: Loading and Hold don't wait for detail.
+    assert_eq!(w.assets.state(id), AssetState::Ready);
+    let entry = w.stack.package(0).unwrap().entry(id).unwrap().clone();
+    let before = w.bytes_read();
+    let list = w.assets.wish_list(Priority::Background);
+    w.assets.set_wishes(list, vec![(id, 3)]);
+    w.settle();
+    // Only the top detail part was read.
+    assert_eq!(w.bytes_read() - before, entry.parts[3].stored_size());
+    assert!(w.assets.detail(id, 3).is_some());
+    assert!(w.assets.detail(id, 2).is_none());
+    w.assets.release_detail(id, 3);
+    assert!(w.assets.detail(id, 3).is_none());
+    assert!(w.assets.value(id).is_some(), "the base part stays usable");
+}
+
+// req: ENG-ASSET-020
+#[test]
+fn a_new_wish_list_starts_within_8_reads() {
+    let list: Vec<CookedAsset> = (0..100)
+        .map(|i| textured(&format!("t/a{i}"), 10, i as u8))
+        .collect();
+    let mut w = world(&list);
+    let handles: Vec<OwningHandle> = (0..100)
+        .map(|i| {
+            w.assets
+                .request(&World::r(&format!("t/a{i}")), Priority::Urgent)
+        })
+        .collect();
+    w.settle();
+    let old: Vec<(AssetId, usize)> = (0..100)
+        .flat_map(|i| (1..=10).map(move |p| (AssetId::of(&format!("t/a{i}")), p)))
+        .collect();
+    let new: Vec<(AssetId, usize)> = vec![(AssetId::of("t/a99"), 10), (AssetId::of("t/a98"), 10)];
+    let list = w.assets.wish_list(Priority::Background);
+    w.assets.set_wishes(list, old);
+    for _ in 0..5 {
+        step2(&mut w.pool, &mut w.assets);
+        assert!(w.assets.lists[0].in_flight <= LIST_READS);
+    }
+    let switched_at = w.assets.read_log.len();
+    // The new list replaces the old: here as the same list's new contents.
+    w.assets.set_wishes(list, new);
+    w.settle();
+    let first_new = w.assets.read_log[switched_at..]
+        .iter()
+        .position(|&(_, id, part)| id == AssetId::of("t/a99") && part == 10)
+        .expect("the new list's first part was read");
+    assert!(
+        first_new <= LIST_READS,
+        "{first_new} reads before the new list's first"
+    );
+    drop(handles);
+}
+
+// req: ENG-ASSET-024
+#[test]
+fn a_failed_detail_part_leaves_the_detail_already_loaded() {
+    let dir = Dir::new();
+    let path = dir.0.join("base.pak");
+    write_package(&path, &[textured("textures/wall", 3, 10)]).unwrap();
+    let id = AssetId::of("textures/wall");
+    let top = Package::open(&path).unwrap().entry(id).unwrap().parts[3].blocks[0];
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[top.offset as usize + 5] ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+    let mut stack = PackageStack::new();
+    stack.push(Package::open(&path).unwrap());
+    let loads = Arc::new(AtomicUsize::new(0));
+    let mut w = World {
+        assets: Assets::new(Arc::new(kinds(loads.clone())), Arc::new(stack)),
+        stack: Arc::new(PackageStack::new()),
+        pool: WorkerPool::with_logical_cores(4),
+        _dir: dir,
+        loads,
+    };
+    let _h = w
+        .assets
+        .request(&World::r("textures/wall"), Priority::Urgent);
+    w.settle();
+    let list = w.assets.wish_list(Priority::Background);
+    w.assets.set_wishes(list, vec![(id, 2), (id, 3)]);
+    w.settle();
+    assert!(
+        w.assets.detail(id, 2).is_some(),
+        "the next lower level stays"
+    );
+    assert!(w.assets.detail(id, 3).is_none());
+    assert_eq!(w.assets.state(id), AssetState::Ready);
+}
+
+// req: ENG-ASSET-045
+#[test]
+fn each_wish_list_has_its_own_priority_and_read_limit() {
+    let mut list: Vec<CookedAsset> = (0..50)
+        .map(|i| textured(&format!("t/a{i}"), 10, i as u8))
+        .collect();
+    list.push(textured("music/track", 4, 200));
+    let mut w = world(&list);
+    let mut handles = Vec::new();
+    for i in 0..50 {
+        handles.push(
+            w.assets
+                .request(&World::r(&format!("t/a{i}")), Priority::Urgent),
+        );
+    }
+    handles.push(w.assets.request(&World::r("music/track"), Priority::Urgent));
+    w.settle();
+    let textures = w.assets.wish_list(Priority::Background);
+    let music = w.assets.wish_list(Priority::Urgent);
+    w.assets.set_wishes(
+        textures,
+        (0..50)
+            .flat_map(|i| (1..=10).map(move |p| (AssetId::of(&format!("t/a{i}")), p)))
+            .collect(),
+    );
+    w.assets.set_wishes(
+        music,
+        (1..=4).map(|p| (AssetId::of("music/track"), p)).collect(),
+    );
+    step2(&mut w.pool, &mut w.assets);
+    // Each list has its own limit: the music list's reads start beside the texture list's.
+    assert!(w.assets.lists[0].in_flight <= LIST_READS);
+    assert!(w.assets.lists[1].in_flight > 0 && w.assets.lists[1].in_flight <= LIST_READS);
+    w.settle();
+    assert!((1..=4).all(|p| w.assets.detail(AssetId::of("music/track"), p).is_some()));
+    drop(handles);
 }

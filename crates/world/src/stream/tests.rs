@@ -72,6 +72,7 @@ struct Fixture {
     world: World,
     places: BTreeMap<String, Checked>,
     streaming: Streaming,
+    tables: BTreeMap<String, AreaTable>,
 }
 
 const ASSETS: [(&str, &str); 3] = [
@@ -95,14 +96,14 @@ impl Fixture {
         let files = vec![
             (
                 "r.toml".to_owned(),
-                "[[region]]\nid = \"vale\"\n".to_owned(),
+                "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
             ),
             ("p.toml".to_owned(), places.to_owned()),
         ];
         let v = validate(&files, &kinds, &LogicRegistry::new());
         assert!(v.errors.is_empty(), "{:?}", v.errors);
-        let mut tables = area_tables(v.entries.values(), &NoBounds);
-        let table = tables.remove("vale").unwrap();
+        let tables = area_tables(v.entries.values(), &NoBounds);
+        let table = tables.get("vale").cloned().unwrap_or_default();
         let active = table.areas.keys().cloned().collect();
         let places = v
             .entries
@@ -121,6 +122,7 @@ impl Fixture {
             world,
             places,
             streaming: Streaming::new(table, active),
+            tables,
         }
     }
 
@@ -934,4 +936,191 @@ fn a_player_who_leaves_the_bound_returns_to_the_last_safe_position() {
     let warnings = bound.check(&mut f.world, &mut f.streaming, player);
     assert!(warnings.is_empty());
     assert_eq!(at(player, &f.world), Vec3::new(100.0, 0.0, 0.0));
+}
+
+use crate::regions::Regions;
+
+const TWO_REGIONS: &str = r#"[[place]]
+id = "town"
+region = "vale"
+load_distance = 100
+scenery = [{ position = [0, 0, 0], asset = "tex/other" }]
+entities = [
+  { id = "gate", position = [50, 0, 0], transition = { region = "cave", target = "hall#entry" } },
+  { id = "back", position = [-50, 0, 0], transition = { region = "cave", target = "deep#side" } },
+  { id = "guard", position = [5, 0, 0] },
+]
+
+[[place]]
+id = "hall"
+region = "cave"
+load_distance = 100
+scenery = [{ position = [1000, 0, 0], asset = "tex/shared" }]
+entities = [
+  { id = "entry", position = [1000, 0, 0], transition = { region = "vale", target = "town#gate" } },
+  { id = "bat", position = [1010, 0, 0] },
+]
+
+[[place]]
+id = "deep"
+region = "cave"
+load_distance = 100
+scenery = [{ position = [3000, 0, 0], asset = "col/rock" }]
+entities = [{ id = "side", position = [3000, 0, 0] }]
+"#;
+
+fn load_assets(f: &mut Fixture) {
+    for _ in 0..10_000 {
+        step2(&mut f.pool, &mut f.assets);
+        if f.pool.pending() == 0 {
+            step2(&mut f.pool, &mut f.assets);
+            if f.pool.pending() == 0 {
+                return;
+            }
+        }
+        f.pool.wait_for_results(1);
+    }
+}
+
+fn region_update(f: &mut Fixture, r: &mut Regions, x: f32) {
+    r.update(Vec3::new(x, 0.0, 0.0), &mut f.assets, &f.places);
+    load_assets(f);
+    r.streaming_mut()
+        .step(&mut f.world, &f.assets, Slice::Unlimited);
+}
+
+fn all_active(t: &AreaTable) -> BTreeSet<String> {
+    t.areas.keys().cloned().collect()
+}
+
+// req: ENG-WORLD-001
+#[test]
+fn after_each_crossing_everything_loaded_belongs_to_the_target_region() {
+    let mut f = Fixture::new(TWO_REGIONS);
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    region_update(&mut f, &mut r, 40.0);
+    let player = r.streaming_mut().spawn_player(
+        &mut f.world,
+        99,
+        Transform::from_translation(Vec3::new(40.0, 0.0, 0.0)),
+    );
+    let guard = placed_id("town", "guard");
+    r.streaming_mut().carry(&mut f.world, guard, 99);
+    for crossing in 0..20 {
+        let point = r
+            .streaming()
+            .table()
+            .transitions
+            .iter()
+            .find(|t| t.entity.ends_with("#gate") || t.entity.ends_with("#entry"))
+            .cloned()
+            .unwrap();
+        let arrival = r.cross(
+            &point,
+            &mut f.world,
+            &mut f.assets,
+            &f.places,
+            &all_active,
+            Some(player),
+        );
+        // Hold until the surroundings are loaded.
+        let mut frames = 0;
+        while !r.streaming().surroundings_loaded() {
+            region_update(&mut f, &mut r, arrival.x);
+            frames += 1;
+            assert!(frames < 100);
+        }
+        let region = r.region().to_owned();
+        let table = &f.tables[&region];
+        for area in r.streaming().in_load_set() {
+            assert!(
+                table.areas.contains_key(&area),
+                "crossing {crossing}: `{area}` of another region"
+            );
+        }
+        let own: BTreeSet<u64> = f
+            .places
+            .values()
+            .filter(|c| c.entry.fields.get("region").and_then(Value::as_str) == Some(&region))
+            .flat_map(|c| placed_entities(c).into_iter().map(|p| p.id))
+            .collect();
+        for (_, p) in f.world.query::<(Entity, &Persistent)>() {
+            assert!(
+                own.contains(&p.0) || p.0 == 99 || p.0 == guard,
+                "crossing {crossing}: {:#x}",
+                p.0
+            );
+        }
+        assert!(
+            matches!(r.streaming().resolve(guard), Resolved::Live(_)),
+            "carried along"
+        );
+    }
+}
+
+// req: ENG-WORLD-003
+#[test]
+fn approaching_a_transition_point_prefetches_the_far_side_without_spawning() {
+    let mut f = Fixture::new(TWO_REGIONS);
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    region_update(&mut f, &mut r, 200.0);
+    assert!(r.prefetching().is_none());
+    let read = f.bytes_read();
+    // 10 m from the gate and 60 m from the other point: only the nearer is prefetched.
+    region_update(&mut f, &mut r, 40.0);
+    assert_eq!(
+        r.prefetching().map(|p| p.entity.as_str()),
+        Some("town#gate")
+    );
+    assert!(f.bytes_read() > read, "the far side's assets were read");
+    assert!(f.assets.is_loaded(AssetId::of("tex/shared")));
+    assert!(!f.assets.is_loaded(AssetId::of("col/rock")));
+    let cave: BTreeSet<u64> = ["entry", "bat"]
+        .iter()
+        .map(|n| placed_id("hall", n))
+        .collect();
+    assert!(
+        f.world
+            .query::<(Entity, &Persistent)>()
+            .all(|(_, p)| !cave.contains(&p.0))
+    );
+    // Crossing with the prefetch complete: the target is required and ready at once.
+    let point = r.prefetching().cloned().unwrap();
+    let before = f.bytes_read();
+    r.cross(
+        &point,
+        &mut f.world,
+        &mut f.assets,
+        &f.places,
+        &all_active,
+        None,
+    );
+    load_assets(&mut f);
+    r.streaming_mut()
+        .step(&mut f.world, &f.assets, Slice::Unlimited);
+    assert!(r.streaming().surroundings_loaded());
+    assert_eq!(f.bytes_read(), before, "nothing read again");
+}
+
+// req: ENG-WORLD-042
+#[test]
+fn turning_back_releases_the_prefetch() {
+    let mut f = Fixture::new(TWO_REGIONS);
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    region_update(&mut f, &mut r, 100.0);
+    assert!(r.prefetching().is_some());
+    assert!(f.assets.is_loaded(AssetId::of("tex/shared")));
+    let loaded = f.assets.loaded_count();
+    // Still within prefetch distance plus margin: kept.
+    region_update(&mut f, &mut r, 165.0);
+    assert!(r.prefetching().is_some());
+    region_update(&mut f, &mut r, 171.0);
+    assert!(r.prefetching().is_none());
+    region_update(&mut f, &mut r, 171.0);
+    assert!(
+        f.assets.loaded_count() < loaded,
+        "the far side's assets are released"
+    );
+    assert!(!f.assets.is_loaded(AssetId::of("tex/shared")));
+    assert_eq!(r.region(), "vale", "no crossing");
 }

@@ -66,6 +66,14 @@ fn place_schema() -> Schema {
     entity.extend([
         Field::optional("parent", FieldType::Text),
         Field::optional("defines", FieldType::Text),
+        Field::optional(
+            "transition",
+            FieldType::Table(Schema::new(vec![
+                Field::required("region", FieldType::EntryRef(REGION_KIND.to_owned())),
+                Field::required("target", FieldType::Text),
+                Field::optional("prefetch_distance", FieldType::Float),
+            ])),
+        ),
     ]);
     Schema::new(vec![
         Field::required("region", FieldType::EntryRef(REGION_KIND.to_owned())),
@@ -100,7 +108,7 @@ fn vec3(v: &Value) -> Option<Vec3> {
 
 /// An item's transform: `position`, `rotation` as degrees about Y, X, and Z, applied in
 /// that order, and a uniform `scale`. All relative to the region's origin.
-fn transform(item: &Value) -> Result<Transform, (usize, String)> {
+pub(crate) fn transform(item: &Value) -> Result<Transform, (usize, String)> {
     let at = |key: &str| item.get(key).map_or(item.span.start, |v| v.span.start);
     let position = item.get("position").and_then(vec3).ok_or_else(|| {
         (
@@ -342,6 +350,40 @@ fn check_ids(entries: &[&Entry], derive: &IdFn) -> Vec<KindError> {
     out
 }
 
+/// Reports transition points whose target isn't a placed entity of a place in the target
+/// region, written `<place>#<name>`.
+fn check_transitions(entries: &[&Entry]) -> Vec<KindError> {
+    let mut out = Vec::new();
+    for entry in entries {
+        for item in list(entry, "entities") {
+            let Some(t) = item.get("transition") else {
+                continue;
+            };
+            let region = t.get("region").and_then(Value::as_str).unwrap_or("");
+            let target = t.get("target").and_then(Value::as_str).unwrap_or("");
+            let found = target.split_once('#').is_some_and(|(place, name)| {
+                entries.iter().any(|e| {
+                    e.id == place
+                        && e.fields.get("region").and_then(Value::as_str) == Some(region)
+                        && list(e, "entities")
+                            .iter()
+                            .any(|i| i.get("id").and_then(Value::as_str) == Some(name))
+                })
+            });
+            if !found {
+                out.push(KindError {
+                    id: entry.id.clone(),
+                    at: Some(t.span.start),
+                    message: format!(
+                        "the transition targets `{target}`, which is no placed entity of a place in the region `{region}`"
+                    ),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Registers the world layer's content kinds, with the collision check on placed IDs
 /// derived by `derive`; the engine passes [`placed_id`] unless a test forces collisions.
 pub fn register_world_kinds_with(
@@ -355,6 +397,7 @@ pub fn register_world_kinds_with(
         PLACE_KIND,
         Arc::new(move |entries| check_ids(entries, &derive)),
     );
+    kinds.register_check_across(PLACE_KIND, Arc::new(check_transitions));
 }
 
 /// Registers the world layer's content kinds.

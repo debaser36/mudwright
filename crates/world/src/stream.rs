@@ -623,6 +623,33 @@ impl Streaming {
         self.update(focus, assets, reader);
     }
 
+    /// Unloads the whole region, as leaving it does: every area leaves the load set and
+    /// unloads at once, and region-held entities are stored. The player and what is carried
+    /// stay.
+    pub fn unload_region(
+        &mut self,
+        world: &mut World,
+        assets: &mut Assets,
+        reader: &dyn PlaceReader,
+    ) {
+        self.active.clear();
+        let focus = self.focus;
+        self.update(focus, assets, reader);
+        let far = Vec3::splat(f32::INFINITY);
+        self.focus = far;
+        self.store_far_region_entities(world);
+        self.step(world, assets, Slice::Unlimited);
+        self.focus = focus;
+    }
+
+    /// Makes another region active, after [`Streaming::unload_region`]: its area table and
+    /// active areas replace the old ones; persistent entity states carry over.
+    pub fn switch_region(&mut self, table: AreaTable, active: BTreeSet<String>) {
+        self.areas.clear();
+        self.table = table;
+        self.active = active;
+    }
+
     /// Whether an area is active: its condition held at the last check, or it has none.
     pub fn is_active(&self, area: &str) -> bool {
         self.active.contains(area)

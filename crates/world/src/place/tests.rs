@@ -209,3 +209,13 @@ fn a_parent_must_be_another_entity_of_the_place() {
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].message.contains("`nowhere`"));
 }
+
+#[test]
+fn a_transition_must_target_a_placed_entity_of_the_target_region() {
+    let gate = "[[place]]\nid = \"square\"\nregion = \"vale\"\nentities = [{ id = \"gate\", position = [0, 0, 0], transition = { region = \"vale\", target = \"square#nowhere\" } }]\n";
+    let e = errors(&[("p.toml", gate)]);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(e[0].message.contains("`square#nowhere`"));
+    let fixed = gate.replace("square#nowhere", "square#gate");
+    assert!(errors(&[("p.toml", &fixed)]).is_empty());
+}

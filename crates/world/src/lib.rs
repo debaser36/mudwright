@@ -9,6 +9,7 @@ pub mod effects;
 pub mod holder;
 pub mod ids;
 pub mod place;
+pub mod regions;
 pub mod stream;
 
 pub use area::{
@@ -28,6 +29,7 @@ pub use place::{
     REGION_KIND, area_bounds, place_kind, region_kind, register_world_kinds,
     register_world_kinds_with, view_distance,
 };
+pub use regions::Regions;
 pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Resolved, Slice, Streaming,
     register_components,

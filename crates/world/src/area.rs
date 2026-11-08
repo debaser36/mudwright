@@ -77,6 +77,28 @@ impl AreaInfo {
     }
 }
 
+/// A transition point to another region, with its target position, which the cooker
+/// records so the prefetch needs no entry of the other region (ENG-WORLD, Regions and region
+/// travel).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TransitionPoint {
+    /// The placed entity, as `<place>#<name>`.
+    pub entity: String,
+    /// Where it stands.
+    pub position: Vec3,
+    /// The target region.
+    pub region: String,
+    /// The target placed entity there, as `<place>#<name>`.
+    pub target: String,
+    /// The target entity's position, where the player arrives.
+    pub target_position: Vec3,
+    /// How near the focus comes before the far side is prefetched.
+    pub prefetch_distance: f32,
+}
+
+/// The default prefetch distance of a transition point, in meters.
+pub const DEFAULT_PREFETCH_DISTANCE: f32 = 100.0;
+
 /// The areas of one region, as the cooker builds them.
 #[derive(Debug, Clone, Default)]
 pub struct AreaTable {
@@ -84,6 +106,8 @@ pub struct AreaTable {
     pub region: String,
     /// Its areas, by place entry ID.
     pub areas: BTreeMap<String, AreaInfo>,
+    /// Its transition points to other regions.
+    pub transitions: Vec<TransitionPoint>,
 }
 
 fn collect_assets(v: &Value, out: &mut BTreeSet<String>) {
@@ -109,7 +133,11 @@ pub fn area_tables<'a>(
     source: &dyn BoundsSource,
 ) -> BTreeMap<String, AreaTable> {
     let mut tables: BTreeMap<String, AreaTable> = BTreeMap::new();
-    for c in entries.into_iter().filter(|c| c.entry.kind == PLACE_KIND) {
+    let places: Vec<&Checked> = entries
+        .into_iter()
+        .filter(|c| c.entry.kind == PLACE_KIND)
+        .collect();
+    for &c in &places {
         let e = &c.entry;
         let Some(region) = e.fields.get("region").and_then(Value::as_str) else {
             continue;
@@ -135,6 +163,7 @@ pub fn area_tables<'a>(
             .or_insert_with(|| AreaTable {
                 region: region.to_owned(),
                 areas: BTreeMap::new(),
+                transitions: Vec::new(),
             });
         table.areas.insert(
             e.id.clone(),
@@ -147,7 +176,67 @@ pub fn area_tables<'a>(
             },
         );
     }
+    // Transition points, with their targets' positions from the other regions' places.
+    let positions: BTreeMap<String, Vec3> = places
+        .iter()
+        .flat_map(|c| {
+            entity_items(c).map(move |(name, item)| (format!("{}#{name}", c.entry.id), item))
+        })
+        .filter_map(|(key, item)| {
+            crate::place::transform(item)
+                .ok()
+                .map(|t| (key, t.translation))
+        })
+        .collect();
+    for c in &places {
+        let Some(region) = c.entry.fields.get("region").and_then(Value::as_str) else {
+            continue;
+        };
+        for (name, item) in entity_items(c) {
+            let Some(t) = item.get("transition") else {
+                continue;
+            };
+            let target = t
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let point = TransitionPoint {
+                entity: format!("{}#{name}", c.entry.id),
+                position: crate::place::transform(item).map_or(Vec3::ZERO, |t| t.translation),
+                region: t
+                    .get("region")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                target_position: positions.get(&target).copied().unwrap_or(Vec3::ZERO),
+                target,
+                prefetch_distance: t.get("prefetch_distance").map_or(
+                    DEFAULT_PREFETCH_DISTANCE,
+                    |v| match v.kind {
+                        ValueKind::Float(f) => f as f32,
+                        ValueKind::Int(i) => i as f32,
+                        _ => DEFAULT_PREFETCH_DISTANCE,
+                    },
+                ),
+            };
+            if let Some(table) = tables.get_mut(region) {
+                table.transitions.push(point);
+            }
+        }
+    }
     tables
+}
+
+/// A place's named entities with their tables.
+fn entity_items(c: &Checked) -> impl Iterator<Item = (&str, &Value)> {
+    let items: &[Value] = match c.entry.fields.get("entities").map(|v| &v.kind) {
+        Some(ValueKind::Array(items)) => items,
+        _ => &[],
+    };
+    items
+        .iter()
+        .filter_map(|i| i.get("id").and_then(Value::as_str).map(|n| (n, i)))
 }
 
 /// The cooker's report on one region: each area's size, the worst-case set of areas loaded

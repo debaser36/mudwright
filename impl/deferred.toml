@@ -21,7 +21,12 @@ ENG-ARCH-040 = { reason = "later:M22", note = "hook options without --test-hooks
 ENG-ARCH-043 = { reason = "later:M13", note = "importer-registering crates (M4) and the world save-reading module (M7) join the check; assets, content, terrain crates arrive M4-M13" }
 ENG-ARCH-044 = { reason = "later:M5", note = "render-extract systems queueing effects need the effect queue (M5); the check on serializable components comes with it" }
 ENG-ARCH-046 = { reason = "later:M19", note = "checked on fixtures; with the editor crate, the workspace check builds with the test game's editor feature on before cargo tree" }
+ENG-ASSET-009 = { reason = "later:M20", note = "cook mode, the on-demand cache, and a cache of another root give identical bytes for test assets; every test game asset and a cooked test mod need mods (M20)" }
+ENG-ASSET-010 = { reason = "later:M22", note = "an empty cache cooks every asset on demand without errors; the test game reaching Play from an empty cache comes with its scenes (M22)" }
+ENG-ASSET-011 = { reason = "later:M22", note = "unchanged files cook 0 times and one changed file once; the test game second start comes with its scenes (M22)" }
+ENG-ASSET-012 = { reason = "later:M22", note = "a deleted cache gives the same results; the benchmark scene world state comparison comes with M22" }
 ENG-ASSET-023 = { reason = "later:M17", note = "a changed byte in a stored block fails its checksum, naming the asset, before decompression; the per-kind check that no load function is called needs the kinds, registered by render (M11) to the UI (M17)" }
+ENG-ASSET-040 = { reason = "later:M20", note = "a changed .bin, settings, or format version cooks again; reaching the running game needs hot reload, and the cooked mod mods (M20)" }
 ENG-CORE-002 = { reason = "later:M7", note = "serialization functions follow ENG-SAVE's schema and closed field types (persistent IDs, entry and asset references), built with saves" }
 ENG-CORE-005 = { reason = "later:M7", note = "as ENG-CORE-002; until then the engine registers `Transform` as transient, and the registry has no serializable registration" }
 ENG-CORE-012 = { reason = "later:M22", note = "a 600-frame capture of simulated frames has every column; a release build of the test game in the benchmark scene comes with M22" }

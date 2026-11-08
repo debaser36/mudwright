@@ -1,0 +1,124 @@
+//! Asset kinds: what each registers for the cooker (ENG-ASSET, Asset kinds). The load,
+//! placeholder, and swap functions join with background loading.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use crate::identity::AssetRef;
+use crate::package::KindId;
+
+/// An import setting's value: the TOML value the rules file gives.
+pub type Setting = toml::Value;
+
+/// What a cook function receives.
+#[derive(Debug, Clone)]
+pub struct CookInput<'a> {
+    /// The source file's bytes.
+    pub bytes: &'a [u8],
+    /// The source file, relative to the content root.
+    pub file: &'a std::path::Path,
+    /// The resolved import settings: the kind's defaults with the rules applied.
+    pub settings: &'a BTreeMap<String, Setting>,
+}
+
+/// One cooked asset of a cook: the file-level asset (no sub-asset name) or a sub-asset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookedPart {
+    /// The sub-asset's name before normalization, or `None` for the file-level asset.
+    pub sub_asset: Option<String>,
+    /// Its parts: base first.
+    pub parts: Vec<Vec<u8>>,
+    /// The assets it references, which are its dependencies.
+    pub references: Vec<AssetRef>,
+}
+
+/// What a cook function returns.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CookOutput {
+    /// The cooked assets: the file-level one first.
+    pub assets: Vec<CookedPart>,
+    /// Other files it read, relative to the content root, such as a glTF's `.bin` buffers.
+    pub other_files: Vec<PathBuf>,
+}
+
+/// A cook function: deterministic, the same inputs give the same bytes.
+pub type CookFn = Box<
+    dyn Fn(
+            &CookInput<'_>,
+            &dyn Fn(&std::path::Path) -> Option<Vec<u8>>,
+        ) -> Result<CookOutput, String>
+        + Send
+        + Sync,
+>;
+
+/// A registered asset kind.
+pub struct AssetKind {
+    /// The unique name.
+    pub name: String,
+    /// The source file extensions it cooks from, without the dot.
+    pub extensions: Vec<String>,
+    /// The cook version, bumped by hand when the cooked format or cook function changes.
+    pub cook_version: u32,
+    /// The import settings that exist, with their defaults.
+    pub settings: BTreeMap<String, Setting>,
+    /// The cook function; it may read other files through the reader it is given.
+    pub cook: CookFn,
+}
+
+impl std::fmt::Debug for AssetKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssetKind")
+            .field("name", &self.name)
+            .field("extensions", &self.extensions)
+            .field("cook_version", &self.cook_version)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AssetKind {
+    /// The kind's ID in packages.
+    pub fn id(&self) -> KindId {
+        KindId::of(&self.name)
+    }
+}
+
+/// The kind registry: complete after startup, read from any thread afterward.
+#[derive(Debug, Default)]
+pub struct KindRegistry {
+    kinds: Vec<AssetKind>,
+}
+
+impl KindRegistry {
+    /// No kinds.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a kind. A duplicate name or extension is a bug and panics.
+    pub fn register(&mut self, kind: AssetKind) {
+        assert!(
+            !self.kinds.iter().any(|k| k.name == kind.name),
+            "asset kind `{}` registered twice",
+            kind.name
+        );
+        for ext in &kind.extensions {
+            assert!(
+                self.for_extension(ext).is_none(),
+                "extension `{ext}` registered by two asset kinds"
+            );
+        }
+        self.kinds.push(kind);
+    }
+
+    /// The kind that cooks files with this extension.
+    pub fn for_extension(&self, ext: &str) -> Option<&AssetKind> {
+        self.kinds
+            .iter()
+            .find(|k| k.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+    }
+
+    /// Whether any kind has a setting of this name.
+    pub fn knows_setting(&self, name: &str) -> bool {
+        self.kinds.iter().any(|k| k.settings.contains_key(name))
+    }
+}

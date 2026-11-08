@@ -1,0 +1,288 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::*;
+use crate::kinds::{CookOutput, CookedPart};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "mudwright-cooker-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.0.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A test kind of text files: `ref <reference>` lines are references, `sub <name>` lines
+/// sub-assets, `bin <file>` lines other files read; the cooked bytes are the text with the
+/// other files appended, cut to `max_size` bytes.
+fn kinds() -> KindRegistry {
+    let mut kinds = KindRegistry::new();
+    let settings: BTreeMap<String, Setting> = [
+        ("max_size".to_owned(), toml::Value::Integer(4096)),
+        ("normal_map".to_owned(), toml::Value::Boolean(false)),
+    ]
+    .into_iter()
+    .collect();
+    kinds.register(AssetKind {
+        name: "test_texture".to_owned(),
+        extensions: vec!["tex".to_owned()],
+        cook_version: 1,
+        settings,
+        cook: Box::new(|input, read| {
+            let text = String::from_utf8_lossy(input.bytes).into_owned();
+            let mut bytes = input.bytes.to_vec();
+            let mut file = CookedPart {
+                sub_asset: None,
+                parts: Vec::new(),
+                references: Vec::new(),
+            };
+            let mut out = CookOutput::default();
+            let mut subs = Vec::new();
+            for line in text.lines() {
+                if let Some(r) = line.strip_prefix("ref ") {
+                    file.references
+                        .push(AssetRef::parse(r).map_err(|e| e.to_string())?);
+                } else if let Some(name) = line.strip_prefix("sub ") {
+                    subs.push(CookedPart {
+                        sub_asset: Some(name.to_owned()),
+                        parts: vec![name.as_bytes().to_vec()],
+                        references: Vec::new(),
+                    });
+                } else if let Some(other) = line.strip_prefix("bin ") {
+                    let p = PathBuf::from(other);
+                    bytes.extend(read(&p).ok_or("missing .bin file")?);
+                    out.other_files.push(p);
+                }
+            }
+            let max = input.settings["max_size"].as_integer().unwrap_or(4096) as usize;
+            bytes.truncate(max);
+            file.parts.push(bytes);
+            out.assets.push(file);
+            out.assets.extend(subs);
+            Ok(out)
+        }),
+    });
+    kinds
+}
+
+fn base(report: &CookReport, path: &str) -> Vec<u8> {
+    report.results[&LogicalPath::new(path).unwrap()].assets[0].parts[0].clone()
+}
+
+// req: ENG-ASSET-009
+#[test]
+fn every_caller_produces_identical_bytes() {
+    let src = Dir::new();
+    src.write("textures/wood.tex", "wood grain\nsub Detail\n");
+    src.write("models/crate.tex", "crate\nref textures/wood\n");
+    let kinds = kinds();
+    // Cook mode: no cache.
+    let cook_mode = Cooker::new(&kinds, &src.0).cook_all();
+    assert!(cook_mode.errors.is_empty(), "{:?}", cook_mode.errors);
+    // On-demand cooking: a cold cache, then results read back from it.
+    let cache = Dir::new();
+    Cooker::new(&kinds, &src.0).with_cache(&cache.0).cook_all();
+    let cached = Cooker::new(&kinds, &src.0).with_cache(&cache.0).cook_all();
+    assert_eq!(cached.cooked, 0);
+    // Mod cooking: the same sources as a mod root with its own cache.
+    let mod_cache = Dir::new();
+    let modded = Cooker::new(&kinds, &src.0)
+        .with_cache(&mod_cache.0)
+        .cook_all();
+    for path in ["textures/wood", "models/crate"] {
+        let p = LogicalPath::new(path).unwrap();
+        assert_eq!(cook_mode.results[&p].assets, cached.results[&p].assets);
+        assert_eq!(cook_mode.results[&p].assets, modded.results[&p].assets);
+    }
+}
+
+// req: ENG-ASSET-010, ENG-ASSET-011, ENG-ASSET-012
+#[test]
+fn the_cache_cooks_only_what_changed_and_can_be_deleted() {
+    let src = Dir::new();
+    for i in 0..5 {
+        src.write(&format!("textures/t{i}.tex"), &format!("texture {i}"));
+    }
+    let cache = Dir::new();
+    let kinds = kinds();
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    // An empty cache cooks every asset on demand.
+    let first = cooker.cook_all();
+    assert_eq!((first.cooked, first.errors.len()), (5, 0));
+    // A second run with no change cooks nothing; changing one file cooks one.
+    assert_eq!(cooker.cook_all().cooked, 0);
+    src.write("textures/t2.tex", "texture 2, changed");
+    let third = cooker.cook_all();
+    assert_eq!(third.cooked, 1);
+    // Deleting the cache changes nothing but the work done.
+    std::fs::remove_dir_all(&cache.0).unwrap();
+    let fourth = cooker.cook_all();
+    assert_eq!(fourth.cooked, 5);
+    assert_eq!(fourth.results, third.results);
+}
+
+// req: ENG-ASSET-033, ENG-ASSET-034
+#[test]
+fn import_rules_resolve_from_the_root_down() {
+    let src = Dir::new();
+    let text = "x".repeat(3000);
+    src.write("plain/t.tex", &text);
+    src.write("a/b/c/t.tex", &text);
+    let kinds = kinds();
+    // No rules: the kind's defaults.
+    let r = Cooker::new(&kinds, &src.0).cook_all();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(base(&r, "plain/t").len(), 3000);
+    // A root rule caps textures two directories down.
+    src.write(
+        "import-rules.toml",
+        "[[rule]]\nfiles = \"*.tex\"\nmax_size = 1024\n",
+    );
+    let r = Cooker::new(&kinds, &src.0).cook_all();
+    assert_eq!(base(&r, "a/b/c/t").len(), 1024);
+    // A closer rule overrides it.
+    src.write(
+        "a/b/c/import-rules.toml",
+        "[[rule]]\nfiles = \"t.*\"\nmax_size = 512\n",
+    );
+    let r = Cooker::new(&kinds, &src.0).cook_all();
+    assert_eq!(base(&r, "a/b/c/t").len(), 512);
+    // A later rule in the same file overrides the earlier one, in what it names only.
+    src.write(
+        "a/b/c/import-rules.toml",
+        "[[rule]]\nfiles = \"t.*\"\nmax_size = 512\n\n[[rule]]\nfiles = \"*.tex\"\nmax_size = 256\n",
+    );
+    let r = Cooker::new(&kinds, &src.0).cook_all();
+    assert_eq!(base(&r, "a/b/c/t").len(), 256);
+    assert_eq!(base(&r, "plain/t").len(), 1024);
+}
+
+// req: ENG-ASSET-035
+#[test]
+fn an_unknown_setting_is_invalid_naming_the_file_and_line() {
+    let src = Dir::new();
+    src.write("t.tex", "texture");
+    src.write(
+        "textures/import-rules.toml",
+        "[[rule]]\nfiles = \"*.tex\"\nmax_size = 64\nnormal_mpa = true\n",
+    );
+    let r = Cooker::new(&kinds(), &src.0).cook_all();
+    assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+    assert!(
+        r.errors[0].starts_with("textures/import-rules.toml:4:")
+            && r.errors[0].contains("normal_mpa"),
+        "{}",
+        r.errors[0]
+    );
+}
+
+// req: ENG-ASSET-036
+#[test]
+fn changing_a_rule_recooks_only_the_files_whose_settings_change() {
+    let src = Dir::new();
+    for i in 0..97 {
+        src.write(&format!("pack/t{i:03}.tex"), &"y".repeat(2000));
+    }
+    for name in ["hero_a", "hero_b", "hero_c"] {
+        src.write(&format!("pack/{name}.tex"), &"y".repeat(2000));
+    }
+    let rule = |max: u32| format!("[[rule]]\nfiles = \"hero_?.tex\"\nmax_size = {max}\n");
+    src.write("pack/import-rules.toml", &rule(1500));
+    let cache = Dir::new();
+    let kinds = kinds();
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    assert_eq!(cooker.cook_all().cooked, 100);
+    // The rule matches 3 of the 100 textures; changing it re-cooks those 3.
+    src.write("pack/import-rules.toml", &rule(1400));
+    let r = cooker.cook_all();
+    assert_eq!(r.cooked, 3);
+    assert_eq!(base(&r, "pack/hero_b").len(), 1400);
+    // A rule that matches no file is only a warning.
+    src.write(
+        "pack/import-rules.toml",
+        &(rule(1400) + "\n[[rule]]\nfiles = \"villain_*.tex\"\nmax_size = 64\n"),
+    );
+    let r = cooker.cook_all();
+    assert_eq!(
+        (r.cooked, r.errors.len(), r.warnings.len()),
+        (0, 0, 1),
+        "{:?}",
+        r.warnings
+    );
+}
+
+// req: ENG-ASSET-040
+#[test]
+fn any_changed_input_cooks_again() {
+    let src = Dir::new();
+    src.write("models/orc.tex", "orc\nbin models/orc.bin\n");
+    src.write("models/orc.bin", "vertices v1");
+    let cache = Dir::new();
+    let kinds = kinds();
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    assert_eq!(cooker.cook_all().cooked, 1);
+    assert_eq!(cooker.cook_all().cooked, 0);
+    // Another file the cook read.
+    src.write("models/orc.bin", "vertices v2");
+    let r = cooker.cook_all();
+    assert_eq!(r.cooked, 1);
+    assert!(base(&r, "models/orc").ends_with(b"vertices v2"));
+    // Its resolved settings.
+    src.write(
+        "import-rules.toml",
+        "[[rule]]\nfiles = \"*.tex\"\nnormal_map = true\n",
+    );
+    assert_eq!(cooker.cook_all().cooked, 1);
+    // The format version, through a test hook.
+    let other = Cooker::new(&kinds, &src.0)
+        .with_cache(&cache.0)
+        .with_format_version(FORMAT_VERSION + 1);
+    assert_eq!(other.cook_all().cooked, 1);
+}
+
+// req: ENG-ASSET-041
+#[test]
+fn reference_checks_run_on_cached_results() {
+    let src = Dir::new();
+    src.write("textures/wood.tex", "wood");
+    src.write("models/crate.tex", "crate\nref textures/wood\n");
+    let cache = Dir::new();
+    let kinds = kinds();
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    assert!(cooker.cook_all().errors.is_empty());
+    // Deleting the referenced asset; the referring one is unchanged and cached.
+    std::fs::remove_file(src.0.join("textures/wood.tex")).unwrap();
+    let r = cooker.cook_all();
+    assert_eq!(r.cooked, 0);
+    assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+    assert!(r.errors[0].contains("models/crate.tex") && r.errors[0].contains("textures/wood"));
+}
+
+// req: ENG-ASSET-042
+#[test]
+fn a_dependency_cycle_is_invalid_naming_both() {
+    let src = Dir::new();
+    src.write("a/one.tex", "one\nref a/two\n");
+    src.write("a/two.tex", "two\nref a/one\n");
+    let r = Cooker::new(&kinds(), &src.0).cook_all();
+    let cycles: Vec<&String> = r.errors.iter().filter(|e| e.contains("cycle")).collect();
+    assert_eq!(cycles.len(), 1, "{:?}", r.errors);
+    assert!(cycles[0].contains("a/one") && cycles[0].contains("a/two"));
+}

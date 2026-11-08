@@ -1,0 +1,418 @@
+//! The cooker and the cook cache (ENG-ASSET, Cooking; Running from sources). Its three
+//! callers, cook mode, on-demand cooking, and mod cooking, all cook through [`Cooker`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use twox_hash::XxHash3_64;
+
+use crate::identity::{
+    AssetId, AssetRef, CookedFile, LogicalPath, check_references, check_sources, normalize_name,
+    sub_asset_names,
+};
+use crate::kinds::{AssetKind, CookInput, KindRegistry, Setting};
+use crate::package::{CookedAsset, FORMAT_VERSION, Package, write_package};
+use crate::rules::{RULES_FILE, RuleSet, parse_rules};
+
+/// The cooked result of one source file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookResult {
+    /// The source file, relative to the content root.
+    pub file: PathBuf,
+    /// Its logical path.
+    pub path: LogicalPath,
+    /// The cooked assets: the file-level one first, then its sub-assets.
+    pub assets: Vec<CookedAsset>,
+    /// The references of each asset, by asset name, for the reference check.
+    pub references: Vec<(String, AssetRef)>,
+    /// Other files the cook read.
+    pub other_files: Vec<PathBuf>,
+}
+
+/// What a run of the cooker did.
+#[derive(Debug, Default)]
+pub struct CookReport {
+    /// Every file's result, by logical path.
+    pub results: BTreeMap<LogicalPath, CookResult>,
+    /// How many files were cooked, not taken from the cache.
+    pub cooked: usize,
+    /// Invalid content, each naming its files.
+    pub errors: Vec<String>,
+    /// Warnings, such as a rule that matches no file.
+    pub warnings: Vec<String>,
+}
+
+/// Cooks a content root's sources.
+pub struct Cooker<'a> {
+    kinds: &'a KindRegistry,
+    root: PathBuf,
+    cache: Option<PathBuf>,
+    format_version: u32,
+}
+
+fn shown(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl<'a> Cooker<'a> {
+    /// A cooker of a content root, without a cache, as cook mode runs.
+    pub fn new(kinds: &'a KindRegistry, root: &Path) -> Self {
+        Self {
+            kinds,
+            root: root.to_path_buf(),
+            cache: None,
+            format_version: FORMAT_VERSION,
+        }
+    }
+
+    /// The same cooker with a cook cache, as on-demand and mod cooking run.
+    pub fn with_cache(mut self, cache: &Path) -> Self {
+        self.cache = Some(cache.to_path_buf());
+        self
+    }
+
+    /// Test hook: another package and block format version, which changes every key.
+    pub fn with_format_version(mut self, version: u32) -> Self {
+        self.format_version = version;
+        self
+    }
+
+    /// The source files and rules files under the root, relative to it, sorted.
+    fn scan(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let (mut sources, mut rules) = (Vec::new(), Vec::new());
+        let mut stack = vec![self.root.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(rel) = path.strip_prefix(&self.root).map(Path::to_path_buf) else {
+                    continue;
+                };
+                if path.is_dir() {
+                    stack.push(path);
+                } else if rel.file_name().is_some_and(|n| n == RULES_FILE) {
+                    rules.push(rel);
+                } else if rel
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| self.kinds.for_extension(e).is_some())
+                {
+                    sources.push(rel);
+                }
+            }
+        }
+        sources.sort();
+        rules.sort();
+        (sources, rules)
+    }
+
+    /// Cooks every source file: from the cache where its inputs are unchanged, otherwise
+    /// afresh. The identity, reference, and cycle checks run on every result, cached or
+    /// not (ENG-ASSET-041).
+    pub fn cook_all(&self) -> CookReport {
+        let mut report = CookReport::default();
+        let (sources, rule_files) = self.scan();
+        let mut rules = RuleSet::new();
+        for file in &rule_files {
+            let text = std::fs::read_to_string(self.root.join(file)).unwrap_or_default();
+            match parse_rules(&shown(file), &text, self.kinds) {
+                Ok(r) => rules.insert(file.parent().unwrap_or(Path::new("")), r),
+                Err(errors) => report.errors.extend(errors.iter().map(ToString::to_string)),
+            }
+        }
+        let refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
+        for (dir, rule) in rules.unused(&refs) {
+            report.warnings.push(format!(
+                "{}:{}: the rule for `{}` matches no file",
+                shown(&dir.join(RULES_FILE)),
+                rule.line,
+                rule.files
+            ));
+        }
+        let (paths, errors) = check_sources(&refs, LogicalPath::id);
+        report.errors.extend(errors.iter().map(ToString::to_string));
+        for (path, file) in &paths {
+            let file = PathBuf::from(file);
+            match self.cook_file(&file, path, &rules) {
+                Ok((result, fresh)) => {
+                    report.cooked += usize::from(fresh);
+                    report.results.insert(path.clone(), result);
+                }
+                Err(e) => report.errors.push(e),
+            }
+        }
+        report.errors.extend(check_all(&report.results));
+        report
+    }
+
+    fn kind_of(&self, file: &Path) -> Option<&AssetKind> {
+        self.kinds.for_extension(file.extension()?.to_str()?)
+    }
+
+    fn read(&self, file: &Path) -> Option<Vec<u8>> {
+        std::fs::read(self.root.join(file)).ok()
+    }
+
+    /// The cache key of a file's inputs (ENG-ASSET-040).
+    fn key(
+        &self,
+        kind: &AssetKind,
+        bytes: &[u8],
+        settings: &BTreeMap<String, Setting>,
+        other_files: &[PathBuf],
+    ) -> u64 {
+        let mut input = Vec::new();
+        input.extend_from_slice(&self.format_version.to_le_bytes());
+        input.extend_from_slice(kind.name.as_bytes());
+        input.push(0);
+        input.extend_from_slice(&kind.cook_version.to_le_bytes());
+        for (k, v) in settings {
+            input.extend_from_slice(format!("{k}={v};").as_bytes());
+        }
+        input.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        input.extend_from_slice(bytes);
+        for other in other_files {
+            input.extend_from_slice(shown(other).as_bytes());
+            input.push(0);
+            let other_bytes = self.read(other).unwrap_or_default();
+            input.extend_from_slice(&(other_bytes.len() as u64).to_le_bytes());
+            input.extend_from_slice(&other_bytes);
+        }
+        XxHash3_64::oneshot(&input)
+    }
+
+    /// Cooks one file, or takes its result from the cache; returns whether it cooked.
+    fn cook_file(
+        &self,
+        file: &Path,
+        path: &LogicalPath,
+        rules: &RuleSet,
+    ) -> Result<(CookResult, bool), String> {
+        let kind = self
+            .kind_of(file)
+            .ok_or_else(|| format!("{}: no asset kind cooks this file", shown(file)))?;
+        let bytes = self
+            .read(file)
+            .ok_or_else(|| format!("{}: can't read the file", shown(file)))?;
+        let settings = rules.resolve(file, &kind.settings);
+        if let Some(cache) = &self.cache
+            && let Some(result) = self.cached(cache, kind, file, path, &bytes, &settings)
+        {
+            return Ok((result, false));
+        }
+        let reader = |p: &Path| self.read(p);
+        let output = (kind.cook)(
+            &CookInput {
+                bytes: &bytes,
+                file,
+                settings: &settings,
+            },
+            &reader,
+        )
+        .map_err(|e| format!("{}: {e}", shown(file)))?;
+        let raw_names: Vec<&str> = output
+            .assets
+            .iter()
+            .filter_map(|a| a.sub_asset.as_deref())
+            .collect();
+        let names = sub_asset_names(&shown(file), &raw_names).map_err(|e| e.to_string())?;
+        let sub_ids: Vec<AssetId> = names
+            .iter()
+            .map(|n| AssetId::of(&format!("{path}#{n}")))
+            .collect();
+        let mut assets = Vec::new();
+        let mut references = Vec::new();
+        for part in &output.assets {
+            let name = match &part.sub_asset {
+                None => path.to_string(),
+                Some(n) => format!("{path}#{}", normalize_name(n)),
+            };
+            for r in &part.references {
+                references.push((name.clone(), r.clone()));
+            }
+            assets.push(CookedAsset {
+                id: AssetId::of(&name),
+                name,
+                kind: kind.id(),
+                parts: part.parts.clone(),
+                dependencies: part.references.iter().map(AssetRef::id).collect(),
+                sub_assets: if part.sub_asset.is_none() {
+                    sub_ids.clone()
+                } else {
+                    Vec::new()
+                },
+                file_level: part.sub_asset.is_none(),
+            });
+        }
+        let result = CookResult {
+            file: file.to_path_buf(),
+            path: path.clone(),
+            assets,
+            references,
+            other_files: output.other_files,
+        };
+        if let Some(cache) = &self.cache {
+            self.store(cache, kind, &bytes, &settings, &result);
+        }
+        Ok((result, true))
+    }
+
+    fn index_path(cache: &Path, path: &LogicalPath) -> PathBuf {
+        cache.join("cook").join(format!("{}.idx", path.id()))
+    }
+
+    fn store(
+        &self,
+        cache: &Path,
+        kind: &AssetKind,
+        bytes: &[u8],
+        settings: &BTreeMap<String, Setting>,
+        result: &CookResult,
+    ) {
+        let key = self.key(kind, bytes, settings, &result.other_files);
+        let dir = cache.join("cook");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let mut index = format!("key {key:016x}\nfile {}\n", shown(&result.file));
+        for other in &result.other_files {
+            index.push_str(&format!("other {}\n", shown(other)));
+        }
+        for (name, r) in &result.references {
+            index.push_str(&format!("ref {name} {r}\n"));
+        }
+        // The result first, then the index that points to it, so a crash between the two
+        // leaves only an unused result.
+        if write_package(&dir.join(format!("{key:016x}.pak")), &result.assets).is_ok() {
+            let _ = std::fs::write(Self::index_path(cache, &result.path), index);
+        }
+    }
+
+    fn cached(
+        &self,
+        cache: &Path,
+        kind: &AssetKind,
+        file: &Path,
+        path: &LogicalPath,
+        bytes: &[u8],
+        settings: &BTreeMap<String, Setting>,
+    ) -> Option<CookResult> {
+        let index = std::fs::read_to_string(Self::index_path(cache, path)).ok()?;
+        let mut stored_key = None;
+        let mut other_files = Vec::new();
+        let mut references = Vec::new();
+        for line in index.lines() {
+            let (tag, rest) = line.split_once(' ')?;
+            match tag {
+                "key" => stored_key = u64::from_str_radix(rest, 16).ok(),
+                "other" => other_files.push(PathBuf::from(rest)),
+                "ref" => {
+                    let (name, r) = rest.split_once(' ')?;
+                    references.push((name.to_owned(), AssetRef::parse(r).ok()?));
+                }
+                _ => {}
+            }
+        }
+        let key = self.key(kind, bytes, settings, &other_files);
+        if stored_key != Some(key) {
+            return None;
+        }
+        let package = Package::open(&cache.join("cook").join(format!("{key:016x}.pak"))).ok()?;
+        let mut assets = Vec::new();
+        for e in package.entries() {
+            let mut parts = Vec::new();
+            for i in 0..e.parts.len() {
+                parts.push(package.read_part(e, i).ok()?);
+            }
+            assets.push(CookedAsset {
+                id: e.id,
+                name: e.name.clone(),
+                kind: e.kind,
+                parts,
+                dependencies: e.dependencies.clone(),
+                sub_assets: e.sub_assets.clone(),
+                file_level: e.file_level,
+            });
+        }
+        // The file-level asset first, as a fresh cook gives them.
+        assets.sort_by_key(|a| !a.file_level);
+        Some(CookResult {
+            file: file.to_path_buf(),
+            path: path.clone(),
+            assets,
+            references,
+            other_files,
+        })
+    }
+}
+
+/// The reference and dependency cycle checks over a set of results (ENG-ASSET-005,
+/// ENG-ASSET-031, ENG-ASSET-042).
+pub fn check_all(results: &BTreeMap<LogicalPath, CookResult>) -> Vec<String> {
+    let files: Vec<CookedFile> = results
+        .values()
+        .map(|r| CookedFile {
+            file: shown(&r.file),
+            path: r.path.clone(),
+            sub_assets: r
+                .assets
+                .iter()
+                .filter_map(|a| a.name.split_once('#').map(|(_, n)| n.to_owned()))
+                .collect(),
+            references: r.references.iter().map(|(_, r)| r.clone()).collect(),
+        })
+        .collect();
+    let mut errors: Vec<String> = check_references(&files)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    // Cycles: a depth-first search over the dependency graph by asset ID.
+    let graph: BTreeMap<AssetId, (&str, &[AssetId])> = results
+        .values()
+        .flat_map(|r| r.assets.iter())
+        .map(|a| (a.id, (a.name.as_str(), a.dependencies.as_slice())))
+        .collect();
+    let mut done: BTreeSet<AssetId> = BTreeSet::new();
+    for &start in graph.keys() {
+        let mut path: Vec<AssetId> = Vec::new();
+        visit(start, &graph, &mut path, &mut done, &mut errors);
+    }
+    errors
+}
+
+fn visit(
+    id: AssetId,
+    graph: &BTreeMap<AssetId, (&str, &[AssetId])>,
+    path: &mut Vec<AssetId>,
+    done: &mut BTreeSet<AssetId>,
+    errors: &mut Vec<String>,
+) {
+    if done.contains(&id) {
+        return;
+    }
+    if let Some(at) = path.iter().position(|&p| p == id) {
+        let names: Vec<&str> = path[at..]
+            .iter()
+            .filter_map(|p| graph.get(p).map(|(n, _)| *n))
+            .collect();
+        errors.push(format!("dependency cycle: {}", names.join(" -> ")));
+        return;
+    }
+    let Some((_, deps)) = graph.get(&id) else {
+        return;
+    };
+    path.push(id);
+    for &d in *deps {
+        visit(d, graph, path, done, errors);
+    }
+    path.pop();
+    done.insert(id);
+}
+
+#[cfg(test)]
+mod tests;

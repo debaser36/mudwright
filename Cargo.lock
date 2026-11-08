@@ -169,6 +169,7 @@ dependencies = [
  "log",
  "mudwright-core",
  "ruzstd",
+ "toml",
  "twox-hash",
 ]
 

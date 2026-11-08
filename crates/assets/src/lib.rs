@@ -3,14 +3,20 @@
 //! denied outside tests (ENG-ARCH-043).
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod cooker;
 pub mod identity;
+pub mod kinds;
 pub mod package;
+pub mod rules;
 
+pub use cooker::{CookReport, CookResult, Cooker, check_all};
 pub use identity::{
     AssetId, AssetRef, CookError, CookedFile, LogicalPath, PathError, check_references,
     check_sources, normalize_name, sub_asset_names,
 };
+pub use kinds::{AssetKind, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, Setting};
 pub use package::{
     Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError, PackageStack, Part,
     write_package,
 };
+pub use rules::{RULES_FILE, Rule, RuleError, RuleSet, matches, parse_rules};

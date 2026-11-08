@@ -27,6 +27,8 @@ ENG-ASSET-011 = { reason = "later:M22", note = "unchanged files cook 0 times and
 ENG-ASSET-012 = { reason = "later:M22", note = "a deleted cache gives the same results; the benchmark scene world state comparison comes with M22" }
 ENG-ASSET-023 = { reason = "later:M17", note = "a changed byte in a stored block fails its checksum, naming the asset, before decompression; the per-kind check that no load function is called needs the kinds, registered by render (M11) to the UI (M17)" }
 ENG-ASSET-040 = { reason = "later:M20", note = "a changed .bin, settings, or format version cooks again; reaching the running game needs hot reload, and the cooked mod mods (M20)" }
+ENG-ASSET-055 = { reason = "later:M20", note = "rules cook only files of their own content root; a test mod in a development build comes with mods (M20)" }
+ENG-ASSET-056 = { reason = "later:M11", note = "glTF import and its meshes come with render (M11)" }
 ENG-CORE-002 = { reason = "later:M7", note = "serialization functions follow ENG-SAVE's schema and closed field types (persistent IDs, entry and asset references), built with saves" }
 ENG-CORE-005 = { reason = "later:M7", note = "as ENG-CORE-002; until then the engine registers `Transform` as transient, and the registry has no serializable registration" }
 ENG-CORE-012 = { reason = "later:M22", note = "a 600-frame capture of simulated frames has every column; a release build of the test game in the benchmark scene comes with M22" }

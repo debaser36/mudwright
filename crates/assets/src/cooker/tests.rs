@@ -73,6 +73,9 @@ fn kinds() -> KindRegistry {
             }
             let max = input.settings["max_size"].as_integer().unwrap_or(4096) as usize;
             bytes.truncate(max);
+            if input.settings["normal_map"].as_bool() == Some(true) {
+                bytes.extend_from_slice(b"[normal map]");
+            }
             file.parts.push(bytes);
             out.assets.push(file);
             out.assets.extend(subs);
@@ -285,4 +288,108 @@ fn a_dependency_cycle_is_invalid_naming_both() {
     let cycles: Vec<&String> = r.errors.iter().filter(|e| e.contains("cycle")).collect();
     assert_eq!(cycles.len(), 1, "{:?}", r.errors);
     assert!(cycles[0].contains("a/one") && cycles[0].contains("a/two"));
+}
+
+// req: ENG-ASSET-054
+#[test]
+fn sub_asset_names_are_normalized() {
+    let src = Dir::new();
+    src.write("models/orc.tex", "orc\nsub Armature|Idle\n");
+    src.write("npcs/guard.tex", "guard\nref models/orc#armature_idle\n");
+    let r = Cooker::new(&kinds(), &src.0).cook_all();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    let orc = &r.results[&LogicalPath::new("models/orc").unwrap()];
+    assert!(
+        orc.assets
+            .iter()
+            .any(|a| a.name == "models/orc#armature_idle"
+                && a.id == AssetId::of("models/orc#armature_idle"))
+    );
+}
+
+// req: ENG-ASSET-055
+#[test]
+fn import_rules_apply_only_within_their_content_root() {
+    let shipped = Dir::new();
+    let modded = Dir::new();
+    shipped.write("textures/wood.tex", &"w".repeat(2000));
+    shipped.write(
+        "import-rules.toml",
+        "[[rule]]\nfiles = \"*.tex\"\nmax_size = 100\n",
+    );
+    modded.write("textures/wood.tex", &"m".repeat(2000));
+    modded.write("textures/stone.tex", &"s".repeat(2000));
+    modded.write(
+        "textures/import-rules.toml",
+        "[[rule]]\nfiles = \"*.tex\"\nmax_size = 50\n",
+    );
+    let kinds = kinds();
+    let base_report = Cooker::new(&kinds, &shipped.0).cook_all();
+    let mod_report = Cooker::new(&kinds, &modded.0).cook_all();
+    // The shipped rule caps only shipped files, the mod's rule only the mod's.
+    assert_eq!(base(&base_report, "textures/wood").len(), 100);
+    assert_eq!(base(&mod_report, "textures/wood").len(), 50);
+    assert_eq!(base(&mod_report, "textures/stone").len(), 50);
+}
+
+// req: ENG-ASSET-057
+#[test]
+fn cook_mode_never_reads_the_cache() {
+    let src = Dir::new();
+    for i in 0..5 {
+        src.write(&format!("textures/t{i}.tex"), &format!("texture {i}"));
+    }
+    let kinds = kinds();
+    let out = Dir::new();
+    Cooker::cook_mode(&kinds, &src.0, &out.0.join("clean.pak")).unwrap();
+    // A cook cache filled with altered results for every asset.
+    let cache = Dir::new();
+    Cooker::new(&kinds, &src.0).with_cache(&cache.0).cook_all();
+    for entry in std::fs::read_dir(cache.0.join("cook")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "pak") {
+            let altered = CookedAsset {
+                id: AssetId::of("textures/t0"),
+                name: "textures/t0".to_owned(),
+                kind: crate::package::KindId::of("test_texture"),
+                parts: vec![b"altered".to_vec()],
+                dependencies: Vec::new(),
+                sub_assets: Vec::new(),
+                file_level: true,
+            };
+            write_package(&path, &[altered]).unwrap();
+        }
+    }
+    assert_eq!(
+        Cooker::new(&kinds, &src.0)
+            .with_cache(&cache.0)
+            .cook_all()
+            .cooked,
+        0,
+        "the altered cache is used by the cached cooker"
+    );
+    Cooker::cook_mode(&kinds, &src.0, &out.0.join("again.pak")).unwrap();
+    assert_eq!(
+        std::fs::read(out.0.join("clean.pak")).unwrap(),
+        std::fs::read(out.0.join("again.pak")).unwrap()
+    );
+}
+
+// req: ENG-ASSET-058
+#[test]
+fn rules_that_set_different_settings_both_apply() {
+    let src = Dir::new();
+    src.write("textures/brick_n.tex", &"b".repeat(2000));
+    src.write(
+        "import-rules.toml",
+        "[[rule]]\nfiles = \"*.tex\"\nmax_size = 512\n",
+    );
+    src.write(
+        "textures/import-rules.toml",
+        "[[rule]]\nfiles = \"*_n.tex\"\nnormal_map = true\n",
+    );
+    let r = Cooker::new(&kinds(), &src.0).cook_all();
+    let bytes = base(&r, "textures/brick_n");
+    assert_eq!(bytes.len(), 512 + b"[normal map]".len());
+    assert!(bytes.ends_with(b"[normal map]"));
 }

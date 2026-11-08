@@ -80,6 +80,23 @@ impl<'a> Cooker<'a> {
         self
     }
 
+    /// Cook mode: cooks every asset of the root from its sources, never reading a cook
+    /// cache (ENG-ASSET-057), and writes them into one package.
+    pub fn cook_mode(
+        kinds: &'a KindRegistry,
+        root: &Path,
+        package: &Path,
+    ) -> std::io::Result<CookReport> {
+        let report = Self::new(kinds, root).cook_all();
+        let assets: Vec<CookedAsset> = report
+            .results
+            .values()
+            .flat_map(|r| r.assets.iter().cloned())
+            .collect();
+        write_package(package, &assets)?;
+        Ok(report)
+    }
+
     /// The source files and rules files under the root, relative to it, sorted.
     fn scan(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let (mut sources, mut rules) = (Vec::new(), Vec::new());

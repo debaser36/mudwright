@@ -57,10 +57,35 @@ fn merge(base: &Value, patch: &Value, schema: &Schema) -> Value {
             Some((_, _, old)) => {
                 *old = match ty {
                     Some(FieldType::Table(s)) => merge(old, value, s),
-                    Some(FieldType::Map(_)) => merge(old, value, &Schema::default()),
+                    Some(FieldType::Map(elem)) => merge_map(old, value, elem),
                     Some(FieldType::SubEntries(s)) => merge_subs(old, value, s),
                     // The reserved `vars` table merges key by key too.
                     None if key == "vars" => merge(old, value, &Schema::default()),
+                    _ => value.clone(),
+                };
+            }
+        }
+    }
+    Value {
+        kind: ValueKind::Table(out),
+        span: base.span.clone(),
+    }
+}
+
+/// Merges a patch into a map: key by key, each value by the map's element type, so a patch
+/// to `actions.jump.gamepad` of a `bindings` entry replaces only that list.
+fn merge_map(base: &Value, patch: &Value, elem: &FieldType) -> Value {
+    let (ValueKind::Table(b), ValueKind::Table(p)) = (&base.kind, &patch.kind) else {
+        return patch.clone();
+    };
+    let mut out = b.clone();
+    for (key, span, value) in p {
+        match out.iter_mut().find(|(k, _, _)| k == key) {
+            None => out.push((key.clone(), span.clone(), value.clone())),
+            Some((_, _, old)) => {
+                *old = match elem {
+                    FieldType::Table(s) => merge(old, value, s),
+                    FieldType::Map(e) => merge_map(old, value, e),
                     _ => value.clone(),
                 };
             }

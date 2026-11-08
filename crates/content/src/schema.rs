@@ -107,8 +107,13 @@ impl Schema {
     }
 }
 
+/// A kind's check function, for rules its schema can't express (stage 5): each problem as
+/// the byte offset in the entry's file and a message.
+pub type CheckFn =
+    std::sync::Arc<dyn Fn(&crate::parse::Entry) -> Vec<(usize, String)> + Send + Sync>;
+
 /// A registered content kind.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ContentKind {
     /// The name, also the TOML array name.
     pub name: String,
@@ -116,6 +121,18 @@ pub struct ContentKind {
     pub schema: Schema,
     /// The cook version, bumped by hand when its cooked form changes.
     pub cook_version: u32,
+    /// The check function, if the kind has rules beyond its schema.
+    pub check: Option<CheckFn>,
+}
+
+impl std::fmt::Debug for ContentKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ContentKind")
+            .field("name", &self.name)
+            .field("schema", &self.schema)
+            .field("cook_version", &self.cook_version)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The content kind registry, complete after startup.
@@ -154,11 +171,13 @@ impl KindRegistry {
             name: CONDITION_KIND.to_owned(),
             schema: Schema::new(vec![Field::required("when", FieldType::Condition)]),
             cook_version: 1,
+            check: None,
         });
         kinds.register(ContentKind {
             name: VARS_KIND.to_owned(),
             schema: Schema::default(),
             cook_version: 1,
+            check: None,
         });
         kinds
     }

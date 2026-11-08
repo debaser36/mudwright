@@ -480,6 +480,14 @@ pub fn validate_entries(
         }
         refs.insert(key.clone(), r);
     }
+    // Stage 5: each kind's check function.
+    for c in checked.values() {
+        if let Some(check) = kinds.get(&c.entry.kind).and_then(|k| k.check.clone()) {
+            for (at, message) in check(&c.entry) {
+                p.fail(&c.entry, Some(at), message);
+            }
+        }
+    }
     // Named conditions: no cycles, and none with a quantifier used inside a quantifier.
     named_checks(&mut p, &checked);
     // Stage 6: references between entries.

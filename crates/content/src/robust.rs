@@ -96,6 +96,7 @@ mod tests {
                 ),
             ]),
             cook_version: 1,
+            check: None,
         });
         kinds
     }

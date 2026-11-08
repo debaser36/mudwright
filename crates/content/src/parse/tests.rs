@@ -13,6 +13,7 @@ fn kinds() -> KindRegistry {
             Field::optional("name", FieldType::PlayerText),
         ]),
         cook_version: 1,
+        check: None,
     });
     kinds.register(ContentKind {
         name: "quest".to_owned(),
@@ -21,6 +22,7 @@ fn kinds() -> KindRegistry {
             FieldType::SubEntries(Schema::new(vec![Field::optional("goal", FieldType::Text)])),
         )]),
         cook_version: 1,
+        check: None,
     });
     kinds
 }
@@ -234,6 +236,7 @@ fn a_schema_that_redefines_a_reserved_key_panics_naming_kind_and_key() {
             name: "lamp".to_owned(),
             schema: Schema::new(vec![Field::required("id", FieldType::Int)]),
             cook_version: 1,
+            check: None,
         });
     })
     .unwrap_err()

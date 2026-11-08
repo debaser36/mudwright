@@ -7,6 +7,7 @@ pub mod binding;
 pub mod device;
 pub mod error;
 pub mod mapper;
+pub mod names;
 pub mod options;
 pub mod overrides;
 pub mod pacing;
@@ -25,6 +26,7 @@ pub use device::{
 };
 pub use error::PlatformError;
 pub use mapper::{EnabledSets, InputMapper, ScreenRead, Tuning};
+pub use names::{keycode_from_name, scancode_from_name};
 pub use options::Options;
 pub use overrides::{Override, OverrideValue, OverrideWarning, Overrides, rebound_key};
 pub use pacing::{FrameCap, FramePacer};

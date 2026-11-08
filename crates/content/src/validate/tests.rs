@@ -10,6 +10,7 @@ fn kinds() -> KindRegistry {
             Field::optional("when", FieldType::Condition),
         ]),
         cook_version: 1,
+        check: None,
     });
     kinds.register(ContentKind {
         name: "quest".to_owned(),
@@ -34,6 +35,7 @@ fn kinds() -> KindRegistry {
             ),
         ]),
         cook_version: 1,
+        check: None,
     });
     kinds
 }

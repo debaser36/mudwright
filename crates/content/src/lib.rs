@@ -3,6 +3,7 @@
 //! and `expect` are denied outside tests (ENG-ARCH-043).
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod bindings;
 pub mod condition;
 pub mod index;
 pub mod lines;
@@ -15,6 +16,7 @@ pub mod strings;
 pub mod validate;
 pub mod value;
 
+pub use bindings::{BINDINGS_KIND, bindings_kind, collect_bindings};
 pub use condition::{
     CompareOp, Effect, Expr, MAX_DEPTH, Node, Quantifier, SyntaxError, parse_condition,
     parse_effect,
@@ -27,7 +29,8 @@ pub use logic::{
 };
 pub use parse::{ContentError, Entry, KEYWORDS, ParsedFile, SubEntry, is_valid_id, parse_file};
 pub use schema::{
-    CONDITION_KIND, ContentKind, Field, FieldType, KindRegistry, RESERVED_KEYS, Schema, VARS_KIND,
+    CONDITION_KIND, CheckFn, ContentKind, Field, FieldType, KindRegistry, RESERVED_KEYS, Schema,
+    VARS_KIND,
 };
 pub use stack::{Layer, ModStatus, StackReport, validate_stack};
 pub use validate::{Checked, Validated, Variable, validate, validate_entries};

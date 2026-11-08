@@ -12,6 +12,7 @@ layer = 1
 [dependencies]
 mudwright-core.workspace = true
 log.workspace = true
+ruzstd.workspace = true
 twox-hash.workspace = true
 
 [lints]

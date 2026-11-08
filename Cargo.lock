@@ -168,6 +168,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "mudwright-core",
+ "ruzstd",
  "twox-hash",
 ]
 
@@ -238,6 +239,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "sdl3-sys"

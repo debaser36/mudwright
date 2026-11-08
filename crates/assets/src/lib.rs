@@ -4,8 +4,13 @@
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod identity;
+pub mod package;
 
 pub use identity::{
     AssetId, AssetRef, CookError, CookedFile, LogicalPath, PathError, check_references,
     check_sources, normalize_name, sub_asset_names,
+};
+pub use package::{
+    Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError, PackageStack, Part,
+    write_package,
 };

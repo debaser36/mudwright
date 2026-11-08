@@ -4,6 +4,7 @@
 
 pub mod area;
 pub mod bounds;
+pub mod effects;
 pub mod holder;
 pub mod ids;
 pub mod place;
@@ -14,6 +15,10 @@ pub use area::{
     loaded_set_at, region_report,
 };
 pub use bounds::{Aabb, BOUND};
+pub use effects::{
+    DEFERRED_LIMIT, DEFERRED_WARNING, Effect, EffectCx, EffectFn, EffectQueue, LogicFns, QueryFn,
+    WorldEnv, WorldVars, apply_ui, content_effects, install_effects, queue_effect,
+};
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, placed_id};
 pub use place::{

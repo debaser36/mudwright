@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use mudwright_core::HandleAllocator;
 
 use crate::borrow::{Held, conflict};
+use crate::commands::{CommandBuffer, Commands};
 use crate::events::{ErasedQueue, EventQueue, Events};
 use crate::hierarchy::{self, Children, Parent, Propagation, Transform};
 use crate::query::{Query, QueryData};
@@ -103,6 +104,18 @@ impl World {
     /// Ends startup; from now on registering a type panics (ENG-CORE-022).
     pub fn end_startup(&mut self) {
         self.registry.end_startup();
+    }
+
+    /// Records changes through a command buffer and flushes it at once, for work outside
+    /// the phases, such as a UI command applied while no tick runs.
+    pub fn with_commands<R>(&mut self, f: impl FnOnce(&World, &mut Commands<'_>) -> R) -> R {
+        let mut buffer = CommandBuffer::new();
+        let out = {
+            let mut commands = Commands::new(&mut buffer, self);
+            f(self, &mut commands)
+        };
+        buffer.flush(self);
+        out
     }
 
     /// The component registry.

@@ -1,0 +1,315 @@
+//! Effects: queued by systems and applied first in, first out at the end of the phase that
+//! queued them; effects queued while effects apply wait for the next tick's pre-tick phase
+//! (ENG-ARCH, Logic in content).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use mudwright_content::{Compiled, CompiledEffect, Env, RunValue, eval};
+use mudwright_ecs::{Commands, Context, Phase, PhaseEdge, PhaseHook, World};
+
+/// More deferred effects than this applied in one tick draws a warning (ENG-ARCH-035).
+pub const DEFERRED_WARNING: usize = 1_000;
+/// The deferred-effect queue holds at most this many (ENG-ARCH-038).
+pub const DEFERRED_LIMIT: usize = 100_000;
+
+type Apply = Box<dyn FnOnce(&mut EffectCx<'_, '_>)>;
+
+/// One queued effect: what applies it, and the entry it comes from, for the limits'
+/// messages.
+pub struct Effect {
+    entry: Arc<str>,
+    name: Arc<str>,
+    apply: Apply,
+}
+
+impl Effect {
+    /// An effect of an entry, by its effect type's name. Pass shared names to effects that
+    /// queue many copies, so each copy costs no allocation for them.
+    pub fn new(
+        entry: impl Into<Arc<str>>,
+        name: impl Into<Arc<str>>,
+        apply: impl FnOnce(&mut EffectCx<'_, '_>) + 'static,
+    ) -> Self {
+        Self {
+            entry: entry.into(),
+            name: name.into(),
+            apply: Box::new(apply),
+        }
+    }
+
+    /// The entry it comes from.
+    pub fn entry(&self) -> &str {
+        &self.entry
+    }
+}
+
+/// What an effect sees while it applies: the world, the phase's commands, and a queue for
+/// effects it starts, which wait for the next tick.
+pub struct EffectCx<'a, 'c> {
+    /// The world, shared; resources change through their cells.
+    pub world: &'a World,
+    /// Structural changes, applied at the phase's flush after the systems' commands.
+    pub commands: &'a mut Commands<'c>,
+    deferral: &'a mut Deferral,
+    entry: Arc<str>,
+}
+
+/// Effects deferred by one batch, within the room the deferred queue has left.
+struct Deferral {
+    room: usize,
+    kept: Vec<(Arc<str>, Effect)>,
+    dropped: BTreeMap<Arc<str>, usize>,
+}
+
+impl EffectCx<'_, '_> {
+    /// Queues an effect from this one: it is deferred to the pre-tick phase of the next
+    /// tick that runs, or dropped if the deferred queue is full (ENG-ARCH-038).
+    pub fn queue(&mut self, effect: Effect) {
+        if self.deferral.kept.len() < self.deferral.room {
+            self.deferral.kept.push((self.entry.clone(), effect));
+        } else {
+            *self.deferral.dropped.entry(self.entry.clone()).or_default() += 1;
+        }
+    }
+}
+
+/// The world resource holding queued and deferred effects.
+#[derive(Default)]
+pub struct EffectQueue {
+    phase: Vec<Effect>,
+    deferred: VecDeque<(Arc<str>, Effect)>,
+    warned: BTreeSet<String>,
+    dropped_reported: BTreeSet<String>,
+    largest: usize,
+    reports: Vec<String>,
+}
+
+impl EffectQueue {
+    /// Effects deferred to the next tick.
+    pub fn deferred_len(&self) -> usize {
+        self.deferred.len()
+    }
+
+    /// The most effects the deferred queue has held.
+    pub fn largest(&self) -> usize {
+        self.largest
+    }
+
+    /// The warnings and errors the limits produced, as logged.
+    pub fn reports(&self) -> &[String] {
+        &self.reports
+    }
+}
+
+/// Installs the effect queue: its resource, and the hook that applies queued effects at
+/// the end of each tick phase and deferred ones at the start of pre-tick.
+pub fn install_effects(world: &mut World, schedule: &mut mudwright_ecs::ScheduleBuilder) {
+    world.insert_resource(EffectQueue::default());
+    schedule.add_phase_hook(effects_hook());
+}
+
+/// Queues an effect from a system, applied at the end of its phase (ENG-ARCH-039).
+///
+/// # Panics
+///
+/// In a render-extract system, naming the system and the effect: render-extract runs once
+/// per frame, so a change it made would depend on the frame rate (ENG-ARCH-044).
+pub fn queue_effect(world: &World, cx: &Context<'_>, effect: Effect) {
+    assert!(
+        cx.phase() != Phase::RenderExtract,
+        "the render-extract system `{}` queued the effect `{}` of `{}`; render-extract changes no simulation state",
+        cx.system(),
+        effect.name,
+        effect.entry
+    );
+    world.resource_mut::<EffectQueue>().phase.push(effect);
+}
+
+fn apply_all(world: &World, commands: &mut Commands<'_>, effects: Vec<(Arc<str>, Effect)>) {
+    let room = DEFERRED_LIMIT.saturating_sub(world.resource::<EffectQueue>().deferred.len());
+    let mut deferral = Deferral {
+        room,
+        kept: Vec::new(),
+        dropped: BTreeMap::new(),
+    };
+    for (_, effect) in effects {
+        let mut cx = EffectCx {
+            world,
+            commands,
+            deferral: &mut deferral,
+            entry: effect.entry.clone(),
+        };
+        (effect.apply)(&mut cx);
+    }
+    defer(world, deferral);
+}
+
+/// Adds a batch's deferred effects to the queue; for the ones dropped because it was full,
+/// an error names the entry that queued the most, once per entry and process run.
+fn defer(world: &World, deferral: Deferral) {
+    let mut q = world.resource_mut::<EffectQueue>();
+    q.deferred.extend(deferral.kept);
+    q.largest = q.largest.max(q.deferred.len());
+    // Ties name the first entry in ID order.
+    if let Some((entry, n)) = deferral
+        .dropped
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+        .map(|(e, n)| (e.to_string(), *n))
+        && q.dropped_reported.insert(entry.clone())
+    {
+        let message = format!(
+            "the deferred-effect queue is full ({DEFERRED_LIMIT}): {n} effects queued by `{entry}` were dropped"
+        );
+        log::error!("{message}");
+        q.reports.push(message);
+    }
+}
+
+fn effects_hook() -> PhaseHook {
+    Box::new(|world, commands, phase, edge| {
+        if phase == Phase::RenderExtract {
+            return;
+        }
+        let batch: Vec<(Arc<str>, Effect)> = match (phase, edge) {
+            (Phase::PreTick, PhaseEdge::Start) => {
+                let deferred: Vec<(Arc<str>, Effect)> = world
+                    .resource_mut::<EffectQueue>()
+                    .deferred
+                    .drain(..)
+                    .collect();
+                if deferred.len() > DEFERRED_WARNING {
+                    let mut by: BTreeMap<&Arc<str>, usize> = BTreeMap::new();
+                    for (e, _) in &deferred {
+                        *by.entry(e).or_default() += 1;
+                    }
+                    if let Some((entry, n)) = by
+                        .iter()
+                        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+                        .map(|(e, n)| (e.to_string(), *n))
+                    {
+                        let mut q = world.resource_mut::<EffectQueue>();
+                        if q.warned.insert(entry.clone()) {
+                            let message = format!(
+                                "{} deferred effects applied in one tick, {n} queued by `{entry}`: a chain of effects keeps growing",
+                                deferred.len()
+                            );
+                            log::warn!("{message}");
+                            q.reports.push(message);
+                        }
+                    }
+                }
+                deferred
+            }
+            (_, PhaseEdge::End) => {
+                let queued = std::mem::take(&mut world.resource_mut::<EffectQueue>().phase);
+                queued.into_iter().map(|e| (e.entry.clone(), e)).collect()
+            }
+            _ => return,
+        };
+        apply_all(world, commands, batch);
+    })
+}
+
+/// Applies an effect chosen in the UI at once, as in a state that runs no ticks; what it
+/// queues waits for the next tick (ENG-ARCH, Logic in content).
+pub fn apply_ui(world: &mut World, effect: Effect) {
+    world.with_commands(|world, commands| {
+        apply_all(world, commands, vec![(effect.entry.clone(), effect)]);
+    });
+}
+
+/// The values of world-state variables, by full name. ENG-SAVE stores them; this is the
+/// store effects write and conditions read.
+#[derive(Debug, Default, Clone)]
+pub struct WorldVars(pub BTreeMap<String, RunValue>);
+
+/// An effect type's implementation: its evaluated arguments, and the effect's context.
+pub type EffectFn = Rc<dyn Fn(&[RunValue], &mut EffectCx<'_, '_>)>;
+/// A query function's implementation.
+pub type QueryFn = Rc<dyn Fn(&World, &[RunValue]) -> RunValue>;
+
+/// The implementations of the registered query functions and effect types, in their
+/// registration order (ENG-ARCH-009). They run on the main thread.
+#[derive(Default, Clone)]
+pub struct LogicFns {
+    /// Query functions.
+    pub queries: Vec<QueryFn>,
+    /// Effect types.
+    pub effects: Vec<EffectFn>,
+}
+
+/// Conditions and effects evaluate against the world through this.
+pub struct WorldEnv<'w> {
+    world: &'w World,
+    fns: &'w LogicFns,
+}
+
+impl<'w> WorldEnv<'w> {
+    /// The environment of a world and the logic implementations.
+    pub fn new(world: &'w World, fns: &'w LogicFns) -> Self {
+        Self { world, fns }
+    }
+}
+
+impl Env for WorldEnv<'_> {
+    fn query(&self, index: usize, args: &[RunValue]) -> RunValue {
+        self.fns
+            .queries
+            .get(index)
+            .map_or(RunValue::Bool(false), |q| q(self.world, args))
+    }
+    fn var(&self, full_name: &str) -> RunValue {
+        self.world
+            .try_resource::<WorldVars>()
+            .and_then(|v| v.0.get(full_name).cloned())
+            .unwrap_or(RunValue::Bool(false))
+    }
+    fn kind_name(&self, _: &str) -> RunValue {
+        RunValue::Bool(false)
+    }
+    fn named(&self, _: &str) -> Option<&Compiled> {
+        None
+    }
+}
+
+/// The effects of a compiled effect list, in written order (ENG-DATA-027): an assignment
+/// sets a world-state variable, and a call runs its effect type's implementation.
+pub fn content_effects(entry: &str, list: &[CompiledEffect], fns: &Rc<LogicFns>) -> Vec<Effect> {
+    list.iter()
+        .map(|effect| {
+            let fns = fns.clone();
+            let effect = effect.clone();
+            let name = match &effect {
+                CompiledEffect::Assign { var, .. } => format!("{var} ="),
+                CompiledEffect::Call { effect, .. } => format!("effect #{effect}"),
+            };
+            Effect::new(
+                entry,
+                name.as_str(),
+                move |cx: &mut EffectCx<'_, '_>| match effect {
+                    CompiledEffect::Assign { var, value } => {
+                        let v = eval(&value, &WorldEnv::new(cx.world, &fns));
+                        if let Some(mut vars) = cx.world.try_resource_mut::<WorldVars>() {
+                            vars.0.insert(var, v);
+                        }
+                    }
+                    CompiledEffect::Call { effect, args } => {
+                        let args: Vec<RunValue> = args
+                            .iter()
+                            .map(|a| eval(a, &WorldEnv::new(cx.world, &fns)))
+                            .collect();
+                        if let Some(f) = fns.effects.get(effect) {
+                            f(&args, cx);
+                        }
+                    }
+                },
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

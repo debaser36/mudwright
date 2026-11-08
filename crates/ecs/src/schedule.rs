@@ -216,7 +216,22 @@ impl Registration {
 #[derive(Default)]
 pub struct ScheduleBuilder {
     registrations: Vec<Registration>,
+    hooks: Vec<PhaseHook>,
 }
+
+/// Where in a phase a hook runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhaseEdge {
+    /// Before the phase's first system.
+    Start,
+    /// After its last system, before its command buffer is flushed.
+    End,
+}
+
+/// A hook the world layer runs at the edges of every phase, such as applying the effects
+/// queued in the phase (ENG-ARCH, Logic in content). It records into the phase's command
+/// buffer, after what the systems recorded.
+pub type PhaseHook = Box<dyn FnMut(&World, &mut Commands<'_>, Phase, PhaseEdge)>;
 
 /// Sets where a just-registered system goes and which budget row it counts toward.
 pub struct SystemConfig<'b>(&'b mut Registration);
@@ -259,6 +274,11 @@ impl ScheduleBuilder {
     /// A builder with no systems.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Adds a hook that runs at the start and end of every phase, in the order added.
+    pub fn add_phase_hook(&mut self, hook: PhaseHook) {
+        self.hooks.push(hook);
     }
 
     /// Registers a system at the end of `phase` under `name`; the returned config can
@@ -337,6 +357,7 @@ impl ScheduleBuilder {
         let schedule = Schedule {
             phases,
             row_times: Default::default(),
+            hooks: self.hooks,
         };
         for phase in Phase::ALL {
             log::debug!("{}", schedule.describe(phase));
@@ -488,6 +509,7 @@ struct PhaseList {
 pub struct Schedule {
     phases: [PhaseList; 4],
     row_times: [Duration; 12],
+    hooks: Vec<PhaseHook>,
 }
 
 impl Schedule {
@@ -513,6 +535,10 @@ impl Schedule {
     /// upkeep.
     pub fn run_phase(&mut self, world: &mut World, phase: Phase) {
         let list = &mut self.phases[phase.index()];
+        for hook in &mut self.hooks {
+            let mut commands = Commands::new(&mut list.commands, world);
+            hook(world, &mut commands, phase, PhaseEdge::Start);
+        }
         for system in &mut list.systems {
             if system.replacements != world.replacements() {
                 // The world was replaced: see it as on the first run.
@@ -534,6 +560,10 @@ impl Schedule {
             world.set_since(0);
             self.row_times[system.row.index()] += start.elapsed();
             system.last_run = epoch;
+        }
+        for hook in &mut self.hooks {
+            let mut commands = Commands::new(&mut list.commands, world);
+            hook(world, &mut commands, phase, PhaseEdge::End);
         }
         let start = Instant::now();
         list.commands.flush(world);

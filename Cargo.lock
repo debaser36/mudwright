@@ -163,6 +163,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mudwright-assets"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "mudwright-core",
+ "twox-hash",
+]
+
+[[package]]
 name = "mudwright-core"
 version = "0.1.0"
 dependencies = [
@@ -412,6 +421,12 @@ dependencies = [
  "termcolor",
  "toml",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "unicode-ident"

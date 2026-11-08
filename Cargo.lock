@@ -176,6 +176,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mudwright-content"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "mudwright-core",
+ "toml",
+]
+
+[[package]]
 name = "mudwright-core"
 version = "0.1.0"
 dependencies = [

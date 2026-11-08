@@ -6,6 +6,7 @@ pub mod area;
 pub mod bounds;
 pub mod ids;
 pub mod place;
+pub mod stream;
 
 pub use area::{
     AreaInfo, AreaTable, LEAD, MARGIN, REPORT_GRID, RegionReport, Relation, area_tables,
@@ -17,4 +18,8 @@ pub use place::{
     BoundsSource, DEFAULT_LOAD_DISTANCE, DEFAULT_VIEW_DISTANCE, IdFn, NoBounds, PLACE_KIND,
     REGION_KIND, area_bounds, place_kind, region_kind, register_world_kinds,
     register_world_kinds_with, view_distance,
+};
+pub use stream::{
+    AreaStage, EntityState, Persistent, PlaceReader, Resolved, Slice, Streaming,
+    register_components,
 };

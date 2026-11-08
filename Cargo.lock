@@ -222,6 +222,7 @@ name = "mudwright-world"
 version = "0.1.0"
 dependencies = [
  "log",
+ "mudwright-assets",
  "mudwright-content",
  "mudwright-core",
  "mudwright-ecs",

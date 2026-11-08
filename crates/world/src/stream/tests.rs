@@ -1,0 +1,514 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use mudwright_assets::{
+    AssetId, AssetKind, CookOutput, CookedAsset, KindId, KindRegistry as AssetKinds, Package,
+    PackageStack, step2, write_package,
+};
+use mudwright_content::{KindRegistry, LogicRegistry, validate};
+use mudwright_core::WorkerPool;
+
+use super::*;
+use crate::area::area_tables;
+use crate::place::{NoBounds, register_world_kinds};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "mudwright-stream-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn asset_kinds() -> AssetKinds {
+    let mut kinds = AssetKinds::new();
+    for (name, placeholder) in [("texture", true), ("collision", false)] {
+        kinds.register(AssetKind {
+            name: name.to_owned(),
+            extensions: vec![name.to_owned()],
+            cook_version: 1,
+            settings: Default::default(),
+            cook: Box::new(|_, _| Ok(CookOutput::default())),
+            load: Some(Arc::new(|_, bytes| {
+                Ok(Arc::new(bytes) as mudwright_assets::Value)
+            })),
+            placeholder,
+        });
+    }
+    kinds
+}
+
+fn cooked(name: &str, kind: &str) -> CookedAsset {
+    CookedAsset {
+        id: AssetId::of(name),
+        name: name.to_owned(),
+        kind: KindId::of(kind),
+        parts: vec![format!("bytes of {name}").into_bytes()],
+        dependencies: Vec::new(),
+        sub_assets: Vec::new(),
+        file_level: true,
+    }
+}
+
+struct Fixture {
+    dir: Dir,
+    pool: WorkerPool<Assets>,
+    assets: Assets,
+    stack: Arc<PackageStack>,
+    world: World,
+    places: BTreeMap<String, Checked>,
+    streaming: Streaming,
+}
+
+const ASSETS: [(&str, &str); 3] = [
+    ("tex/shared", "texture"),
+    ("col/rock", "collision"),
+    ("tex/other", "texture"),
+];
+
+impl Fixture {
+    fn new(places: &str) -> Self {
+        let dir = Dir::new();
+        let path = dir.0.join("base.pak");
+        let list: Vec<CookedAsset> = ASSETS.iter().map(|(n, k)| cooked(n, k)).collect();
+        write_package(&path, &list).unwrap();
+        let mut stack = PackageStack::new();
+        stack.push(Package::open(&path).unwrap());
+        let stack = Arc::new(stack);
+        let assets = Assets::new(Arc::new(asset_kinds()), stack.clone());
+        let mut kinds = KindRegistry::with_engine_kinds();
+        register_world_kinds(&mut kinds, Arc::new(NoBounds));
+        let files = vec![
+            (
+                "r.toml".to_owned(),
+                "[[region]]\nid = \"vale\"\n".to_owned(),
+            ),
+            ("p.toml".to_owned(), places.to_owned()),
+        ];
+        let v = validate(&files, &kinds, &LogicRegistry::new());
+        assert!(v.errors.is_empty(), "{:?}", v.errors);
+        let mut tables = area_tables(v.entries.values(), &NoBounds);
+        let table = tables.remove("vale").unwrap();
+        let active = table.areas.keys().cloned().collect();
+        let places = v
+            .entries
+            .into_iter()
+            .filter(|((k, _), _)| k == "place")
+            .map(|((_, id), c)| (id, c))
+            .collect();
+        let mut world = World::new();
+        register_components(&mut world);
+        world.end_startup();
+        Self {
+            dir,
+            pool: WorkerPool::with_logical_cores(4),
+            assets,
+            stack,
+            world,
+            places,
+            streaming: Streaming::new(table, active),
+        }
+    }
+
+    fn update(&mut self, x: f32) {
+        self.streaming
+            .update(Vec3::new(x, 0.0, 0.0), &mut self.assets, &self.places);
+    }
+
+    /// Loads assets until nothing is pending, then runs the streaming step without a limit.
+    fn settle(&mut self) {
+        for _ in 0..10_000 {
+            step2(&mut self.pool, &mut self.assets);
+            if self.pool.pending() == 0 {
+                step2(&mut self.pool, &mut self.assets);
+                if self.pool.pending() == 0 {
+                    break;
+                }
+            }
+            self.pool.wait_for_results(1);
+        }
+        self.streaming
+            .step(&mut self.world, &self.assets, Slice::Unlimited);
+    }
+
+    fn bytes_read(&self) -> u64 {
+        self.stack.package(0).unwrap().bytes_read()
+    }
+
+    fn stage(&self, area: &str) -> Option<AreaStage> {
+        self.streaming.stage(area)
+    }
+}
+
+fn place(id: &str, x: f32, extra: &str, entities: &str, asset: &str) -> String {
+    format!(
+        "[[place]]\nid = \"{id}\"\nregion = \"vale\"\n{extra}scenery = [{{ position = [{x}, 0, 0], asset = \"{asset}\" }}]\nentities = [{entities}]\n\n"
+    )
+}
+
+// req: ENG-WORLD-009
+#[test]
+fn an_area_starts_loading_within_one_update_of_its_load_distance() {
+    let mut f = Fixture::new(
+        &[
+            place("cellar", 0.0, "load_distance = 40\n", "", "tex/other"),
+            place("hill", 0.0, "", "", "tex/shared"),
+        ]
+        .concat(),
+    );
+    let mut entered: BTreeMap<&str, f32> = BTreeMap::new();
+    // Approaching from 400 m in 5 m steps, one update each.
+    for step in 0..=80 {
+        let x = 400.0 - step as f32 * 5.0;
+        f.update(x);
+        for (area, load) in [("cellar", 40.0), ("hill", 300.0)] {
+            let inside = x <= load;
+            assert_eq!(f.stage(area).is_some(), inside, "{area} at {x} m");
+            if inside {
+                entered.entry(area).or_insert(x);
+            }
+        }
+    }
+    assert_eq!(entered, BTreeMap::from([("cellar", 40.0), ("hill", 300.0)]));
+}
+
+// req: ENG-WORLD-010
+#[test]
+fn an_always_loaded_area_stays_while_the_player_crosses_the_region() {
+    let mut f = Fixture::new(&place(
+        "sky",
+        0.0,
+        "always_loaded = true\n",
+        "",
+        "tex/other",
+    ));
+    f.update(-3999.0);
+    f.settle();
+    assert_eq!(
+        f.stage("sky"),
+        Some(AreaStage::Loaded),
+        "loaded with no tick run"
+    );
+    for x in (-3999..=3999).step_by(100) {
+        f.update(x as f32);
+        f.settle();
+        assert_eq!(f.stage("sky"), Some(AreaStage::Loaded));
+    }
+}
+
+// req: ENG-WORLD-018
+#[test]
+fn walking_back_and_forth_across_the_load_distance_loads_once() {
+    let mut f = Fixture::new(&place(
+        "farm",
+        0.0,
+        "load_distance = 100\n",
+        "",
+        "tex/other",
+    ));
+    f.update(95.0);
+    f.settle();
+    let read = f.bytes_read();
+    assert!(read > 0);
+    // 60 s of walking ±10 m across the load distance, an update every 0.25 s.
+    for i in 0..240 {
+        let x = if (i / 8) % 2 == 0 { 110.0 } else { 90.0 };
+        f.update(x);
+        f.settle();
+        assert_eq!(f.stage("farm"), Some(AreaStage::Loaded), "update {i}");
+    }
+    assert_eq!(f.bytes_read(), read, "no second read");
+}
+
+// req: ENG-WORLD-019
+#[test]
+fn crossing_between_two_areas_reads_a_shared_texture_once() {
+    let mut f = Fixture::new(
+        &[
+            place("west", 0.0, "load_distance = 60\n", "", "tex/shared"),
+            place("east", 100.0, "load_distance = 60\n", "", "tex/shared"),
+        ]
+        .concat(),
+    );
+    f.update(0.0);
+    f.settle();
+    let read = f.bytes_read();
+    for x in (0..=100).step_by(5) {
+        f.update(x as f32);
+        f.settle();
+    }
+    assert_eq!(f.stage("west"), None);
+    assert_eq!(f.stage("east"), Some(AreaStage::Loaded));
+    assert_eq!(f.bytes_read(), read, "the texture stayed loaded");
+}
+
+const CRATES: &str = "{ id = \"a\", position = [1, 0, 0] }, { id = \"b\", position = [2, 0, 0] }";
+
+// req: ENG-WORLD-023, ENG-ARCH-017
+#[test]
+fn a_destroyed_entity_doesnt_spawn_again_and_resolves_as_gone() {
+    let mut f = Fixture::new(&place(
+        "yard",
+        0.0,
+        "load_distance = 50\n",
+        CRATES,
+        "tex/other",
+    ));
+    f.update(0.0);
+    f.settle();
+    let a = placed_id("yard", "a");
+    let b = placed_id("yard", "b");
+    assert!(matches!(f.streaming.resolve(a), Resolved::Live(_)));
+    f.streaming.destroy(&mut f.world, a);
+    assert_eq!(f.streaming.resolve(a), Resolved::Gone);
+    f.update(500.0);
+    f.settle();
+    assert_eq!(f.stage("yard"), None);
+    // New entities reuse the runtime slots; nothing resolves to them.
+    let strangers: Vec<Entity> = (0..4).map(|_| f.world.spawn()).collect();
+    assert_eq!(f.streaming.resolve(b), Resolved::NotLoaded);
+    assert_eq!(f.streaming.resolve(a), Resolved::Gone);
+    f.update(0.0);
+    f.settle();
+    assert_eq!(f.streaming.live_in("yard"), [b]);
+    assert_eq!(f.streaming.resolve(a), Resolved::Gone);
+    let Resolved::Live(e) = f.streaming.resolve(b) else {
+        panic!("b is live");
+    };
+    assert!(!strangers.contains(&e));
+    assert_eq!(f.world.get::<Persistent>(e).map(|p| p.0), Some(b));
+    assert_eq!(f.world.entity_count(), 5);
+}
+
+// req: ENG-WORLD-024
+#[test]
+fn an_unchanged_entity_spawned_during_play_is_stored_and_returns() {
+    let mut f = Fixture::new(&place(
+        "yard",
+        0.0,
+        "load_distance = 50\n",
+        CRATES,
+        "tex/other",
+    ));
+    f.update(0.0);
+    f.settle();
+    let dropped = 7;
+    let t = Transform::from_translation(Vec3::new(3.0, 0.0, 0.0));
+    f.streaming.spawn_at(&mut f.world, dropped, "yard", t);
+    assert_eq!(f.world.entity_count(), 3);
+    f.update(500.0);
+    f.settle();
+    assert_eq!(f.world.entity_count(), 0);
+    assert!(matches!(
+        f.streaming.state_of(dropped),
+        Some(EntityState::Stored { .. })
+    ));
+    // The placed ones were unchanged, so they are pristine again.
+    assert_eq!(f.streaming.state_of(placed_id("yard", "a")), None);
+    f.update(0.0);
+    f.settle();
+    assert_eq!(f.world.entity_count(), 3);
+    assert!(matches!(f.streaming.resolve(dropped), Resolved::Live(_)));
+    // Exactly one state each.
+    for id in [dropped, placed_id("yard", "a"), placed_id("yard", "b")] {
+        assert!(matches!(
+            f.streaming.state_of(id),
+            Some(EntityState::Live(_))
+        ));
+    }
+}
+
+fn many(n: usize) -> String {
+    (0..n)
+        .map(|i| {
+            format!(
+                "{{ id = \"e{i}\", position = [{}, 0, {}] }}",
+                i % 70,
+                i / 70
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// req: ENG-WORLD-025
+#[test]
+fn a_large_area_spawns_in_slices_or_in_one_pass_in_hold() {
+    let content = place(
+        "town",
+        0.0,
+        "load_distance = 200\n",
+        &many(5000),
+        "tex/other",
+    );
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    for _ in 0..1000 {
+        step2(&mut f.pool, &mut f.assets);
+        if f.pool.pending() == 0 {
+            break;
+        }
+        f.pool.wait_for_results(1);
+    }
+    step2(&mut f.pool, &mut f.assets);
+    let mut frames = 0;
+    while f.stage("town") != Some(AreaStage::Loaded) {
+        let start = Instant::now();
+        f.streaming.step(
+            &mut f.world,
+            &f.assets,
+            Slice::Budget(Duration::from_millis(1)),
+        );
+        assert!(start.elapsed() < Duration::from_millis(16), "a hitch");
+        frames += 1;
+        assert!(frames < 10_000);
+    }
+    assert!(frames > 1, "spawned over several frames");
+    assert_eq!(f.world.entity_count(), 5000);
+    // In Hold, one pass.
+    let mut g = Fixture::new(&content);
+    g.update(0.0);
+    g.settle();
+    assert_eq!(g.stage("town"), Some(AreaStage::Loaded));
+    assert_eq!(g.world.entity_count(), 5000);
+}
+
+// req: ENG-WORLD-036
+#[test]
+fn an_area_left_mid_load_or_mid_spawn_stops_and_one_wanted_while_unloading_reloads() {
+    let content = place("town", 0.0, "load_distance = 50\n", &many(300), "tex/other");
+    // Left during its load: the group drops, nothing spawns.
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    assert_eq!(f.stage("town"), Some(AreaStage::Loading));
+    f.update(500.0);
+    f.settle();
+    assert_eq!(f.stage("town"), None);
+    assert_eq!(f.world.entity_count(), 0);
+    // Left during a slice: what spawned unloads.
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    for _ in 0..1000 {
+        step2(&mut f.pool, &mut f.assets);
+        if f.pool.pending() == 0 {
+            break;
+        }
+        f.pool.wait_for_results(1);
+    }
+    step2(&mut f.pool, &mut f.assets);
+    f.streaming
+        .step(&mut f.world, &f.assets, Slice::Budget(Duration::ZERO));
+    f.streaming.step(
+        &mut f.world,
+        &f.assets,
+        Slice::Budget(Duration::from_micros(50)),
+    );
+    assert_eq!(f.stage("town"), Some(AreaStage::Spawning));
+    f.update(500.0);
+    f.settle();
+    assert_eq!(f.stage("town"), None);
+    assert_eq!(f.world.entity_count(), 0);
+    // Wanted again during unloading: it ends loaded with each entity once.
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    f.settle();
+    f.update(500.0);
+    f.streaming
+        .step(&mut f.world, &f.assets, Slice::Budget(Duration::ZERO));
+    assert_eq!(f.stage("town"), Some(AreaStage::Unloading));
+    f.update(0.0);
+    // One frame finishes unloading, the next spawns it again.
+    f.settle();
+    f.settle();
+    assert_eq!(f.stage("town"), Some(AreaStage::Loaded));
+    assert_eq!(f.world.entity_count(), 300);
+    let mut ids: Vec<u64> = f.streaming.live_in("town");
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 300);
+}
+
+/// Flips one byte of an asset's stored block in place, so the open package reads it.
+fn flip(f: &Fixture, name: &str) {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let package = f.stack.package(0).unwrap();
+    let block = package.entry(AssetId::of(name)).unwrap().parts[0].blocks[0];
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(f.dir.0.join("base.pak"))
+        .unwrap();
+    let at = block.offset + 2;
+    file.seek(SeekFrom::Start(at)).unwrap();
+    let mut b = [0u8];
+    file.read_exact(&mut b).unwrap();
+    file.seek(SeekFrom::Start(at)).unwrap();
+    file.write_all(&[b[0] ^ 0xff]).unwrap();
+}
+
+// req: ENG-WORLD-037
+#[test]
+fn a_failed_area_loads_again_once_required_reading_its_assets_afresh() {
+    let content = place("ruin", 0.0, "load_distance = 100\n", "", "col/rock");
+    // Restored before it is required: it loads, and nothing fails.
+    let mut f = Fixture::new(&content);
+    flip(&f, "col/rock");
+    f.update(90.0);
+    f.settle();
+    assert_eq!(f.stage("ruin"), Some(AreaStage::Failed));
+    assert!(
+        f.streaming.take_load_failures().is_empty(),
+        "wanted, not required"
+    );
+    assert!(f.streaming.surroundings_loaded());
+    flip(&f, "col/rock");
+    f.update(50.0);
+    f.settle();
+    assert_eq!(f.stage("ruin"), Some(AreaStage::Loaded));
+    assert!(f.streaming.take_load_failures().is_empty());
+    // Left corrupted: becoming required is a load failure.
+    let mut f = Fixture::new(&content);
+    flip(&f, "col/rock");
+    f.update(90.0);
+    f.settle();
+    f.update(50.0);
+    f.settle();
+    let failures = f.streaming.take_load_failures();
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].contains("`ruin`"), "{}", failures[0]);
+}
+
+// req: ENG-WORLD-034
+#[test]
+fn an_area_that_isnt_required_yet_doesnt_hold_the_player() {
+    let mut f = Fixture::new(&place(
+        "farm",
+        0.0,
+        "load_distance = 100\n",
+        "",
+        "tex/other",
+    ));
+    // 1 m further out than load distance minus lead, with the area still loading.
+    f.update(100.0 - crate::area::LEAD + 1.0);
+    assert_eq!(f.stage("farm"), Some(AreaStage::Loading));
+    assert!(f.streaming.surroundings_loaded());
+    // At load distance minus lead, it is required and missing.
+    f.update(100.0 - crate::area::LEAD);
+    assert!(!f.streaming.surroundings_loaded());
+    f.settle();
+    assert!(f.streaming.surroundings_loaded());
+}

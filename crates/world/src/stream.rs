@@ -1,0 +1,602 @@
+//! Streaming: the load set of the active region, each area's load, spawn, and unload, and
+//! the state of every persistent entity (ENG-WORLD, Load set; Spawning; Persistent
+//! entities).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
+
+use mudwright_assets::{AssetRef, Assets, LoadGroup, Priority};
+use mudwright_content::{Checked, Value, ValueKind};
+use mudwright_core::math::{EulerRot, Quat, Vec3};
+use mudwright_ecs::{Entity, Transform, World};
+
+use crate::area::{AreaInfo, AreaTable, Relation};
+use crate::ids::placed_id;
+
+/// The component of a spawned persistent entity: its persistent ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Persistent(pub u64);
+
+/// Registers the world layer's components; call before the world's startup ends.
+pub fn register_components(world: &mut World) {
+    world.register_transient::<Persistent>("persistent");
+}
+
+/// Reads a place entry, as the job of an area's first loading stage does.
+pub trait PlaceReader {
+    /// The place entry with this ID, or why it can't be read.
+    fn read(&self, id: &str) -> Result<Checked, String>;
+}
+
+impl PlaceReader for BTreeMap<String, Checked> {
+    fn read(&self, id: &str) -> Result<Checked, String> {
+        self.get(id)
+            .cloned()
+            .ok_or_else(|| format!("no place entry `{id}`"))
+    }
+}
+
+/// How much step-2 time spawning and unloading may take in one frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slice {
+    /// Up to this long, as the step-2 slice table sets for Play and Paused.
+    Budget(Duration),
+    /// All of it at once, as in Hold and Loading.
+    Unlimited,
+}
+
+/// An area's stage (ENG-WORLD, Spawning).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AreaStage {
+    /// Its entry and assets are being read.
+    Loading,
+    /// Its entities are spawning in slices.
+    Spawning,
+    /// All of it is present.
+    Loaded,
+    /// Its entities are despawning in slices.
+    Unloading,
+    /// Its data or a no-placeholder asset failed.
+    Failed,
+}
+
+/// A persistent entity's state (ENG-WORLD-024). Placed entities that appear in none are
+/// pristine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityState {
+    /// Spawned in the world.
+    Live(Entity),
+    /// Not in the world, with state that differs from content, or moved elsewhere: its
+    /// transform, and the area that holds it.
+    Stored {
+        transform: Transform,
+        holder: String,
+    },
+    /// In the destroyed record.
+    Destroyed,
+}
+
+/// What a reference to a persistent entity resolves to (ENG-ARCH-017).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolved {
+    /// Spawned, as this entity.
+    Live(Entity),
+    /// It exists, but its area isn't loaded.
+    NotLoaded,
+    /// Destroyed.
+    Gone,
+}
+
+/// One entity of a place entry, as spawning needs it.
+#[derive(Debug, Clone)]
+struct Placed {
+    id: u64,
+    transform: Transform,
+    parent: Option<u64>,
+}
+
+struct Area {
+    stage: AreaStage,
+    group: Option<LoadGroup>,
+    /// The place entry's entities, parents before children.
+    placed: Vec<Placed>,
+    /// What still has to spawn, or to despawn, in order.
+    queue: Vec<u64>,
+    /// Its live entities, by persistent ID.
+    live: Vec<u64>,
+    /// Wanted again while unloading.
+    again: bool,
+    /// Whether this load is a retry once required, so a failure is a load failure.
+    retry: bool,
+}
+
+fn number(v: &Value) -> f32 {
+    match v.kind {
+        ValueKind::Float(f) => f as f32,
+        ValueKind::Int(i) => i as f32,
+        _ => 0.0,
+    }
+}
+
+fn vec3(v: Option<&Value>) -> Option<Vec3> {
+    let ValueKind::Array(items) = &v?.kind else {
+        return None;
+    };
+    match items.as_slice() {
+        [x, y, z] => Some(Vec3::new(number(x), number(y), number(z))),
+        _ => None,
+    }
+}
+
+/// The entities of a place entry with their transforms, parents first.
+fn placed_entities(entry: &Checked) -> Vec<Placed> {
+    let id = &entry.entry.id;
+    let Some(ValueKind::Array(items)) = entry.entry.fields.get("entities").map(|v| &v.kind) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(Placed, usize)> = Vec::new();
+    let mut depth_of: HashMap<String, Option<String>> = HashMap::new();
+    for item in items {
+        if let Some(name) = item.get("id").and_then(Value::as_str) {
+            depth_of.insert(
+                name.to_owned(),
+                item.get("parent")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            );
+        }
+    }
+    let depth = |name: &str| {
+        let mut d = 0;
+        let mut at = name.to_owned();
+        while let Some(Some(p)) = depth_of.get(&at) {
+            d += 1;
+            at = p.clone();
+            if d > depth_of.len() {
+                break;
+            }
+        }
+        d
+    };
+    for item in items {
+        let Some(name) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let r = vec3(item.get("rotation")).unwrap_or(Vec3::ZERO);
+        let transform = Transform {
+            translation: vec3(item.get("position")).unwrap_or(Vec3::ZERO),
+            rotation: Quat::from_euler(
+                EulerRot::YXZ,
+                r.y.to_radians(),
+                r.x.to_radians(),
+                r.z.to_radians(),
+            ),
+            scale: item.get("scale").map_or(1.0, number),
+        };
+        let parent = item
+            .get("parent")
+            .and_then(Value::as_str)
+            .map(|p| placed_id(id, p));
+        out.push((
+            Placed {
+                id: placed_id(id, name),
+                transform,
+                parent,
+            },
+            depth(name),
+        ));
+    }
+    out.sort_by_key(|(_, d)| *d);
+    out.into_iter().map(|(p, _)| p).collect()
+}
+
+/// The streaming state of the active region.
+pub struct Streaming {
+    table: AreaTable,
+    active: BTreeSet<String>,
+    areas: BTreeMap<String, Area>,
+    states: HashMap<u64, EntityState>,
+    entities: HashMap<u64, Entity>,
+    focus: Vec3,
+    load_failures: Vec<String>,
+}
+
+impl Streaming {
+    /// Streaming for a region's area table, with the areas whose conditions held at the last
+    /// check active (ENG-WORLD, Conditional areas).
+    pub fn new(table: AreaTable, active: BTreeSet<String>) -> Self {
+        Self {
+            table,
+            active,
+            areas: BTreeMap::new(),
+            states: HashMap::new(),
+            entities: HashMap::new(),
+            focus: Vec3::ZERO,
+            load_failures: Vec::new(),
+        }
+    }
+
+    /// The area table.
+    pub fn table(&self) -> &AreaTable {
+        &self.table
+    }
+
+    /// The focus of the last update.
+    pub fn focus(&self) -> Vec3 {
+        self.focus
+    }
+
+    /// An area's stage, or `None` if it is out of the load set.
+    pub fn stage(&self, area: &str) -> Option<AreaStage> {
+        self.areas.get(area).map(|a| a.stage)
+    }
+
+    /// Replaces the set of active areas, as a condition check does; the next update applies
+    /// it.
+    pub fn set_active(&mut self, active: BTreeSet<String>) {
+        self.active = active;
+    }
+
+    fn relation(&self, info: &AreaInfo, focus: Vec3) -> Relation {
+        info.relation(focus, self.active.contains(&info.id))
+    }
+
+    /// Updates the load set from the focus: new areas are requested before old ones are
+    /// released, so assets they share stay loaded (ENG-WORLD, Load set).
+    pub fn update(&mut self, focus: Vec3, assets: &mut Assets, reader: &dyn PlaceReader) {
+        self.focus = focus;
+        let infos: Vec<AreaInfo> = self.table.areas.values().cloned().collect();
+        // Requests first.
+        for info in &infos {
+            let relation = self.relation(info, focus);
+            match self.areas.get_mut(&info.id) {
+                None if relation != Relation::Unwanted => {
+                    let area = Self::start(info, assets, reader, false);
+                    self.areas.insert(info.id.clone(), area);
+                }
+                Some(a) if a.stage == AreaStage::Unloading && relation != Relation::Unwanted => {
+                    a.again = true;
+                }
+                Some(a) if a.stage == AreaStage::Failed && relation == Relation::Required => {
+                    // A failed area loads again once required, reading its assets afresh.
+                    *a = Self::start(info, assets, reader, true);
+                }
+                _ => {}
+            }
+        }
+        // Then releases.
+        for info in &infos {
+            let active = self.active.contains(&info.id);
+            let leaving = !active || info.past_margin(focus);
+            let Some(a) = self.areas.get_mut(&info.id) else {
+                continue;
+            };
+            if !leaving {
+                continue;
+            }
+            match a.stage {
+                AreaStage::Loading | AreaStage::Failed => {
+                    // The group drops, and late results are discarded.
+                    self.areas.remove(&info.id);
+                }
+                AreaStage::Spawning | AreaStage::Loaded => {
+                    a.stage = AreaStage::Unloading;
+                    a.queue = a.live.iter().rev().copied().collect();
+                    a.again = false;
+                }
+                AreaStage::Unloading => a.again = false,
+            }
+        }
+    }
+
+    fn start(info: &AreaInfo, assets: &mut Assets, reader: &dyn PlaceReader, retry: bool) -> Area {
+        let failed = |message: String| {
+            log::error!("the area `{}` failed to load: {message}", info.id);
+            Area {
+                stage: AreaStage::Failed,
+                group: None,
+                placed: Vec::new(),
+                queue: Vec::new(),
+                live: Vec::new(),
+                again: false,
+                retry,
+            }
+        };
+        let entry = match reader.read(&info.id) {
+            Ok(e) => e,
+            Err(e) => return failed(e),
+        };
+        let mut refs = Vec::new();
+        for path in &info.assets {
+            match AssetRef::parse(path) {
+                Ok(r) => refs.push(r),
+                Err(e) => return failed(format!("`{path}`: {e}")),
+            }
+        }
+        let priority = if retry {
+            Priority::Urgent
+        } else {
+            Priority::Background
+        };
+        Area {
+            stage: AreaStage::Loading,
+            group: Some(LoadGroup::request(assets, &refs, priority)),
+            placed: placed_entities(&entry),
+            queue: Vec::new(),
+            live: Vec::new(),
+            again: false,
+            retry,
+        }
+    }
+
+    /// Raises the groups of the areas the player waits for, as entering Hold does.
+    pub fn raise_required(&mut self, assets: &mut Assets) {
+        for info in self.table.areas.values() {
+            if self.relation(info, self.focus) == Relation::Required
+                && let Some(group) = self.areas.get(&info.id).and_then(|a| a.group.as_ref())
+            {
+                group.raise(assets, Priority::Urgent);
+            }
+        }
+    }
+
+    /// Whether every required area is loaded: the surroundings the player needs, terrain
+    /// aside (ENG-WORLD, Surroundings the player needs).
+    pub fn surroundings_loaded(&self) -> bool {
+        self.table.areas.values().all(|info| {
+            self.relation(info, self.focus) != Relation::Required
+                || self.stage(&info.id) == Some(AreaStage::Loaded)
+        })
+    }
+
+    /// Load failures since the last call: required areas whose data or no-placeholder asset
+    /// failed.
+    pub fn take_load_failures(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.load_failures)
+    }
+
+    /// Step 2's work: finished groups start spawning, and spawning and unloading run within
+    /// the slice. One entity with its descendants is the smallest unit.
+    pub fn step(&mut self, world: &mut World, assets: &Assets, slice: Slice) {
+        let start = Instant::now();
+        let over = |start: Instant| match slice {
+            Slice::Budget(b) => start.elapsed() >= b,
+            Slice::Unlimited => false,
+        };
+        let focus = self.focus;
+        let ids: Vec<String> = self.areas.keys().cloned().collect();
+        for id in ids {
+            let required = self
+                .table
+                .areas
+                .get(&id)
+                .is_some_and(|info| self.relation(info, focus) == Relation::Required);
+            let Some(mut area) = self.areas.remove(&id) else {
+                continue;
+            };
+            if area.stage == AreaStage::Loading
+                && let Some(group) = &area.group
+            {
+                let (done, total) = group.progress(assets);
+                if done == total {
+                    let fatal: Vec<String> = group
+                        .failures(assets)
+                        .into_iter()
+                        .filter(|(_, _, placeholder)| !placeholder)
+                        .map(|(_, e, _)| e)
+                        .collect();
+                    if fatal.is_empty() {
+                        area.stage = AreaStage::Spawning;
+                        area.queue = self.spawn_order(&id, &area);
+                    } else {
+                        let message =
+                            format!("the area `{id}` failed to load: {}", fatal.join("; "));
+                        log::error!("{message}");
+                        if required || area.retry {
+                            self.load_failures.push(message);
+                        }
+                        // The group drops, so a retry reads the assets afresh.
+                        area.group = None;
+                        area.stage = AreaStage::Failed;
+                    }
+                }
+            }
+            if area.stage == AreaStage::Spawning {
+                while let Some(&next) = area.queue.first() {
+                    if over(start) {
+                        break;
+                    }
+                    area.queue.remove(0);
+                    self.spawn_one(world, &id, &mut area, next);
+                }
+                if area.queue.is_empty() {
+                    area.stage = AreaStage::Loaded;
+                }
+            }
+            if area.stage == AreaStage::Unloading {
+                while let Some(&next) = area.queue.first() {
+                    if over(start) {
+                        break;
+                    }
+                    area.queue.remove(0);
+                    self.unload_one(world, &id, &mut area, next);
+                }
+                if area.queue.is_empty() {
+                    if area.again {
+                        // Wanted again while unloading: it loads afresh.
+                        if let Some(info) = self.table.areas.get(&id) {
+                            let placed = std::mem::take(&mut area.placed);
+                            area = Area {
+                                stage: AreaStage::Spawning,
+                                placed,
+                                queue: Vec::new(),
+                                live: Vec::new(),
+                                again: false,
+                                retry: false,
+                                group: area.group.take(),
+                            };
+                            area.queue = self.spawn_order(&info.id.clone(), &area);
+                            self.areas.insert(id, area);
+                        }
+                    }
+                    continue;
+                }
+            }
+            self.areas.insert(id, area);
+        }
+    }
+
+    /// What an area spawns: its placed entities that are pristine or stored here, and
+    /// entities stored here from elsewhere; none in the destroyed record.
+    fn spawn_order(&self, area: &str, a: &Area) -> Vec<u64> {
+        let mut out: Vec<u64> = a
+            .placed
+            .iter()
+            .filter(|p| match self.states.get(&p.id) {
+                None => true,
+                Some(EntityState::Stored { holder, .. }) => holder == area,
+                Some(_) => false,
+            })
+            .map(|p| p.id)
+            .collect();
+        let mut moved: Vec<u64> = self
+            .states
+            .iter()
+            .filter(|(id, s)| {
+                matches!(s, EntityState::Stored { holder, .. } if holder == area)
+                    && !a.placed.iter().any(|p| p.id == **id)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        moved.sort_unstable();
+        out.extend(moved);
+        out
+    }
+
+    fn spawn_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
+        let placed = a.placed.iter().find(|p| p.id == id);
+        let transform = match self.states.get(&id) {
+            Some(EntityState::Stored { transform, .. }) => *transform,
+            Some(EntityState::Live(_) | EntityState::Destroyed) => return,
+            None => match placed {
+                Some(p) => p.transform,
+                None => return,
+            },
+        };
+        let e = world.spawn();
+        world.insert(e, Persistent(id));
+        world.insert(e, transform);
+        if let Some(parent) = placed.and_then(|p| p.parent)
+            && let Some(&pe) = self.entities.get(&parent)
+        {
+            world.attach(e, pe);
+        }
+        world.teleport(e, transform);
+        self.states.insert(id, EntityState::Live(e));
+        self.entities.insert(id, e);
+        a.live.push(id);
+        log::trace!("spawned {id:#x} in `{area}`");
+    }
+
+    fn unload_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
+        a.live.retain(|l| *l != id);
+        let Some(e) = self.entities.remove(&id) else {
+            return;
+        };
+        let transform = world.get::<Transform>(e).map(|t| *t);
+        world.despawn(e);
+        let placed = a.placed.iter().find(|p| p.id == id);
+        match (transform, placed) {
+            // Unchanged placed entities return to pristine.
+            (Some(t), Some(p)) if t == p.transform => {
+                self.states.remove(&id);
+            }
+            (Some(t), _) => {
+                self.states.insert(
+                    id,
+                    EntityState::Stored {
+                        transform: t,
+                        holder: area.to_owned(),
+                    },
+                );
+            }
+            (None, _) => {
+                self.states.remove(&id);
+            }
+        }
+    }
+
+    /// Spawns an entity during play with a fresh persistent ID, live at once, held by the
+    /// area `holder` (ENG-WORLD, Area record).
+    pub fn spawn_at(
+        &mut self,
+        world: &mut World,
+        id: u64,
+        holder: &str,
+        transform: Transform,
+    ) -> Entity {
+        let e = world.spawn();
+        world.insert(e, Persistent(id));
+        world.insert(e, transform);
+        world.teleport(e, transform);
+        self.states.insert(id, EntityState::Live(e));
+        self.entities.insert(id, e);
+        if let Some(a) = self.areas.get_mut(holder) {
+            a.live.push(id);
+        } else {
+            // No loaded holder: stored there at once.
+            world.despawn(e);
+            self.entities.remove(&id);
+            self.states.insert(
+                id,
+                EntityState::Stored {
+                    transform,
+                    holder: holder.to_owned(),
+                },
+            );
+        }
+        e
+    }
+
+    /// Destroys a persistent entity: despawned if live, and in the destroyed record for good.
+    pub fn destroy(&mut self, world: &mut World, id: u64) {
+        if let Some(e) = self.entities.remove(&id) {
+            world.despawn(e);
+        }
+        for a in self.areas.values_mut() {
+            a.live.retain(|l| *l != id);
+            a.queue.retain(|l| *l != id);
+        }
+        self.states.insert(id, EntityState::Destroyed);
+    }
+
+    /// A persistent entity's state; `None` for a pristine placed entity.
+    pub fn state_of(&self, id: u64) -> Option<&EntityState> {
+        self.states.get(&id)
+    }
+
+    /// Resolves a reference to a persistent entity.
+    pub fn resolve(&self, id: u64) -> Resolved {
+        match self.states.get(&id) {
+            Some(EntityState::Live(e)) => Resolved::Live(*e),
+            Some(EntityState::Destroyed) => Resolved::Gone,
+            _ => Resolved::NotLoaded,
+        }
+    }
+
+    /// The live entities of an area.
+    pub fn live_in(&self, area: &str) -> Vec<u64> {
+        self.areas
+            .get(area)
+            .map(|a| a.live.clone())
+            .unwrap_or_default()
+    }
+
+    /// The areas in the load set, failed ones included.
+    pub fn in_load_set(&self) -> Vec<String> {
+        self.areas.keys().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -274,7 +274,7 @@ A bare name that could mean two things is invalid content, so nothing shadows an
 
 Entry names have no quotes, so conditions need no escaping inside TOML strings.
 
-A **named condition** is an entry of the engine's condition kind, used by its ID wherever a condition is expected. A cycle among named conditions is invalid content, which keeps termination true by construction (ADR-0003).
+A **named condition** is an entry of the engine's condition kind, `condition`, which holds its condition in the required field `when`, and is used by its ID wherever a condition is expected. A cycle among named conditions is invalid content, which keeps termination true by construction (ADR-0003).
 
 An expression nests at most 32 levels deep, counting parentheses, `not`, and unary minus. `and` and `or` evaluate from left to right and stop early. A query function that returns a float that isn't finite has it clamped at the call, like a float result, and one error names the function, once per process run.
 
@@ -306,7 +306,7 @@ Inside the entry, a variable is used by its short name, `asked`. Anywhere else, 
 
 All content can read and change every variable. Consequences across quests and dialogue therefore need no extra steps, and there is one rule to learn. Nothing stops unrelated content or a mod from changing a variable, so finding out who set one relies on tools: searching content, and a development log of effects.
 
-Variables that belong to no single entry are declared in an entry of the engine's `vars` kind, so they follow the same rule: `vars.world.flood_year`. Game code declares variables in the same namespace.
+Variables that belong to no single entry are declared in an entry of the engine's `vars` kind, which has no fields besides its `vars` table, so they follow the same rule: `vars.world.flood_year`. Game code declares variables in the same namespace.
 
 When hot reload removes a variable that nothing uses, its value is dropped, with a warning. A new variable starts at its default. A variable whose type changed resets to its default, with a warning. A removal or type change that breaks a use is an invalid edit, as for an entry that is still referred to (see Hot reload).
 

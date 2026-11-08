@@ -206,6 +206,7 @@ struct Compiler<'a> {
     bound: Vec<(String, Type)>,
     in_quantifier: bool,
     named_used: Vec<(String, usize)>,
+    named_in_quantifier: Vec<(String, usize)>,
 }
 
 fn err<T>(at: usize, message: impl Into<String>) -> Result<T, LogicError> {
@@ -417,6 +418,9 @@ impl Compiler<'_> {
                 let (c, t) = self.bare(&parts[0], at)?;
                 if let Compiled::Named(id) = &c {
                     self.named_used.push((id.clone(), at));
+                    if self.in_quantifier {
+                        self.named_in_quantifier.push((id.clone(), at));
+                    }
                 }
                 Ok((c, t))
             }
@@ -546,6 +550,9 @@ pub struct CompiledCondition {
     pub named: Vec<(String, usize)>,
     /// Whether it contains a quantifier.
     pub has_quantifier: bool,
+    /// The named conditions it uses inside a quantifier, which may contain none
+    /// (ENG-DATA-043).
+    pub named_in_quantifier: Vec<(String, usize)>,
 }
 
 fn has_quantifier(c: &Compiled) -> bool {
@@ -576,6 +583,7 @@ pub fn compile_condition(
         bound: Vec::new(),
         in_quantifier: false,
         named_used: Vec::new(),
+        named_in_quantifier: Vec::new(),
     };
     let (tree, t) = c.expr(node)?;
     let tree = c.coerce(tree, &t, &Type::Bool, node.at)?;
@@ -583,6 +591,7 @@ pub fn compile_condition(
         has_quantifier: has_quantifier(&tree),
         tree,
         named: c.named_used,
+        named_in_quantifier: c.named_in_quantifier,
     })
 }
 
@@ -600,6 +609,7 @@ pub fn compile_effect(
         bound: Vec::new(),
         in_quantifier: false,
         named_used: Vec::new(),
+        named_in_quantifier: Vec::new(),
     };
     match effect {
         Effect::Call(node) => {

@@ -1,0 +1,633 @@
+//! The validation pipeline over all active content: stages 3 to 6 after each file's parse
+//! and schema check (ENG-DATA, Validation and invalid content). Every error names its file,
+//! line, column, and entry; a position inside a condition points into the source file.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mudwright_core::{ContentLocation, Position};
+
+use crate::condition::{parse_condition, parse_effect};
+use crate::index::check_root;
+use crate::lines::LineIndex;
+use crate::logic::{
+    Compiled, CompiledCondition, CompiledEffect, LogicError, LogicRegistry, Names, Scope, Type,
+    compile_condition, compile_effect,
+};
+use crate::parse::{ContentError, Entry, is_valid_id};
+use crate::schema::{CONDITION_KIND, FieldType, KindRegistry, Schema};
+use crate::strings::decode_map;
+use crate::value::{Value, ValueKind};
+
+/// A declared variable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variable {
+    /// Its full name, `<kind>.<entry>.<name>`.
+    pub full_name: String,
+    /// Its type, from its default (ENG-DATA-055).
+    pub ty: Type,
+    /// Its default value.
+    pub default: Value,
+}
+
+/// An entry that passed validation, with its compiled logic.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    /// The entry.
+    pub entry: Entry,
+    /// Its variables.
+    pub vars: Vec<Variable>,
+    /// Its conditions by field path, compiled.
+    pub conditions: Vec<(String, CompiledCondition)>,
+    /// Its effect lists by field path, compiled, in written order.
+    pub effects: Vec<(String, Vec<CompiledEffect>)>,
+}
+
+/// What validation of all active content gave.
+#[derive(Debug, Default)]
+pub struct Validated {
+    /// The entries that passed, by kind and ID.
+    pub entries: BTreeMap<(String, String), Checked>,
+    /// Every error, one per invalid entry or file problem.
+    pub errors: Vec<ContentError>,
+}
+
+impl Validated {
+    /// The entry of a kind and ID that passed.
+    pub fn get(&self, kind: &str, id: &str) -> Option<&Checked> {
+        self.entries.get(&(kind.to_owned(), id.to_owned()))
+    }
+}
+
+struct Pipeline<'a> {
+    texts: BTreeMap<&'a str, (&'a str, LineIndex)>,
+    errors: BTreeMap<(String, String), Vec<ContentError>>,
+    file_errors: Vec<ContentError>,
+}
+
+impl Pipeline<'_> {
+    fn position(&self, file: &str, offset: usize) -> Position {
+        match self.texts.get(file) {
+            Some((text, lines)) => lines.position(text, offset),
+            None => Position::LineColumn { line: 1, column: 1 },
+        }
+    }
+
+    fn fail(&mut self, entry: &Entry, offset: Option<usize>, message: String) {
+        let position =
+            offset.map_or_else(|| entry.position.clone(), |o| self.position(&entry.file, o));
+        self.errors
+            .entry((entry.kind.clone(), entry.id.clone()))
+            .or_default()
+            .push(ContentError {
+                location: ContentLocation::new(&entry.file, position, &entry.id),
+                message,
+            });
+    }
+
+    /// The source offset of a byte offset inside a string value.
+    fn in_string(&self, file: &str, value: &Value, at: usize) -> usize {
+        match self.texts.get(file) {
+            Some((text, _)) => {
+                let map = decode_map(text, value.span.clone());
+                map.get(at)
+                    .or(map.last())
+                    .copied()
+                    .unwrap_or(value.span.start)
+            }
+            None => value.span.start,
+        }
+    }
+}
+
+/// The variables an entry declares in its `vars` table.
+fn declared_vars(p: &mut Pipeline<'_>, entry: &Entry) -> Vec<Variable> {
+    let Some(vars) = entry.fields.get("vars") else {
+        return Vec::new();
+    };
+    let ValueKind::Table(list) = &vars.kind else {
+        p.fail(
+            entry,
+            Some(vars.span.start),
+            "`vars` must be a table".to_owned(),
+        );
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, key_span, default) in list {
+        if !is_valid_id(name) {
+            p.fail(
+                entry,
+                Some(key_span.start),
+                format!("the variable name `{name}` breaks the naming rule"),
+            );
+            continue;
+        }
+        let ty = match &default.kind {
+            ValueKind::Bool(_) => Type::Bool,
+            ValueKind::Int(_) => Type::Int,
+            ValueKind::Float(_) => Type::Float,
+            ValueKind::Table(_) => match (
+                default.get("ref").and_then(Value::as_str),
+                default.get("default"),
+            ) {
+                (Some(kind), Some(d)) if d.as_str().is_some() => Type::Entry(kind.to_owned()),
+                _ => {
+                    p.fail(
+                        entry,
+                        Some(default.span.start),
+                        format!("the reference variable `{name}` needs `ref` and `default`"),
+                    );
+                    continue;
+                }
+            },
+            other => {
+                p.fail(
+                    entry,
+                    Some(default.span.start),
+                    format!("the variable `{name}` has {}; a default is a boolean, an integer, a float, or a reference", other.type_name()),
+                );
+                continue;
+            }
+        };
+        out.push(Variable {
+            full_name: format!("{}.{}.{name}", entry.kind, entry.id),
+            ty,
+            default: default.clone(),
+        });
+    }
+    out
+}
+
+/// What an entry refers to: entries by kind and ID, and sub-entries.
+#[derive(Default)]
+struct Refs {
+    entries: BTreeSet<(String, String)>,
+    /// Field references with the offset of their value: (kind, entry, sub, offset).
+    fields: Vec<(String, String, Option<String>, usize)>,
+}
+
+fn tree_refs(c: &Compiled, out: &mut BTreeSet<(String, String)>) {
+    match c {
+        Compiled::Entry { kind, id } => {
+            out.insert((kind.clone(), id.clone()));
+        }
+        Compiled::SubEntry { kind, entry, .. } => {
+            out.insert((kind.clone(), entry.clone()));
+        }
+        Compiled::Named(id) => {
+            out.insert((CONDITION_KIND.to_owned(), id.clone()));
+        }
+        Compiled::Var(full) => {
+            let mut parts = full.splitn(3, '.');
+            if let (Some(k), Some(e)) = (parts.next(), parts.next()) {
+                out.insert((k.to_owned(), e.to_owned()));
+            }
+        }
+        Compiled::ToFloat(a) | Compiled::Not(a) | Compiled::Neg(a) => tree_refs(a, out),
+        Compiled::And(a, b)
+        | Compiled::Or(a, b)
+        | Compiled::Add(a, b)
+        | Compiled::Sub(a, b)
+        | Compiled::Compare(_, a, b) => {
+            tree_refs(a, out);
+            tree_refs(b, out);
+        }
+        Compiled::Call { args, .. } => args.iter().for_each(|a| tree_refs(a, out)),
+        Compiled::Quant {
+            collection, body, ..
+        } => {
+            tree_refs(collection, out);
+            tree_refs(body, out);
+        }
+        _ => {}
+    }
+}
+
+/// Stage 4 over one entry's fields: conditions and effects compile.
+#[allow(clippy::too_many_arguments)]
+fn logic_fields(
+    p: &mut Pipeline<'_>,
+    entry: &Entry,
+    schema: &Schema,
+    table: &[(String, std::ops::Range<usize>, Value)],
+    path: &str,
+    logic: &LogicRegistry,
+    names: &Names,
+    scope: &Scope,
+    checked: &mut Checked,
+    refs: &mut Refs,
+) {
+    for (key, _, value) in table {
+        let Some(field) = schema.field(key) else {
+            continue;
+        };
+        let here = if path.is_empty() {
+            key.clone()
+        } else {
+            format!("{path}.{key}")
+        };
+        logic_value(
+            p, entry, &field.ty, value, &here, logic, names, scope, checked, refs,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn logic_value(
+    p: &mut Pipeline<'_>,
+    entry: &Entry,
+    ty: &FieldType,
+    value: &Value,
+    path: &str,
+    logic: &LogicRegistry,
+    names: &Names,
+    scope: &Scope,
+    checked: &mut Checked,
+    refs: &mut Refs,
+) {
+    let located = |p: &Pipeline<'_>, v: &Value, at: usize| p.in_string(&entry.file, v, at);
+    match (ty, &value.kind) {
+        (FieldType::Condition, ValueKind::String(text)) => match parse_condition(text) {
+            Err(e) => {
+                let at = located(p, value, e.at);
+                p.fail(entry, Some(at), format!("syntax error: {}", e.message));
+            }
+            Ok(node) => match compile_condition(&node, logic, names, scope) {
+                Err(LogicError { at, message }) => {
+                    let at = located(p, value, at);
+                    p.fail(entry, Some(at), message);
+                }
+                Ok(c) => {
+                    tree_refs(&c.tree, &mut refs.entries);
+                    checked.conditions.push((path.to_owned(), c));
+                }
+            },
+        },
+        (FieldType::Effects, ValueKind::Array(items)) => {
+            let mut list = Vec::new();
+            for item in items {
+                let Some(text) = item.as_str() else { continue };
+                match parse_effect(text) {
+                    Err(e) => {
+                        let at = located(p, item, e.at);
+                        p.fail(entry, Some(at), format!("syntax error: {}", e.message));
+                    }
+                    Ok(effect) => match compile_effect(&effect, logic, names, scope) {
+                        Err(LogicError { at, message }) => {
+                            let at = located(p, item, at);
+                            p.fail(entry, Some(at), message);
+                        }
+                        Ok(c) => {
+                            match &c {
+                                CompiledEffect::Call { args, .. } => {
+                                    args.iter().for_each(|a| tree_refs(a, &mut refs.entries))
+                                }
+                                CompiledEffect::Assign { var, value } => {
+                                    tree_refs(&Compiled::Var(var.clone()), &mut refs.entries);
+                                    tree_refs(value, &mut refs.entries);
+                                }
+                            }
+                            list.push(c);
+                        }
+                    },
+                }
+            }
+            checked.effects.push((path.to_owned(), list));
+        }
+        (FieldType::EntryRef(kind), ValueKind::String(id)) => {
+            refs.fields
+                .push((kind.clone(), id.clone(), None, value.span.start));
+        }
+        (FieldType::SubEntryRef(kind), ValueKind::String(text)) => {
+            let (id, sub) = text
+                .split_once('#')
+                .map_or((text.as_str(), None), |(a, b)| (a, Some(b.to_owned())));
+            refs.fields
+                .push((kind.clone(), id.to_owned(), sub, value.span.start));
+        }
+        (FieldType::List(inner) | FieldType::Map(inner), ValueKind::Array(items)) => {
+            for (i, item) in items.iter().enumerate() {
+                logic_value(
+                    p,
+                    entry,
+                    inner,
+                    item,
+                    &format!("{path}[{i}]"),
+                    logic,
+                    names,
+                    scope,
+                    checked,
+                    refs,
+                );
+            }
+        }
+        (FieldType::Map(inner), ValueKind::Table(items)) => {
+            for (k, _, v) in items {
+                logic_value(
+                    p,
+                    entry,
+                    inner,
+                    v,
+                    &format!("{path}.{k}"),
+                    logic,
+                    names,
+                    scope,
+                    checked,
+                    refs,
+                );
+            }
+        }
+        (FieldType::SubEntries(schema), ValueKind::Array(items)) => {
+            for item in items {
+                if let ValueKind::Table(t) = &item.kind {
+                    let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                    logic_fields(
+                        p,
+                        entry,
+                        schema,
+                        t,
+                        &format!("{path}#{id}"),
+                        logic,
+                        names,
+                        scope,
+                        checked,
+                        refs,
+                    );
+                }
+            }
+        }
+        (FieldType::Table(schema), ValueKind::Table(t)) => {
+            logic_fields(
+                p, entry, schema, t, path, logic, names, scope, checked, refs,
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Validates all active content of one root: files as (name, text) pairs. Entries with an
+/// error are dropped, and so is every entry that refers to a dropped one, with one error
+/// naming the cause (ENG-DATA-011, ENG-DATA-012).
+pub fn validate(
+    files: &[(String, String)],
+    kinds: &KindRegistry,
+    logic: &LogicRegistry,
+) -> Validated {
+    let root = check_root(files, kinds);
+    let mut p = Pipeline {
+        texts: files
+            .iter()
+            .map(|(n, t)| (n.as_str(), (t.as_str(), LineIndex::new(t))))
+            .collect(),
+        errors: BTreeMap::new(),
+        file_errors: Vec::new(),
+    };
+    // Stages 1 and 2 errors without an entry belong to their file.
+    for e in root.errors {
+        if e.location.entry().is_empty() {
+            p.file_errors.push(e);
+        } else {
+            let key = (String::new(), e.location.entry().to_owned());
+            p.errors.entry(key).or_default().push(e);
+        }
+    }
+    // Stage 3: the index, with every declared variable.
+    let mut names = Names::default();
+    let mut checked: BTreeMap<(String, String), Checked> = BTreeMap::new();
+    for (key, entry) in &root.entries {
+        names
+            .entries
+            .entry(entry.kind.clone())
+            .or_default()
+            .push(entry.id.clone());
+        for sub in &entry.sub_entries {
+            names
+                .sub_entries
+                .entry((entry.kind.clone(), entry.id.clone()))
+                .or_default()
+                .push(sub.id.clone());
+        }
+        if entry.kind == CONDITION_KIND {
+            names.named.push(entry.id.clone());
+        }
+        let vars = declared_vars(&mut p, entry);
+        for v in &vars {
+            names.vars.insert(v.full_name.clone(), v.ty.clone());
+        }
+        checked.insert(
+            key.clone(),
+            Checked {
+                entry: entry.clone(),
+                vars,
+                conditions: Vec::new(),
+                effects: Vec::new(),
+            },
+        );
+    }
+    // Stage 4: logic, against the index.
+    let mut refs: BTreeMap<(String, String), Refs> = BTreeMap::new();
+    for (key, c) in checked.iter_mut() {
+        let entry = c.entry.clone();
+        let Some(kind) = kinds.get(&entry.kind) else {
+            continue;
+        };
+        let scope = Scope {
+            kind: entry.kind.clone(),
+            id: entry.id.clone(),
+            kind_names: Vec::new(),
+        };
+        let mut r = Refs::default();
+        if let ValueKind::Table(t) = &entry.fields.kind {
+            logic_fields(
+                &mut p,
+                &entry,
+                &kind.schema,
+                t,
+                "",
+                logic,
+                &names,
+                &scope,
+                c,
+                &mut r,
+            );
+        }
+        // Reference variables' defaults.
+        for v in &c.vars {
+            if let (Type::Entry(k), Some(d)) = (&v.ty, v.default.get("default")) {
+                r.fields.push((
+                    k.clone(),
+                    d.as_str().unwrap_or("").to_owned(),
+                    None,
+                    d.span.start,
+                ));
+            }
+        }
+        refs.insert(key.clone(), r);
+    }
+    // Named conditions: no cycles, and none with a quantifier used inside a quantifier.
+    named_checks(&mut p, &checked);
+    // Stage 6: references between entries.
+    for (key, r) in &refs {
+        let Some(c) = checked.get(key) else { continue };
+        let entry = c.entry.clone();
+        for (kind, id, sub, at) in &r.fields {
+            let exists = match sub {
+                None => names.entries.get(kind).is_some_and(|l| l.contains(id)),
+                Some(s) => names
+                    .sub_entries
+                    .get(&(kind.clone(), id.clone()))
+                    .is_some_and(|l| l.contains(s)),
+            };
+            if !exists {
+                let what = sub
+                    .as_ref()
+                    .map_or_else(|| format!("`{id}`"), |s| format!("`{id}#{s}`"));
+                p.fail(
+                    &entry,
+                    Some(*at),
+                    format!("no `{kind}` entry {what} exists"),
+                );
+            }
+        }
+    }
+    // Dropping: invalid entries, then every entry that refers to a dropped one.
+    let mut errors: Vec<ContentError> = std::mem::take(&mut p.file_errors);
+    let mut dropped: BTreeMap<(String, String), String> = BTreeMap::new();
+    let invalid: Vec<((String, String), Vec<ContentError>)> =
+        std::mem::take(&mut p.errors).into_iter().collect();
+    for (key, errs) in invalid {
+        if key.0.is_empty() {
+            errors.extend(errs);
+            continue;
+        }
+        dropped.insert(
+            key.clone(),
+            errs.first().map(|e| e.message.clone()).unwrap_or_default(),
+        );
+        errors.extend(errs);
+    }
+    loop {
+        let mut more = Vec::new();
+        for (key, c) in &checked {
+            if dropped.contains_key(key) {
+                continue;
+            }
+            let Some(r) = refs.get(key) else { continue };
+            let mine: BTreeSet<(String, String)> = r
+                .entries
+                .iter()
+                .cloned()
+                .chain(r.fields.iter().map(|(k, id, _, _)| (k.clone(), id.clone())))
+                .filter(|k| k != key)
+                .collect();
+            if let Some(bad) = mine.iter().find(|k| dropped.contains_key(*k)) {
+                more.push((key.clone(), c.entry.location(), bad.clone()));
+            }
+        }
+        if more.is_empty() {
+            break;
+        }
+        for (key, location, bad) in more {
+            errors.push(ContentError {
+                location,
+                message: format!(
+                    "refers to the `{}` entry `{}`, which is invalid: {}",
+                    bad.0,
+                    bad.1,
+                    dropped.get(&bad).cloned().unwrap_or_default()
+                ),
+            });
+            dropped.insert(
+                key,
+                format!("it refers to the invalid `{}` entry `{}`", bad.0, bad.1),
+            );
+        }
+    }
+    for key in dropped.keys() {
+        checked.remove(key);
+    }
+    Validated {
+        entries: checked,
+        errors,
+    }
+}
+
+fn named_checks(p: &mut Pipeline<'_>, checked: &BTreeMap<(String, String), Checked>) {
+    let named: BTreeMap<&str, &Checked> = checked
+        .iter()
+        .filter(|((k, _), _)| k == CONDITION_KIND)
+        .map(|((_, id), c)| (id.as_str(), c))
+        .collect();
+    let uses = |c: &Checked| -> Vec<String> {
+        c.conditions
+            .iter()
+            .flat_map(|(_, cc)| cc.named.iter().map(|(n, _)| n.clone()))
+            .collect()
+    };
+    // Cycles: a depth-first search from each named condition.
+    let mut reported: BTreeSet<Vec<String>> = BTreeSet::new();
+    for start in named.keys() {
+        let mut stack: Vec<(String, Vec<String>)> =
+            vec![((*start).to_owned(), vec![(*start).to_owned()])];
+        while let Some((at, path)) = stack.pop() {
+            let Some(c) = named.get(at.as_str()) else {
+                continue;
+            };
+            for next in uses(c) {
+                if next == *start {
+                    let mut cycle = path.clone();
+                    cycle.sort();
+                    if reported.insert(cycle)
+                        && let Some(first) = named.get(*start)
+                    {
+                        let entry = first.entry.clone();
+                        p.fail(
+                            &entry,
+                            None,
+                            format!(
+                                "named conditions use each other in a cycle: {} -> {}",
+                                path.join(" -> "),
+                                start
+                            ),
+                        );
+                    }
+                } else if !path.contains(&next) && path.len() < named.len() {
+                    let mut longer = path.clone();
+                    longer.push(next.clone());
+                    stack.push((next, longer));
+                }
+            }
+        }
+    }
+    // Which named conditions contain a quantifier, through other named conditions too.
+    let mut quantified: BTreeSet<String> = named
+        .iter()
+        .filter(|(_, c)| c.conditions.iter().any(|(_, cc)| cc.has_quantifier))
+        .map(|(id, _)| (*id).to_owned())
+        .collect();
+    loop {
+        let before = quantified.len();
+        for (id, c) in &named {
+            if uses(c).iter().any(|u| quantified.contains(u)) {
+                quantified.insert((*id).to_owned());
+            }
+        }
+        if quantified.len() == before {
+            break;
+        }
+    }
+    for c in checked.values() {
+        for (_, cc) in &c.conditions {
+            for (name, at) in &cc.named_in_quantifier {
+                if quantified.contains(name) {
+                    let entry = c.entry.clone();
+                    let _ = at;
+                    p.fail(&entry, None, format!("the named condition `{name}` contains a quantifier and is used inside another"));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

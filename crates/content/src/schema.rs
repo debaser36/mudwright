@@ -1,5 +1,10 @@
 //! Content kinds and their schemas (ENG-DATA, Content kinds).
 
+/// The engine's kind of named conditions.
+pub const CONDITION_KIND: &str = "condition";
+/// The engine's kind of variables that belong to no single entry.
+pub const VARS_KIND: &str = "vars";
+
 /// The keys every kind's TOML reserves; no schema can redefine them.
 pub const RESERVED_KEYS: [&str; 4] = ["id", "replace", "patch", "vars"];
 
@@ -138,6 +143,24 @@ impl KindRegistry {
     /// No kinds.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The engine's own kinds: `condition`, whose entries are named conditions held in
+    /// `when`, and `vars`, whose entries declare variables that belong to no single entry
+    /// and have no fields besides their `vars` table (ENG-DATA, World-state variables).
+    pub fn with_engine_kinds() -> Self {
+        let mut kinds = Self::new();
+        kinds.register(ContentKind {
+            name: CONDITION_KIND.to_owned(),
+            schema: Schema::new(vec![Field::required("when", FieldType::Condition)]),
+            cook_version: 1,
+        });
+        kinds.register(ContentKind {
+            name: VARS_KIND.to_owned(),
+            schema: Schema::default(),
+            cook_version: 1,
+        });
+        kinds
     }
 
     /// Registers a kind. A duplicate name, or a schema that redefines a reserved key, is a

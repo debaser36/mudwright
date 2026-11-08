@@ -11,6 +11,7 @@ pub mod parse;
 mod robust;
 pub mod schema;
 pub mod strings;
+pub mod validate;
 pub mod value;
 
 pub use condition::{
@@ -24,5 +25,8 @@ pub use logic::{
     QuerySig, RunValue, Scope, Type, compile_condition, compile_effect, eval,
 };
 pub use parse::{ContentError, Entry, KEYWORDS, ParsedFile, SubEntry, is_valid_id, parse_file};
-pub use schema::{ContentKind, Field, FieldType, KindRegistry, RESERVED_KEYS, Schema};
+pub use schema::{
+    CONDITION_KIND, ContentKind, Field, FieldType, KindRegistry, RESERVED_KEYS, Schema, VARS_KIND,
+};
+pub use validate::{Checked, Validated, Variable, validate};
 pub use value::{Value, ValueKind};

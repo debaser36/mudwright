@@ -30,6 +30,10 @@ fn game() -> Game {
     );
     game.bindings = bindings;
     game.states.set_action_sets(StateId::PLAY, vec![on_foot]);
+    game.states.on_exit(
+        StateId::EXIT,
+        Box::new(|_| log::info!("testgame: exit hook")),
+    );
     game.simulation = Box::new(move |cx| {
         if cx.input.button(jump).presses > 0 {
             log::info!("testgame: jump at tick {}", cx.tick);

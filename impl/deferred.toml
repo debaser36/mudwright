@@ -14,9 +14,10 @@
 # One entry per line, sorted by ID:
 # ENG-CORE-001 = { reason = "later:M22", note = "Accept runs in the test game" }
 ENG-ARCH-022 = { reason = "later:M17", note = "world state in Paused and Hold changing only through worker results and UI commands needs the world (M6), streaming, and UI commands (M17)" }
-ENG-ARCH-028 = { reason = "later:M17", note = "games register states declaring ticks, tested on the state machine; NPCs moving and input routed to a cutscene screen need movement (M12) and screens (M17)" }
-ENG-ARCH-030 = { reason = "later:M11", note = "a transition requested in the first of 4 due ticks runs no further tick, and a ticking target starts in a later frame; the teleport fade without world geometry needs render (M11) and the world (M6)" }
+ENG-ARCH-028 = { reason = "later:M17", note = "games register states declaring ticks, and a ticking state without action sets gets no player input, a held key included; NPCs moving (M12) and the cutscene screen (M17) remain" }
+ENG-ARCH-030 = { reason = "later:M11", note = "the transition right after the tick is tested; the teleport fade without world geometry and the 20-teleport check need render (M11) and areas (M6)" }
 ENG-ARCH-037 = { reason = "later:M17", note = "checked on fixtures; render, audio, physics, and UI crates arrive in M11-M17" }
+ENG-ARCH-040 = { reason = "later:M22", note = "hook options without --test-hooks are ignored and logged once each, with no panic and no crash report, in a debug build; the release build and the scripted-input hook come with the test game scenes (M22)" }
 ENG-ARCH-043 = { reason = "later:M13", note = "importer-registering crates (M4) and the world save-reading module (M7) join the check; assets, content, terrain crates arrive M4-M13" }
 ENG-ARCH-044 = { reason = "later:M5", note = "render-extract systems queueing effects need the effect queue (M5); the check on serializable components comes with it" }
 ENG-ARCH-046 = { reason = "later:M19", note = "checked on fixtures; with the editor crate, the workspace check builds with the test game's editor feature on before cargo tree" }
@@ -43,7 +44,7 @@ ENG-LOOP-012 = { reason = "later:M6", note = "Loading entering Play when the sur
 ENG-LOOP-013 = { reason = "later:M17", note = "the pre-tick queue needs deferred effects (M5) and UI commands (M17)" }
 ENG-LOOP-014 = { reason = "later:M19", note = "the edit-mode snapshot of a play test comes with the editor (M19)" }
 ENG-LOOP-019 = { reason = "later:M7", note = "held-back saves dropped on entering Exit need saves (M7)" }
-ENG-LOOP-020 = { reason = "later:M7", note = "close requests in Exit are ignored for 2 s and end it after, with a non-zero code when a write is abandoned; the stalled save write and the previous save loading unchanged need saves (M7)" }
+ENG-LOOP-020 = { reason = "later:M7", note = "close requests in Exit are ignored for 2 s and end it after; the app passes no write-in-progress flag yet, so the stalled save write and its non-zero code need saves (M7)" }
 ENG-LOOP-021 = { reason = "later:M7", note = "serializing a pending save before unloading needs saves (M7)" }
 ENG-LOOP-022 = { reason = "later:M7", note = "rejecting save requests needs saves (M7)" }
 ENG-LOOP-023 = { reason = "later:M7", note = "the deferred-effect queue in saves needs effects (M5) and saves (M7)" }
@@ -73,7 +74,7 @@ ENG-LOOP-055 = { reason = "later:M11", note = "the factor keeps its value in fra
 ENG-LOOP-056 = { reason = "later:M17", note = "queued UI commands come with the UI (M17)" }
 ENG-LOOP-058 = { reason = "later:M7", note = "one pending save per slot needs saves (M7)" }
 ENG-LOOP-059 = { reason = "later:M7", note = "the exit code is 0 unless a save failed, was dropped, or was abandoned, or a fatal error came; quits with real failed and dropped saves need saves (M7)" }
-ENG-LOOP-060 = { reason = "later:M6", note = "the engine unloads the world before the game hook runs for Main menu and Loading; hooks finding no world entity need the world (M6), and Exit shutdown lines the Exit lifecycle" }
+ENG-LOOP-060 = { reason = "later:M6", note = "engine unloading runs before the game hook on enter, and Exit hook runs before the logged subsystem shutdown; hooks finding no world entity need the world (M6)" }
 ENG-PLAT-001 = { reason = "later:M17", note = "windows open natively on Weston without DISPLAY and on Xvfb, and the log names the server; the test game reaching its main menu and accepting input needs M3 and M17" }
 ENG-PLAT-002 = { reason = "later:M22", note = "the glibc-floor build path, its symbol-version and DT_NEEDED checks, and the runs on Ubuntu 20.04 and Fedora come with the release build of the test game (M22); the test game reaches no main menu before M17" }
 ENG-PLAT-003 = { reason = "blocked:Q-025", note = "the Windows cross-build needs cargo-xwin, which accepts Microsoft licenses; until Q-025 is answered, Windows builds come from the CI runner" }

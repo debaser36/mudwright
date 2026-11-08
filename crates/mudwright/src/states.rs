@@ -684,7 +684,10 @@ impl States {
 
     fn target_name(&self, target: Target) -> String {
         match target {
-            Target::Resume => "resume".to_owned(),
+            Target::Resume => match self.resume_target() {
+                Some(to) => format!("resume to {}", self.name(to)),
+                None => "resume".to_owned(),
+            },
             Target::State(s) if s.index() < self.states.len() => self.name(s).to_owned(),
             Target::State(s) => format!("unregistered state {}", s.0),
         }

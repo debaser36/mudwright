@@ -378,7 +378,11 @@ fn a_resume_into_boot_loading_or_edit_is_invalid() {
         assert_eq!(t.status(), RequestStatus::Invalid, "from {from}");
         assert_eq!(s.current(), cutscene);
         assert_eq!(
-            logged_since(start, log::Level::Warn, "for resume in cutscene"),
+            logged_since(
+                start,
+                log::Level::Warn,
+                &format!("for resume to {from} in cutscene")
+            ),
             1,
             "from {from}"
         );
@@ -428,8 +432,13 @@ fn the_requester_reads_its_requests_status() {
     assert_eq!(t.status(), RequestStatus::Pending);
     s.set_surroundings_missing(true);
     let (hold, _) = Request::new(Target::State(StateId::HOLD), RequestKind::Hold, "facade");
+    let start = capture();
     s.resolve(vec![p, hold]);
     assert_eq!(t.status(), RequestStatus::Superseded);
+    assert_eq!(
+        logged_since(start, log::Level::Info, "from screen for paused superseded"),
+        1
+    );
     // An unregistered state is invalid.
     let (bogus, t) = Request::new(Target::State(StateId(99)), RequestKind::Normal, "screen");
     s.resolve(vec![bogus]);

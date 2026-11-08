@@ -280,3 +280,21 @@ fn hooks_without_the_activating_option_are_ignored_once_each() {
     assert!(!log.contains("gamepads and joysticks are unavailable"));
     assert_eq!(crash_reports(&dir.0), 0);
 }
+
+// req: ENG-LOOP-060
+#[test]
+fn exits_on_exit_hook_runs_before_the_engines_shutdown() {
+    let dir = Dir::new("exit-hook");
+    let out = run(&mut game(
+        &dir.0,
+        &["--test-hooks", "--test-quit-at-frame", "5"],
+    ));
+    assert!(out.status.success());
+    let log = log_of(&dir.0);
+    let at = |text: &str| {
+        log.find(text)
+            .unwrap_or_else(|| panic!("no `{text}` in {log}"))
+    };
+    assert!(at("testgame: exit hook") < at("shutting down the platform"));
+    assert!(at("shutting down the platform") < at("shutting down the worker pool"));
+}

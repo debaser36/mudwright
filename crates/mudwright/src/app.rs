@@ -104,7 +104,7 @@ impl TestHooks {
                     continue;
                 }
             }
-            if text != TEST_HOOKS {
+            if text != TEST_HOOKS && !given.contains(&text) {
                 given.push(text);
             }
         }
@@ -312,9 +312,12 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         frame += 1;
     };
     runner.states.run_exit_hooks();
-    log::info!("exiting with code {code}");
+    // The engine's on-exit work: subsystems shut down in the reverse order of creation.
+    log::info!("shutting down the platform");
     drop(platform);
+    log::info!("shutting down the worker pool");
     pool.shutdown();
+    log::info!("exiting with code {code}");
     sink.flush();
     code
 }
@@ -361,6 +364,7 @@ mod tests {
         let (hooks, rest) = TestHooks::parse(args(&[
             "--test-panic-at-frame",
             "3",
+            "--test-fail-window",
             "--test-fail-window",
             "--other",
         ]));

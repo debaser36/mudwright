@@ -3,6 +3,43 @@ use mudwright_platform::{
 };
 
 use super::*;
+use mudwright_platform::DeviceEvent;
+
+/// Frame steps from closures: device events, then screens, then ticks.
+struct Steps<'a> {
+    events: &'a [DeviceEvent],
+    screens: &'a mut dyn FnMut(&mut InputMapper),
+    tick: &'a mut dyn FnMut(&mut TickCx<'_>),
+}
+
+impl FrameSteps for Steps<'_> {
+    fn input(&mut self, mapper: &mut InputMapper) {
+        for e in self.events {
+            mapper.handle(e);
+        }
+        (self.screens)(mapper);
+    }
+    fn tick(&mut self, cx: &mut TickCx<'_>) {
+        (self.tick)(cx);
+    }
+}
+
+fn run(
+    runner: &mut Runner,
+    time: Duration,
+    events: &[DeviceEvent],
+    screens: &mut dyn FnMut(&mut InputMapper),
+    tick: &mut dyn FnMut(&mut TickCx<'_>),
+) -> FrameReport {
+    runner.frame(
+        time,
+        &mut Steps {
+            events,
+            screens,
+            tick,
+        },
+    )
+}
 use crate::states::{LoadTarget, StateDecl, StateId};
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
@@ -77,7 +114,7 @@ impl Game {
     ) -> (FrameReport, Vec<ButtonState>) {
         let jump = self.jump;
         let mut seen = Vec::new();
-        let report = self.runner.frame(time, events, &mut |_| {}, &mut |cx| {
+        let report = run(&mut self.runner, time, events, &mut |_| {}, &mut |cx| {
             seen.push(cx.input.button(jump));
         });
         (report, seen)
@@ -118,16 +155,16 @@ fn a_play_test_started_while_frozen_runs_no_tick_until_a_step() {
     states.set_action_sets(StateId::PLAY, Vec::new());
     let mut runner = Runner::new(states, ActionRegistry::new(), TickSettings::default());
     runner.request(Request::to(StateId::EDIT, "test").0);
-    runner.frame(TICK, &[], &mut |_| {}, &mut |_| {});
+    run(&mut runner, TICK, &[], &mut |_| {}, &mut |_| {});
     runner.debug(DebugRequest::Freeze);
     runner.request(Request::to(StateId::PLAY, "editor").0);
     for _ in 0..20 {
-        runner.frame(TICK, &[], &mut |_| {}, &mut |_| {});
+        run(&mut runner, TICK, &[], &mut |_| {}, &mut |_| {});
     }
     assert!(runner.states.play_test());
     assert_eq!(runner.tick_count(), 0);
     runner.debug(DebugRequest::Step);
-    let report = runner.frame(TICK, &[], &mut |_| {}, &mut |_| {});
+    let report = run(&mut runner, TICK, &[], &mut |_| {}, &mut |_| {});
     assert_eq!(report.ticks, 1);
 }
 
@@ -217,7 +254,8 @@ fn every_edge_reaches_exactly_one_tick_or_the_ui() {
     g.runner.set_screen_sets(vec![vec![menu]]);
     let jump = g.jump;
     let mut seen = Vec::new();
-    g.runner.frame(
+    run(
+        &mut g.runner,
         TICK,
         &[key(true), key(false)],
         &mut |m| {
@@ -268,7 +306,7 @@ fn a_transition_during_a_tick_takes_effect_right_after_it() {
     g.frame(TICK, &[]);
     let cutscene = g.cutscene;
     let mut calls = 0;
-    let report = g.runner.frame(TICK * 4, &[], &mut |_| {}, &mut |cx| {
+    let report = run(&mut g.runner, TICK * 4, &[], &mut |_| {}, &mut |cx| {
         calls += 1;
         if calls == 1 {
             cx.requests.push(Request::to(cutscene, "tick").0);
@@ -279,4 +317,62 @@ fn a_transition_during_a_tick_takes_effect_right_after_it() {
     assert!(report.entry_frame);
     // The cutscene's first tick runs in a later frame.
     assert!(g.frame(TICK, &[]).ticks >= 1);
+}
+
+// req: ENG-CORE-041
+#[test]
+fn a_job_result_reaches_the_world_only_in_the_next_frames_step_2() {
+    use mudwright_core::{JobClass, WorkerPool};
+
+    /// Steps that submit a job in the first tick and apply results in step 2, recording
+    /// in which step each change to the world happened.
+    struct JobSteps {
+        pool: WorkerPool<Vec<&'static str>>,
+        world: Vec<&'static str>,
+        steps: Vec<(&'static str, usize)>,
+        submitted: bool,
+    }
+    impl FrameSteps for JobSteps {
+        fn input(&mut self, _: &mut InputMapper) {
+            self.steps.push(("step 1", self.world.len()));
+        }
+        fn results(&mut self) {
+            self.pool.apply_results(&mut self.world, || true);
+            self.steps.push(("step 2", self.world.len()));
+        }
+        fn tick(&mut self, _: &mut TickCx<'_>) {
+            if !self.submitted {
+                self.submitted = true;
+                self.pool.submit(
+                    JobClass::Background,
+                    || (),
+                    |(), world| world.push("result"),
+                );
+                // The job finishes during step 3.
+                self.pool.wait_for_results(1);
+            }
+            self.steps.push(("step 3", self.world.len()));
+        }
+    }
+    let mut g = game();
+    let mut steps = JobSteps {
+        pool: WorkerPool::with_logical_cores(4),
+        world: Vec::new(),
+        steps: Vec::new(),
+        submitted: false,
+    };
+    g.runner.frame(TICK, &mut steps);
+    g.runner.frame(TICK, &mut steps);
+    // The world is unchanged until the next frame's step 2.
+    assert_eq!(
+        steps.steps,
+        [
+            ("step 1", 0),
+            ("step 2", 0),
+            ("step 3", 0),
+            ("step 1", 0),
+            ("step 2", 1),
+            ("step 3", 1)
+        ]
+    );
 }

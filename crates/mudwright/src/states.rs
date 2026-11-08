@@ -690,6 +690,12 @@ impl States {
         }
     }
 
+    /// Runs Exit's on-exit hooks, the ones that run at shutdown rather than on a
+    /// transition: the game's, then the engine's.
+    pub fn run_exit_hooks(&mut self) {
+        self.run_hook(StateId::EXIT, false, false, None);
+    }
+
     /// Ends Hold once the surroundings are loaded: by applying the carried request, or
     /// by a resume (ENG-LOOP-032).
     pub fn end_hold(&mut self) -> Option<Applied> {

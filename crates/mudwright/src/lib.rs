@@ -1,13 +1,15 @@
 //! The engine facade: the frame sequence, tick timing, and the application states
 //! (ENG-LOOP, ENG-ARCH).
 
+pub mod app;
 pub mod exit;
 pub mod runner;
 pub mod states;
 pub mod timing;
 
+pub use app::{Game, Simulation, TEST_HOOKS, TestHooks, fatal, run, run_with_args};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
-pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, Runner, TickCx};
+pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, FrameSteps, Runner, TickCx};
 pub use states::{
     Applied, FatalError, Hook, HookCx, LoadTarget, PayloadDecl, Request, RequestKind,
     RequestStatus, ShownError, StateDecl, StateId, States, Target, Ticket,

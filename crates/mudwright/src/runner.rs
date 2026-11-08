@@ -5,9 +5,7 @@
 
 use std::time::Duration;
 
-use mudwright_platform::{
-    ActionRegistry, ActionSetId, DeviceEvent, EnabledSets, InputMapper, InputSnapshot,
-};
+use mudwright_platform::{ActionRegistry, ActionSetId, EnabledSets, InputMapper, InputSnapshot};
 
 use crate::states::{Applied, Request, States};
 use crate::timing::{Accumulator, TickSettings};
@@ -36,6 +34,17 @@ pub struct TickCx<'a> {
     pub states: &'a States,
     /// Transition requests made during the tick, resolved right after it.
     pub requests: &'a mut Vec<Request>,
+}
+
+/// What a frame's steps 1 to 3 do besides the driver's own work.
+pub trait FrameSteps {
+    /// Step 1: feed the frame's device events to the mapper, then let the screens read
+    /// and consume the actions of their sets.
+    fn input(&mut self, mapper: &mut InputMapper);
+    /// Step 2: apply worker results (ENG-CORE-041).
+    fn results(&mut self) {}
+    /// Step 3: one simulation tick.
+    fn tick(&mut self, cx: &mut TickCx<'_>);
 }
 
 /// What one frame did.
@@ -132,15 +141,9 @@ impl Runner {
         }
     }
 
-    /// Runs steps 0, 1, and 3 of one frame. `screens` is step 1's UI: it reads and consumes
-    /// the actions of its sets. `tick` is step 3's simulation, called once per tick.
-    pub fn frame(
-        &mut self,
-        frame_time: Duration,
-        events: &[DeviceEvent],
-        screens: &mut dyn FnMut(&mut InputMapper),
-        tick: &mut dyn FnMut(&mut TickCx<'_>),
-    ) -> FrameReport {
+    /// Runs steps 0 to 3 of one frame, with `steps` supplying the frame's input, step 2,
+    /// and the ticks.
+    pub fn frame(&mut self, frame_time: Duration, steps: &mut dyn FrameSteps) -> FrameReport {
         let mut report = FrameReport::default();
         // Step 0: the batch made outside a tick, then freeze, unfreeze, and step.
         let batch = std::mem::take(&mut self.requests);
@@ -181,15 +184,15 @@ impl Runner {
         }
 
         // Step 1: input. Screens handle their edges first; the rest go to ticks.
-        for e in events {
-            self.mapper.handle(e);
-        }
-        screens(&mut self.mapper);
+        steps.input(&mut self.mapper);
         self.mapper.route();
         let runs_ticks = self.states.runs_ticks();
         if !runs_ticks {
             self.mapper.discard_tick_edges();
         }
+
+        // Step 2.
+        steps.results();
 
         // Before step 3: the frame time becomes ticks.
         let due = if report.entry_frame || !runs_ticks {
@@ -214,7 +217,7 @@ impl Runner {
                 states: &self.states,
                 requests: &mut requests,
             };
-            tick(&mut cx);
+            steps.tick(&mut cx);
             self.ticks += 1;
             report.ticks += 1;
             if let Some(applied) = self.states.resolve(requests) {

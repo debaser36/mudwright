@@ -10,8 +10,11 @@ publish.workspace = true
 kind = "game"
 
 [dependencies]
+mudwright.workspace = true
 mudwright-core.workspace = true
 mudwright-ecs.workspace = true
+mudwright-platform.workspace = true
+log.workspace = true
 
 [lints]
 workspace = true

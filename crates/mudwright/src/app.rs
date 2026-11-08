@@ -1,0 +1,377 @@
+//! The game process: startup order, the main loop over the platform, and the end of Exit
+//! (ENG-PLAT, File system paths; ENG-LOOP, Frame sequence and Exit; ENG-ARCH, Test hooks).
+
+use std::ffi::OsString;
+use std::time::{Duration, Instant};
+
+use mudwright_core::logging::{self, LogConfig, LogSink};
+use mudwright_core::{WorkerPool, crash};
+use mudwright_platform::{
+    ActionRegistry, Bindings, Dirs, Environment, FrameCap, FramePacer, GameDir, InputMapper,
+    InstanceLock, Options, Platform, PlatformError, PlatformEvent, WindowConfig, show_error_box,
+    sleep_until,
+};
+
+use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
+use crate::runner::{FrameSteps, Runner, TickCx};
+use crate::states::{FatalError, Request, StateId, States};
+use crate::timing::TickSettings;
+
+/// The game's simulation: called once per tick.
+pub type Simulation = Box<dyn FnMut(&mut TickCx<'_>)>;
+
+/// What a game registers with the engine.
+pub struct Game {
+    /// The one directory name of the game (ENG-PLAT, File system paths).
+    pub dir: GameDir,
+    /// The game's name, the window title.
+    pub title: String,
+    /// The timing settings.
+    pub tick: TickSettings,
+    /// The actions and action sets.
+    pub registry: ActionRegistry,
+    /// The default bindings, until the content crate supplies them (ENG-DATA).
+    pub bindings: Bindings,
+    /// The application states.
+    pub states: States,
+    /// The simulation.
+    pub simulation: Simulation,
+}
+
+impl Game {
+    /// A game with the default timing, no actions, the built-in states, and an empty
+    /// simulation.
+    pub fn new(dir: &str, title: &str) -> Self {
+        let registry = ActionRegistry::new();
+        let bindings = Bindings::new(&registry);
+        Self {
+            dir: GameDir::new(dir),
+            title: title.to_owned(),
+            tick: TickSettings::default(),
+            registry,
+            bindings,
+            states: States::new(),
+            simulation: Box::new(|_| {}),
+        }
+    }
+}
+
+/// The option that turns the test hooks on (ENG-ARCH-040).
+pub const TEST_HOOKS: &str = "--test-hooks";
+
+/// The test hooks of a run, which do nothing unless [`TEST_HOOKS`] is given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TestHooks {
+    /// Whether the hooks are on.
+    pub active: bool,
+    /// Window creation fails (ENG-PLAT-046).
+    pub fail_window: bool,
+    /// The gamepad subsystem fails to initialize (ENG-PLAT-065).
+    pub fail_gamepads: bool,
+    /// Exit is requested at this frame, and Exit's reports are confirmed in the player's
+    /// place.
+    pub quit_at_frame: Option<u64>,
+    /// A debug command that panics on purpose at this frame.
+    pub panic_at_frame: Option<u64>,
+    /// The hook options given without [`TEST_HOOKS`], ignored.
+    pub ignored: Vec<String>,
+}
+
+impl TestHooks {
+    /// Takes the hook options out of the arguments, returning the others.
+    pub fn parse(args: Vec<OsString>) -> (Self, Vec<OsString>) {
+        let mut hooks = Self::default();
+        let mut given = Vec::new();
+        let mut rest = Vec::new();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let Some(text) = arg.to_str().map(str::to_owned) else {
+                rest.push(arg);
+                continue;
+            };
+            let mut number = || {
+                args.next()
+                    .and_then(|v| v.to_str().and_then(|v| v.parse::<u64>().ok()))
+            };
+            match text.as_str() {
+                TEST_HOOKS => hooks.active = true,
+                "--test-fail-window" => hooks.fail_window = true,
+                "--test-fail-gamepads" => hooks.fail_gamepads = true,
+                "--test-quit-at-frame" => hooks.quit_at_frame = number(),
+                "--test-panic-at-frame" => hooks.panic_at_frame = number(),
+                _ => {
+                    rest.push(arg);
+                    continue;
+                }
+            }
+            if text != TEST_HOOKS {
+                given.push(text);
+            }
+        }
+        if !hooks.active {
+            hooks = Self {
+                ignored: given,
+                ..Self::default()
+            };
+        }
+        (hooks, rest)
+    }
+}
+
+/// Runs the game with the process's arguments and returns its exit code.
+pub fn run(game: Game) -> i32 {
+    run_with_args(game, std::env::args_os().skip(1).collect())
+}
+
+/// A fatal environment error before the log file opens: standard error and the native
+/// message box, which can't be shown without a display server.
+fn fatal_early(title: &str, error: &PlatformError) -> i32 {
+    eprintln!("{title}: {error}");
+    show_error_box(title, &error.to_string());
+    1
+}
+
+/// Runs the game with the given arguments and returns its exit code.
+pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
+    // Startup order (ENG-PLAT, File system paths): options, directories, lock, log.
+    let (options, rest) = match Options::parse(args) {
+        Ok(parsed) => parsed,
+        Err(e) => return fatal_early(&game.title, &e),
+    };
+    let (hooks, _rest) = TestHooks::parse(rest);
+    let dirs = match Environment::with_process(|env| {
+        Ok(Dirs::resolve(&game.dir, options.user_data.as_deref(), env))
+    }) {
+        Ok(Ok(dirs)) => dirs,
+        Ok(Err(e)) => return fatal_early(&game.title, &e),
+        Err(e) => {
+            eprintln!("{}: can't find the executable's folder: {e}", game.title);
+            return 1;
+        }
+    };
+    if let Err(e) = dirs.create() {
+        return fatal_early(&game.title, &e);
+    }
+    let _lock = match InstanceLock::acquire(&dirs.user_data) {
+        Ok(lock) => lock,
+        Err(e) => return fatal_early(&game.title, &e),
+    };
+    let sink = LogSink::start(LogConfig::new(&dirs.user_data, false));
+    logging::install(sink.clone());
+    crash::install_panic_hook(sink.clone(), &dirs.user_data);
+    for option in &hooks.ignored {
+        log::warn!("ignored the test hook `{option}`: `{TEST_HOOKS}` isn't given");
+    }
+    log::info!("user data: {}", dirs.user_data.display());
+
+    let mut pool: WorkerPool<()> = WorkerPool::new();
+    let config = WindowConfig {
+        title: game.title.clone(),
+        fail_window_creation: hooks.fail_window,
+        fail_gamepad_subsystem: hooks.fail_gamepads,
+        ..WindowConfig::default()
+    };
+    let mut platform = match Platform::init(&config) {
+        Ok(p) => p,
+        Err(e) => {
+            log::error!("{e}");
+            show_error_box(&game.title, &e.to_string());
+            sink.flush();
+            return 1;
+        }
+    };
+
+    let states = std::mem::take(&mut game.states);
+    let mut runner = Runner::new(states, game.registry.clone(), game.tick);
+    if let Err(errors) = runner.mapper.set_bindings(game.bindings.clone()) {
+        panic!("the game's default bindings are invalid: {errors:?}");
+    }
+    runner.mapper.set_layout(platform.keyboard_layout());
+    // Boot: no base content is loaded yet (ENG-ASSET), so startup is complete at once.
+    runner.request(Request::to(StateId::MAIN_MENU, "boot").0);
+
+    let mut close = CloseRequests::new();
+    let mut exit: Option<ExitLifecycle> = None;
+    let mut pacer = FramePacer::new();
+    let mut baseline: Option<Instant> = None;
+    let mut frame: u64 = 0;
+    let code = loop {
+        let start = Instant::now();
+        let frame_time = baseline.map_or(Duration::ZERO, |b| start - b);
+        baseline = Some(start);
+        let mut steps = AppSteps {
+            platform: &mut platform,
+            events: Vec::new(),
+            pool: &mut pool,
+            simulation: &mut game.simulation,
+        };
+        let report = runner.frame(frame_time, &mut steps);
+        let events = steps.events;
+
+        // Close requests and OS quit requests.
+        let mut ended = None;
+        for e in &events {
+            let os_quit = match e {
+                PlatformEvent::CloseRequested => false,
+                PlatformEvent::QuitRequested => true,
+                _ => continue,
+            };
+            match close.on_request(
+                runner.states.current(),
+                false,
+                os_quit,
+                exit.as_ref(),
+                Instant::now(),
+            ) {
+                CloseAction::RequestExit => {
+                    runner.request(Request::to(StateId::EXIT, "close request").0);
+                }
+                CloseAction::CallHandler | CloseAction::Ignore => {}
+                CloseAction::EndNow => {
+                    ended = exit.as_ref().map(|x| x.abandoned_code(false));
+                }
+            }
+        }
+        if let Some(code) = ended {
+            log::info!("a close request ended Exit");
+            sink.flush_after_close(Duration::from_millis(100));
+            return code;
+        }
+
+        // Exit.
+        if report.applied.iter().any(|a| a.to == StateId::EXIT) {
+            let fatal: Vec<String> = runner
+                .states
+                .exit_errors()
+                .iter()
+                .map(|e| e.0.clone())
+                .collect();
+            exit = Some(ExitLifecycle::enter(Instant::now(), fatal));
+            pool.shutdown();
+            platform.stop_rumble();
+        }
+        if let Some(x) = &mut exit {
+            let known = x
+                .reports()
+                .iter()
+                .filter(|r| matches!(r, ExitReport::Fatal(_)))
+                .count();
+            for e in runner.states.exit_errors().iter().skip(known) {
+                x.add_fatal(e.0.clone());
+            }
+            match x.step(false, pool.pending() > 0) {
+                ExitStep::Wait => {}
+                ExitStep::Show(reports) => {
+                    let text: Vec<String> = reports
+                        .iter()
+                        .map(|r| match r {
+                            ExitReport::SaveFailed(s) => {
+                                format!("The save {s} couldn't be written.")
+                            }
+                            ExitReport::SaveDropped(s) => format!("The save {s} was not written."),
+                            ExitReport::Fatal(m) => m.clone(),
+                        })
+                        .collect();
+                    for line in &text {
+                        log::error!("{line}");
+                    }
+                    if hooks.quit_at_frame.is_none() {
+                        show_error_box(&game.title, &text.join("\n"));
+                    }
+                    x.confirm();
+                }
+                ExitStep::Done(code) => break code,
+            }
+        }
+
+        // Test hooks, by frame number.
+        if hooks.quit_at_frame == Some(frame) {
+            log::info!("test hook: quitting at frame {frame}");
+            runner.request(Request::to(StateId::EXIT, "test hook").0);
+        }
+        if hooks.panic_at_frame == Some(frame) {
+            panic!("test hook: a debug command panics on purpose at frame {frame}");
+        }
+
+        // End of step 7: the log writer, then the frame cap wait.
+        // In Exit the writer isn't submitted, so Exit waits only for real work; the log
+        // is flushed at shutdown.
+        if exit.is_none() {
+            sink.submit_writer(&mut pool);
+        }
+        let cap = options
+            .frame_cap
+            .unwrap_or(FrameCap::Unlimited)
+            .effective(platform.is_hidden());
+        if let Some(until) = pacer.end_frame(Instant::now(), cap) {
+            sleep_until(until);
+        }
+        if report.entry_frame {
+            baseline = Some(Instant::now());
+        }
+        frame += 1;
+    };
+    runner.states.run_exit_hooks();
+    log::info!("exiting with code {code}");
+    drop(platform);
+    pool.shutdown();
+    sink.flush();
+    code
+}
+
+/// Requests Exit with a fatal error, as a hook that meets one it can't handle does.
+pub fn fatal(message: &str) -> Request {
+    Request::to(StateId::EXIT, "fatal error")
+        .0
+        .with_payload(FatalError(message.to_owned()))
+}
+
+struct AppSteps<'a> {
+    platform: &'a mut Platform,
+    events: Vec<PlatformEvent>,
+    pool: &'a mut WorkerPool<()>,
+    simulation: &'a mut Simulation,
+}
+
+impl FrameSteps for AppSteps<'_> {
+    fn input(&mut self, mapper: &mut InputMapper) {
+        self.events = self.platform.poll(mapper);
+    }
+
+    fn results(&mut self) {
+        self.pool.apply_results(&mut (), || true);
+    }
+
+    fn tick(&mut self, cx: &mut TickCx<'_>) {
+        (self.simulation)(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    // req: ENG-ARCH-040
+    #[test]
+    fn hook_options_without_the_activating_option_are_ignored() {
+        let (hooks, rest) = TestHooks::parse(args(&[
+            "--test-panic-at-frame",
+            "3",
+            "--test-fail-window",
+            "--other",
+        ]));
+        assert!(!hooks.active && !hooks.fail_window && hooks.panic_at_frame.is_none());
+        assert_eq!(
+            hooks.ignored,
+            ["--test-panic-at-frame", "--test-fail-window"]
+        );
+        assert_eq!(rest, args(&["--other"]));
+        let (hooks, _) = TestHooks::parse(args(&[TEST_HOOKS, "--test-quit-at-frame", "5"]));
+        assert!(hooks.active && hooks.ignored.is_empty());
+        assert_eq!(hooks.quit_at_frame, Some(5));
+    }
+}

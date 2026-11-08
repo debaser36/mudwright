@@ -34,10 +34,14 @@ ENG-CORE-055 = { reason = "later:M5", note = "effects and the queue that applies
 ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses the core and ECS crates in its tests but has no main loop to run on the engine yet (M3); benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }
+ENG-LOOP-011 = { reason = "later:M7", note = "Exit waits while saves are pending or jobs run, then shows its reports until confirmed, and ends with its exit code; the save write slowed by a test hook and the complete save file need saves (M7)" }
+ENG-LOOP-020 = { reason = "later:M7", note = "close requests in Exit are ignored for 2 s and end it after, with a non-zero code when a write is abandoned; the stalled save write and the previous save loading unchanged need saves (M7)" }
 ENG-LOOP-042 = { reason = "later:M19", note = "Main menu becomes Edit during a play test, keeping its payload, also for a load failure in Hold; a play test and its error display come with the editor (M19)" }
+ENG-LOOP-044 = { reason = "later:M7", note = "a fatal error is shown after pending saves, and the exit code is non-zero once confirmed; the save written first needs saves (M7), and the device-loss message box render (M11)" }
 ENG-LOOP-046 = { reason = "later:M11", note = "a hold request outranks a game request in the same batch, and Hold then applies the converted request; no frame drawing geometry from the unloaded area needs render (M11)" }
 ENG-LOOP-050 = { reason = "later:M7", note = "fatal errors of every Exit request are kept in request order, also ones made in Exit; showing them after a slowed save write needs saves (M7)" }
 ENG-LOOP-055 = { reason = "later:M11", note = "the factor keeps its value in frames without ticks and resets to 0 with the world; drawn positions of a moving entity need render extract (M11)" }
+ENG-LOOP-059 = { reason = "later:M7", note = "the exit code is 0 unless a save failed, was dropped, or was abandoned, or a fatal error came; quits with real failed and dropped saves need saves (M7)" }
 ENG-LOOP-060 = { reason = "later:M6", note = "the engine unloads the world before the game hook runs for Main menu and Loading; hooks finding no world entity need the world (M6), and Exit shutdown lines the Exit lifecycle" }
 ENG-PLAT-001 = { reason = "later:M17", note = "windows open natively on Weston without DISPLAY and on Xvfb, and the log names the server; the test game reaching its main menu and accepting input needs M3 and M17" }
 ENG-PLAT-002 = { reason = "later:M22", note = "the glibc-floor build path, its symbol-version and DT_NEEDED checks, and the runs on Ubuntu 20.04 and Fedora come with the release build of the test game (M22); the test game reaches no main menu before M17" }
@@ -64,7 +68,7 @@ ENG-PLAT-026 = { reason = "later:M17", note = "the OS folders are resolved and t
 ENG-PLAT-027 = { reason = "later:M17", note = "a deleted cache is created again with user data intact; the test game reaching its main menu and loading a save needs M7 and M17" }
 ENG-PLAT-028 = { reason = "later:M17", note = "portable resolution leaves the OS folders absent; the test game saving and changing settings in portable mode needs M7 and M17" }
 ENG-PLAT-029 = { reason = "later:M17", note = "no resolved folder lies in the install directory; the test game saving and changing settings with a read-only install needs M7 and M17" }
-ENG-PLAT-033 = { reason = "later:M3", note = "a close request is an engine event; the default handler requesting Exit after a save, and the test game confirmation, need the main loop (M3)" }
+ENG-PLAT-033 = { reason = "later:M7", note = "without a handler a close request requests Exit, with one the handler gets it; Exit finishing a save first needs saves (M7), and the confirmation screen M17" }
 ENG-PLAT-034 = { reason = "later:M3", note = "the lock refuses a second instance, which writes nothing; the message box and exit of a second test game instance need the main loop (M3)" }
 ENG-PLAT-035 = { reason = "hardware", note = "on X11, a 3840x2160 display with Xft.dpi 144 reports 3840x2160 in borderless fullscreen and 1.5 (private Xvfb); the same on Windows and Wayland" }
 ENG-PLAT-037 = { reason = "later:M17", note = "checked on the mapper; the test game dialogue screen closing while E is held comes with the screens (M17)" }
@@ -75,7 +79,7 @@ ENG-PLAT-041 = { reason = "later:M22", note = "the C runtime is linked staticall
 ENG-PLAT-042 = { reason = "hardware", note = "the decision that the fullscreen display is gone is tested; the move to the primary display itself is unobserved: unplug a real second display on Windows and X11" }
 ENG-PLAT-045 = { reason = "later:M17", note = "text input gating is checked on the mapper; the test game text field moving its caret needs the UI toolkit (M17)" }
 ENG-PLAT-046 = { reason = "later:M3", note = "no display server and a failed window are fatal errors naming the cause; standard error, the exit code, no crash report, and the message box need the facade (M3)" }
-ENG-PLAT-047 = { reason = "later:M3", note = "SIGTERM and SIGINT arrive as quit requests, not close requests; skipping the handler in Play and Windows logoff need the main loop (M3)" }
+ENG-PLAT-047 = { reason = "later:M17", note = "OS quit requests skip the handler and request Exit, and count as close requests in Exit; the test game confirmation not showing needs screens (M17), Windows logoff a real desktop" }
 ENG-PLAT-048 = { reason = "hardware", note = "windowed and fullscreen settings, and the primary-display fallback, are restored on X11 and Wayland; a window on a real second display on Windows and X11, and the settings file (M17)" }
 ENG-PLAT-049 = { reason = "later:M22", note = "the player file replaces the game file, which replaces SDL mappings, and a pad only the game file maps becomes a gamepad; a release build shipping the file comes with M22" }
 ENG-PLAT-050 = { reason = "later:M3", note = "focus loss, disconnect, and stop_rumble record stop calls, and unfocused requests record none; the Exit state calling stop_rumble comes with the main loop (M3)" }
@@ -83,13 +87,13 @@ ENG-PLAT-051 = { reason = "later:M3", note = "folder and lock-file errors name t
 ENG-PLAT-052 = { reason = "hardware", note = "capture turns on relative mode and hides the cursor, captured motion sums exactly, and focus loss ends capture and shows the cursor; device-level injection with OS acceleration on Windows, X11, and Wayland" }
 ENG-PLAT-053 = { reason = "later:M18", note = "startup messages with translations compiled from the game PO files need localization (M18); the facade owns them" }
 ENG-PLAT-054 = { reason = "later:M17", note = "a removed action and a later conflicting default resolve with two warnings; reading the override file comes with ENG-UI Storage (M17)" }
-ENG-PLAT-055 = { reason = "later:M3", note = "the close-request handler state lives with the application states of the main loop (M3); the platform emits each close request as an event" }
+ENG-PLAT-055 = { reason = "later:M17", note = "a second close request while the handler handles the first requests Exit, also within one frame; the test game confirmation screen comes with the screens (M17)" }
 ENG-PLAT-056 = { reason = "later:M17", note = "the option sets both folders, also in portable mode; a release build writing its settings, log, and shader cache there needs M11 and M17" }
 ENG-PLAT-057 = { reason = "later:M17", note = "the option is parsed and range-checked, naming the option; the release build main menu at 33.33 ms and the settings file needs M11 and M17" }
 ENG-PLAT-058 = { reason = "hardware", note = "fitting is tested and a 2560x1440 window at x = 1500 opens on the 1920x1080 X11 display; the same on Windows" }
 ENG-PLAT-059 = { reason = "later:M17", note = "with a missing Wayland socket SDL falls back to X11 and the log names the failed connection; the test game reaching its main menu needs M3 and M17" }
 ENG-PLAT-060 = { reason = "later:M17", note = "UTF-8 text with Cyrillic and Greek round-trips through the X11 clipboard; pasting between another application and a test game text field (M17) on Windows, Wayland, and X11" }
-ENG-PLAT-062 = { reason = "later:M3", note = "Boot handling of close requests lives with the application states of the main loop (M3)" }
+ENG-PLAT-062 = { reason = "later:M20", note = "a close request in Boot requests Exit at once without the handler; a Boot with a changed mod list comes with mods (M20)" }
 ENG-PLAT-063 = { reason = "later:M22", note = "the Windows CI runner uses the hash-checked SDL package of tools/sdl.toml; the release packages and the Linux release SDL come with the release build (M22)" }
 ENG-PLAT-064 = { reason = "hardware", note = "the X11 window opens at 1280x720 centered on 1920x1080 with the title and a 640x360 minimum; dragging its edge on Windows and X11 with a window manager" }
 ENG-PLAT-065 = { reason = "later:M3", note = "a malformed line and an unreadable file are logged with the file (and line), and a failed subsystem is logged while keyboard input works; the test game reaching Play needs the main loop (M3)" }

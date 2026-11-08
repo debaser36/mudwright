@@ -19,6 +19,27 @@ impl AssetId {
     }
 }
 
+/// A hasher for maps keyed by asset IDs, which are already hashes: it passes them through.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct IdHasher(u64);
+
+impl std::hash::Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = v;
+    }
+}
+
+/// A map keyed by asset IDs.
+pub type IdMap<V> = std::collections::HashMap<AssetId, V, std::hash::BuildHasherDefault<IdHasher>>;
+
 impl fmt::Display for AssetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:016x}", self.0)
@@ -135,7 +156,16 @@ impl AssetRef {
 
     /// The ID: of the logical path, or of the whole sub-asset reference.
     pub fn id(&self) -> AssetId {
-        AssetId::of(&self.to_string())
+        match &self.sub {
+            None => self.path.id(),
+            Some(name) => {
+                let mut h = XxHash3_64::new();
+                std::hash::Hasher::write(&mut h, self.path.0.as_bytes());
+                std::hash::Hasher::write(&mut h, b"#");
+                std::hash::Hasher::write(&mut h, name.as_bytes());
+                AssetId(std::hash::Hasher::finish(&h))
+            }
+        }
     }
 }
 

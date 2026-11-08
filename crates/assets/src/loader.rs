@@ -148,7 +148,7 @@ struct Next {
 pub struct Assets {
     kinds: Arc<KindRegistry>,
     stack: Arc<PackageStack>,
-    slots: HashMap<AssetId, Slot>,
+    slots: crate::identity::IdMap<Slot>,
     dropped: Rc<RefCell<Vec<AssetId>>>,
     outbox: Vec<Next>,
     lists: Vec<WishList>,
@@ -172,7 +172,7 @@ impl Assets {
         Self {
             kinds,
             stack,
-            slots: HashMap::new(),
+            slots: crate::identity::IdMap::default(),
             dropped: Rc::default(),
             outbox: Vec::new(),
             lists: Vec::new(),

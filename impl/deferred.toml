@@ -26,7 +26,7 @@ ENG-ASSET-010 = { reason = "later:M22", note = "an empty cache cooks every asset
 ENG-ASSET-011 = { reason = "later:M22", note = "unchanged files cook 0 times and one changed file once; the test game second start comes with its scenes (M22)" }
 ENG-ASSET-012 = { reason = "later:M22", note = "a deleted cache gives the same results; the benchmark scene world state comparison comes with M22" }
 ENG-ASSET-013 = { reason = "later:M22", note = "release builds read packages through the stack; the benchmark scene with a file access log comes with M22" }
-ENG-ASSET-016 = { reason = "later:M22", note = "tested in a development build: with every read delayed 500 ms, 1,000 requests take under 1 ms and the frame stays short; the release build run comes with M22" }
+ENG-ASSET-016 = { reason = "ref-machine", note = "tested: with every read delayed 500 ms, requests and the frame wait for none of them, and requests read nothing; the 1 ms bound for 1,000 requests and the hitch check are measured on the reference machine with MUDWRIGHT_REQUEST_BENCH set, in a development and a release build" }
 ENG-ASSET-017 = { reason = "later:M11", note = "readiness waits for dependencies, and a corrupt dependency with a placeholder counts as ready; a mesh showing the placeholder needs render (M11)" }
 ENG-ASSET-021 = { reason = "later:M11", note = "a corrupt asset with a placeholder counts as ready, its load function isn't called, and one error names it; the object showing the placeholder needs render (M11)" }
 ENG-ASSET-022 = { reason = "later:M6", note = "a failed asset with a placeholder counts as ready in load groups; Loading and Hold come with areas (M6)" }

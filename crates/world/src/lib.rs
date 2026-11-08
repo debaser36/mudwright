@@ -2,10 +2,15 @@
 //! persistent entity IDs, and streaming.
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod area;
 pub mod bounds;
 pub mod ids;
 pub mod place;
 
+pub use area::{
+    AreaInfo, AreaTable, LEAD, MARGIN, REPORT_GRID, RegionReport, Relation, area_tables,
+    loaded_set_at, region_report,
+};
 pub use bounds::{Aabb, BOUND};
 pub use ids::{PLACED_BIT, placed_id};
 pub use place::{

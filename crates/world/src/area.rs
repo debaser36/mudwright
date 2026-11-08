@@ -1,0 +1,291 @@
+//! The area table and the relations of areas to the streaming focus (ENG-WORLD, Area model;
+//! Surroundings the player needs), and the cooker's report on a region's areas.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use mudwright_content::{Checked, CompiledCondition, Value, ValueKind};
+use mudwright_core::math::Vec3;
+
+use crate::bounds::Aabb;
+use crate::place::{BoundsSource, DEFAULT_LOAD_DISTANCE, PLACE_KIND, area_bounds};
+
+/// The lead: 3 s at the streaming traversal speed of 12 m/s, in meters.
+pub const LEAD: f32 = 36.0;
+/// How far past its load distance the focus goes before an area leaves the load set.
+pub const MARGIN: f32 = 20.0;
+/// The spacing of the worst-case report's sample grid, in meters.
+pub const REPORT_GRID: f32 = 10.0;
+
+/// One area as the area table holds it.
+#[derive(Debug, Clone)]
+pub struct AreaInfo {
+    /// The place entry's ID.
+    pub id: String,
+    /// Its bounds; `None` only for an empty always-loaded area.
+    pub bounds: Option<Aabb>,
+    /// Its load distance, or `None` if it is always loaded.
+    pub load_distance: Option<f32>,
+    /// Its condition, if it has one.
+    pub condition: Option<CompiledCondition>,
+    /// The assets its place entry names, by logical path, sorted.
+    pub assets: Vec<String>,
+}
+
+/// How an area relates to the focus (ENG-WORLD, Surroundings the player needs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Relation {
+    /// Neither wanted nor required.
+    Unwanted,
+    /// Within its load distance: it enters the load set.
+    Wanted,
+    /// Within its load distance minus the lead: it must be loaded, or the player is held.
+    Required,
+}
+
+impl AreaInfo {
+    /// The distance from a point to the area's bounds.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        self.bounds.map_or(f32::INFINITY, |b| b.distance_to(p))
+    }
+
+    /// The area's relation to the focus, if it is active. An always-loaded area is always
+    /// required. One whose load distance is shorter than the lead is required once the focus
+    /// touches its bounds.
+    pub fn relation(&self, focus: Vec3, active: bool) -> Relation {
+        if !active {
+            return Relation::Unwanted;
+        }
+        let Some(load) = self.load_distance else {
+            return Relation::Required;
+        };
+        let d = self.distance(focus);
+        if d <= (load - LEAD).max(0.0) {
+            Relation::Required
+        } else if d <= load {
+            Relation::Wanted
+        } else {
+            Relation::Unwanted
+        }
+    }
+
+    /// Whether a loaded area leaves the load set at this focus, being active: once the focus
+    /// is past its load distance by the margin.
+    pub fn past_margin(&self, focus: Vec3) -> bool {
+        self.load_distance
+            .is_some_and(|load| self.distance(focus) > load + MARGIN)
+    }
+}
+
+/// The areas of one region, as the cooker builds them.
+#[derive(Debug, Clone, Default)]
+pub struct AreaTable {
+    /// The region entry's ID.
+    pub region: String,
+    /// Its areas, by place entry ID.
+    pub areas: BTreeMap<String, AreaInfo>,
+}
+
+fn collect_assets(v: &Value, out: &mut BTreeSet<String>) {
+    match &v.kind {
+        ValueKind::Table(fields) => {
+            for (key, _, value) in fields {
+                match (key.as_str(), &value.kind) {
+                    ("asset", ValueKind::String(path)) => {
+                        out.insert(path.clone());
+                    }
+                    _ => collect_assets(value, out),
+                }
+            }
+        }
+        ValueKind::Array(items) => items.iter().for_each(|i| collect_assets(i, out)),
+        _ => {}
+    }
+}
+
+/// The area tables of every region, from validated place entries.
+pub fn area_tables<'a>(
+    entries: impl IntoIterator<Item = &'a Checked>,
+    source: &dyn BoundsSource,
+) -> BTreeMap<String, AreaTable> {
+    let mut tables: BTreeMap<String, AreaTable> = BTreeMap::new();
+    for c in entries.into_iter().filter(|c| c.entry.kind == PLACE_KIND) {
+        let e = &c.entry;
+        let Some(region) = e.fields.get("region").and_then(Value::as_str) else {
+            continue;
+        };
+        let always = e.fields.get("always_loaded").and_then(Value::as_bool) == Some(true);
+        let load = e
+            .fields
+            .get("load_distance")
+            .map_or(Some(DEFAULT_LOAD_DISTANCE), |v| match v.kind {
+                ValueKind::Float(f) => Some(f as f32),
+                ValueKind::Int(i) => Some(i as f32),
+                _ => Some(DEFAULT_LOAD_DISTANCE),
+            });
+        let mut assets = BTreeSet::new();
+        collect_assets(&e.fields, &mut assets);
+        let condition = c
+            .conditions
+            .iter()
+            .find(|(path, _)| path == "when")
+            .map(|(_, cond)| cond.clone());
+        let table = tables
+            .entry(region.to_owned())
+            .or_insert_with(|| AreaTable {
+                region: region.to_owned(),
+                areas: BTreeMap::new(),
+            });
+        table.areas.insert(
+            e.id.clone(),
+            AreaInfo {
+                id: e.id.clone(),
+                bounds: area_bounds(e, source),
+                load_distance: if always { None } else { load },
+                condition,
+                assets: assets.into_iter().collect(),
+            },
+        );
+    }
+    tables
+}
+
+/// The cooker's report on one region: each area's size, the worst-case set of areas loaded
+/// at any sampled position, and warnings (ENG-WORLD-012, ENG-WORLD-017).
+#[derive(Debug, Clone, Default)]
+pub struct RegionReport {
+    /// The region.
+    pub region: String,
+    /// Each area with the total size of its assets, in bytes.
+    pub sizes: Vec<(String, u64)>,
+    /// The position with the largest loaded set.
+    pub worst_position: Vec3,
+    /// The areas loaded there.
+    pub worst_set: Vec<String>,
+    /// Their assets' total size, each shared asset counted once.
+    pub worst_total: u64,
+    /// Warnings: short load distances, and a worst case over the budget.
+    pub warnings: Vec<String>,
+}
+
+impl fmt::Display for RegionReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "region `{}`:", self.region)?;
+        for (id, size) in &self.sizes {
+            writeln!(f, "  area `{id}`: {size} bytes")?;
+        }
+        let p = self.worst_position;
+        writeln!(
+            f,
+            "  worst case at ({:.0}, {:.0}, {:.0}): {} bytes in {}",
+            p.x,
+            p.y,
+            p.z,
+            self.worst_total,
+            self.worst_set.join(", ")
+        )?;
+        for w in &self.warnings {
+            writeln!(f, "  warning: {w}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The positions the worst case is sampled at: a grid at the bottom of the region's
+/// content, over the area bounds grown by their load distances, plus the center of every
+/// area's bounds. A region's terrain, once it has one, puts the grid at terrain height.
+fn sample_positions(table: &AreaTable) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = table
+        .areas
+        .values()
+        .filter_map(|a| a.bounds.map(|b| b.center()))
+        .collect();
+    let mut reach: Option<Aabb> = None;
+    for a in table.areas.values() {
+        if let (Some(b), Some(load)) = (a.bounds, a.load_distance) {
+            let grown = Aabb::new(b.min - Vec3::splat(load), b.max + Vec3::splat(load));
+            reach = Some(reach.map_or(grown, |r| r.union(grown)));
+        }
+    }
+    let bottom = table
+        .areas
+        .values()
+        .filter_map(|a| a.bounds.map(|b| b.min.y))
+        .fold(f32::INFINITY, f32::min);
+    if let Some(r) = reach
+        && bottom.is_finite()
+    {
+        let steps = |min: f32, max: f32| ((max - min) / REPORT_GRID).ceil() as i64;
+        for i in 0..=steps(r.min.x, r.max.x) {
+            for k in 0..=steps(r.min.z, r.max.z) {
+                out.push(Vec3::new(
+                    r.min.x + i as f32 * REPORT_GRID,
+                    bottom,
+                    r.min.z + k as f32 * REPORT_GRID,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Builds a region's report: `size` gives an asset's size in bytes, and `budget` is the
+/// memory the loaded set may use. Conditions are ignored, so variants count together and
+/// the report errs high.
+pub fn region_report(table: &AreaTable, size: &dyn Fn(&str) -> u64, budget: u64) -> RegionReport {
+    let mut report = RegionReport {
+        region: table.region.clone(),
+        ..RegionReport::default()
+    };
+    for a in table.areas.values() {
+        report
+            .sizes
+            .push((a.id.clone(), a.assets.iter().map(|p| size(p)).sum()));
+        if let Some(load) = a.load_distance
+            && load < LEAD
+        {
+            report.warnings.push(format!(
+                "the place `{}` has a load distance of {load} m, shorter than the {LEAD} m lead, so it has no time to load; it is required once the player touches its bounds",
+                a.id
+            ));
+        }
+    }
+    for p in sample_positions(table) {
+        let set: Vec<&AreaInfo> = table
+            .areas
+            .values()
+            .filter(|a| a.relation(p, true) != Relation::Unwanted)
+            .collect();
+        let assets: BTreeSet<&str> = set
+            .iter()
+            .flat_map(|a| a.assets.iter().map(String::as_str))
+            .collect();
+        let total: u64 = assets.iter().map(|path| size(path)).sum();
+        if total > report.worst_total || report.worst_set.is_empty() {
+            report.worst_total = total;
+            report.worst_position = p;
+            report.worst_set = set.iter().map(|a| a.id.clone()).collect();
+        }
+    }
+    if report.worst_total > budget {
+        let p = report.worst_position;
+        report.warnings.push(format!(
+            "at ({:.0}, {:.0}, {:.0}) the loaded areas need {} bytes, over the budget of {budget}",
+            p.x, p.y, p.z, report.worst_total
+        ));
+    }
+    report
+}
+
+/// The worst-case set at one position, as the report computes it.
+pub fn loaded_set_at(table: &AreaTable, p: Vec3) -> Vec<String> {
+    table
+        .areas
+        .values()
+        .filter(|a| a.relation(p, true) != Relation::Unwanted)
+        .map(|a| a.id.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

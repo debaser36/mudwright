@@ -158,6 +158,7 @@ name = "mudwright"
 version = "0.1.0"
 dependencies = [
  "log",
+ "mudwright-assets",
  "mudwright-core",
  "mudwright-platform",
 ]

@@ -298,3 +298,21 @@ fn exits_on_exit_hook_runs_before_the_engines_shutdown() {
     assert!(at("testgame: exit hook") < at("shutting down the platform"));
     assert!(at("shutting down the platform") < at("shutting down the worker pool"));
 }
+
+// req: ENG-LOOP-048, ENG-ASSET-050
+#[test]
+fn a_missing_required_package_is_fatal_naming_it() {
+    let dir = Dir::new("package");
+    let out = run(&mut game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-require-package",
+            "mudwright-missing-base.pak",
+        ],
+    ));
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("mudwright-missing-base.pak"), "{stderr}");
+    assert_eq!(crash_reports(&dir.0), 0);
+}

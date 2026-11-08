@@ -572,3 +572,52 @@ impl PackageStack {
 
 #[cfg(test)]
 mod tests;
+
+/// A package a game ships, by file name in the install directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShippedPackage {
+    /// The file name.
+    pub name: String,
+    /// Whether the game can't run without it; voice packages, for example, are optional.
+    pub required: bool,
+}
+
+/// A required shipped package that is missing or damaged: a fatal environment error
+/// naming the package (ENG-ASSET-050, ENG-LOOP-048).
+#[derive(Debug)]
+pub struct RequiredPackageError(pub PackageError);
+
+impl fmt::Display for RequiredPackageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a required game file is missing or damaged: {}", self.0)
+    }
+}
+
+impl std::error::Error for RequiredPackageError {}
+
+impl Classify for RequiredPackageError {
+    fn severity(&self) -> Severity {
+        Severity::Fatal
+    }
+}
+
+/// Opens the shipped packages in order, from the install directory, onto a new stack. A
+/// missing optional package is skipped without a report; a damaged one is skipped with one
+/// error naming it.
+pub fn open_shipped(
+    install: &Path,
+    packages: &[ShippedPackage],
+) -> Result<(PackageStack, Vec<KindMismatch>), RequiredPackageError> {
+    let mut stack = PackageStack::new();
+    let mut mismatches = Vec::new();
+    for p in packages {
+        let path = install.join(&p.name);
+        match Package::open(&path) {
+            Ok(package) => mismatches.extend(stack.push(package)),
+            Err(e) if p.required => return Err(RequiredPackageError(e)),
+            Err(PackageError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => log::error!("skipping the optional package: {e}"),
+        }
+    }
+    Ok((stack, mismatches))
+}

@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
+use mudwright_assets::{ShippedPackage, open_shipped};
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
@@ -36,6 +37,8 @@ pub struct Game {
     pub states: States,
     /// The simulation.
     pub simulation: Simulation,
+    /// The packages the game ships, opened at Boot from the install directory.
+    pub packages: Vec<ShippedPackage>,
 }
 
 impl Game {
@@ -52,6 +55,7 @@ impl Game {
             bindings,
             states: States::new(),
             simulation: Box::new(|_| {}),
+            packages: Vec::new(),
         }
     }
 }
@@ -73,6 +77,8 @@ pub struct TestHooks {
     pub quit_at_frame: Option<u64>,
     /// A debug command that panics on purpose at this frame.
     pub panic_at_frame: Option<u64>,
+    /// Extra required packages, by file name, to test missing ones (ENG-LOOP-048).
+    pub require_packages: Vec<String>,
     /// The hook options given without [`TEST_HOOKS`], ignored.
     pub ignored: Vec<String>,
 }
@@ -99,6 +105,11 @@ impl TestHooks {
                 "--test-fail-gamepads" => hooks.fail_gamepads = true,
                 "--test-quit-at-frame" => hooks.quit_at_frame = number(),
                 "--test-panic-at-frame" => hooks.panic_at_frame = number(),
+                "--test-require-package" => {
+                    if let Some(name) = args.next().and_then(|v| v.into_string().ok()) {
+                        hooks.require_packages.push(name);
+                    }
+                }
                 _ => {
                     rest.push(arg);
                     continue;
@@ -176,6 +187,32 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         Err(e) => {
             log::error!("{e}");
             show_error_box(&game.title, &e.to_string());
+            sink.flush();
+            return 1;
+        }
+    };
+
+    // Boot: the shipped packages. A required one that is missing or damaged is fatal.
+    let install = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(std::path::Path::to_path_buf))
+        .unwrap_or_default();
+    game.packages
+        .extend(hooks.require_packages.iter().map(|name| ShippedPackage {
+            name: name.clone(),
+            required: true,
+        }));
+    let _packages = match open_shipped(&install, &game.packages) {
+        Ok((stack, mismatches)) => {
+            for m in mismatches {
+                log::error!("{m}");
+            }
+            stack
+        }
+        Err(e) => {
+            log::error!("{e}");
+            show_error_box(&game.title, &e.to_string());
+            drop(platform);
             sink.flush();
             return 1;
         }

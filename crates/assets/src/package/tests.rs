@@ -238,3 +238,51 @@ fn large_parts_split_into_blocks_of_at_most_1_mib_and_writing_is_deterministic()
     );
     assert_eq!(p.read_part(&e.clone(), 0).unwrap(), noise(3, 2_500_000));
 }
+
+// req: ENG-ASSET-050, ENG-LOOP-048
+#[test]
+fn required_packages_are_fatal_when_missing_or_damaged_and_optional_ones_are_skipped() {
+    use mudwright_core::Classify;
+    let dir = Dir::new();
+    let shipped = |name: &str, required| ShippedPackage {
+        name: name.to_owned(),
+        required,
+    };
+    write_package(
+        &dir.file("base.pak"),
+        &[asset("textures/wood", TEXTURE, noise(1, 100))],
+    )
+    .unwrap();
+    write_package(
+        &dir.file("voice_de.pak"),
+        &[asset("voice/hello", SOUND, noise(2, 100))],
+    )
+    .unwrap();
+    let list = [shipped("base.pak", true), shipped("voice_de.pak", false)];
+    let (stack, _) = open_shipped(&dir.0, &list).unwrap();
+    assert!(stack.find(AssetId::of("voice/hello")).is_some());
+
+    // A missing optional package is skipped.
+    let list = [shipped("base.pak", true), shipped("voice_fr.pak", false)];
+    assert!(open_shipped(&dir.0, &list).is_ok());
+    // A damaged optional package is skipped too.
+    let mut bytes = std::fs::read(dir.file("voice_de.pak")).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(dir.file("voice_de.pak"), &bytes).unwrap();
+    let list = [shipped("base.pak", true), shipped("voice_de.pak", false)];
+    let (stack, _) = open_shipped(&dir.0, &list).unwrap();
+    assert!(stack.find(AssetId::of("voice/hello")).is_none());
+
+    // A missing required package, and one with a damaged header, are fatal, naming it.
+    for (name, damage) in [("gone.pak", false), ("base.pak", true)] {
+        if damage {
+            let mut bytes = std::fs::read(dir.file(name)).unwrap();
+            bytes[0] = b'X';
+            std::fs::write(dir.file(name), &bytes).unwrap();
+        }
+        let error = open_shipped(&dir.0, &[shipped(name, true)]).unwrap_err();
+        assert!(error.is_fatal());
+        assert!(error.to_string().contains(name), "{error}");
+    }
+}

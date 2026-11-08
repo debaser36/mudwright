@@ -23,6 +23,6 @@ pub use loader::{
 };
 pub use package::{
     Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError, PackageStack, Part,
-    write_package,
+    RequiredPackageError, ShippedPackage, open_shipped, write_package,
 };
 pub use rules::{RULES_FILE, Rule, RuleError, RuleSet, matches, parse_rules};

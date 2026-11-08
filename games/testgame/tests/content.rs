@@ -39,6 +39,7 @@ fn a_mod_patches_jumps_gamepad_binding_of_the_test_games_on_foot_entry() {
     let r = registry();
     let mut kinds = KindRegistry::with_engine_kinds();
     kinds.register(bindings_kind(Arc::new(r.clone())));
+    mudwright_world::register_world_kinds(&mut kinds, Arc::new(mudwright_world::NoBounds));
     let logic = LogicRegistry::new();
     let base = validate_stack(&[game_layer()], &kinds, &logic);
     assert!(base.content.errors.is_empty(), "{:?}", base.content.errors);
@@ -72,5 +73,47 @@ fn a_mod_patches_jumps_gamepad_binding_of_the_test_games_on_foot_entry() {
                 }
             }
         }
+    }
+}
+
+// req: ENG-WORLD-007
+#[test]
+fn the_test_region_reaches_the_bound_and_a_walk_beside_it_fires_no_bound_rule() {
+    use mudwright_core::math::Vec3;
+    use mudwright_ecs::{Transform, World};
+    use mudwright_world::{
+        AreaTable, BOUND, BoundCheck, NoBounds, Streaming, area_tables, register_components,
+        register_world_kinds,
+    };
+
+    let r = registry();
+    let mut kinds = KindRegistry::with_engine_kinds();
+    kinds.register(bindings_kind(Arc::new(r.clone())));
+    register_world_kinds(&mut kinds, Arc::new(NoBounds));
+    let report = validate_stack(&[game_layer()], &kinds, &LogicRegistry::new());
+    assert!(
+        report.content.errors.is_empty(),
+        "{:?}",
+        report.content.errors
+    );
+    let tables = area_tables(report.content.entries.values(), &NoBounds);
+    let edge = tables["frontier"].areas["edge"].bounds.unwrap();
+    assert!(edge.max.x >= BOUND - 10.0, "{edge:?}");
+    // A 100 m walk along the bound, 5 m inside it, at 1.5 m/s and 60 ticks a second.
+    let mut world = World::new();
+    register_components(&mut world);
+    world.end_startup();
+    let mut streaming = Streaming::new(AreaTable::default(), Default::default());
+    let player = streaming.spawn_player(
+        &mut world,
+        1,
+        Transform::from_translation(Vec3::new(BOUND - 5.0, 0.0, -50.0)),
+    );
+    let mut bound = BoundCheck::new();
+    let step = Vec3::new(0.0, 0.0, 1.5 / 60.0);
+    for _ in 0..(100.0 / step.z) as usize {
+        let p = world.get::<Transform>(player).unwrap().translation + step;
+        world.get_mut::<Transform>(player).unwrap().translation = p;
+        assert!(bound.check(&mut world, &mut streaming, player).is_empty());
     }
 }

@@ -302,6 +302,31 @@ impl Session {
         self.hold_check()
     }
 
+    /// Crosses the transition point placed as `entity` (`<place>#<name>`): the old region
+    /// unloads, the target becomes active, and the returned request enters Hold, not
+    /// Loading, until the target's surroundings are loaded (ENG-WORLD-002).
+    pub fn cross(&mut self, entity: &str) -> Option<Request> {
+        let regions = self.regions.as_mut()?;
+        let point = regions
+            .streaming()
+            .table()
+            .transitions
+            .iter()
+            .find(|t| t.entity == entity)?
+            .clone();
+        let all = |t: &AreaTable| t.areas.keys().cloned().collect();
+        regions.cross(
+            &point,
+            &mut self.world,
+            &mut self.assets,
+            self.source.places.as_ref(),
+            &all,
+            self.player,
+        );
+        self.teleported = true;
+        self.hold_check()
+    }
+
     /// The request a load failure makes: Main menu with the error (ENG-LOOP-009).
     pub fn load_failure(error: String) -> Request {
         Request::new(

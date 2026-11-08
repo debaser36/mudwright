@@ -384,6 +384,7 @@ dependencies = [
  "mudwright-core",
  "mudwright-ecs",
  "mudwright-platform",
+ "mudwright-world",
 ]
 
 [[package]]

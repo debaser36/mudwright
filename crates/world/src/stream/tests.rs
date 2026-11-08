@@ -1124,3 +1124,165 @@ fn turning_back_releases_the_prefetch() {
     assert!(!f.assets.is_loaded(AssetId::of("tex/shared")));
     assert_eq!(r.region(), "vale", "no crossing");
 }
+
+/// The validated place and its area info from a new version of the content.
+fn reloaded(content: &str, id: &str) -> (Checked, crate::area::AreaInfo) {
+    let f = Fixture::new(content);
+    let entry = f.places[id].clone();
+    let info = f.tables["vale"].areas[id].clone();
+    (entry, info)
+}
+
+const CAMP: &str = "{ id = \"alive\", position = [1, 0, 0] }, { id = \"killed\", position = [2, 0, 0] }, { id = \"chest\", position = [3, 0, 0] }";
+
+// req: ENG-WORLD-031
+#[test]
+fn reloading_a_place_applies_changed_components_and_keeps_other_state() {
+    let content = place("camp", 0.0, "load_distance = 50\n", CAMP, "tex/other");
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    f.settle();
+    let id = |n: &str| placed_id("camp", n);
+    f.streaming.destroy(&mut f.world, id("killed"));
+    let Resolved::Live(alive) = f.streaming.resolve(id("alive")) else {
+        panic!()
+    };
+    // The live NPC has run-time state the file doesn't hold.
+    f.world
+        .teleport(alive, Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)));
+    // Move the chest in the file, and change the killed NPC's definition.
+    let edited = content
+        .replace(
+            "{ id = \"chest\", position = [3, 0, 0] }",
+            "{ id = \"chest\", position = [9, 0, 0] }",
+        )
+        .replace(
+            "{ id = \"killed\", position = [2, 0, 0] }",
+            "{ id = \"killed\", position = [2, 0, 5] }",
+        );
+    let (entry, info) = reloaded(&edited, "camp");
+    let warnings = f.streaming.reload_place(&mut f.world, &entry, info);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let Resolved::Live(chest) = f.streaming.resolve(id("chest")) else {
+        panic!()
+    };
+    assert_eq!(at(chest, &f.world).x, 9.0, "the new position shows");
+    assert_eq!(
+        at(alive, &f.world).x,
+        1.5,
+        "the live NPC's state is unchanged"
+    );
+    assert_eq!(
+        f.streaming.resolve(id("killed")),
+        Resolved::Gone,
+        "it stays dead"
+    );
+    // Removing the live NPC's name despawns it with a warning; the killed one's name stays
+    // in the destroyed record.
+    let fewer = edited
+        .replace("{ id = \"alive\", position = [1, 0, 0] }, ", "")
+        .replace("{ id = \"killed\", position = [2, 0, 5] }, ", "");
+    let (entry, info) = reloaded(&fewer, "camp");
+    let warnings = f.streaming.reload_place(&mut f.world, &entry, info);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(!f.world.is_alive(alive));
+    assert_eq!(f.streaming.resolve(id("killed")), Resolved::Gone);
+    // A stored NPC whose name is removed: its stored state is dropped with a warning.
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    f.settle();
+    let Resolved::Live(alive) = f.streaming.resolve(id("alive")) else {
+        panic!()
+    };
+    f.world
+        .teleport(alive, Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)));
+    f.update(500.0);
+    f.settle();
+    assert!(matches!(
+        f.streaming.state_of(id("alive")),
+        Some(EntityState::Stored { .. })
+    ));
+    let without = content.replace("{ id = \"alive\", position = [1, 0, 0] }, ", "");
+    let (entry, info) = reloaded(&without, "camp");
+    let warnings = f.streaming.reload_place(&mut f.world, &entry, info);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(f.streaming.state_of(id("alive")), None);
+}
+
+// req: ENG-WORLD-011
+#[test]
+fn overlapping_areas_load_independently() {
+    let base = place(
+        "village",
+        0.0,
+        "",
+        "{ id = \"well\", position = [0, 0, 0] }",
+        "tex/other",
+    );
+    let added = place(
+        "village_extra",
+        0.0,
+        "",
+        "{ id = \"stall\", position = [2, 0, 0] }",
+        "tex/shared",
+    );
+    let mut f = Fixture::new(&[base.clone(), added].concat());
+    f.update(0.0);
+    f.settle();
+    assert_eq!(
+        f.streaming.live_in("village"),
+        [placed_id("village", "well")]
+    );
+    assert_eq!(
+        f.streaming.live_in("village_extra"),
+        [placed_id("village_extra", "stall")]
+    );
+    // Without the added entry, only its entities are gone.
+    let mut f = Fixture::new(&base);
+    f.update(0.0);
+    f.settle();
+    assert_eq!(
+        f.streaming.live_in("village"),
+        [placed_id("village", "well")]
+    );
+    assert_eq!(f.world.entity_count(), 1);
+}
+
+// req: ENG-WORLD-015
+#[test]
+fn scenery_creates_no_entities() {
+    let rocks: Vec<String> = (0..3000)
+        .map(|i| {
+            format!(
+                "{{ position = [{}, 0, {}], asset = \"tex/other\" }}",
+                i % 60,
+                i / 60
+            )
+        })
+        .collect();
+    let content = format!(
+        "[[place]]\nid = \"field\"\nregion = \"vale\"\nscenery = [{}]\nentities = [{{ id = \"scarecrow\", position = [0, 0, 0] }}]\n",
+        rocks.join(", ")
+    );
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    f.settle();
+    assert_eq!(f.stage("field"), Some(AreaStage::Loaded));
+    assert_eq!(f.world.entity_count(), 1, "only the scarecrow");
+}
+
+// req: ENG-WORLD-044
+#[test]
+fn a_run_time_spawn_exists_at_once_whether_or_not_its_assets_are_loaded() {
+    let mut f = Fixture::new(&place("yard", 0.0, "load_distance = 50\n", "", "tex/other"));
+    f.assets.set_read_delay(Duration::from_millis(500));
+    f.update(0.0);
+    // The area is still loading; the spawn exists in the simulation regardless.
+    let e = f.streaming.spawn_at(
+        &mut f.world,
+        5,
+        Transform::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+    );
+    assert!(f.world.is_alive(e));
+    assert_eq!(f.world.get::<Persistent>(e).map(|p| p.0), Some(5));
+}

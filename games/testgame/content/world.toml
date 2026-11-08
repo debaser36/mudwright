@@ -1,0 +1,25 @@
+# The test game's world: one region whose content reaches the bound of ADR-0004
+# (ENG-WORLD-007).
+
+[[region]]
+id = "frontier"
+view_distance = 250
+
+[[place]]
+id = "camp"
+region = "frontier"
+load_distance = 200
+entities = [{ id = "start", position = [0, 0, 0] }]
+
+[[place]]
+id = "edge"
+region = "frontier"
+load_distance = 300
+scenery = [
+  { position = [3990, 0, 0] },
+  { position = [3999, 0, 50] },
+]
+entities = [
+  { id = "marker", position = [3995, 0, 0] },
+  { id = "far_post", position = [3990, 0, -3990] },
+]

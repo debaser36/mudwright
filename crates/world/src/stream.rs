@@ -196,6 +196,12 @@ fn placed_entities(entry: &Checked) -> Vec<Placed> {
     out.into_iter().map(|(p, _)| p).collect()
 }
 
+/// Whether a persistent ID could be one of a place's placed entities: the stored record
+/// keeps no name, so any stored entity held by the place and missing from it counts.
+fn placed_ids_of(_place: &str, id: u64) -> bool {
+    id & crate::ids::PLACED_BIT != 0
+}
+
 /// The streaming state of the active region.
 pub struct Streaming {
     pub(crate) table: AreaTable,
@@ -677,6 +683,88 @@ impl Streaming {
         self.areas.clear();
         self.table = table;
         self.active = active;
+    }
+
+    /// Applies a hot-reloaded place entry (ENG-WORLD, Hot reload): entities are matched by
+    /// name and only changed components apply, to live and stored entities alike; a removed
+    /// name despawns or drops its entity with a warning, destroyed stays destroyed, and a new
+    /// name spawns if the area is loaded. The area's bounds and load distance take effect at
+    /// the next load-set update. Returns the warnings.
+    pub fn reload_place(
+        &mut self,
+        world: &mut World,
+        entry: &Checked,
+        info: AreaInfo,
+    ) -> Vec<String> {
+        let id = entry.entry.id.clone();
+        self.table.areas.insert(id.clone(), info);
+        let new = placed_entities(entry);
+        let mut warnings = Vec::new();
+        let Some(mut area) = self.areas.remove(&id) else {
+            // Not loaded: stored entities follow the same rules.
+            let old_ids: Vec<u64> = self
+                .states
+                .iter()
+                .filter(|(_, s)| matches!(s, EntityState::Stored { holder, .. } if *holder == id))
+                .map(|(i, _)| *i)
+                .collect();
+            for sid in old_ids {
+                if let Some(p) = new.iter().find(|p| p.id == sid) {
+                    if let Some(EntityState::Stored { transform, .. }) = self.states.get_mut(&sid) {
+                        *transform = p.transform;
+                    }
+                } else if placed_ids_of(&id, sid) {
+                    self.states.remove(&sid);
+                    warnings.push(format!("the stored entity {sid:#x} of `{id}` was removed from its place; its state is dropped"));
+                }
+            }
+            return warnings;
+        };
+        let old = std::mem::replace(&mut area.placed, new.clone());
+        for o in &old {
+            let Some(n) = new.iter().find(|n| n.id == o.id) else {
+                match self.states.get(&o.id).cloned() {
+                    Some(EntityState::Live(e)) => {
+                        world.despawn(e);
+                        self.entities.remove(&o.id);
+                        self.states.remove(&o.id);
+                        area.live.retain(|l| *l != o.id);
+                        warnings.push(format!("the entity {:#x} was removed from `{id}`; it despawns and its running state ends", o.id));
+                    }
+                    Some(EntityState::Stored { .. }) => {
+                        self.states.remove(&o.id);
+                        warnings.push(format!(
+                            "the stored entity {:#x} was removed from `{id}`; its state is dropped",
+                            o.id
+                        ));
+                    }
+                    _ => {}
+                }
+                continue;
+            };
+            if n.transform == o.transform {
+                continue;
+            }
+            // The changed component applies; everything else stays.
+            match self.states.get_mut(&o.id) {
+                Some(EntityState::Live(e)) => {
+                    world.teleport(*e, n.transform);
+                }
+                Some(EntityState::Stored { transform, .. }) => *transform = n.transform,
+                _ => {}
+            }
+        }
+        for n in &new {
+            let known = old.iter().any(|o| o.id == n.id);
+            if !known && area.stage == AreaStage::Loaded && !self.states.contains_key(&n.id) {
+                self.spawn_one(world, &id, &mut area, n.id);
+            }
+        }
+        for w in &warnings {
+            log::warn!("{w}");
+        }
+        self.areas.insert(id, area);
+        warnings
     }
 
     /// Whether an area is active: its condition held at the last check, or it has none.

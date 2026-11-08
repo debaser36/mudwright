@@ -15,6 +15,7 @@ mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-ecs.workspace = true
 mudwright-platform.workspace = true
+mudwright-world.workspace = true
 log.workspace = true
 
 [lints]

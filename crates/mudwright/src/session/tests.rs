@@ -150,7 +150,7 @@ impl Harness {
         let files = vec![
             (
                 "r.toml".to_owned(),
-                "[[region]]\nid = \"vale\"\n".to_owned(),
+                "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
             ),
             ("p.toml".to_owned(), places.to_owned()),
         ];
@@ -715,4 +715,43 @@ fn entering_exit_cancels_queued_loading_jobs() {
         s.pool.apply_results(&mut s.assets, || true);
     }
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+// req: ENG-WORLD-002
+#[test]
+fn crossing_a_transition_point_holds_in_hold_not_loading() {
+    let content = format!(
+        "{}[[place]]\nid = \"hall\"\nregion = \"cave\"\nscenery = [{{ position = [1000, 0, 0], asset = \"tex/b\" }}]\nentities = [{{ id = \"entry\", position = [1000, 0, 0] }}]\n",
+        place(
+            "home",
+            0.0,
+            "",
+            "tex/a",
+            "{ id = \"gate\", position = [500, 0, 0], transition = { region = \"cave\", target = \"hall#entry\" } }",
+        )
+    );
+    let mut h = Harness::new(&content, 0.0, &[], &[]);
+    h.new_game();
+    h.session
+        .borrow_mut()
+        .assets
+        .set_read_delay(Duration::from_millis(50));
+    // The gate is beyond its prefetch distance, so the far side isn't loaded yet.
+    let hold = h.session.borrow_mut().cross("home#gate").expect("Hold");
+    h.runner.request(hold);
+    let mut states = Vec::new();
+    for _ in 0..500 {
+        let report = h.frame();
+        states.extend(report.applied.iter().map(|a| a.to));
+        if h.state() == StateId::PLAY && !states.is_empty() {
+            break;
+        }
+        if h.session.borrow().pool.pending() > 0 {
+            h.session.borrow_mut().pool.wait_for_results(1);
+        }
+    }
+    assert_eq!(states, [StateId::HOLD, StateId::PLAY]);
+    let s = h.session.borrow();
+    assert_eq!(s.regions().unwrap().region(), "cave");
+    assert_eq!(s.focus_position(), Vec3::new(1000.0, 0.0, 0.0));
 }

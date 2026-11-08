@@ -177,6 +177,7 @@ fn cook_mode(game: &Game, args: &[OsString]) -> i32 {
     ) {
         Ok(count) => {
             println!("cooked {count} entries");
+            print_region_reports(game, std::path::Path::new(root));
             0
         }
         Err(e) => {
@@ -186,11 +187,38 @@ fn cook_mode(game: &Game, args: &[OsString]) -> i32 {
     }
 }
 
+/// The process RAM budget the region reports check the worst case against (ENG-GOAL,
+/// Budgets).
+pub const RAM_BUDGET: u64 = 6 << 30;
+
+/// Lists each region's areas with their sizes and the worst-case loaded set
+/// (ENG-WORLD-012). Asset sizes are their source files' sizes until cooked sizes reach the
+/// content cook.
+fn print_region_reports(game: &Game, root: &std::path::Path) {
+    let Ok(files) = mudwright_content::read_root(root) else {
+        return;
+    };
+    let validated = mudwright_content::validate(&files, &game.content_kinds, &game.logic);
+    let tables =
+        mudwright_world::area_tables(validated.entries.values(), &mudwright_world::NoBounds);
+    let size = |path: &str| std::fs::metadata(root.join(path)).map_or(0, |m| m.len());
+    for table in tables.values() {
+        print!(
+            "{}",
+            mudwright_world::region_report(table, &size, RAM_BUDGET)
+        );
+    }
+}
+
 /// Runs the game with the given arguments and returns its exit code.
 pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     // The engine's content kinds that need the game's registrations.
     game.content_kinds
         .register(bindings_kind(Arc::new(game.registry.clone())));
+    mudwright_world::register_world_kinds(
+        &mut game.content_kinds,
+        Arc::new(mudwright_world::NoBounds),
+    );
     if args.first().is_some_and(|a| a == COOK_CONTENT) {
         return cook_mode(&game, &args[1..]);
     }

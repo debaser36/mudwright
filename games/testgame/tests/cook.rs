@@ -74,3 +74,32 @@ fn cook_mode_with_one_invalid_entry_exits_non_zero_and_writes_no_package() {
     );
     assert_ne!(std::fs::read(&package).unwrap(), b"earlier");
 }
+
+// req: ENG-WORLD-012
+#[test]
+fn cook_mode_lists_each_region_with_its_areas_and_worst_case() {
+    let root = Dir::new();
+    std::fs::write(
+        root.0.join("world.toml"),
+        "[[region]]\nid = \"vale\"\n\n[[place]]\nid = \"town\"\nregion = \"vale\"\nscenery = [{ position = [0, 0, 0], asset = \"houses.bin\" }]\n\n[[place]]\nid = \"crypt\"\nregion = \"vale\"\nload_distance = 20\nscenery = [{ position = [0, -60, 0], asset = \"bones.bin\" }]\n",
+    )
+    .unwrap();
+    std::fs::write(root.0.join("houses.bin"), vec![0u8; 300]).unwrap();
+    std::fs::write(root.0.join("bones.bin"), vec![0u8; 200]).unwrap();
+    let out = Dir::new();
+    let result = cook(&root, &out.0.join("content.mwpk"));
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(stdout.contains("area `town`: 300 bytes"), "{stdout}");
+    assert!(stdout.contains("area `crypt`: 200 bytes"), "{stdout}");
+    assert!(stdout.contains("500 bytes in crypt, town"), "{stdout}");
+    assert!(
+        stdout.contains("warning: the place `crypt` has a load distance of 20 m"),
+        "{stdout}"
+    );
+}

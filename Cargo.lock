@@ -218,6 +218,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mudwright-world"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "mudwright-content",
+ "mudwright-core",
+ "mudwright-ecs",
+ "twox-hash",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"

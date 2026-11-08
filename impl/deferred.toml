@@ -15,6 +15,7 @@
 # ENG-CORE-001 = { reason = "later:M22", note = "Accept runs in the test game" }
 ENG-ARCH-015 = { reason = "later:M8", note = "the ECS registry finds components by registered name; content setting a component needs serializable components with their functions (ENG-SAVE, M7) and entities defined by entries (ENG-ENT, M8), where the unknown-name check runs" }
 ENG-ARCH-022 = { reason = "later:M17", note = "world state in Paused and Hold changing only through worker results and UI commands needs the world (M6), streaming, and UI commands (M17)" }
+ENG-ARCH-025 = { reason = "later:M7", note = "tested: 1,000 entry and name pairs derive the same IDs every time, from the entry ID and name alone; missing: a save made with one cook loading with a second, which needs saves (M7)" }
 ENG-ARCH-028 = { reason = "later:M17", note = "games register states declaring ticks, and a ticking state without action sets gets no player input, a held key included; NPCs moving (M12) and the cutscene screen (M17) remain" }
 ENG-ARCH-030 = { reason = "later:M11", note = "the transition right after the tick is tested; the teleport fade without world geometry and the 20-teleport check need render (M11) and areas (M6)" }
 ENG-ARCH-037 = { reason = "later:M17", note = "checked on fixtures; render, audio, physics, and UI crates arrive in M11-M17" }

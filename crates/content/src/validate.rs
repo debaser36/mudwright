@@ -498,6 +498,19 @@ pub fn validate_entries(
             }
         }
     }
+    // Stage 5 too: checks across the entries of a kind.
+    for (kind, check) in kinds.checks_across() {
+        let entries: Vec<&Entry> = checked
+            .values()
+            .filter(|c| c.entry.kind == kind)
+            .map(|c| &c.entry)
+            .collect();
+        for e in check(&entries) {
+            if let Some(c) = checked.get(&(kind.to_owned(), e.id.clone())) {
+                p.fail(&c.entry, e.at, e.message);
+            }
+        }
+    }
     // Named conditions: no cycles, and none with a quantifier used inside a quantifier.
     named_checks(&mut p, &checked);
     // Stage 6: references between entries.

@@ -5,4 +5,4 @@
 
 [files]
 # Generated fixtures of hashes, which hold random letter runs.
-extend-exclude = ["flake.lock", "crates/assets/src/identity/ids.txt"]
+extend-exclude = ["flake.lock", "crates/assets/src/identity/ids.txt", "crates/world/src/ids/xxh3_reference.tsv"]

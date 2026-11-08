@@ -17,6 +17,7 @@ mudwright-assets = { path = "crates/assets" }
 mudwright-content = { path = "crates/content" }
 mudwright-ecs = { path = "crates/ecs" }
 mudwright-platform = { path = "crates/platform" }
+mudwright-world = { path = "crates/world" }
 glam = "=0.34.1"
 jiff = "=0.2.39"
 log = "=0.4.35"

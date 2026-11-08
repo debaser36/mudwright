@@ -135,10 +135,38 @@ impl std::fmt::Debug for ContentKind {
     }
 }
 
+/// An error a check across entries found in one entry: its ID, the byte offset in its file
+/// where the problem is, if known, and what is wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindError {
+    /// The entry's ID.
+    pub id: String,
+    /// The byte offset in the entry's file.
+    pub at: Option<usize>,
+    /// What is wrong.
+    pub message: String,
+}
+
+/// A check across all active entries of one kind, for rules no single entry can decide,
+/// such as IDs derived from several entries colliding (ENG-DATA, Validation stage 5).
+pub type CheckAllFn =
+    std::sync::Arc<dyn Fn(&[&crate::parse::Entry]) -> Vec<KindError> + Send + Sync>;
+
 /// The content kind registry, complete after startup.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct KindRegistry {
     kinds: Vec<ContentKind>,
+    checks_across: Vec<(String, CheckAllFn)>,
+}
+
+impl std::fmt::Debug for KindRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let across: Vec<&str> = self.checks_across.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("KindRegistry")
+            .field("kinds", &self.kinds)
+            .field("checks_across", &across)
+            .finish()
+    }
 }
 
 fn check_reserved(kind: &str, schema: &Schema, nested: bool) {
@@ -197,5 +225,19 @@ impl KindRegistry {
     /// A kind by name.
     pub fn get(&self, name: &str) -> Option<&ContentKind> {
         self.kinds.iter().find(|k| k.name == name)
+    }
+
+    /// Adds a check across all entries of a registered kind.
+    pub fn register_check_across(&mut self, kind: &str, check: CheckAllFn) {
+        assert!(
+            self.get(kind).is_some(),
+            "a check across entries of the unregistered kind `{kind}`"
+        );
+        self.checks_across.push((kind.to_owned(), check));
+    }
+
+    /// The checks across entries, with their kinds.
+    pub fn checks_across(&self) -> impl Iterator<Item = (&str, &CheckAllFn)> {
+        self.checks_across.iter().map(|(k, c)| (k.as_str(), c))
     }
 }

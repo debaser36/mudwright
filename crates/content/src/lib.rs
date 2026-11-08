@@ -40,8 +40,8 @@ pub use reload::{
     BatchWindow, ContentStore, LONGEST, QUIET, ReloadReport, SourceWatcher, initial_value,
 };
 pub use schema::{
-    CONDITION_KIND, CheckFn, ContentKind, Field, FieldType, KindRegistry, RESERVED_KEYS, Schema,
-    VARS_KIND,
+    CONDITION_KIND, CheckAllFn, CheckFn, ContentKind, Field, FieldType, KindError, KindRegistry,
+    RESERVED_KEYS, Schema, VARS_KIND,
 };
 pub use stack::{Layer, ModStatus, StackReport, validate_mods_over, validate_stack};
 pub use validate::{Checked, Validated, Variable, validate, validate_entries};

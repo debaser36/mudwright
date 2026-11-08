@@ -95,19 +95,23 @@ struct Placed {
     parent: Option<u64>,
 }
 
-struct Area {
-    stage: AreaStage,
+pub(crate) struct Area {
+    pub(crate) stage: AreaStage,
     group: Option<LoadGroup>,
     /// The place entry's entities, parents before children.
     placed: Vec<Placed>,
     /// What still has to spawn, or to despawn, in order.
-    queue: Vec<u64>,
+    pub(crate) queue: Vec<u64>,
     /// Its live entities, by persistent ID.
-    live: Vec<u64>,
+    pub(crate) live: Vec<u64>,
     /// Wanted again while unloading.
     again: bool,
     /// Whether this load is a retry once required, so a failure is a load failure.
     retry: bool,
+    /// Stored entities moved here while it is loaded, spawning in the next step.
+    pub(crate) arrivals: Vec<u64>,
+    /// Whether its live entities' holders were re-checked before unloading.
+    pub(crate) rechecked: bool,
 }
 
 fn number(v: &Value) -> f32 {
@@ -192,13 +196,21 @@ fn placed_entities(entry: &Checked) -> Vec<Placed> {
 
 /// The streaming state of the active region.
 pub struct Streaming {
-    table: AreaTable,
+    pub(crate) table: AreaTable,
     active: BTreeSet<String>,
-    areas: BTreeMap<String, Area>,
-    states: HashMap<u64, EntityState>,
-    entities: HashMap<u64, Entity>,
-    focus: Vec3,
+    pub(crate) areas: BTreeMap<String, Area>,
+    pub(crate) states: HashMap<u64, EntityState>,
+    pub(crate) entities: HashMap<u64, Entity>,
+    pub(crate) focus: Vec3,
     load_failures: Vec<String>,
+    /// Live entities the region holds, with no loaded area to go to.
+    pub(crate) region_live: Vec<u64>,
+    /// Live entities carried by another, with their carriers.
+    pub(crate) carried: HashMap<u64, u64>,
+    /// Each live entity's position at its last holder check.
+    pub(crate) last_pos: HashMap<u64, Vec3>,
+    /// The player's persistent ID.
+    pub(crate) player: Option<u64>,
 }
 
 impl Streaming {
@@ -213,6 +225,10 @@ impl Streaming {
             entities: HashMap::new(),
             focus: Vec3::ZERO,
             load_failures: Vec::new(),
+            region_live: Vec::new(),
+            carried: HashMap::new(),
+            last_pos: HashMap::new(),
+            player: None,
         }
     }
 
@@ -283,6 +299,7 @@ impl Streaming {
                     a.stage = AreaStage::Unloading;
                     a.queue = a.live.iter().rev().copied().collect();
                     a.again = false;
+                    a.rechecked = false;
                 }
                 AreaStage::Unloading => a.again = false,
             }
@@ -300,6 +317,8 @@ impl Streaming {
                 live: Vec::new(),
                 again: false,
                 retry,
+                arrivals: Vec::new(),
+                rechecked: false,
             }
         };
         let entry = match reader.read(&info.id) {
@@ -326,6 +345,8 @@ impl Streaming {
             live: Vec::new(),
             again: false,
             retry,
+            arrivals: Vec::new(),
+            rechecked: false,
         }
     }
 
@@ -363,6 +384,7 @@ impl Streaming {
             Slice::Budget(b) => start.elapsed() >= b,
             Slice::Unlimited => false,
         };
+        self.store_far_region_entities(world);
         let focus = self.focus;
         let ids: Vec<String> = self.areas.keys().cloned().collect();
         for id in ids {
@@ -413,6 +435,22 @@ impl Streaming {
                     area.stage = AreaStage::Loaded;
                 }
             }
+            if area.stage == AreaStage::Loaded {
+                let id_area = id.clone();
+                for id in std::mem::take(&mut area.arrivals) {
+                    let name = id_area.clone();
+                    self.spawn_one(world, &name, &mut area, id);
+                }
+            }
+            if area.stage == AreaStage::Unloading && !area.rechecked {
+                // Just before it unloads, its live entities may pass to another loaded area.
+                area.rechecked = true;
+                let live = area.live.clone();
+                for e in live {
+                    self.recheck(world, e, Some((&id, &mut area)));
+                }
+                area.queue = area.live.iter().rev().copied().collect();
+            }
             if area.stage == AreaStage::Unloading {
                 while let Some(&next) = area.queue.first() {
                     if over(start) {
@@ -434,6 +472,8 @@ impl Streaming {
                                 again: false,
                                 retry: false,
                                 group: area.group.take(),
+                                arrivals: Vec::new(),
+                                rechecked: false,
                             };
                             area.queue = self.spawn_order(&info.id.clone(), &area);
                             self.areas.insert(id, area);
@@ -473,7 +513,7 @@ impl Streaming {
         out
     }
 
-    fn spawn_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
+    pub(crate) fn spawn_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
         let placed = a.placed.iter().find(|p| p.id == id);
         let transform = match self.states.get(&id) {
             Some(EntityState::Stored { transform, .. }) => *transform,
@@ -494,12 +534,14 @@ impl Streaming {
         world.teleport(e, transform);
         self.states.insert(id, EntityState::Live(e));
         self.entities.insert(id, e);
+        self.last_pos.insert(id, transform.translation);
         a.live.push(id);
         log::trace!("spawned {id:#x} in `{area}`");
     }
 
-    fn unload_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
+    pub(crate) fn unload_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
         a.live.retain(|l| *l != id);
+        self.last_pos.remove(&id);
         let Some(e) = self.entities.remove(&id) else {
             return;
         };

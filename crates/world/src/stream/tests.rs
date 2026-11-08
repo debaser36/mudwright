@@ -512,3 +512,248 @@ fn an_area_that_isnt_required_yet_doesnt_hold_the_player() {
     f.settle();
     assert!(f.streaming.surroundings_loaded());
 }
+
+use crate::holder::Holder;
+
+fn walk(f: &mut Fixture, npc: u64, x: f32) {
+    let Resolved::Live(e) = f.streaming.resolve(npc) else {
+        panic!("{npc} isn't live");
+    };
+    let t = Transform::from_translation(Vec3::new(x, 0.0, 0.0));
+    f.world.teleport(e, t);
+}
+
+fn npc_at(f: &mut Fixture, id: u64, area: &str, x: f32) {
+    let t = Transform::from_translation(Vec3::new(x, 0.0, 0.0));
+    f.streaming.spawn_at(&mut f.world, id, area, t);
+}
+
+fn held(f: &Fixture, id: u64) -> Option<Holder> {
+    f.streaming.holder(id)
+}
+
+fn area(name: &str) -> Option<Holder> {
+    Some(Holder::Area(name.to_owned()))
+}
+
+// req: ENG-WORLD-027
+#[test]
+fn the_holder_of_a_moving_entity_is_the_nearest_loaded_area() {
+    let content = [
+        place("west", 0.0, "", "", "tex/other"),
+        place("east", 100.0, "", "", "tex/other"),
+        place("cottage", 200.0, "load_distance = 10\n", "", "tex/other"),
+        place("b_meadow", 500.0, "", "", "tex/other"),
+        place("a_meadow", 500.0, "", "", "tex/other"),
+        place("sky", 0.0, "always_loaded = true\n", "", "tex/other"),
+    ]
+    .concat();
+    let mut f = Fixture::new(&content);
+    f.update(50.0);
+    f.settle();
+    npc_at(&mut f, 1, "west", 0.0);
+    assert_eq!(held(&f, 1), area("west"));
+    // Walking across the gap: the holder changes, and the NPC is present throughout.
+    for x in (0..=100).step_by(10) {
+        walk(&mut f, 1, x as f32);
+        f.streaming.check_holders(&mut f.world);
+        assert!(
+            matches!(f.streaming.resolve(1), Resolved::Live(_)),
+            "at {x} m"
+        );
+    }
+    assert_eq!(held(&f, 1), area("east"));
+    // Past an unloaded cottage: the holder stays.
+    walk(&mut f, 1, 200.0);
+    f.streaming.check_holders(&mut f.world);
+    assert_eq!(f.stage("cottage"), None);
+    assert_eq!(held(&f, 1), area("east"));
+    // Inside two overlapping areas, neither its holder: the first entry ID, every run.
+    f.update(450.0);
+    f.settle();
+    for _ in 0..3 {
+        walk(&mut f, 1, 300.0);
+        f.streaming.check_holders(&mut f.world);
+        walk(&mut f, 1, 500.0);
+        f.streaming.check_holders(&mut f.world);
+        assert_eq!(held(&f, 1), area("a_meadow"));
+    }
+    assert_ne!(held(&f, 1), area("sky"), "never an always-loaded area");
+}
+
+// req: ENG-WORLD-027
+#[test]
+fn an_area_still_loading_or_failed_takes_no_entity() {
+    let content = [
+        place("west", 0.0, "", "", "tex/other"),
+        place("ruin", 100.0, "load_distance = 60\n", "", "col/rock"),
+        place("camp", 0.0, "load_distance = 30\n", "", "tex/shared"),
+    ]
+    .concat();
+    let mut f = Fixture::new(&content);
+    flip(&f, "col/rock");
+    f.update(70.0);
+    f.settle();
+    assert_eq!(f.stage("ruin"), Some(AreaStage::Failed));
+    npc_at(&mut f, 1, "west", 70.0);
+    walk(&mut f, 1, 100.0);
+    f.streaming.check_holders(&mut f.world);
+    assert_eq!(held(&f, 1), area("west"), "not the failed area");
+    // An area still loading takes nothing either.
+    f.update(0.0);
+    assert_eq!(f.stage("camp"), Some(AreaStage::Loading));
+    walk(&mut f, 1, 0.0);
+    f.streaming.check_holders(&mut f.world);
+    assert_eq!(held(&f, 1), area("west"));
+}
+
+// req: ENG-WORLD-028
+#[test]
+fn an_entity_whose_holder_unloads_returns_where_it_stood() {
+    let mut f = Fixture::new(&place("yard", 0.0, "load_distance = 50\n", "", "tex/other"));
+    f.update(0.0);
+    f.settle();
+    npc_at(&mut f, 1, "yard", 0.0);
+    walk(&mut f, 1, 7.5);
+    f.update(500.0);
+    f.settle();
+    assert_eq!(f.streaming.resolve(1), Resolved::NotLoaded);
+    f.update(0.0);
+    f.settle();
+    let Resolved::Live(e) = f.streaming.resolve(1) else {
+        panic!("not live");
+    };
+    assert_eq!(f.world.get::<Transform>(e).unwrap().translation.x, 7.5);
+}
+
+// req: ENG-WORLD-029
+#[test]
+fn a_stored_entity_moved_to_a_loaded_area_spawns_there_next_step() {
+    let content = [
+        place("yard", 0.0, "load_distance = 50\n", "", "tex/other"),
+        place("mill", 1000.0, "load_distance = 50\n", "", "tex/other"),
+    ]
+    .concat();
+    let mut f = Fixture::new(&content);
+    f.update(1000.0);
+    f.settle();
+    npc_at(&mut f, 1, "yard", 0.0);
+    assert!(matches!(
+        f.streaming.state_of(1),
+        Some(EntityState::Stored { .. })
+    ));
+    let target = Transform::from_translation(Vec3::new(1010.0, 0.0, 0.0));
+    f.streaming.move_stored(1, "mill", target);
+    f.streaming.step(
+        &mut f.world,
+        &f.assets,
+        Slice::Budget(Duration::from_millis(1)),
+    );
+    let Resolved::Live(e) = f.streaming.resolve(1) else {
+        panic!("not spawned");
+    };
+    assert_eq!(f.world.get::<Transform>(e).unwrap().translation.x, 1010.0);
+    assert_eq!(held(&f, 1), area("mill"));
+}
+
+// req: ENG-WORLD-030
+#[test]
+fn a_carried_entity_follows_its_carrier_and_isnt_stored() {
+    let content = [
+        place(
+            "shop",
+            0.0,
+            "load_distance = 50\n",
+            "{ id = \"lamp\", position = [1, 0, 0] }",
+            "tex/other",
+        ),
+        place("road", 500.0, "load_distance = 50\n", "", "tex/other"),
+    ]
+    .concat();
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    f.settle();
+    let player = f
+        .streaming
+        .spawn_player(&mut f.world, 99, Transform::IDENTITY);
+    let lamp = placed_id("shop", "lamp");
+    f.streaming.carry(&mut f.world, lamp, 99);
+    assert_eq!(held(&f, lamp), Some(Holder::Carried(99)));
+    f.world.teleport(
+        player,
+        Transform::from_translation(Vec3::new(500.0, 0.0, 0.0)),
+    );
+    f.update(500.0);
+    f.settle();
+    assert_eq!(f.stage("shop"), None);
+    assert!(
+        matches!(f.streaming.resolve(lamp), Resolved::Live(_)),
+        "it stayed with the player"
+    );
+    assert_eq!(held(&f, 99), Some(Holder::Player));
+    // Coming back, the shop doesn't spawn it again.
+    f.update(0.0);
+    f.settle();
+    assert_eq!(f.streaming.live_in("shop"), Vec::<u64>::new());
+    assert_eq!(f.world.entity_count(), 2);
+}
+
+// req: ENG-WORLD-039
+#[test]
+fn an_entity_with_no_loaded_area_is_held_by_the_region_near_the_focus() {
+    let mut f = Fixture::new(&place(
+        "village",
+        0.0,
+        "load_distance = 100\n",
+        "",
+        "tex/other",
+    ));
+    f.update(0.0);
+    f.settle();
+    npc_at(&mut f, 1, "village", 0.0);
+    // The NPC follows the player 500 m into the wilderness.
+    for x in (0..=500).step_by(25) {
+        walk(&mut f, 1, x as f32 + 2.0);
+        f.update(x as f32);
+        f.settle();
+        f.streaming.check_holders(&mut f.world);
+    }
+    assert_eq!(f.stage("village"), None);
+    assert_eq!(held(&f, 1), Some(Holder::Region));
+    assert!(matches!(f.streaming.resolve(1), Resolved::Live(_)));
+    // The player teleports away: the NPC is stored, held by the nearest area.
+    f.update(3000.0);
+    f.settle();
+    match f.streaming.state_of(1) {
+        Some(EntityState::Stored { holder, .. }) => assert_eq!(holder, "village"),
+        other => panic!("{other:?}"),
+    }
+}
+
+// req: ENG-WORLD-040
+#[test]
+fn holders_are_rechecked_just_before_an_area_unloads() {
+    let content = [
+        place("hut", 0.0, "load_distance = 50\n", "", "tex/other"),
+        place("hall", 100.0, "load_distance = 200\n", "", "tex/other"),
+    ]
+    .concat();
+    let mut f = Fixture::new(&content);
+    f.update(10.0);
+    f.settle();
+    npc_at(&mut f, 1, "hut", 0.0);
+    let Resolved::Live(before) = f.streaming.resolve(1) else {
+        panic!()
+    };
+    // Moved next to the hall in the tick before the hut unloads; no periodic check ran.
+    walk(&mut f, 1, 95.0);
+    f.update(150.0);
+    f.settle();
+    assert_eq!(f.stage("hut"), None);
+    assert_eq!(held(&f, 1), area("hall"));
+    assert_eq!(
+        f.streaming.resolve(1),
+        Resolved::Live(before),
+        "not despawned"
+    );
+}

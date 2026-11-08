@@ -4,6 +4,7 @@
 
 pub mod area;
 pub mod bounds;
+pub mod holder;
 pub mod ids;
 pub mod place;
 pub mod stream;
@@ -13,6 +14,7 @@ pub use area::{
     loaded_set_at, region_report,
 };
 pub use bounds::{Aabb, BOUND};
+pub use holder::Holder;
 pub use ids::{PLACED_BIT, placed_id};
 pub use place::{
     BoundsSource, DEFAULT_LOAD_DISTANCE, DEFAULT_VIEW_DISTANCE, IdFn, NoBounds, PLACE_KIND,

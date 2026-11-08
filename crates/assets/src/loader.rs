@@ -157,6 +157,11 @@ pub struct Assets {
     next_generation: u64,
     reported: BTreeSet<AssetId>,
     reloaded: Vec<AssetId>,
+    /// Test hook: a delay every block read waits before reading.
+    read_delay: std::time::Duration,
+    /// The jobs submitted, with their stage and class: the per-job log.
+    #[cfg(test)]
+    job_log: Vec<(AssetId, &'static str, JobClass)>,
     #[cfg(debug_assertions)]
     dev: Option<dev::DevSource>,
 }
@@ -176,6 +181,9 @@ impl Assets {
             next_generation: 0,
             reported: BTreeSet::new(),
             reloaded: Vec::new(),
+            read_delay: std::time::Duration::ZERO,
+            #[cfg(test)]
+            job_log: Vec::new(),
             #[cfg(debug_assertions)]
             dev: None,
         }
@@ -422,8 +430,11 @@ impl Assets {
             }
             slot.base = Part::Failed(error);
         } else {
-            // A failed detail part leaves the asset at the detail it has (ENG-ASSET-024).
-            log::warn!("{error}");
+            // A failed detail part leaves the asset at the detail it has (ENG-ASSET-024),
+            // reported once per asset.
+            if self.reported.insert(id) {
+                log::error!("{error}");
+            }
             slot.details.insert(part, Part::Failed(error));
         }
     }
@@ -535,6 +546,11 @@ impl Assets {
             }
             Err(e) => log::error!("{e}; the previous version stays"),
         }
+    }
+
+    /// Test hook: delays every block read on its worker, as a slow disk would.
+    pub fn set_read_delay(&mut self, delay: std::time::Duration) {
+        self.read_delay = delay;
     }
 
     /// Assets whose contents a hot reload swapped since the last call, so their
@@ -712,9 +728,15 @@ impl Assets {
                         continue;
                     };
                     let stack = self.stack.clone();
+                    let delay = self.read_delay;
+                    #[cfg(test)]
+                    self.job_log.push((id, "block", class));
                     pool.submit(
                         class,
                         move || {
+                            if !delay.is_zero() {
+                                std::thread::sleep(delay);
+                            }
                             let p = stack.package(package).ok_or("the package is gone")?;
                             let block = entry
                                 .parts
@@ -743,6 +765,8 @@ impl Assets {
                         .and_then(|k| self.kinds.by_id(k))
                         .and_then(|k| k.load.clone());
                     let name = slot.name.clone();
+                    #[cfg(test)]
+                    self.job_log.push((id, "load", class));
                     pool.submit(
                         class,
                         move || {
@@ -774,7 +798,17 @@ impl Assets {
 /// Step 2 for assets: applies finished results, unloads assets without owning handles,
 /// and submits the stages that results queued.
 pub fn step2(pool: &mut WorkerPool<Assets>, assets: &mut Assets) {
-    pool.apply_results(assets, || true);
+    step2_sliced(pool, assets, || true);
+}
+
+/// Step 2 within a time slice: `more` is asked before each result, as the frame's step-2
+/// slice decides (ENG-ASSET-028); results left over stay queued for the next frame.
+pub fn step2_sliced(
+    pool: &mut WorkerPool<Assets>,
+    assets: &mut Assets,
+    more: impl FnMut() -> bool,
+) {
+    pool.apply_results(assets, more);
     assets.unload_dropped(pool);
     assets.submit(pool);
     #[cfg(debug_assertions)]
@@ -806,11 +840,16 @@ impl LoadGroup {
         (finished, self.handles.len())
     }
 
-    /// The assets of the group that failed, placeholder or not, with their errors.
-    pub fn failures(&self, assets: &Assets) -> Vec<(AssetId, String)> {
+    /// The assets of the group whose base part failed, with their errors and whether
+    /// their kind's placeholder stands in, which makes a failure no load failure
+    /// (ENG-ASSET-022, ENG-ASSET-046).
+    pub fn failures(&self, assets: &Assets) -> Vec<(AssetId, String, bool)> {
         self.handles
             .iter()
-            .filter_map(|h| assets.error(h.id()).map(|e| (h.id(), e)))
+            .filter_map(|h| {
+                let placeholder = assets.slots.get(&h.id()).is_some_and(|s| s.placeholder);
+                assets.error(h.id()).map(|e| (h.id(), e, placeholder))
+            })
             .collect()
     }
 

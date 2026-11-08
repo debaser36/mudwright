@@ -286,3 +286,18 @@ fn required_packages_are_fatal_when_missing_or_damaged_and_optional_ones_are_ski
         assert!(error.to_string().contains(name), "{error}");
     }
 }
+
+#[test]
+fn a_header_that_points_out_of_the_file_is_damaged() {
+    let dir = Dir::new();
+    let path = dir.file("base.pak");
+    write_package(&path, &[asset("textures/wood", TEXTURE, noise(1, 500))]).unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    // A table-of-contents length of about a terabyte.
+    bytes[16..24].copy_from_slice(&(1u64 << 40).to_le_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(
+        Package::open(&path),
+        Err(PackageError::Damaged { .. })
+    ));
+}

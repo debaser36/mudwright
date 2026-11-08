@@ -316,3 +316,23 @@ fn a_missing_required_package_is_fatal_naming_it() {
     assert!(stderr.contains("mudwright-missing-base.pak"), "{stderr}");
     assert_eq!(crash_reports(&dir.0), 0);
 }
+
+// req: ENG-LOOP-048
+#[test]
+fn a_base_package_with_a_damaged_header_is_fatal_naming_it() {
+    let dir = Dir::new("damaged");
+    let package = dir.0.join("mudwright-damaged-base.pak");
+    std::fs::write(&package, b"not a package at all, just text").unwrap();
+    let out = run(&mut game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-require-package",
+            package.to_str().unwrap(),
+        ],
+    ));
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("mudwright-damaged-base.pak"), "{stderr}");
+    assert_eq!(crash_reports(&dir.0), 0);
+}

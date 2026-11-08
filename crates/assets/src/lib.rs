@@ -20,6 +20,7 @@ pub use kinds::{
 };
 pub use loader::{
     AssetState, Assets, LIST_READS, LoadGroup, OwningHandle, Priority, Value, WishListId, step2,
+    step2_sliced,
 };
 pub use package::{
     Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError, PackageStack, Part,

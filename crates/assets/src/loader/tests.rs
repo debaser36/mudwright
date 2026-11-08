@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use super::*;
 use crate::kinds::{AssetKind, CookOutput};
 use crate::package::{CookedAsset, KindId, Package, write_package};
+use mudwright_core::JobClass;
 
 struct Dir(PathBuf);
 
@@ -132,8 +133,9 @@ fn an_asset_unloads_when_its_last_owning_handle_drops() {
     w.settle();
     assert!(w.assets.is_loaded(AssetId::of("models/crate")));
     drop(h2);
-    w.settle();
-    // The asset and, through its dependency handles, its dependency are unloaded.
+    // By the end of the next frame's step 2, the asset and, through its dependency
+    // handles, its dependency are unloaded.
+    step2(&mut w.pool, &mut w.assets);
     assert_eq!(w.assets.loaded_count(), 0);
 }
 
@@ -177,8 +179,12 @@ fn a_thousand_requests_take_under_a_millisecond_and_read_nothing() {
     // The best of 5 frames, each on a fresh runtime, so other tests running in parallel
     // don't decide the measurement.
     let mut best = std::time::Duration::MAX;
+    let mut best_frame = std::time::Duration::MAX;
     for _ in 0..5 {
         let mut w = world(&list);
+        // Every read takes 500 ms.
+        w.assets
+            .set_read_delay(std::time::Duration::from_millis(500));
         let toc = w.bytes_read();
         let start = std::time::Instant::now();
         let handles: Vec<OwningHandle> = refs
@@ -186,11 +192,20 @@ fn a_thousand_requests_take_under_a_millisecond_and_read_nothing() {
             .map(|r| w.assets.request(r, Priority::Urgent))
             .collect();
         best = best.min(start.elapsed());
-        // No read happens on the main thread, whatever a read costs.
+        // The rest of the frame's step 2 submits the reads and waits for none of them.
+        step2(&mut w.pool, &mut w.assets);
+        best_frame = best_frame.min(start.elapsed());
         assert_eq!(w.bytes_read(), toc);
+        assert_eq!(w.assets.state(AssetId::of("small/a0")), AssetState::Loading);
+        w.pool.shutdown();
         drop(handles);
     }
     assert!(best < std::time::Duration::from_millis(1), "{best:?}");
+    // Not a hitch: well within a frame at 60 fps.
+    assert!(
+        best_frame < std::time::Duration::from_millis(16),
+        "{best_frame:?}"
+    );
 }
 
 // req: ENG-ASSET-017
@@ -245,13 +260,17 @@ fn a_group_reports_progress_and_keeps_its_assets() {
     let failed = group.failures(&w.assets);
     assert_eq!(failed.len(), 1);
     assert!(failed[0].1.contains("a/missing"));
+    assert!(
+        !failed[0].2,
+        "a missing asset of unknown kind has no placeholder"
+    );
     // Kept loaded until the group is dropped.
     for _ in 0..3 {
         w.settle();
     }
     assert!(w.assets.is_loaded(AssetId::of("a/one")));
     drop(group);
-    w.settle();
+    step2(&mut w.pool, &mut w.assets);
     assert_eq!(w.assets.loaded_count(), 0);
 }
 
@@ -294,36 +313,63 @@ fn a_failed_asset_with_a_placeholder_counts_as_ready_and_its_load_function_isnt_
 // req: ENG-ASSET-043
 #[test]
 fn a_higher_priority_request_raises_the_load_and_its_dependencies() {
-    let mut w = world(&[
-        asset("models/crate", "texture", b"crate", &["textures/wood"]),
-        asset("textures/wood", "texture", &[3; 2_000_000], &[]),
-    ]);
+    let mut list: Vec<CookedAsset> = (0..8)
+        .map(|i| asset(&format!("filler/a{i}"), "texture", &[i; 64], &[]))
+        .collect();
+    list.push(asset(
+        "models/crate",
+        "texture",
+        b"crate",
+        &["textures/wood"],
+    ));
+    list.push(asset("textures/wood", "texture", &[3; 2_000_000], &[]));
+    let mut w = world(&list);
+    // Slow reads keep the workers busy, so the crate's reads stay queued.
+    w.assets
+        .set_read_delay(std::time::Duration::from_millis(100));
+    let fillers: Vec<OwningHandle> = (0..8)
+        .map(|i| {
+            w.assets
+                .request(&World::r(&format!("filler/a{i}")), Priority::Background)
+        })
+        .collect();
     let _bg = w
         .assets
         .request(&World::r("models/crate"), Priority::Background);
     step2(&mut w.pool, &mut w.assets);
-    assert_eq!(
-        w.assets.priority(AssetId::of("textures/wood")),
-        Some(Priority::Background)
-    );
+    let crate_id = AssetId::of("models/crate");
+    let wood = AssetId::of("textures/wood");
+    let raised_at = w.assets.job_log.len();
     let _urgent = w
         .assets
         .request(&World::r("models/crate"), Priority::Urgent);
-    assert_eq!(
-        w.assets.priority(AssetId::of("models/crate")),
-        Some(Priority::Urgent)
-    );
-    assert_eq!(
-        w.assets.priority(AssetId::of("textures/wood")),
-        Some(Priority::Urgent)
-    );
     w.settle();
-    assert_eq!(w.state("models/crate"), AssetState::Ready);
-    assert_eq!(
-        w.loads.load(Ordering::Relaxed),
-        2,
-        "each asset loaded once, also when raised"
+    let log = &w.assets.job_log;
+    // Before the raise, the crate's and the texture's reads were queued at background.
+    assert!(log[..raised_at].iter().any(|&(id, stage, class)| id == wood
+        && stage == "block"
+        && class == JobClass::Background));
+    // After it, every job of both, those resubmitted and those submitted later, is urgent.
+    let after: Vec<_> = log[raised_at..]
+        .iter()
+        .filter(|(id, _, _)| *id == crate_id || *id == wood)
+        .collect();
+    assert!(
+        after.iter().any(|&&(_, stage, _)| stage == "block"),
+        "{after:?}"
     );
+    assert!(
+        after.iter().any(|&&(_, stage, _)| stage == "load"),
+        "{after:?}"
+    );
+    assert!(
+        after
+            .iter()
+            .all(|&&(_, _, class)| class == JobClass::Urgent),
+        "{after:?}"
+    );
+    assert_eq!(w.state("models/crate"), AssetState::Ready);
+    drop(fillers);
 }
 
 // req: ENG-ASSET-052
@@ -482,4 +528,81 @@ fn each_wish_list_has_its_own_priority_and_read_limit() {
     w.settle();
     assert!((1..=4).all(|p| w.assets.detail(AssetId::of("music/track"), p).is_some()));
     drop(handles);
+}
+
+// req: ENG-ASSET-028
+#[test]
+fn step_2_applies_results_only_within_its_slice() {
+    let mut w = world(&[asset("textures/wood", "texture", b"wood", &[])]);
+    let _h = w
+        .assets
+        .request(&World::r("textures/wood"), Priority::Urgent);
+    step2(&mut w.pool, &mut w.assets);
+    w.pool.wait_for_results(1);
+    // An exhausted slice applies nothing; the result waits for the next frame.
+    step2_sliced(&mut w.pool, &mut w.assets, || false);
+    assert_eq!(w.pool.pending(), 1);
+    assert_eq!(w.state("textures/wood"), AssetState::Loading);
+    w.settle();
+    assert_eq!(w.state("textures/wood"), AssetState::Ready);
+}
+
+fn corrupt_block(path: &std::path::Path, name: &str) {
+    let block = Package::open(path)
+        .unwrap()
+        .entry(AssetId::of(name))
+        .unwrap()
+        .parts[0]
+        .blocks[0];
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes[block.offset as usize + 2] ^= 0xff;
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn world_from(dir: Dir, path: &std::path::Path) -> World {
+    let mut stack = PackageStack::new();
+    stack.push(Package::open(path).unwrap());
+    let stack = Arc::new(stack);
+    let loads = Arc::new(AtomicUsize::new(0));
+    World {
+        assets: Assets::new(Arc::new(kinds(loads.clone())), stack.clone()),
+        stack,
+        pool: WorkerPool::with_logical_cores(4),
+        _dir: dir,
+        loads,
+    }
+}
+
+// req: ENG-ASSET-017, ENG-ASSET-018
+#[test]
+fn a_corrupt_dependency_with_a_placeholder_leaves_its_dependents_ready() {
+    let dir = Dir::new();
+    let path = dir.0.join("base.pak");
+    let mut list = vec![
+        asset("meshes/crate", "texture", b"mesh", &["materials/wood"]),
+        asset("materials/wood", "texture", b"material", &["textures/wood"]),
+        asset("textures/wood", "texture", &[5; 10_000], &[]),
+    ];
+    list.extend((0..9).map(|i| asset(&format!("group/a{i}"), "texture", &[i; 100], &[])));
+    write_package(&path, &list).unwrap();
+    corrupt_block(&path, "textures/wood");
+    let mut w = world_from(dir, &path);
+    let _mesh = w
+        .assets
+        .request(&World::r("meshes/crate"), Priority::Urgent);
+    w.settle();
+    assert_eq!(w.state("materials/wood"), AssetState::Ready);
+    assert_eq!(w.state("meshes/crate"), AssetState::Ready);
+    // A group of 10 with the corrupt one: 10 of 10 finished, naming it.
+    let mut names: Vec<AssetRef> = (0..9).map(|i| World::r(&format!("group/a{i}"))).collect();
+    names.push(World::r("textures/wood"));
+    let group = LoadGroup::request(&mut w.assets, &names, Priority::Urgent);
+    w.settle();
+    assert_eq!(group.progress(&w.assets), (10, 10));
+    let failed = group.failures(&w.assets);
+    assert_eq!(failed.len(), 1);
+    assert!(
+        failed[0].1.contains("textures/wood") && failed[0].2,
+        "{failed:?}"
+    );
 }

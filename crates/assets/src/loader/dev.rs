@@ -31,6 +31,8 @@ pub(super) struct DevSource {
     files: HashMap<AssetId, PathBuf>,
     /// The cooked assets of every cooked file, by asset ID.
     results: HashMap<AssetId, Arc<CookedAsset>>,
+    /// The references of each cooked asset, which are its dependencies, by name.
+    references: HashMap<AssetId, Vec<AssetRef>>,
     /// Each source file's size and modification time, and the other files its cook read.
     stamps: HashMap<PathBuf, (u64, Option<SystemTime>)>,
     reads: HashMap<PathBuf, Vec<PathBuf>>,
@@ -66,6 +68,7 @@ impl Assets {
             reloading: HashSet::new(),
             files: HashMap::new(),
             results: HashMap::new(),
+            references: HashMap::new(),
             stamps: HashMap::new(),
             reads: HashMap::new(),
             read_stamps: HashMap::new(),
@@ -134,6 +137,18 @@ impl Assets {
                 cooked: None,
             },
         );
+        // The kind is known from the source file's extension before any cook, so an asset
+        // that fails to cook uses the kind's placeholder, as in every build.
+        let placeholder = self
+            .dev
+            .as_ref()
+            .and_then(|d| d.files.get(&asset.path().id()))
+            .and_then(|f| f.extension().and_then(|e| e.to_str()))
+            .and_then(|e| self.kinds.for_extension(e))
+            .is_some_and(|k| k.placeholder);
+        if let Some(slot) = self.slots.get_mut(&id) {
+            slot.placeholder = placeholder;
+        }
         let Some(dev) = self.dev.as_mut() else {
             return OwningHandle(token);
         };
@@ -180,20 +195,15 @@ impl Assets {
                 reload: false,
             },
         });
-        let names: Vec<String> = cooked
-            .dependencies
-            .iter()
-            .filter_map(|d| {
-                self.dev
-                    .as_ref()
-                    .and_then(|dev| dev.results.get(d).map(|c| c.name.clone()))
-            })
-            .collect();
+        // Every dependency is requested, cooking its file on demand if it has no result yet.
+        let refs: Vec<AssetRef> = self
+            .dev
+            .as_ref()
+            .and_then(|dev| dev.references.get(&id).cloned())
+            .unwrap_or_default();
         let mut handles = Vec::new();
-        for name in names {
-            if let Ok(r) = AssetRef::parse(&name) {
-                handles.push(self.request(&r, priority));
-            }
+        for r in refs {
+            handles.push(self.request(&r, priority));
         }
         if let Some(slot) = self.slots.get_mut(&id) {
             slot.dependencies.extend(handles);
@@ -275,6 +285,17 @@ impl Assets {
         dev.reads
             .insert(file.to_path_buf(), result.other_files.clone());
         let ids: Vec<AssetId> = result.assets.iter().map(|a| a.id).collect();
+        for (name, r) in &result.references {
+            dev.references
+                .entry(AssetId::of(name))
+                .or_default()
+                .push(r.clone());
+        }
+        for id in &ids {
+            if let Some(list) = dev.references.get_mut(id) {
+                list.dedup();
+            }
+        }
         for asset in result.assets {
             dev.results.insert(asset.id, Arc::new(asset));
         }

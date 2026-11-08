@@ -34,13 +34,18 @@ impl Drop for Dir {
 /// other files appended, cut to `max_size` bytes.
 fn kinds() -> KindRegistry {
     let mut kinds = KindRegistry::new();
+    kinds.register(kinds_texture());
+    kinds
+}
+
+fn kinds_texture() -> AssetKind {
     let settings: BTreeMap<String, Setting> = [
         ("max_size".to_owned(), toml::Value::Integer(4096)),
         ("normal_map".to_owned(), toml::Value::Boolean(false)),
     ]
     .into_iter()
     .collect();
-    kinds.register(AssetKind {
+    AssetKind {
         name: "test_texture".to_owned(),
         extensions: vec!["tex".to_owned()],
         cook_version: 1,
@@ -83,8 +88,7 @@ fn kinds() -> KindRegistry {
         }),
         load: None,
         placeholder: true,
-    });
-    kinds
+    }
 }
 
 fn base(report: &CookReport, path: &str) -> Vec<u8> {
@@ -111,11 +115,20 @@ fn every_caller_produces_identical_bytes() {
     let modded = Cooker::new(&kinds, &src.0)
         .with_cache(&mod_cache.0)
         .cook_all();
-    for path in ["textures/wood", "models/crate"] {
-        let p = LogicalPath::new(path).unwrap();
-        assert_eq!(cook_mode.results[&p].assets, cached.results[&p].assets);
-        assert_eq!(cook_mode.results[&p].assets, modded.results[&p].assets);
-    }
+    // The bytes each caller would ship are identical.
+    let bytes = |report: &CookReport, name: &str| {
+        let out = Dir::new();
+        let assets: Vec<CookedAsset> = report
+            .results
+            .values()
+            .flat_map(|r| r.assets.iter().cloned())
+            .collect();
+        write_package(&out.0.join(name), &assets).unwrap();
+        std::fs::read(out.0.join(name)).unwrap()
+    };
+    let shipped = bytes(&cook_mode, "a.pak");
+    assert_eq!(shipped, bytes(&cached, "b.pak"));
+    assert_eq!(shipped, bytes(&modded, "c.pak"));
 }
 
 // req: ENG-ASSET-010, ENG-ASSET-011, ENG-ASSET-012
@@ -255,6 +268,14 @@ fn any_changed_input_cooks_again() {
         "[[rule]]\nfiles = \"*.tex\"\nnormal_map = true\n",
     );
     assert_eq!(cooker.cook_all().cooked, 1);
+    // The kind's cook version.
+    let mut bumped = KindRegistry::new();
+    bumped.register(AssetKind {
+        cook_version: 2,
+        ..kinds_texture()
+    });
+    let newer = Cooker::new(&bumped, &src.0).with_cache(&cache.0);
+    assert_eq!(newer.cook_all().cooked, 1);
     // The format version, through a test hook.
     let other = Cooker::new(&kinds, &src.0)
         .with_cache(&cache.0)
@@ -350,9 +371,17 @@ fn cook_mode_never_reads_the_cache() {
     for entry in std::fs::read_dir(cache.0.join("cook")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "pak") {
+            // Each cached result altered under its own asset's name.
+            let name = Package::open(&path)
+                .unwrap()
+                .entries()
+                .next()
+                .unwrap()
+                .name
+                .clone();
             let altered = CookedAsset {
-                id: AssetId::of("textures/t0"),
-                name: "textures/t0".to_owned(),
+                id: AssetId::of(&name),
+                name: name.clone(),
                 kind: crate::package::KindId::of("test_texture"),
                 parts: vec![b"altered".to_vec()],
                 dependencies: Vec::new(),

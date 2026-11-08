@@ -49,11 +49,20 @@ fn kinds() -> Arc<KindRegistry> {
         cook_version: 1,
         settings: Default::default(),
         cook: Box::new(|input, _| {
+            if input.bytes.starts_with(b"CORRUPT") {
+                return Err("the source can't be decoded".to_owned());
+            }
+            let text = String::from_utf8_lossy(input.bytes).into_owned();
+            let references = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("ref "))
+                .filter_map(|r| AssetRef::parse(r).ok())
+                .collect();
             Ok(CookOutput {
                 assets: vec![CookedPart {
                     sub_asset: None,
                     parts: vec![input.bytes.to_vec()],
-                    references: Vec::new(),
+                    references,
                 }],
                 other_files: Vec::new(),
             })
@@ -215,4 +224,55 @@ fn a_changed_source_of_a_failed_asset_retries_it() {
         d.value("textures/wood").as_deref(),
         Some(&b"wood, valid"[..])
     );
+}
+
+// req: ENG-ASSET-017, ENG-ASSET-010
+#[test]
+fn a_dependency_is_cooked_on_demand_and_its_dependent_waits_for_it() {
+    let big = "w".repeat(3_000_000);
+    let mut d = dev(&[
+        ("models/crate.tex", "crate\nref textures/wood\n"),
+        ("textures/wood.tex", big.as_str()),
+    ]);
+    let crate_id = AssetId::of("models/crate");
+    let _h = d.assets.request(&r("models/crate"), Priority::Urgent);
+    // Run frames until the crate's own value is loaded: the texture may still be cooking.
+    for _ in 0..10_000 {
+        step2(&mut d.pool, &mut d.assets);
+        if d.assets.value(crate_id).is_some() {
+            break;
+        }
+        if d.pool.pending() > 0 {
+            d.pool.wait_for_results(1);
+        }
+    }
+    let wood = AssetId::of("textures/wood");
+    if d.assets.value(wood).is_none() {
+        assert_eq!(d.assets.state(crate_id), AssetState::Loading);
+    }
+    d.settle();
+    assert!(
+        d.assets.is_loaded(wood),
+        "the dependency was cooked and loaded"
+    );
+    assert_eq!(d.assets.state(crate_id), AssetState::Ready);
+    assert_eq!(d.assets.cooked_count(), 2);
+}
+
+// req: ENG-ASSET-021
+#[test]
+fn an_asset_that_fails_to_cook_uses_its_placeholder() {
+    let mut d = dev(&[
+        ("textures/wood.tex", "CORRUPT, truncated"),
+        ("models/crate.tex", "crate\nref textures/wood\n"),
+    ]);
+    let h = d.assets.request(&r("models/crate"), Priority::Urgent);
+    d.settle();
+    // The texture is on its placeholder, so the crate that depends on it is ready.
+    assert_eq!(
+        d.assets.state(AssetId::of("textures/wood")),
+        AssetState::Ready
+    );
+    assert!(d.value("textures/wood").is_none());
+    assert_eq!(d.assets.state(h.id()), AssetState::Ready);
 }

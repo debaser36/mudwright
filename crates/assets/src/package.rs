@@ -338,6 +338,12 @@ impl Package {
             (Some(o), Some(l), Some(c)) => (o, l, c),
             _ => return Err(damaged("no header")),
         };
+        // The header isn't checksummed: check its numbers against the file before trusting
+        // them with an allocation.
+        let size = file.metadata().map_err(io)?.len();
+        if offset.checked_add(len).is_none_or(|end| end > size) || offset < HEADER {
+            return Err(damaged("table of contents out of the file"));
+        }
         let len = usize::try_from(len).map_err(|_| damaged("table of contents too large"))?;
         let mut toc = vec![0u8; len];
         read_at(&file, &mut toc, offset).map_err(|_| damaged("table of contents cut short"))?;

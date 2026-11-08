@@ -2,12 +2,16 @@
 //! the state of every persistent entity (ENG-WORLD, Load set; Spawning; Persistent
 //! entities).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mudwright_assets::{AssetRef, Assets, LoadGroup, Priority};
 use mudwright_content::{Checked, Value, ValueKind};
 use mudwright_core::math::{EulerRot, Quat, Vec3};
+use mudwright_core::{JobClass, WorkerPool};
 use mudwright_ecs::{Entity, Transform, World};
 
 use crate::area::{AreaInfo, AreaTable, Relation};
@@ -22,8 +26,8 @@ pub fn register_components(world: &mut World) {
     world.register_transient::<Persistent>("persistent");
 }
 
-/// Reads a place entry, as the job of an area's first loading stage does.
-pub trait PlaceReader {
+/// Reads a place entry, as the job of an area's first loading stage does, on a worker.
+pub trait PlaceReader: Send + Sync {
     /// The place entry with this ID, or why it can't be read.
     fn read(&self, id: &str) -> Result<Checked, String>;
 }
@@ -35,6 +39,11 @@ impl PlaceReader for BTreeMap<String, Checked> {
             .ok_or_else(|| format!("no place entry `{id}`"))
     }
 }
+
+/// The place entries, shared with the jobs that read them.
+pub type Places = Arc<dyn PlaceReader>;
+
+type EntryResults = Rc<RefCell<HashMap<String, (u64, Result<Checked, String>)>>>;
 
 /// How much step-2 time spawning and unloading may take in one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +123,10 @@ pub(crate) struct Area {
     pub(crate) rechecked: bool,
     /// Why it failed, if it did.
     error: Option<String>,
+    /// The load this is, so a late entry read of an earlier load is discarded.
+    generation: u64,
+    /// Whether its place entry has been read.
+    read: bool,
 }
 
 fn number(v: &Value) -> f32 {
@@ -196,12 +209,6 @@ fn placed_entities(entry: &Checked) -> Vec<Placed> {
     out.into_iter().map(|(p, _)| p).collect()
 }
 
-/// Whether a persistent ID could be one of a place's placed entities: the stored record
-/// keeps no name, so any stored entity held by the place and missing from it counts.
-fn placed_ids_of(_place: &str, id: u64) -> bool {
-    id & crate::ids::PLACED_BIT != 0
-}
-
 /// The streaming state of the active region.
 pub struct Streaming {
     pub(crate) table: AreaTable,
@@ -219,6 +226,11 @@ pub struct Streaming {
     pub(crate) last_pos: HashMap<u64, Vec3>,
     /// The player's persistent ID.
     pub(crate) player: Option<u64>,
+    /// Place entries read by jobs, by area, with the load they belong to.
+    entry_results: EntryResults,
+    generation: u64,
+    /// Each area's entities as last read, for a reload while it isn't loaded.
+    placed_cache: HashMap<String, Vec<Placed>>,
 }
 
 impl Streaming {
@@ -237,6 +249,9 @@ impl Streaming {
             carried: HashMap::new(),
             last_pos: HashMap::new(),
             player: None,
+            entry_results: Rc::default(),
+            generation: 0,
+            placed_cache: HashMap::new(),
         }
     }
 
@@ -267,7 +282,13 @@ impl Streaming {
 
     /// Updates the load set from the focus: new areas are requested before old ones are
     /// released, so assets they share stay loaded (ENG-WORLD, Load set).
-    pub fn update(&mut self, focus: Vec3, assets: &mut Assets, reader: &dyn PlaceReader) {
+    pub fn update(
+        &mut self,
+        focus: Vec3,
+        assets: &mut Assets,
+        pool: &mut WorkerPool<Assets>,
+        places: &Places,
+    ) {
         self.focus = focus;
         let infos: Vec<AreaInfo> = self.table.areas.values().cloned().collect();
         // Requests first.
@@ -275,7 +296,7 @@ impl Streaming {
             let relation = self.relation(info, focus);
             match self.areas.get_mut(&info.id) {
                 None if relation != Relation::Unwanted => {
-                    let area = Self::start(info, assets, reader, false);
+                    let area = self.start(info, assets, pool, places, false);
                     self.note_failure(&area, relation);
                     self.areas.insert(info.id.clone(), area);
                 }
@@ -288,7 +309,7 @@ impl Streaming {
                         && !a.retry =>
                 {
                     // A failed area loads again once required, reading its assets afresh.
-                    let area = Self::start(info, assets, reader, true);
+                    let area = self.start(info, assets, pool, places, true);
                     self.note_failure(&area, relation);
                     self.areas.insert(info.id.clone(), area);
                 }
@@ -331,43 +352,20 @@ impl Streaming {
         }
     }
 
-    fn start(info: &AreaInfo, assets: &mut Assets, reader: &dyn PlaceReader, retry: bool) -> Area {
-        let failed = |message: String| {
-            let message = format!("the area `{}` failed to load: {message}", info.id);
-            log::error!("{message}");
-            Area {
-                error: Some(message),
-                stage: AreaStage::Failed,
-                group: None,
-                placed: Vec::new(),
-                queue: Vec::new(),
-                live: Vec::new(),
-                again: false,
-                retry,
-                arrivals: Vec::new(),
-                rechecked: false,
-            }
-        };
-        let entry = match reader.read(&info.id) {
-            Ok(e) => e,
-            Err(e) => return failed(e),
-        };
-        let mut refs = Vec::new();
-        for path in &info.assets {
-            match AssetRef::parse(path) {
-                Ok(r) => refs.push(r),
-                Err(e) => return failed(format!("`{path}`: {e}")),
-            }
-        }
-        let priority = if retry {
-            Priority::Urgent
-        } else {
-            Priority::Background
-        };
-        Area {
+    fn start(
+        &mut self,
+        info: &AreaInfo,
+        assets: &mut Assets,
+        pool: &mut WorkerPool<Assets>,
+        places: &Places,
+        retry: bool,
+    ) -> Area {
+        self.generation += 1;
+        let generation = self.generation;
+        let mut area = Area {
             stage: AreaStage::Loading,
-            group: Some(LoadGroup::request(assets, &refs, priority)),
-            placed: placed_entities(&entry),
+            group: None,
+            placed: Vec::new(),
             queue: Vec::new(),
             live: Vec::new(),
             again: false,
@@ -375,7 +373,39 @@ impl Streaming {
             arrivals: Vec::new(),
             rechecked: false,
             error: None,
+            generation,
+            read: false,
+        };
+        let mut refs = Vec::new();
+        for path in &info.assets {
+            match AssetRef::parse(path) {
+                Ok(r) => refs.push(r),
+                Err(e) => {
+                    let message = format!("the area `{}` failed to load: `{path}`: {e}", info.id);
+                    log::error!("{message}");
+                    area.stage = AreaStage::Failed;
+                    area.error = Some(message);
+                    return area;
+                }
+            }
         }
+        let (priority, class) = if retry {
+            (Priority::Urgent, JobClass::Urgent)
+        } else {
+            (Priority::Background, JobClass::Background)
+        };
+        area.group = Some(LoadGroup::request(assets, &refs, priority));
+        // Stage 1: a job reads the place entry; step 2 hands its result over.
+        let (reader, id, slot) = (places.clone(), info.id.clone(), self.entry_results.clone());
+        let key = id.clone();
+        pool.submit(
+            class,
+            move || reader.read(&id),
+            move |result, _: &mut Assets| {
+                slot.borrow_mut().insert(key, (generation, result));
+            },
+        );
+        area
     }
 
     /// Raises the groups of the areas the player waits for, as entering Hold does.
@@ -430,7 +460,29 @@ impl Streaming {
             let Some(mut area) = self.areas.remove(&id) else {
                 continue;
             };
+            if area.stage == AreaStage::Loading && !area.read {
+                let arrived = self.entry_results.borrow_mut().remove(&id);
+                match arrived {
+                    Some((generation, Ok(entry))) if generation == area.generation => {
+                        area.placed = placed_entities(&entry);
+                        self.placed_cache.insert(id.clone(), area.placed.clone());
+                        area.read = true;
+                    }
+                    Some((generation, Err(e))) if generation == area.generation => {
+                        let message = format!("the area `{id}` failed to load: {e}");
+                        log::error!("{message}");
+                        if required || area.retry {
+                            self.load_failures.push(message.clone());
+                        }
+                        area.error = Some(message);
+                        area.group = None;
+                        area.stage = AreaStage::Failed;
+                    }
+                    _ => {}
+                }
+            }
             if area.stage == AreaStage::Loading
+                && area.read
                 && let Some(group) = &area.group
             {
                 let (done, total) = group.progress(assets);
@@ -509,6 +561,8 @@ impl Streaming {
                                 arrivals: Vec::new(),
                                 rechecked: false,
                                 error: None,
+                                generation: 0,
+                                read: true,
                             };
                             area.queue = self.spawn_order(&info.id.clone(), &area);
                             self.areas.insert(id, area);
@@ -651,11 +705,12 @@ impl Streaming {
         &mut self,
         holds: &dyn Fn(&mudwright_content::CompiledCondition) -> bool,
         assets: &mut Assets,
-        reader: &dyn PlaceReader,
+        pool: &mut WorkerPool<Assets>,
+        places: &Places,
     ) {
         self.check_conditions(holds);
         let focus = self.focus;
-        self.update(focus, assets, reader);
+        self.update(focus, assets, pool, places);
     }
 
     /// Unloads the whole region, as leaving it does: every area leaves the load set and
@@ -665,11 +720,12 @@ impl Streaming {
         &mut self,
         world: &mut World,
         assets: &mut Assets,
-        reader: &dyn PlaceReader,
+        pool: &mut WorkerPool<Assets>,
+        places: &Places,
     ) {
         self.active.clear();
         let focus = self.focus;
-        self.update(focus, assets, reader);
+        self.update(focus, assets, pool, places);
         let far = Vec3::splat(f32::INFINITY);
         self.focus = far;
         self.store_far_region_entities(world);
@@ -701,25 +757,44 @@ impl Streaming {
         let new = placed_entities(entry);
         let mut warnings = Vec::new();
         let Some(mut area) = self.areas.remove(&id) else {
-            // Not loaded: stored entities follow the same rules.
-            let old_ids: Vec<u64> = self
-                .states
-                .iter()
-                .filter(|(_, s)| matches!(s, EntityState::Stored { holder, .. } if *holder == id))
-                .map(|(i, _)| *i)
-                .collect();
-            for sid in old_ids {
-                if let Some(p) = new.iter().find(|p| p.id == sid) {
-                    if let Some(EntityState::Stored { transform, .. }) = self.states.get_mut(&sid) {
-                        *transform = p.transform;
+            // Not loaded: its stored entities follow the same rules, diffed against the
+            // entry as last read.
+            let old = self
+                .placed_cache
+                .insert(id.clone(), new.clone())
+                .unwrap_or_default();
+            for o in &old {
+                match (
+                    new.iter().find(|n| n.id == o.id),
+                    self.states.get(&o.id).cloned(),
+                ) {
+                    (Some(n), Some(EntityState::Stored { holder, .. }))
+                        if n.transform != o.transform =>
+                    {
+                        self.states.insert(
+                            o.id,
+                            EntityState::Stored {
+                                transform: n.transform,
+                                holder,
+                            },
+                        );
                     }
-                } else if placed_ids_of(&id, sid) {
-                    self.states.remove(&sid);
-                    warnings.push(format!("the stored entity {sid:#x} of `{id}` was removed from its place; its state is dropped"));
+                    (None, Some(EntityState::Stored { .. })) => {
+                        self.states.remove(&o.id);
+                        warnings.push(format!(
+                            "the stored entity {:#x} was removed from `{id}`; its state is dropped",
+                            o.id
+                        ));
+                    }
+                    _ => {}
                 }
+            }
+            for w in &warnings {
+                log::warn!("{w}");
             }
             return warnings;
         };
+        self.placed_cache.insert(id.clone(), new.clone());
         let old = std::mem::replace(&mut area.placed, new.clone());
         for o in &old {
             let Some(n) = new.iter().find(|n| n.id == o.id) else {
@@ -742,10 +817,18 @@ impl Streaming {
                 }
                 continue;
             };
+            // The changed components apply; everything else stays.
+            if n.parent != o.parent
+                && let Some(EntityState::Live(e)) = self.states.get(&o.id).cloned()
+            {
+                match n.parent.and_then(|p| self.entities.get(&p).copied()) {
+                    Some(pe) => world.attach(e, pe),
+                    None => world.detach(e),
+                }
+            }
             if n.transform == o.transform {
                 continue;
             }
-            // The changed component applies; everything else stays.
             match self.states.get_mut(&o.id) {
                 Some(EntityState::Live(e)) => {
                     world.teleport(*e, n.transform);
@@ -756,8 +839,14 @@ impl Streaming {
         }
         for n in &new {
             let known = old.iter().any(|o| o.id == n.id);
-            if !known && area.stage == AreaStage::Loaded && !self.states.contains_key(&n.id) {
-                self.spawn_one(world, &id, &mut area, n.id);
+            if known || self.states.contains_key(&n.id) {
+                continue;
+            }
+            match area.stage {
+                AreaStage::Loaded => self.spawn_one(world, &id, &mut area, n.id),
+                // Still spawning: it joins the queue.
+                AreaStage::Spawning => area.queue.push(n.id),
+                _ => {}
             }
         }
         for w in &warnings {

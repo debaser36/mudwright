@@ -70,7 +70,8 @@ struct Fixture {
     assets: Assets,
     stack: Arc<PackageStack>,
     world: World,
-    places: BTreeMap<String, Checked>,
+    places: Places,
+    entries: BTreeMap<String, Checked>,
     streaming: Streaming,
     tables: BTreeMap<String, AreaTable>,
 }
@@ -105,12 +106,13 @@ impl Fixture {
         let tables = area_tables(v.entries.values(), &NoBounds);
         let table = tables.get("vale").cloned().unwrap_or_default();
         let active = table.areas.keys().cloned().collect();
-        let places = v
+        let entries: BTreeMap<String, Checked> = v
             .entries
             .into_iter()
             .filter(|((k, _), _)| k == "place")
             .map(|((_, id), c)| (id, c))
             .collect();
+        let places: Places = Arc::new(entries.clone());
         let mut world = World::new();
         register_components(&mut world);
         world.end_startup();
@@ -121,14 +123,19 @@ impl Fixture {
             stack,
             world,
             places,
+            entries,
             streaming: Streaming::new(table, active),
             tables,
         }
     }
 
     fn update(&mut self, x: f32) {
-        self.streaming
-            .update(Vec3::new(x, 0.0, 0.0), &mut self.assets, &self.places);
+        self.streaming.update(
+            Vec3::new(x, 0.0, 0.0),
+            &mut self.assets,
+            &mut self.pool,
+            &self.places,
+        );
     }
 
     /// Loads assets until nothing is pending, then runs the streaming step without a limit.
@@ -769,9 +776,17 @@ fn holders_are_rechecked_just_before_an_area_unloads() {
 
 const VARIANTS: &str = "[[place]]\nid = \"intact\"\nregion = \"vale\"\nload_distance = 100\nwhen = 'not vars.world.burned'\nscenery = [{ position = [0, 0, 0], asset = \"tex/other\" }]\nentities = [{ id = \"house\", position = [0, 0, 0] }]\n\n[[place]]\nid = \"ruins\"\nregion = \"vale\"\nload_distance = 100\nwhen = 'vars.world.burned'\nscenery = [{ position = [0, 0, 0], asset = \"tex/shared\" }]\nentities = [{ id = \"ashes\", position = [0, 0, 0] }]\n\n[[vars]]\nid = \"world\"\nvars = { burned = false }\n";
 
-/// The test's conditions are `vars.world.burned` and its negation.
+/// Evaluates the areas' real conditions against a world whose `vars.world.burned` is set.
 fn holds(burned: bool) -> impl Fn(&mudwright_content::CompiledCondition) -> bool {
-    move |c| matches!(c.tree, mudwright_content::Compiled::Not(_)) != burned
+    let mut world = World::new();
+    let mut vars = crate::effects::WorldVars::default();
+    vars.0.insert(
+        "vars.world.burned".to_owned(),
+        mudwright_content::RunValue::Bool(burned),
+    );
+    world.insert_resource(vars);
+    let fns = crate::effects::LogicFns::default();
+    move |c| crate::effects::condition_holds(&world, &fns, c)
 }
 
 fn variants() -> Fixture {
@@ -817,7 +832,8 @@ fn the_refresh_effect_swaps_variants_without_drawing_both() {
     let mut f = variants();
     f.update(0.0);
     f.settle();
-    f.streaming.refresh(&holds(true), &mut f.assets, &f.places);
+    f.streaming
+        .refresh(&holds(true), &mut f.assets, &mut f.pool, &f.places);
     // The player waits in Hold: a required area is missing.
     assert!(!f.streaming.surroundings_loaded());
     let mut frames = 0;
@@ -837,7 +853,8 @@ fn the_refresh_effect_swaps_variants_without_drawing_both() {
     let mut f = variants();
     f.update(1000.0);
     f.settle();
-    f.streaming.refresh(&holds(true), &mut f.assets, &f.places);
+    f.streaming
+        .refresh(&holds(true), &mut f.assets, &mut f.pool, &f.places);
     assert!(f.streaming.surroundings_loaded());
     assert_eq!((f.stage("intact"), f.stage("ruins")), (None, None));
 }
@@ -983,7 +1000,12 @@ fn load_assets(f: &mut Fixture) {
 }
 
 fn region_update(f: &mut Fixture, r: &mut Regions, x: f32) {
-    r.update(Vec3::new(x, 0.0, 0.0), &mut f.assets, &f.places);
+    r.update(
+        Vec3::new(x, 0.0, 0.0),
+        &mut f.assets,
+        &mut f.pool,
+        &f.places,
+    );
     load_assets(f);
     r.streaming_mut()
         .step(&mut f.world, &f.assets, Slice::Unlimited);
@@ -1019,9 +1041,13 @@ fn after_each_crossing_everything_loaded_belongs_to_the_target_region() {
             &point,
             &mut f.world,
             &mut f.assets,
+            &mut f.pool,
             &f.places,
             &all_active,
-            Some(player),
+        );
+        assert_eq!(
+            f.world.get::<Transform>(player).unwrap().translation,
+            arrival
         );
         // Hold until the surroundings are loaded.
         let mut frames = 0;
@@ -1039,7 +1065,7 @@ fn after_each_crossing_everything_loaded_belongs_to_the_target_region() {
             );
         }
         let own: BTreeSet<u64> = f
-            .places
+            .entries
             .values()
             .filter(|c| c.entry.fields.get("region").and_then(Value::as_str) == Some(&region))
             .flat_map(|c| placed_entities(c).into_iter().map(|p| p.id))
@@ -1091,9 +1117,9 @@ fn approaching_a_transition_point_prefetches_the_far_side_without_spawning() {
         &point,
         &mut f.world,
         &mut f.assets,
+        &mut f.pool,
         &f.places,
         &all_active,
-        None,
     );
     load_assets(&mut f);
     r.streaming_mut()
@@ -1128,7 +1154,7 @@ fn turning_back_releases_the_prefetch() {
 /// The validated place and its area info from a new version of the content.
 fn reloaded(content: &str, id: &str) -> (Checked, crate::area::AreaInfo) {
     let f = Fixture::new(content);
-    let entry = f.places[id].clone();
+    let entry = f.entries[id].clone();
     let info = f.tables["vale"].areas[id].clone();
     (entry, info)
 }
@@ -1285,4 +1311,114 @@ fn a_run_time_spawn_exists_at_once_whether_or_not_its_assets_are_loaded() {
     );
     assert!(f.world.is_alive(e));
     assert_eq!(f.world.get::<Persistent>(e).map(|p| p.0), Some(5));
+}
+
+// req: ENG-WORLD-031
+#[test]
+fn reloading_an_unloaded_place_changes_only_what_changed() {
+    let content = [
+        place("camp", 0.0, "load_distance = 50\n", CAMP, "tex/other"),
+        place(
+            "shed",
+            30.0,
+            "load_distance = 50\n",
+            "{ id = \"cart\", position = [30, 0, 0] }",
+            "tex/other",
+        ),
+    ]
+    .concat();
+    let mut f = Fixture::new(&content);
+    f.update(0.0);
+    f.settle();
+    let id = |p: &str, n: &str| placed_id(p, n);
+    // The live NPC moves at run time; the shed's cart is moved into the camp.
+    let Resolved::Live(alive) = f.streaming.resolve(id("camp", "alive")) else {
+        panic!()
+    };
+    f.world
+        .teleport(alive, Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)));
+    let Resolved::Live(cart) = f.streaming.resolve(id("shed", "cart")) else {
+        panic!()
+    };
+    f.world
+        .teleport(cart, Transform::from_translation(Vec3::new(2.0, 0.0, 0.0)));
+    f.streaming.check_holders(&mut f.world);
+    f.update(500.0);
+    f.settle();
+    // Only the chest moves in the file.
+    let edited = content.replace(
+        "{ id = \"chest\", position = [3, 0, 0] }",
+        "{ id = \"chest\", position = [9, 0, 0] }",
+    );
+    let (entry, info) = reloaded(&edited, "camp");
+    let warnings = f.streaming.reload_place(&mut f.world, &entry, info);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // The content store now serves the new entry.
+    f.entries.insert("camp".to_owned(), entry);
+    f.places = Arc::new(f.entries.clone());
+    match f.streaming.state_of(id("camp", "alive")) {
+        Some(EntityState::Stored { transform, .. }) => assert_eq!(transform.translation.x, 1.5),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        matches!(
+            f.streaming.state_of(id("shed", "cart")),
+            Some(EntityState::Stored { .. })
+        ),
+        "another place's entity held here is kept"
+    );
+    // The chest shows at its new position when the camp loads again.
+    f.update(0.0);
+    f.settle();
+    let Resolved::Live(chest) = f.streaming.resolve(id("camp", "chest")) else {
+        panic!()
+    };
+    assert_eq!(at(chest, &f.world).x, 9.0);
+}
+
+// req: ENG-WORLD-019
+#[test]
+fn one_update_requests_the_new_area_before_releasing_the_old() {
+    let mut f = Fixture::new(
+        &[
+            place("west", 0.0, "load_distance = 60\n", "", "tex/shared"),
+            place("east", 1000.0, "load_distance = 60\n", "", "tex/shared"),
+        ]
+        .concat(),
+    );
+    f.update(0.0);
+    f.settle();
+    let read = f.bytes_read();
+    // A teleport: one update admits east and releases west.
+    f.update(1000.0);
+    f.settle();
+    assert_eq!(
+        (f.stage("west"), f.stage("east")),
+        (None, Some(AreaStage::Loaded))
+    );
+    assert_eq!(f.bytes_read(), read, "the shared texture stayed loaded");
+}
+
+// req: ENG-WORLD-027
+#[test]
+fn a_tie_keeps_the_current_holder() {
+    let meadow = |id: &str, from: f32, to: f32| {
+        format!(
+            "[[place]]\nid = \"{id}\"\nregion = \"vale\"\nscenery = [{{ position = [{from}, 0, 0] }}, {{ position = [{to}, 0, 0] }}]\n\n"
+        )
+    };
+    let content = [
+        meadow("b_meadow", 490.0, 530.0),
+        meadow("a_meadow", 470.0, 510.0),
+    ]
+    .concat();
+    let mut f = Fixture::new(&content);
+    f.update(500.0);
+    f.settle();
+    // Inside b_meadow only: it holds the NPC.
+    npc_at(&mut f, 1, "b_meadow", 520.0);
+    // Inside both: a tie at 0, and the current holder stays, though a_meadow sorts first.
+    walk(&mut f, 1, 500.0);
+    f.streaming.check_holders(&mut f.world);
+    assert_eq!(held(&f, 1), area("b_meadow"));
 }

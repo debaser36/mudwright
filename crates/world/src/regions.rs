@@ -8,7 +8,9 @@ use mudwright_core::math::Vec3;
 use mudwright_ecs::{Transform, World};
 
 use crate::area::{AreaTable, MARGIN, Relation, TransitionPoint};
-use crate::stream::{PlaceReader, Slice, Streaming};
+use mudwright_core::WorkerPool;
+
+use crate::stream::{Places, Slice, Streaming};
 
 struct Prefetch {
     point: TransitionPoint,
@@ -77,8 +79,14 @@ impl Regions {
     /// The load-set update, with the prefetch: one at a time, for the nearest transition
     /// point whose prefetch distance holds the focus, released once the focus is past that
     /// distance plus the margin.
-    pub fn update(&mut self, focus: Vec3, assets: &mut Assets, reader: &dyn PlaceReader) {
-        self.streaming.update(focus, assets, reader);
+    pub fn update(
+        &mut self,
+        focus: Vec3,
+        assets: &mut Assets,
+        pool: &mut WorkerPool<Assets>,
+        places: &Places,
+    ) {
+        self.streaming.update(focus, assets, pool, places);
         let nearest = self
             .streaming
             .table()
@@ -114,16 +122,17 @@ impl Regions {
     }
 
     /// Crosses a transition point: the old region's areas unload, the target region becomes
-    /// active with its conditions checked by `active`, and the player moves to the target.
+    /// active with its conditions checked by `active`, and the player, if spawned, moves to the
+    /// target.
     /// Returns the arrival position; the caller enters Hold until the surroundings load.
     pub fn cross(
         &mut self,
         point: &TransitionPoint,
         world: &mut World,
         assets: &mut Assets,
-        reader: &dyn PlaceReader,
+        pool: &mut WorkerPool<Assets>,
+        places: &Places,
         active: &dyn Fn(&AreaTable) -> BTreeSet<String>,
-        player: Option<mudwright_ecs::Entity>,
     ) -> Vec3 {
         // The prefetch is raised to urgent on crossing, and kept until the target's areas
         // have requested their groups.
@@ -131,7 +140,7 @@ impl Regions {
             p.group.raise(assets, Priority::Urgent);
         }
         let kept = self.prefetch.take();
-        self.streaming.unload_region(world, assets, reader);
+        self.streaming.unload_region(world, assets, pool, places);
         let table = self
             .tables
             .get(&point.region)
@@ -144,10 +153,11 @@ impl Regions {
         self.streaming.switch_region(table, active);
         self.region = point.region.clone();
         let arrival = point.target_position;
-        if let Some(e) = player {
+        // The player arrives at the target.
+        if let Some(e) = self.streaming.player_entity() {
             world.teleport(e, Transform::from_translation(arrival));
         }
-        self.streaming.update(arrival, assets, reader);
+        self.streaming.update(arrival, assets, pool, places);
         self.streaming.raise_required(assets);
         drop(kept);
         // Spawning in Hold runs in one pass.

@@ -257,6 +257,11 @@ impl Streaming {
         e
     }
 
+    /// The player's entity, if spawned.
+    pub fn player_entity(&self) -> Option<Entity> {
+        self.player.and_then(|id| self.entities.get(&id).copied())
+    }
+
     /// Makes one live entity carried by another: it follows its carrier and no area holds it.
     pub fn carry(&mut self, world: &mut World, id: u64, carrier: u64) {
         let (Some(&e), Some(&c)) = (self.entities.get(&id), self.entities.get(&carrier)) else {

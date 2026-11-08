@@ -584,6 +584,14 @@ impl States {
                 }
             }
         }
+        // A plain Hold request is the post-tick check finding the surroundings missing in this
+        // tick: the batch's other requests convert as if the reading were already in.
+        if batch
+            .iter()
+            .any(|r| r.kind == RequestKind::Hold && r.carried.is_none())
+        {
+            self.surroundings_missing = true;
+        }
         // In Exit: Exit requests are ignored, or add their fatal error.
         if self.current == StateId::EXIT {
             for r in batch {

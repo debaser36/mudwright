@@ -9,7 +9,9 @@ use mudwright_assets::{Assets, step2};
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
 use mudwright_ecs::{Entity, Transform, World};
-use mudwright_world::{AreaTable, PlaceReader, Regions, Slice};
+use mudwright_world::{
+    AreaTable, BoundCheck, LogicFns, Places, RefreshRequested, Regions, Slice, condition_holds,
+};
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
 
@@ -24,6 +26,9 @@ pub const PLAY_SLICE: Duration = Duration::from_millis(1);
 pub const GATE_WARNING: Duration = Duration::from_secs(30);
 /// The player's persistent ID.
 pub const PLAYER_ID: u64 = 1;
+/// Holder areas of moving entities are checked, and the player's safe position sampled,
+/// every this many ticks: about once per second (ENG-WORLD, Area record; Leaving the bound).
+pub const SECOND_TICKS: u64 = 60;
 
 /// A ready gate: Loading enters Play only once every gate has passed (ENG-LOOP-012).
 pub struct ReadyGate {
@@ -38,7 +43,7 @@ pub struct WorldSource {
     /// Every region's area table.
     pub tables: BTreeMap<String, AreaTable>,
     /// The place entries.
-    pub places: Box<dyn PlaceReader>,
+    pub places: Places,
     /// The new game's region and start position.
     pub start: (String, Vec3),
 }
@@ -72,6 +77,12 @@ pub struct Session {
     loaded_at: Option<Duration>,
     warned: BTreeSet<String>,
     exiting: bool,
+    /// Loading's world is built after the game's on-enter hook (ENG-LOOP-060).
+    pending_load: bool,
+    bound: BoundCheck,
+    on_ground: bool,
+    /// The warnings the session logged, for tests and the debug overlay.
+    pub reports: Vec<String>,
 }
 
 impl Session {
@@ -97,6 +108,10 @@ impl Session {
             loaded_at: None,
             warned: BTreeSet::new(),
             exiting: false,
+            pending_load: false,
+            bound: BoundCheck::new(),
+            on_ground: false,
+            reports: Vec::new(),
         }
     }
 
@@ -131,13 +146,47 @@ impl Session {
         }
     }
 
-    /// The engine's on-enter work for Loading: a new game at its start position. The load
-    /// set is computed from the start, so required and always-loaded areas load without a
-    /// tick, at urgent priority (ENG-WORLD-035).
+    /// The engine's on-enter work for Loading: the old world unloads at once, and the new
+    /// game is built after the game's on-enter hook has run (ENG-LOOP-060).
     pub fn enter_loading(&mut self) {
         self.unload();
+        self.pending_load = true;
+        self.loaded_at = None;
+        for (_, passed) in &mut self.gates {
+            *passed = false;
+        }
+    }
+
+    /// Which areas of a region are active: each area's condition evaluated against the
+    /// world state, as at a world load or a region entry (ENG-WORLD, Conditional areas).
+    fn active_areas(world: &World, table: &AreaTable) -> BTreeSet<String> {
+        let fns = world
+            .try_resource::<LogicFns>()
+            .map(|f| f.clone())
+            .unwrap_or_default();
+        table
+            .areas
+            .values()
+            .filter(|a| {
+                a.condition
+                    .as_ref()
+                    .is_none_or(|c| condition_holds(world, &fns, c))
+            })
+            .map(|a| a.id.clone())
+            .collect()
+    }
+
+    /// Builds the new game at its start position. The load set is computed from the start,
+    /// so required and always-loaded areas load without a tick, at urgent priority
+    /// (ENG-WORLD-035).
+    fn build_world(&mut self) {
+        self.pending_load = false;
         let (region, start) = self.source.start.clone();
         let mut regions = Regions::new(self.source.tables.clone(), &region);
+        if let Some(table) = self.source.tables.get(&region) {
+            let active = Self::active_areas(&self.world, table);
+            regions.streaming_mut().set_active(active);
+        }
         let player = regions.streaming_mut().spawn_player(
             &mut self.world,
             PLAYER_ID,
@@ -145,13 +194,21 @@ impl Session {
         );
         self.player = Some(player);
         self.focus = Focus::Player;
-        regions.update(start, &mut self.assets, self.source.places.as_ref());
+        self.bound.arrived(start);
+        regions.update(start, &mut self.assets, &mut self.pool, &self.source.places);
         regions.streaming_mut().raise_required(&mut self.assets);
         self.regions = Some(regions);
-        self.loaded_at = None;
-        for (_, passed) in &mut self.gates {
-            *passed = false;
-        }
+    }
+
+    /// Sets whether the player stands on the ground, as physics reports it; the safe
+    /// position is sampled only then.
+    pub fn set_on_ground(&mut self, on_ground: bool) {
+        self.on_ground = on_ground;
+    }
+
+    /// The bound check, for a game's out-of-bounds hook.
+    pub fn bound_mut(&mut self) -> &mut BoundCheck {
+        &mut self.bound
     }
 
     /// The engine's work when the world unloads: on entering Main menu, or Loading again,
@@ -193,7 +250,7 @@ impl Session {
     fn update(&mut self) {
         let focus = self.focus_position();
         if let Some(r) = self.regions.as_mut() {
-            r.update(focus, &mut self.assets, self.source.places.as_ref());
+            r.update(focus, &mut self.assets, &mut self.pool, &self.source.places);
         }
     }
 
@@ -213,6 +270,9 @@ impl Session {
         self.clock += frame_time;
         let state = states.current();
         let mut requests = Vec::new();
+        if self.pending_load && state == StateId::LOADING {
+            self.build_world();
+        }
         if ![StateId::LOADING, StateId::HOLD, StateId::EDIT].contains(&state)
             || self.regions.is_none()
         {
@@ -244,10 +304,12 @@ impl Session {
             } else if self.clock - since >= GATE_WARNING {
                 for name in blocking {
                     if self.warned.insert(name.clone()) {
-                        log::warn!(
+                        let w = format!(
                             "the ready gate `{name}` still blocks Loading {} s after the surroundings loaded",
                             GATE_WARNING.as_secs()
                         );
+                        log::warn!("{w}");
+                        self.reports.push(w);
                     }
                 }
             }
@@ -255,16 +317,59 @@ impl Session {
         (requests, state == StateId::HOLD && loaded)
     }
 
-    /// Post-tick: the load set every 15 ticks and after a teleport, then the Hold check,
-    /// which returns a request for Hold if a required area isn't loaded (ENG-WORLD-016).
+    /// Post-tick: the refresh effect if one ran, the bound check, the once-a-second safe
+    /// position sample and holder check, the load set every 15 ticks and after a teleport,
+    /// then the Hold check, which returns a request for Hold if a required area isn't
+    /// loaded (ENG-WORLD-016).
     pub fn post_tick(&mut self) -> Option<Request> {
         self.regions.as_ref()?;
         self.ticks += 1;
+        let refresh = self
+            .world
+            .try_resource_mut::<RefreshRequested>()
+            .is_some_and(|mut r| std::mem::take(&mut r.0));
+        if refresh {
+            self.refresh();
+        }
+        if let (Some(player), Some(regions)) = (self.player, self.regions.as_mut()) {
+            let warnings = self
+                .bound
+                .check(&mut self.world, regions.streaming_mut(), player);
+            self.reports.extend(warnings);
+            if self.ticks.is_multiple_of(SECOND_TICKS) {
+                let p = self.world.get::<Transform>(player).map(|t| t.translation);
+                if let Some(p) = p {
+                    self.bound.sample(p, self.on_ground);
+                }
+                regions.streaming_mut().check_holders(&mut self.world);
+            }
+        }
         if self.teleported || self.ticks.is_multiple_of(LOAD_SET_TICKS) {
             self.teleported = false;
             self.update();
         }
         self.hold_check()
+    }
+
+    /// The refresh effect's work: the conditions are checked again, and the load set
+    /// follows at once (ENG-WORLD-022).
+    pub fn refresh(&mut self) {
+        let Some(regions) = self.regions.as_mut() else {
+            return;
+        };
+        let fns = self
+            .world
+            .try_resource::<LogicFns>()
+            .map(|f| f.clone())
+            .unwrap_or_default();
+        let world = &self.world;
+        let holds = |c: &mudwright_content::CompiledCondition| condition_holds(world, &fns, c);
+        regions.streaming_mut().refresh(
+            &holds,
+            &mut self.assets,
+            &mut self.pool,
+            &self.source.places,
+        );
     }
 
     /// The Hold check, also run at the start of render-extract outside Edit.
@@ -290,6 +395,7 @@ impl Session {
         if let Some(e) = self.player {
             self.world.teleport(e, Transform::from_translation(to));
         }
+        self.bound.arrived(to);
         self.teleported = true;
         self.update();
     }
@@ -314,15 +420,40 @@ impl Session {
             .iter()
             .find(|t| t.entity == entity)?
             .clone();
-        let all = |t: &AreaTable| t.areas.keys().cloned().collect();
+        // Entering a region checks its areas' conditions.
+        let world_vars = self
+            .world
+            .try_resource::<LogicFns>()
+            .map(|f| f.clone())
+            .unwrap_or_default();
+        let snapshot: BTreeMap<String, BTreeSet<String>> = self
+            .source
+            .tables
+            .iter()
+            .map(|(r, t)| {
+                let active = t
+                    .areas
+                    .values()
+                    .filter(|a| {
+                        a.condition
+                            .as_ref()
+                            .is_none_or(|c| condition_holds(&self.world, &world_vars, c))
+                    })
+                    .map(|a| a.id.clone())
+                    .collect();
+                (r.clone(), active)
+            })
+            .collect();
+        let active = |t: &AreaTable| snapshot.get(&t.region).cloned().unwrap_or_default();
         regions.cross(
             &point,
             &mut self.world,
             &mut self.assets,
-            self.source.places.as_ref(),
-            &all,
-            self.player,
+            &mut self.pool,
+            &self.source.places,
+            &active,
         );
+        self.bound.arrived(point.target_position);
         self.teleported = true;
         self.hold_check()
     }

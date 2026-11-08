@@ -284,11 +284,18 @@ impl fmt::Display for RegionReport {
 /// content, over the area bounds grown by their load distances, plus the center of every
 /// area's bounds. A region's terrain, once it has one, puts the grid at terrain height.
 fn sample_positions(table: &AreaTable) -> Vec<Vec3> {
-    let mut out: Vec<Vec3> = table
-        .areas
-        .values()
-        .filter_map(|a| a.bounds.map(|b| b.center()))
-        .collect();
+    // Every area's center and corners, so floors above and below the grid are sampled.
+    let mut out: Vec<Vec3> = Vec::new();
+    for b in table.areas.values().filter_map(|a| a.bounds) {
+        out.push(b.center());
+        for i in 0..8 {
+            out.push(Vec3::new(
+                if i & 1 == 0 { b.min.x } else { b.max.x },
+                if i & 2 == 0 { b.min.y } else { b.max.y },
+                if i & 4 == 0 { b.min.z } else { b.max.z },
+            ));
+        }
+    }
     let mut reach: Option<Aabb> = None;
     for a in table.areas.values() {
         if let (Some(b), Some(load)) = (a.bounds, a.load_distance) {
@@ -318,10 +325,16 @@ fn sample_positions(table: &AreaTable) -> Vec<Vec3> {
     out
 }
 
-/// Builds a region's report: `size` gives an asset's size in bytes, and `budget` is the
-/// memory the loaded set may use. Conditions are ignored, so variants count together and
+/// Builds a region's report: `tables` holds the other regions, whose prefetched assets count
+/// where a prefetch runs; `size` gives an asset's size in bytes, and `budget` is the memory
+/// the loaded set may use. Conditions are ignored, so variants count together and
 /// the report errs high.
-pub fn region_report(table: &AreaTable, size: &dyn Fn(&str) -> u64, budget: u64) -> RegionReport {
+pub fn region_report(
+    table: &AreaTable,
+    tables: &BTreeMap<String, AreaTable>,
+    size: &dyn Fn(&str) -> u64,
+    budget: u64,
+) -> RegionReport {
     let mut report = RegionReport {
         region: table.region.clone(),
         ..RegionReport::default()
@@ -345,10 +358,24 @@ pub fn region_report(table: &AreaTable, size: &dyn Fn(&str) -> u64, budget: u64)
             .values()
             .filter(|a| a.relation(p, true) != Relation::Unwanted)
             .collect();
-        let assets: BTreeSet<&str> = set
+        let mut assets: BTreeSet<&str> = set
             .iter()
             .flat_map(|a| a.assets.iter().map(String::as_str))
             .collect();
+        // A prefetch running here shares memory with the region's own areas.
+        if let Some(t) = table
+            .transitions
+            .iter()
+            .filter(|t| t.position.distance(p) <= t.prefetch_distance)
+            .min_by(|a, b| a.position.distance(p).total_cmp(&b.position.distance(p)))
+            && let Some(target) = tables.get(&t.region)
+        {
+            for a in target.areas.values() {
+                if a.relation(t.target_position, true) == Relation::Required {
+                    assets.extend(a.assets.iter().map(String::as_str));
+                }
+            }
+        }
         let total: u64 = assets.iter().map(|path| size(path)).sum();
         if total > report.worst_total || report.worst_set.is_empty() {
             report.worst_total = total;

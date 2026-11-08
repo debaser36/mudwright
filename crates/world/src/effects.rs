@@ -241,6 +241,35 @@ pub struct LogicFns {
     pub effects: Vec<EffectFn>,
 }
 
+/// The refresh effect's name: it re-checks the conditions of the active region's areas
+/// (ENG-WORLD, Conditional areas).
+pub const REFRESH_EFFECT: &str = "refresh_areas";
+
+/// Set by the refresh effect; the world layer runs the refresh once the phase's effects
+/// have applied.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshRequested(pub bool);
+
+/// Registers the world layer's engine effects: their signatures for content, and their
+/// implementations at the same index.
+pub fn register_world_effects(logic: &mut mudwright_content::LogicRegistry, fns: &mut LogicFns) {
+    logic.effect(REFRESH_EFFECT, Vec::new());
+    fns.effects.push(Rc::new(|_, cx: &mut EffectCx<'_, '_>| {
+        if let Some(mut r) = cx.world.try_resource_mut::<RefreshRequested>() {
+            r.0 = true;
+        }
+    }));
+}
+
+/// Whether a compiled condition holds in the world, against its world-state variables.
+pub fn condition_holds(
+    world: &World,
+    fns: &LogicFns,
+    c: &mudwright_content::CompiledCondition,
+) -> bool {
+    eval(&c.tree, &WorldEnv::new(world, fns)) == RunValue::Bool(true)
+}
+
 /// Conditions and effects evaluate against the world through this.
 pub struct WorldEnv<'w> {
     world: &'w World,

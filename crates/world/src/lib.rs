@@ -22,6 +22,7 @@ pub use effects::{
     DEFERRED_LIMIT, DEFERRED_WARNING, Effect, EffectCx, EffectFn, EffectQueue, LogicFns, QueryFn,
     WorldEnv, WorldVars, apply_ui, content_effects, install_effects, queue_effect,
 };
+pub use effects::{REFRESH_EFFECT, RefreshRequested, condition_holds, register_world_effects};
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, placed_id};
 pub use place::{
@@ -31,6 +32,6 @@ pub use place::{
 };
 pub use regions::Regions;
 pub use stream::{
-    AreaStage, EntityState, Persistent, PlaceReader, Resolved, Slice, Streaming,
+    AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, Streaming,
     register_components,
 };

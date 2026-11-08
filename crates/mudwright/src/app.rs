@@ -205,7 +205,7 @@ fn print_region_reports(game: &Game, root: &std::path::Path) {
     for table in tables.values() {
         print!(
             "{}",
-            mudwright_world::region_report(table, &size, RAM_BUDGET)
+            mudwright_world::region_report(table, &tables, &size, RAM_BUDGET)
         );
     }
 }

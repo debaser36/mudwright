@@ -67,14 +67,19 @@ const ASSETS: [(&str, &str); 4] = [
     ("col/b", "collision"),
 ];
 
-/// Place entries that fail to read, as a corrupted package would.
+/// Place entries that fail to read, as a corrupted package would, and that count their
+/// reads and can take a while, as a slow disk would.
 struct Places {
     entries: BTreeMap<String, Checked>,
     broken: BTreeSet<String>,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    delay: Duration,
 }
 
-impl PlaceReader for Places {
+impl mudwright_world::PlaceReader for Places {
     fn read(&self, id: &str) -> Result<Checked, String> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(self.delay);
         if self.broken.contains(id) {
             return Err(format!(
                 "checksum error in `place:{id}` in the package content.mwpk"
@@ -91,6 +96,10 @@ struct Harness {
     _dir: Dir,
     runner: Runner,
     session: Rc<RefCell<Session>>,
+    /// Place entry reads started.
+    reads: Arc<std::sync::atomic::AtomicUsize>,
+    /// The error Main menu was last entered with.
+    shown: Rc<RefCell<Option<String>>>,
 }
 
 struct Steps<'a> {
@@ -119,6 +128,17 @@ fn place(id: &str, x: f32, extra: &str, asset: &str, entities: &str) -> String {
 
 impl Harness {
     fn new(places: &str, start: f32, broken: &[&str], corrupt: &[&str]) -> Self {
+        Self::with_read_delay(places, start, broken, corrupt, Duration::ZERO)
+    }
+
+    fn with_read_delay(
+        places: &str,
+        start: f32,
+        broken: &[&str],
+        corrupt: &[&str],
+        read_delay: Duration,
+    ) -> Self {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
         let list: Vec<CookedAsset> = ASSETS
@@ -168,9 +188,11 @@ impl Harness {
         world.end_startup();
         let source = WorldSource {
             tables,
-            places: Box::new(Places {
+            places: Arc::new(Places {
                 entries,
                 broken: broken.iter().map(|s| (*s).to_owned()).collect(),
+                reads: reads.clone(),
+                delay: read_delay,
             }),
             start: ("vale".to_owned(), Vec3::new(start, 0.0, 0.0)),
         };
@@ -182,12 +204,24 @@ impl Harness {
         )));
         let mut states = States::new();
         install(&mut states, &session);
+        let shown = Rc::new(RefCell::new(None));
+        let sh = shown.clone();
+        states.on_enter(
+            StateId::MAIN_MENU,
+            Box::new(move |cx| {
+                if let Some(e) = cx.payload.and_then(|p| p.downcast_ref::<ShownError>()) {
+                    *sh.borrow_mut() = Some(e.0.clone());
+                }
+            }),
+        );
         let mut runner = Runner::new(states, ActionRegistry::new(), TickSettings::default());
         runner.request(Request::to(StateId::MAIN_MENU, "boot").0);
         let mut h = Self {
             _dir: dir,
             runner,
             session,
+            reads,
+            shown,
         };
         h.frame();
         h
@@ -326,17 +360,15 @@ fn gate(name: &str, check: impl FnMut(&World) -> bool + 'static) -> ReadyGate {
 #[test]
 fn loading_waits_for_the_surroundings_and_every_ready_gate() {
     let content = place("home", 0.0, "", "tex/a", "");
-    // A gate that passes 3 s after the surroundings are loaded.
+    // A gate that passes 3 s after the surroundings are loaded, at 60 frames a second.
     let mut h = Harness::new(&content, 0.0, &[], &[]);
-    let frames = Rc::new(RefCell::new(0u32));
-    let f2 = frames.clone();
-    let s2 = h.session.clone();
+    let now = Rc::new(std::cell::Cell::new(0u32));
+    let loaded_at: Rc<std::cell::Cell<Option<u32>>> = Rc::default();
+    let (n2, l2) = (now.clone(), loaded_at.clone());
     h.session
         .borrow_mut()
         .add_gate(gate("three seconds", move |_| {
-            let _ = &s2;
-            *f2.borrow_mut() += 1;
-            *f2.borrow() > 180
+            l2.get().is_some_and(|l| n2.get() >= l + 180)
         }));
     // A gate that passes for one frame only, early.
     let once = Rc::new(RefCell::new(0u32));
@@ -350,11 +382,28 @@ fn loading_waits_for_the_surroundings_and_every_ready_gate() {
             .0
             .with_payload(crate::states::LoadTarget::NewGame),
     );
-    let n = h.until(StateId::PLAY, 1000);
-    let gate_frames = *frames.borrow();
+    let mut play_at = None;
+    for n in 0..1000 {
+        now.set(n);
+        h.frame();
+        if h.session.borrow().pool.pending() > 0 {
+            h.session.borrow_mut().pool.wait_for_results(1);
+        }
+        let s = h.session.borrow();
+        if loaded_at.get().is_none() && s.regions().is_some() && s.surroundings_loaded() {
+            loaded_at.set(Some(n));
+        }
+        drop(s);
+        if h.state() == StateId::PLAY {
+            play_at = Some(n);
+            break;
+        }
+    }
+    let (loaded, play) = (loaded_at.get().unwrap(), play_at.unwrap());
     assert!(
-        (180..=183).contains(&gate_frames),
-        "{gate_frames} gate checks, {n} frames"
+        (178..=182).contains(&(play - loaded)),
+        "Play {} frames after the surroundings loaded",
+        play - loaded
     );
     // A gate that never passes blocks Loading and is warned about 30 s after.
     let mut h = Harness::new(&content, 0.0, &[], &[]);
@@ -380,6 +429,9 @@ fn loading_waits_for_the_surroundings_and_every_ready_gate() {
     assert!(h.session.borrow().warned.contains("never"));
     run(&mut h, 10 * 60);
     assert_eq!(h.session.borrow().warned.len(), 1, "once");
+    let reports = h.session.borrow().reports.clone();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].contains("`never`"), "{}", reports[0]);
 }
 
 // req: ENG-WORLD-016, ENG-LOOP-032
@@ -487,6 +539,11 @@ fn a_load_failure_in_hold_ends_in_main_menu_with_the_error() {
             h.runner.request(Request::to(StateId::PAUSED, "test").0);
         }
         h.until(StateId::MAIN_MENU, 100);
+        let shown = h.shown.borrow().clone().unwrap_or_default();
+        assert!(
+            shown.contains("content.mwpk"),
+            "the error names the package: {shown}"
+        );
         assert!(h.session.borrow().regions().is_none(), "the world unloaded");
         assert_eq!(h.session.borrow().world.entity_count(), 0);
     }
@@ -523,6 +580,8 @@ fn a_failure_nothing_needs_yet_is_logged_and_play_continues() {
     // Walking into it: a load failure.
     h.session.borrow_mut().teleport(Vec3::new(150.0, 0.0, 0.0));
     h.until(StateId::MAIN_MENU, 200);
+    let shown = h.shown.borrow().clone().unwrap_or_default();
+    assert!(shown.contains("col/b"), "the error names the file: {shown}");
 }
 
 // req: ENG-ASSET-022
@@ -655,7 +714,6 @@ fn the_engines_unloading_runs_before_the_games_on_enter_hooks() {
         h.runner.states.on_enter(
             state,
             Box::new(move |_| {
-                // Loading's engine work spawned the new player; nothing else is there.
                 seen.borrow_mut().push(s.borrow().world.entity_count());
             }),
         );
@@ -675,48 +733,51 @@ fn the_engines_unloading_runs_before_the_games_on_enter_hooks() {
             .with_payload(crate::states::LoadTarget::NewGame),
     );
     h.frame();
-    assert_eq!(*seen.borrow(), [1, 0, 1, 1]);
+    assert_eq!(
+        *seen.borrow(),
+        [0, 0, 0, 0],
+        "no world entity in any of the game's hooks"
+    );
 }
 
 // req: ENG-LOOP-037
 #[test]
 fn entering_exit_cancels_queued_loading_jobs() {
+    // 100 areas, each read by its own job of 50 ms.
     let content: String = (0..100)
-        .map(|i| {
-            place(
-                &format!("a{i}"),
-                (i * 3) as f32,
-                "",
-                if i % 2 == 0 { "tex/a" } else { "tex/b" },
-                "",
-            )
-        })
+        .map(|i| place(&format!("a{i}"), (i * 3) as f32, "", "tex/a", ""))
         .collect();
-    let mut h = Harness::new(&content, 0.0, &[], &[]);
-    h.session
-        .borrow_mut()
-        .assets
-        .set_read_delay(Duration::from_millis(50));
+    let mut h = Harness::with_read_delay(&content, 0.0, &[], &[], Duration::from_millis(50));
     h.runner.request(
         Request::to(StateId::LOADING, "test")
             .0
             .with_payload(crate::states::LoadTarget::NewGame),
     );
     h.frame();
+    h.frame();
     let start = std::time::Instant::now();
     h.runner.request(Request::to(StateId::EXIT, "quit").0);
     h.frame();
     assert_eq!(h.state(), StateId::EXIT);
-    // Running jobs finish; queued ones never start.
-    let mut guard = h.session.borrow_mut();
-    let s = &mut *guard;
-    while s.pool.pending() > 0 {
-        s.pool.wait_for_results(1);
-        s.pool.apply_results(&mut s.assets, || true);
+    let started = h.reads.load(Ordering::SeqCst);
+    assert!(started < 100, "{started} reads started before Exit");
+    // Running jobs finish; no queued one starts.
+    {
+        let mut guard = h.session.borrow_mut();
+        let s = &mut *guard;
+        while s.pool.pending() > 0 {
+            s.pool.wait_for_results(1);
+            s.pool.apply_results(&mut s.assets, || true);
+        }
     }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        h.reads.load(Ordering::SeqCst),
+        started,
+        "no job started after Exit"
+    );
     assert!(start.elapsed() < Duration::from_secs(2));
 }
-
 // req: ENG-WORLD-002
 #[test]
 fn crossing_a_transition_point_holds_in_hold_not_loading() {
@@ -754,4 +815,232 @@ fn crossing_a_transition_point_holds_in_hold_not_loading() {
     let s = h.session.borrow();
     assert_eq!(s.regions().unwrap().region(), "cave");
     assert_eq!(s.focus_position(), Vec3::new(1000.0, 0.0, 0.0));
+}
+
+// req: ENG-LOOP-032
+#[test]
+fn hold_ends_at_the_next_step_0_and_paused_stays_current() {
+    let content = [
+        place("home", 0.0, "", "tex/a", ""),
+        place("far", 2000.0, "", "tex/b", ""),
+    ]
+    .concat();
+    let mut h = Harness::with_read_delay(&content, 0.0, &[], &[], Duration::from_millis(30));
+    h.new_game();
+    h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
+    h.frame();
+    assert_eq!(h.state(), StateId::HOLD);
+    // The frame whose step 2 finishes the load is followed by Play at the next step 0.
+    for _ in 0..500 {
+        let report = h.frame();
+        if h.session.borrow().surroundings_loaded() {
+            assert!(
+                report.applied.is_empty(),
+                "nothing applies in the loading frame"
+            );
+            let next = h.frame();
+            assert_eq!(next.applied.first().map(|a| a.to), Some(StateId::PLAY));
+            break;
+        }
+        if h.session.borrow().pool.pending() > 0 {
+            h.session.borrow_mut().pool.wait_for_results(1);
+        }
+    }
+    assert_eq!(h.state(), StateId::PLAY);
+    // Pausing during Hold: Paused stays current after the area loads.
+    h.session.borrow_mut().teleport(Vec3::new(0.0, 0.0, 0.0));
+    h.frame();
+    assert_eq!(h.state(), StateId::HOLD);
+    h.runner.request(Request::to(StateId::PAUSED, "test").0);
+    h.frame();
+    assert_eq!(h.state(), StateId::PAUSED);
+    for _ in 0..300 {
+        h.frame();
+        if h.session.borrow().pool.pending() > 0 {
+            h.session.borrow_mut().pool.wait_for_results(1);
+        }
+    }
+    assert!(h.session.borrow().surroundings_loaded());
+    assert_eq!(h.state(), StateId::PAUSED);
+}
+
+// req: ENG-LOOP-051
+#[test]
+fn a_request_carried_through_hold_and_a_resume_into_hold() {
+    let content = [
+        place("home", 0.0, "", "tex/a", ""),
+        place("far", 2000.0, "", "tex/b", ""),
+    ]
+    .concat();
+    // Pausing during Hold and resuming into it before the area is loaded.
+    let mut h = Harness::with_read_delay(&content, 0.0, &[], &[], Duration::from_millis(100));
+    h.new_game();
+    h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
+    h.frame();
+    h.runner.request(Request::to(StateId::PAUSED, "test").0);
+    h.frame();
+    h.runner.request(Request::resume("test").0);
+    h.frame();
+    assert_eq!(h.state(), StateId::HOLD);
+    h.until(StateId::PLAY, 1000);
+    // A request for a state that needs a payload, made in the tick of a teleport.
+    let mut h = Harness::with_read_delay(&content, 0.0, &[], &[], Duration::from_millis(30));
+    let mut shop = crate::states::StateDecl::new("shop", true);
+    shop.payload = Some(crate::states::PayloadDecl::of::<u32>(true));
+    shop.resumable = true;
+    let got = Rc::new(RefCell::new(None));
+    let g2 = got.clone();
+    shop.on_enter = Some(Box::new(move |cx| {
+        *g2.borrow_mut() = cx.payload.and_then(|p| p.downcast_ref::<u32>()).copied();
+    }));
+    let shop = h.runner.states.register(shop);
+    h.runner.states.allow("play", "shop");
+    h.new_game();
+    let mut once = true;
+    h.frame_with(&mut |s, cx| {
+        if std::mem::take(&mut once) {
+            s.teleport(Vec3::new(2000.0, 0.0, 0.0));
+            cx.requests
+                .push(Request::to(shop, "test").0.with_payload(7u32));
+        }
+    });
+    assert_eq!(h.state(), StateId::HOLD);
+    h.until(shop, 1000);
+    assert_eq!(*got.borrow(), Some(7), "a fresh entry with the payload");
+    h.runner.request(Request::resume("test").0);
+    h.frame();
+    assert_eq!(h.state(), StateId::PLAY);
+}
+
+// req: ENG-WORLD-020, ENG-WORLD-022
+#[test]
+fn the_refresh_effect_rechecks_conditions_on_world_state() {
+    use mudwright_content::{Names, RunValue, Scope, compile_effect, parse_effect};
+    use mudwright_world::{
+        EffectQueue, LogicFns, RefreshRequested, WorldVars, apply_ui, content_effects,
+        register_world_effects,
+    };
+    let content = format!(
+        "[[vars]]\nid = \"world\"\nvars = {{ burned = false }}\n\n{}{}",
+        place(
+            "intact",
+            0.0,
+            "when = 'not vars.world.burned'\n",
+            "tex/a",
+            "{ id = \"house\", position = [0, 0, 0] }"
+        ),
+        place(
+            "ruins",
+            0.0,
+            "when = 'vars.world.burned'\n",
+            "tex/b",
+            "{ id = \"ashes\", position = [0, 0, 0] }"
+        ),
+    );
+    let mut h = Harness::new(&content, 0.0, &[], &[]);
+    let mut logic = LogicRegistry::new();
+    let mut fns = LogicFns::default();
+    register_world_effects(&mut logic, &mut fns);
+    {
+        let w = &mut h.session.borrow_mut().world;
+        let mut vars = WorldVars::default();
+        vars.0
+            .insert("vars.world.burned".to_owned(), RunValue::Bool(false));
+        w.insert_resource(vars);
+        w.insert_resource(fns.clone());
+        w.insert_resource(RefreshRequested::default());
+        w.insert_resource(EffectQueue::default());
+    }
+    h.new_game();
+    assert_eq!(h.stage("intact"), Some(AreaStage::Loaded));
+    assert_eq!(h.stage("ruins"), None, "inactive with the player inside");
+    // World state alone changes nothing.
+    h.session
+        .borrow()
+        .world
+        .resource_mut::<WorldVars>()
+        .0
+        .insert("vars.world.burned".to_owned(), RunValue::Bool(true));
+    for _ in 0..120 {
+        h.frame();
+    }
+    assert_eq!(
+        (h.stage("intact"), h.stage("ruins")),
+        (Some(AreaStage::Loaded), None)
+    );
+    // The refresh effect, run as content runs it.
+    let scope = Scope {
+        kind: "quest".to_owned(),
+        id: "q".to_owned(),
+        kind_names: Vec::new(),
+    };
+    let refresh = compile_effect(
+        &parse_effect("refresh_areas()").unwrap(),
+        &logic,
+        &Names::default(),
+        &scope,
+    )
+    .unwrap();
+    for effect in content_effects("quest:q", &[refresh], &Rc::new(fns)) {
+        apply_ui(&mut h.session.borrow_mut().world, effect);
+    }
+    let mut both = false;
+    for _ in 0..300 {
+        h.frame();
+        if h.session.borrow().pool.pending() > 0 {
+            h.session.borrow_mut().pool.wait_for_results(1);
+        }
+        let s = h.session.borrow();
+        let r = s.regions().unwrap().streaming();
+        both |= !r.live_in("intact").is_empty() && !r.live_in("ruins").is_empty();
+        drop(s);
+        if h.state() == StateId::PLAY && h.stage("ruins") == Some(AreaStage::Loaded) {
+            break;
+        }
+    }
+    assert!(!both, "no frame with both");
+    assert_eq!(
+        (h.stage("intact"), h.stage("ruins")),
+        (None, Some(AreaStage::Loaded))
+    );
+}
+
+// req: ENG-WORLD-005
+#[test]
+fn post_tick_destroys_an_entity_that_leaves_the_bound() {
+    let content = place(
+        "home",
+        0.0,
+        "",
+        "tex/a",
+        "{ id = \"coin\", position = [1, 0, 0] }",
+    );
+    let mut h = Harness::new(&content, 0.0, &[], &[]);
+    h.new_game();
+    let coin = mudwright_world::placed_id("home", "coin");
+    let e = match h
+        .session
+        .borrow()
+        .regions()
+        .unwrap()
+        .streaming()
+        .resolve(coin)
+    {
+        mudwright_world::Resolved::Live(e) => e,
+        other => panic!("{other:?}"),
+    };
+    // Dropped through the world.
+    h.session
+        .borrow_mut()
+        .world
+        .teleport(e, Transform::from_translation(Vec3::new(1.0, -4100.0, 0.0)));
+    h.frame();
+    h.frame();
+    let s = h.session.borrow();
+    assert_eq!(
+        s.regions().unwrap().streaming().resolve(coin),
+        mudwright_world::Resolved::Gone
+    );
+    assert_eq!(s.reports.len(), 1, "{:?}", s.reports);
+    assert!(s.reports[0].contains(&format!("{coin:#x}")));
 }

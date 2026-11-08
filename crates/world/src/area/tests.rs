@@ -53,7 +53,7 @@ fn the_report_lists_sizes_and_the_worst_case_set() {
     ]
     .concat();
     let t = &tables(&content)["vale"];
-    let report = region_report(t, &size, 10_000);
+    let report = region_report(t, &BTreeMap::new(), &size, 10_000);
     assert_eq!(
         report.sizes,
         [
@@ -74,7 +74,7 @@ fn the_report_lists_sizes_and_the_worst_case_set() {
         "{shown}"
     );
     // Over the budget: a warning naming the position.
-    let report = region_report(t, &size, 500);
+    let report = region_report(t, &BTreeMap::new(), &size, 500);
     assert_eq!(report.warnings.len(), 1);
     assert!(
         report.warnings[0].contains("at (") && report.warnings[0].contains("600 bytes"),
@@ -92,7 +92,7 @@ fn a_load_distance_shorter_than_the_lead_warns_and_is_required_at_the_bounds() {
         "{ position = [0, 0, 0] }, { position = [4, 3, 2] }",
     );
     let t = &tables(&content)["vale"];
-    let report = region_report(t, &size, u64::MAX);
+    let report = region_report(t, &BTreeMap::new(), &size, u64::MAX);
     assert_eq!(report.warnings.len(), 1);
     assert!(
         report.warnings[0].contains("`closet`"),
@@ -143,4 +143,27 @@ fn relations_follow_load_distance_lead_and_activity() {
     let sky = &t.areas["sky"];
     assert_eq!(sky.relation(at(3999.0), true), Relation::Required);
     assert!(!sky.past_margin(at(3999.0)));
+}
+
+// req: ENG-WORLD-012
+#[test]
+fn the_worst_case_includes_a_running_prefetch() {
+    let mut kinds = KindRegistry::with_engine_kinds();
+    register_world_kinds(&mut kinds, Arc::new(NoBounds));
+    let files = vec![
+        ("r.toml".to_owned(), "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned()),
+        (
+            "p.toml".to_owned(),
+            "[[place]]\nid = \"town\"\nregion = \"vale\"\nscenery = [{ position = [0, 0, 0], asset = \"town/houses.glb\" }]\nentities = [{ id = \"gate\", position = [20, 0, 0], transition = { region = \"cave\", target = \"hall#entry\" } }]\n\n[[place]]\nid = \"hall\"\nregion = \"cave\"\nscenery = [{ position = [0, 0, 0], asset = \"dungeon/halls.glb\" }]\nentities = [{ id = \"entry\", position = [0, 0, 0] }]\n".to_owned(),
+        ),
+    ];
+    let v = validate(&files, &kinds, &LogicRegistry::new());
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
+    let tables = area_tables(v.entries.values(), &NoBounds);
+    let report = region_report(&tables["vale"], &tables, &size, u64::MAX);
+    assert_eq!(
+        report.worst_total,
+        300 + 200,
+        "the town and the prefetched hall"
+    );
 }

@@ -179,8 +179,11 @@ fn writes_every_50_ms_give_batches_that_never_split_a_write() {
     let write = |i: u32| {
         std::fs::write(
             root.0.join("pair.toml"),
+            // A comment as long as the value, so every write changes the file's size, which
+            // the watcher sees where file times are coarse.
             format!(
-                "[[item]]\nid = \"left\"\nvalue = {i}\n\n[[item]]\nid = \"right\"\nvalue = {i}\n"
+                "#{}\n[[item]]\nid = \"left\"\nvalue = {i}\n\n[[item]]\nid = \"right\"\nvalue = {i}\n",
+                "-".repeat(i as usize)
             ),
         )
         .unwrap();

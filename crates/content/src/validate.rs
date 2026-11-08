@@ -73,8 +73,13 @@ impl Pipeline<'_> {
     }
 
     fn fail(&mut self, entry: &Entry, offset: Option<usize>, message: String) {
-        let position =
-            offset.map_or_else(|| entry.position.clone(), |o| self.position(&entry.file, o));
+        // An entry read from a package has no source text: its key path stands in.
+        let position = match offset {
+            Some(o) if self.texts.contains_key(entry.file.as_str()) => {
+                self.position(&entry.file, o)
+            }
+            _ => entry.position.clone(),
+        };
         self.errors
             .entry((entry.kind.clone(), entry.id.clone()))
             .or_default()

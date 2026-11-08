@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::index::check_root;
+use crate::index::{RootReport, check_root};
 use crate::logic::LogicRegistry;
 use crate::parse::{ContentError, Entry};
 use crate::schema::{FieldType, KindRegistry, Schema};
-use crate::validate::{Validated, validate_entries};
+use crate::validate::{Checked, Validated, validate_entries};
 use crate::value::{Value, ValueKind};
 
 /// One layer of content: the game's, or a mod's.
@@ -131,19 +131,56 @@ pub fn validate_stack(
     kinds: &KindRegistry,
     logic: &LogicRegistry,
 ) -> StackReport {
+    stack(None, layers, kinds, logic)
+}
+
+/// Validates mods over the game's cooked entries, as a release build's mod cooker does with
+/// no game sources: patches merge into the decoded field trees (ADR-0031), and the game's
+/// entries are checked again against the mods (ENG-DATA, Cooked form).
+pub fn validate_mods_over(
+    shipped: &[Checked],
+    mods: &[Layer],
+    kinds: &KindRegistry,
+    logic: &LogicRegistry,
+) -> StackReport {
+    stack(Some(shipped), mods, kinds, logic)
+}
+
+fn stack(
+    shipped: Option<&[Checked]>,
+    layers: &[Layer],
+    kinds: &KindRegistry,
+    logic: &LogicRegistry,
+) -> StackReport {
+    let shipped = shipped.map(|entries| {
+        let root = RootReport {
+            entries: entries
+                .iter()
+                .map(|c| ((c.entry.kind.clone(), c.entry.id.clone()), c.entry.clone()))
+                .collect(),
+            errors: Vec::new(),
+        };
+        (None, root, Vec::new())
+    });
+    let prepared = shipped.into_iter().chain(layers.iter().map(|l| {
+        (
+            l.mod_id.clone(),
+            check_root(&l.files, kinds),
+            l.files.clone(),
+        )
+    }));
     let mut report = StackReport::default();
     let mut files: Vec<(String, String)> = Vec::new();
     let mut active: BTreeMap<(String, String), Entry> = BTreeMap::new();
     let mut base_errors: Vec<ContentError> = Vec::new();
     // Entries of disabled mods, to name the cause when a later mod refers to them.
     let mut disabled_entries: BTreeMap<(String, String), String> = BTreeMap::new();
-    for layer in layers {
-        let root = check_root(&layer.files, kinds);
+    for (mod_id, root, layer_files) in prepared {
         let mut errors = root.errors;
         let mut candidate = active.clone();
         for (key, entry) in &root.entries {
             let earlier = active.get(key);
-            match (layer.mod_id.is_some(), earlier, entry.replace, entry.patch) {
+            match (mod_id.is_some(), earlier, entry.replace, entry.patch) {
                 (false, _, true, _) | (false, _, _, true) => errors.push(error(
                     entry,
                     "the game's own content can't replace or patch an entry".to_owned(),
@@ -181,9 +218,9 @@ pub fn validate_stack(
             }
         }
         let mut with = files.clone();
-        with.extend(layer.files.iter().cloned());
+        with.extend(layer_files.iter().cloned());
         let validated = validate_entries(&candidate, errors.clone(), &with, kinds, logic);
-        match &layer.mod_id {
+        match &mod_id {
             None => {
                 // The game's content: invalid entries are dropped, the rest stay.
                 base_errors = validated.errors.clone();
@@ -232,7 +269,7 @@ pub fn validate_stack(
                     // Entries that failed their own checks belong to the mod too.
                     for e in new
                         .iter()
-                        .filter(|e| layer.files.iter().any(|(f, _)| f == e.location.file()))
+                        .filter(|e| layer_files.iter().any(|(f, _)| f == e.location.file()))
                     {
                         if !e.location.entry().is_empty() {
                             disabled_entries.insert(

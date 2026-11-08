@@ -34,24 +34,24 @@ fn entry_name(kind: &str, id: &str) -> String {
 
 // Encoding.
 
-struct Writer(Vec<u8>);
+pub(crate) struct Writer(pub(crate) Vec<u8>);
 
 impl Writer {
-    fn u8(&mut self, v: u8) {
+    pub(crate) fn u8(&mut self, v: u8) {
         self.0.push(v);
     }
-    fn u32(&mut self, v: usize) {
+    pub(crate) fn u32(&mut self, v: usize) {
         // Lengths and offsets come from parsed text, far below 4 GiB.
         self.0
             .extend_from_slice(&u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes());
     }
-    fn i64(&mut self, v: i64) {
+    pub(crate) fn i64(&mut self, v: i64) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
     fn f64(&mut self, v: f64) {
         self.0.extend_from_slice(&v.to_bits().to_le_bytes());
     }
-    fn str(&mut self, s: &str) {
+    pub(crate) fn str(&mut self, s: &str) {
         self.u32(s.len());
         self.0.extend_from_slice(s.as_bytes());
     }
@@ -281,12 +281,12 @@ pub fn encode(checked: &Checked) -> Vec<u8> {
 
 // Decoding.
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    depth: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) depth: usize,
 }
 
-type Decode<T> = Result<T, String>;
+pub(crate) type Decode<T> = Result<T, String>;
 
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Decode<&[u8]> {
@@ -297,14 +297,14 @@ impl Reader<'_> {
         self.bytes = rest;
         Ok(head)
     }
-    fn u8(&mut self) -> Decode<u8> {
+    pub(crate) fn u8(&mut self) -> Decode<u8> {
         Ok(self.take(1)?[0])
     }
-    fn u32(&mut self) -> Decode<usize> {
+    pub(crate) fn u32(&mut self) -> Decode<usize> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
     }
-    fn i64(&mut self) -> Decode<i64> {
+    pub(crate) fn i64(&mut self) -> Decode<i64> {
         let b = self.take(8)?;
         let mut a = [0u8; 8];
         a.copy_from_slice(b);
@@ -313,12 +313,12 @@ impl Reader<'_> {
     fn f64(&mut self) -> Decode<f64> {
         Ok(f64::from_bits(self.i64()? as u64))
     }
-    fn str(&mut self) -> Decode<String> {
+    pub(crate) fn str(&mut self) -> Decode<String> {
         let n = self.u32()?;
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| "a string isn't UTF-8".to_owned())
     }
     /// A count of items each at least one byte long, checked against what is left.
-    fn count(&mut self) -> Decode<usize> {
+    pub(crate) fn count(&mut self) -> Decode<usize> {
         let n = self.u32()?;
         if n > self.bytes.len() {
             return Err("a count exceeds the data".to_owned());

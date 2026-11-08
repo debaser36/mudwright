@@ -9,6 +9,7 @@ pub mod cooked;
 pub mod index;
 pub mod lines;
 pub mod logic;
+pub mod mod_cook;
 pub mod parse;
 mod robust;
 pub mod schema;
@@ -32,11 +33,12 @@ pub use logic::{
     Compiled, CompiledCondition, CompiledEffect, EffectSig, Env, LogicError, LogicRegistry, Names,
     QuerySig, RunValue, Scope, Type, compile_condition, compile_effect, eval,
 };
+pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
 pub use parse::{ContentError, Entry, KEYWORDS, ParsedFile, SubEntry, is_valid_id, parse_file};
 pub use schema::{
     CONDITION_KIND, CheckFn, ContentKind, Field, FieldType, KindRegistry, RESERVED_KEYS, Schema,
     VARS_KIND,
 };
-pub use stack::{Layer, ModStatus, StackReport, validate_stack};
+pub use stack::{Layer, ModStatus, StackReport, validate_mods_over, validate_stack};
 pub use validate::{Checked, Validated, Variable, validate, validate_entries};
 pub use value::{Value, ValueKind};

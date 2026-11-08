@@ -184,7 +184,7 @@ An entry cooks to binary bytes with its conditions and effects compiled (ENG-ARC
 
 A use of a named condition stays a reference in cooked form, so a mod that replaces one affects the game's unchanged entries that use it.
 
-A cooked entry stores a list of what it uses: entries, sub-entries, named conditions, and variables with their types. Release builds have no game sources, so the mod cooker runs stages 3 to 6 against these lists for the game's entries, which lets it notice a mod that breaks one.
+Release builds have no game sources, so the mod cooker decodes the game's cooked entries and runs stages 3 to 6 over them together with the mods' entries, which lets it notice a mod that breaks one. An error in a game entry found this way gives the entry's key path, since there is no source line.
 
 A cooked entry's field values also decode back into a field tree by its kind's schema, so the mod cooker can merge a patch into a shipped entry in a release build (ADR-0031). Compiled conditions and effects keep their source text for this, since a patch replaces them whole.
 

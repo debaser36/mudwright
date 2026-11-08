@@ -533,3 +533,87 @@ fn during_a_play_test_main_menu_becomes_edit_keeping_its_error() {
     assert_eq!(s.current(), StateId::EDIT);
     assert_eq!(*error.borrow(), Some(ShownError("area missing".to_owned())));
 }
+
+// req: ENG-LOOP-032
+#[test]
+fn hold_ends_by_a_resume_or_the_carried_request_once_loaded() {
+    let mut s = States::new();
+    let cutscene = with_cutscene(&mut s);
+    in_play(&mut s);
+    go(&mut s, cutscene);
+    // A teleport from the cutscene: the facade's hold request.
+    s.set_surroundings_missing(true);
+    s.resolve(vec![
+        Request::new(Target::State(StateId::HOLD), RequestKind::Hold, "facade").0,
+    ]);
+    assert_eq!(s.current(), StateId::HOLD);
+    // Loaded in step 2 of frame N: the next step 0 returns to the cutscene.
+    s.set_surroundings_missing(false);
+    s.end_hold();
+    assert_eq!(s.current(), cutscene);
+    // Paused during Hold stays current once the area has loaded.
+    s.set_surroundings_missing(true);
+    s.resolve(vec![
+        Request::new(Target::State(StateId::HOLD), RequestKind::Hold, "facade").0,
+    ]);
+    go(&mut s, StateId::PAUSED);
+    s.set_surroundings_missing(false);
+    assert_eq!(s.end_hold(), None);
+    assert_eq!(s.current(), StateId::PAUSED);
+}
+
+// req: ENG-LOOP-051
+#[test]
+fn a_ticking_request_while_the_surroundings_are_missing_goes_through_hold() {
+    let mut s = States::new();
+    in_play(&mut s);
+    // In Paused, a teleport into an unloaded area, then a resume: Hold, then Play.
+    go(&mut s, StateId::PAUSED);
+    s.set_surroundings_missing(true);
+    resume(&mut s);
+    assert_eq!(s.current(), StateId::HOLD);
+    assert!(!s.runs_ticks());
+    s.end_hold();
+    assert_eq!(s.current(), StateId::PLAY);
+
+    // From Play, a request for a state that requires a payload, in the tick of a teleport.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Scene(&'static str);
+    let mut d = StateDecl::new("scene", true);
+    d.world_required = true;
+    d.resumable = true;
+    d.payload = Some(PayloadDecl::of::<Scene>(true));
+    type Entries = Rc<RefCell<Vec<(Option<Scene>, bool)>>>;
+    let received: Entries = Rc::default();
+    let r = received.clone();
+    d.on_enter = Some(Box::new(move |cx| {
+        let scene = cx.payload.and_then(|p| p.downcast_ref::<Scene>()).cloned();
+        r.borrow_mut().push((scene, cx.resume));
+    }));
+    let scene = s.register(d);
+    s.allow("play", "scene");
+    s.allow("scene", "paused");
+    for pause_during_hold in [false, true] {
+        s.set_surroundings_missing(true);
+        let (req, _) = Request::to(scene, "tick");
+        s.resolve(vec![
+            req.with_payload(Scene("ambush")),
+            Request::new(Target::State(StateId::HOLD), RequestKind::Hold, "facade").0,
+        ]);
+        assert_eq!(s.current(), StateId::HOLD);
+        if pause_during_hold {
+            go(&mut s, StateId::PAUSED);
+            resume(&mut s);
+            assert_eq!(s.current(), StateId::HOLD);
+        }
+        s.end_hold();
+        assert_eq!(s.current(), scene);
+        assert_eq!(
+            received.borrow().last(),
+            Some(&(Some(Scene("ambush")), false)),
+            "a fresh entry with its payload"
+        );
+        resume(&mut s);
+        assert_eq!(s.current(), StateId::PLAY);
+    }
+}

@@ -12,7 +12,17 @@ if (-not $url -or -not $sha -or -not $version) { throw 'tools/sdl.toml lacks the
 $dir = Join-Path $env:RUNNER_TEMP 'sdl'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $zip = Join-Path $dir 'sdl.zip'
-Invoke-WebRequest -Uri $url -OutFile $zip
+# GitHub's release downloads sometimes time out; retry with backoff before failing the job.
+for ($try = 1; ; $try++) {
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $zip
+        break
+    } catch {
+        if ($try -ge 4) { throw }
+        Write-Warning "SDL download failed (try $try of 4): $($_.Exception.Message)"
+        Start-Sleep -Seconds ([math]::Pow(2, $try) * 5)
+    }
+}
 $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
 if ($actual -ne $sha) { throw "SDL package hash $actual doesn't match tools/sdl.toml ($sha)" }
 Expand-Archive -Path $zip -DestinationPath $dir -Force

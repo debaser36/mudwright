@@ -1,0 +1,432 @@
+//! Hot reload of data content in development builds (ENG-DATA, Hot reload): reload batches,
+//! per-entry apply or keep, retries of failed files, removals that other content still
+//! needs, and the rule for running state and variables.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::logic::{LogicRegistry, Type};
+use crate::parse::{ContentError, Entry, parse_file};
+use crate::schema::KindRegistry;
+use crate::validate::{Checked, Variable, validate, validate_entries};
+use crate::value::{Value, ValueKind};
+
+/// A batch closes this long after its last change.
+pub const QUIET: Duration = Duration::from_millis(100);
+/// A batch closes this long after its first change, even if changes keep arriving.
+pub const LONGEST: Duration = Duration::from_millis(500);
+
+/// Collects changes into one reload batch (ENG-DATA-030).
+#[derive(Debug, Default, Clone)]
+pub struct BatchWindow {
+    first: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl BatchWindow {
+    /// Records a change.
+    pub fn change(&mut self, now: Instant) {
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+    }
+
+    /// Whether a batch is open.
+    pub fn is_open(&self) -> bool {
+        self.first.is_some()
+    }
+
+    /// When the open batch closes, if no further change comes.
+    pub fn closes_at(&self) -> Option<Instant> {
+        Some((self.last? + QUIET).min(self.first? + LONGEST))
+    }
+
+    /// Closes the batch if its time has come.
+    pub fn close(&mut self, now: Instant) -> bool {
+        if self.closes_at().is_some_and(|at| now >= at) {
+            *self = Self::default();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+type Stamp = (u64, Option<SystemTime>);
+
+/// Polls a content root for changed, added, and removed `.toml` files.
+#[derive(Debug)]
+pub struct SourceWatcher {
+    root: PathBuf,
+    stamps: BTreeMap<String, Stamp>,
+}
+
+fn scan(root: &Path) -> BTreeMap<String, Stamp> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "toml") {
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let stamp = entry
+                    .metadata()
+                    .map_or((0, None), |m| (m.len(), m.modified().ok()));
+                out.insert(name, stamp);
+            }
+        }
+    }
+    out
+}
+
+impl SourceWatcher {
+    /// Watches the root, starting from its current files.
+    pub fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            stamps: scan(root),
+        }
+    }
+
+    /// The files changed since the last poll: each with its new text, or `None` if removed.
+    pub fn poll(&mut self) -> Vec<(String, Option<String>)> {
+        let now = scan(&self.root);
+        let mut changed = Vec::new();
+        for (name, stamp) in &now {
+            if self.stamps.get(name) != Some(stamp) {
+                // A file being written may fail to read; the next poll sees it again.
+                match std::fs::read_to_string(self.root.join(name)) {
+                    Ok(text) => changed.push((name.clone(), Some(text))),
+                    Err(_) => continue,
+                }
+            }
+        }
+        for name in self.stamps.keys() {
+            if !now.contains_key(name) {
+                changed.push((name.clone(), None));
+            }
+        }
+        self.stamps = now;
+        changed
+    }
+}
+
+type Key = (String, String);
+
+/// The active data content of a development build, with the source text it came from.
+#[derive(Debug, Default)]
+pub struct ContentStore {
+    files: BTreeMap<String, String>,
+    active: BTreeMap<Key, Checked>,
+    failed: BTreeSet<String>,
+}
+
+/// What one reload batch did.
+#[derive(Debug, Default)]
+pub struct ReloadReport {
+    /// Entries added or changed.
+    pub applied: Vec<Key>,
+    /// Entries removed from the game.
+    pub removed: Vec<Key>,
+    /// Every error: entries that kept their previous version, files that didn't parse, and
+    /// removals other content still needs.
+    pub errors: Vec<ContentError>,
+}
+
+/// The value a variable starts with: its default, or a reference variable's default entry.
+pub fn initial_value(var: &Variable) -> Value {
+    match var.ty {
+        Type::Entry(_) | Type::SubEntry(_) => var
+            .default
+            .get("default")
+            .cloned()
+            .unwrap_or_else(|| var.default.clone()),
+        _ => var.default.clone(),
+    }
+}
+
+fn is_syntax_error(e: &ContentError) -> bool {
+    e.location.entry().is_empty() && e.message.starts_with("syntax error")
+}
+
+impl ContentStore {
+    /// Loads content from sources: invalid entries are dropped and reported (ENG-DATA,
+    /// Validation and invalid content).
+    pub fn load(
+        files: Vec<(String, String)>,
+        kinds: &KindRegistry,
+        logic: &LogicRegistry,
+    ) -> (Self, Vec<ContentError>) {
+        let validated = validate(&files, kinds, logic);
+        let failed = validated
+            .errors
+            .iter()
+            .map(|e| e.location.file().to_owned())
+            .collect();
+        let store = Self {
+            files: files.into_iter().collect(),
+            active: validated.entries,
+            failed,
+        };
+        (store, validated.errors)
+    }
+
+    /// The active entry of a kind and ID.
+    pub fn get(&self, kind: &str, id: &str) -> Option<&Checked> {
+        self.active.get(&(kind.to_owned(), id.to_owned()))
+    }
+
+    /// Every active entry.
+    pub fn entries(&self) -> impl Iterator<Item = &Checked> {
+        self.active.values()
+    }
+
+    /// The files that failed and are retried with the next batch.
+    pub fn failed_files(&self) -> &BTreeSet<String> {
+        &self.failed
+    }
+
+    /// Applies one reload batch as one unit: each file with its new text, or `None` if it
+    /// was removed. Files that failed earlier are parsed again with it (ENG-DATA-052).
+    pub fn reload(
+        &mut self,
+        batch: Vec<(String, Option<String>)>,
+        kinds: &KindRegistry,
+        logic: &LogicRegistry,
+    ) -> ReloadReport {
+        let mut files = self.files.clone();
+        let mut to_parse: BTreeSet<String> = std::mem::take(&mut self.failed);
+        for (name, text) in batch {
+            match text {
+                Some(t) => {
+                    files.insert(name.clone(), t);
+                }
+                None => {
+                    files.remove(&name);
+                }
+            }
+            to_parse.insert(name);
+        }
+        let mut report = ReloadReport::default();
+        let mut failed = BTreeSet::new();
+        let old: BTreeMap<Key, Entry> = self
+            .active
+            .iter()
+            .map(|(k, c)| (k.clone(), c.entry.clone()))
+            .collect();
+        // Entries of untouched files stay as they are.
+        let mut candidate: BTreeMap<Key, Entry> = old
+            .iter()
+            .filter(|(_, e)| !to_parse.contains(&e.file))
+            .map(|(k, e)| (k.clone(), e.clone()))
+            .collect();
+        let keep_old_of = |file: &str, candidate: &mut BTreeMap<Key, Entry>| {
+            for (k, e) in old.iter().filter(|(_, e)| e.file == file) {
+                candidate.entry(k.clone()).or_insert_with(|| e.clone());
+            }
+        };
+        for name in to_parse.iter().filter(|n| files.contains_key(*n)) {
+            let parsed = parse_file(name, &files[name], kinds);
+            if parsed.errors.iter().any(is_syntax_error) {
+                // A syntax error keeps every entry of the file as it was (ENG-DATA-035).
+                keep_old_of(name, &mut candidate);
+                report.errors.extend(parsed.errors);
+                failed.insert(name.clone());
+                continue;
+            }
+            for e in parsed.errors {
+                // An entry that fails the schema keeps its previous version.
+                if let Some((k, prev)) = old.iter().find(|(k, _)| k.1 == e.location.entry()) {
+                    candidate.entry(k.clone()).or_insert_with(|| prev.clone());
+                }
+                report.errors.push(e);
+                failed.insert(name.clone());
+            }
+            for entry in parsed.entries {
+                let key = (entry.kind.clone(), entry.id.clone());
+                match candidate.get(&key) {
+                    Some(other) => {
+                        report.errors.push(ContentError {
+                            location: entry.location(),
+                            message: format!(
+                                "the `{}` entry `{}` already exists at {}, {}",
+                                entry.kind, entry.id, other.file, other.position
+                            ),
+                        });
+                        failed.insert(name.clone());
+                    }
+                    None => {
+                        candidate.insert(key, entry);
+                    }
+                }
+            }
+        }
+        let texts: Vec<(String, String)> =
+            files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let validated = loop {
+            let v = validate_entries(&candidate, Vec::new(), &texts, kinds, logic);
+            let failing: Vec<Key> = candidate
+                .keys()
+                .filter(|k| !v.entries.contains_key(*k))
+                .cloned()
+                .collect();
+            let removed: Vec<Key> = old
+                .keys()
+                .filter(|k| !candidate.contains_key(*k))
+                .cloned()
+                .collect();
+            let mut changed = false;
+            for key in failing {
+                let errors: Vec<&ContentError> = v
+                    .errors
+                    .iter()
+                    .filter(|e| e.location.entry() == key.1)
+                    .collect();
+                // A removed entry that this one still refers to stays (ENG-DATA-039).
+                let needed: Vec<&Key> = removed
+                    .iter()
+                    .filter(|r| {
+                        errors
+                            .iter()
+                            .any(|e| e.message.contains(&format!("`{}`", r.1)))
+                    })
+                    .collect();
+                if !needed.is_empty() {
+                    for r in needed {
+                        let prev = &old[r];
+                        report.errors.push(ContentError {
+                            location: prev.location(),
+                            message: format!(
+                                "the `{}` entry `{}` was removed from its file, but the `{}` entry `{}` still refers to it, so it stays",
+                                r.0, r.1, key.0, key.1
+                            ),
+                        });
+                        failed.insert(prev.file.clone());
+                        candidate.insert(r.clone(), prev.clone());
+                    }
+                    changed = true;
+                    continue;
+                }
+                if candidate.get(&key) != old.get(&key) {
+                    // An invalid edit keeps the previous version (ENG-DATA-015).
+                    report.errors.extend(errors.into_iter().cloned());
+                    if let Some(entry) = candidate.get(&key) {
+                        failed.insert(entry.file.clone());
+                    }
+                    match old.get(&key) {
+                        Some(prev) => candidate.insert(key, prev.clone()),
+                        None => candidate.remove(&key),
+                    };
+                    changed = true;
+                }
+            }
+            if !changed {
+                // Entries that still fail can't be helped by this batch: they are dropped.
+                for e in &v.errors {
+                    if !report.errors.contains(e) {
+                        report.errors.push(e.clone());
+                    }
+                }
+                break v;
+            }
+        };
+        for (key, checked) in &validated.entries {
+            if self.active.get(key).map(|c| &c.entry) != Some(&checked.entry) {
+                report.applied.push(key.clone());
+            }
+        }
+        report.removed = self
+            .active
+            .keys()
+            .filter(|k| !validated.entries.contains_key(*k))
+            .cloned()
+            .collect();
+        self.files = files;
+        self.active = validated.entries;
+        self.failed = failed;
+        report
+    }
+
+    /// Resolves running state that points at an entry and, optionally, one of its
+    /// sub-entries, by ID: `Ok` if both still exist, so it continues under the new
+    /// definition; otherwise the warning to log as it ends (ENG-DATA, Hot reload).
+    pub fn resolve(&self, kind: &str, id: &str, sub: Option<&str>) -> Result<(), String> {
+        let Some(entry) = self.get(kind, id) else {
+            return Err(format!(
+                "the running state of the `{kind}` entry `{id}` ends: the entry is gone"
+            ));
+        };
+        match sub {
+            Some(s) if !entry.entry.sub_entries.iter().any(|x| x.id == s) => Err(format!(
+                "the running state of the `{kind}` entry `{id}` ends: its sub-entry `{s}` is gone"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Brings variable values in line with the current content: a removed variable is
+    /// dropped, a retyped one resets to its default, and a reference variable whose entry
+    /// is gone resets to its default, each with one warning (ENG-DATA-020, ENG-DATA-059).
+    /// `before` holds the variable declarations the values were made under.
+    pub fn reconcile_vars(
+        &self,
+        before: &[Variable],
+        values: &mut BTreeMap<String, Value>,
+    ) -> Vec<String> {
+        let now: BTreeMap<&str, &Variable> = self
+            .active
+            .values()
+            .flat_map(|c| c.vars.iter())
+            .map(|v| (v.full_name.as_str(), v))
+            .collect();
+        let mut warnings = Vec::new();
+        for old in before {
+            let name = old.full_name.as_str();
+            match now.get(name) {
+                None => {
+                    if values.remove(name).is_some() {
+                        warnings.push(format!(
+                            "the variable `{name}` was removed; its value is dropped"
+                        ));
+                    }
+                }
+                Some(var) if var.ty != old.ty => {
+                    values.insert(name.to_owned(), initial_value(var));
+                    warnings.push(format!(
+                        "the variable `{name}` changed its type; it is reset to its default"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        for var in now.values() {
+            let Type::Entry(kind) = &var.ty else {
+                continue;
+            };
+            let Some(ValueKind::String(held)) = values.get(&var.full_name).map(|v| &v.kind) else {
+                continue;
+            };
+            if self.get(kind, held).is_none() {
+                let held = held.clone();
+                values.insert(var.full_name.clone(), initial_value(var));
+                warnings.push(format!(
+                    "the variable `{}` held `{held}`, which is gone; it is reset to its default",
+                    var.full_name
+                ));
+            }
+        }
+        warnings
+    }
+}
+
+#[cfg(test)]
+mod tests;

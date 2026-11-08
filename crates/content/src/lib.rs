@@ -11,6 +11,7 @@ pub mod lines;
 pub mod logic;
 pub mod mod_cook;
 pub mod parse;
+pub mod reload;
 mod robust;
 pub mod schema;
 pub mod stack;
@@ -35,6 +36,9 @@ pub use logic::{
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
 pub use parse::{ContentError, Entry, KEYWORDS, ParsedFile, SubEntry, is_valid_id, parse_file};
+pub use reload::{
+    BatchWindow, ContentStore, LONGEST, QUIET, ReloadReport, SourceWatcher, initial_value,
+};
 pub use schema::{
     CONDITION_KIND, CheckFn, ContentKind, Field, FieldType, KindRegistry, RESERVED_KEYS, Schema,
     VARS_KIND,

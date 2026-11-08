@@ -10,6 +10,7 @@ pub mod logic;
 pub mod parse;
 mod robust;
 pub mod schema;
+pub mod stack;
 pub mod strings;
 pub mod validate;
 pub mod value;
@@ -28,5 +29,6 @@ pub use parse::{ContentError, Entry, KEYWORDS, ParsedFile, SubEntry, is_valid_id
 pub use schema::{
     CONDITION_KIND, ContentKind, Field, FieldType, KindRegistry, RESERVED_KEYS, Schema, VARS_KIND,
 };
-pub use validate::{Checked, Validated, Variable, validate};
+pub use stack::{Layer, ModStatus, StackReport, validate_stack};
+pub use validate::{Checked, Validated, Variable, validate, validate_entries};
 pub use value::{Value, ValueKind};

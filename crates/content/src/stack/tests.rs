@@ -1,0 +1,328 @@
+use super::*;
+use crate::logic::Type;
+use crate::schema::{ContentKind, Field};
+use crate::value::ValueKind;
+
+fn kinds() -> KindRegistry {
+    let mut kinds = KindRegistry::with_engine_kinds();
+    kinds.register(ContentKind {
+        name: "item".to_owned(),
+        schema: Schema::new(vec![
+            Field::optional("value", FieldType::Int),
+            Field::optional(
+                "stats",
+                FieldType::Table(Schema::new(vec![
+                    Field::optional("damage", FieldType::Int),
+                    Field::optional("speed", FieldType::Int),
+                ])),
+            ),
+        ]),
+        cook_version: 1,
+    });
+    kinds.register(ContentKind {
+        name: "quest".to_owned(),
+        schema: Schema::new(vec![
+            Field::optional("reward", FieldType::EntryRef("item".to_owned())),
+            Field::optional("when", FieldType::Condition),
+            Field::optional(
+                "steps",
+                FieldType::SubEntries(Schema::new(vec![Field::optional("goal", FieldType::Text)])),
+            ),
+        ]),
+        cook_version: 1,
+    });
+    kinds
+}
+
+fn logic() -> LogicRegistry {
+    let mut r = LogicRegistry::new();
+    r.query("hour", vec![], Type::Int);
+    r
+}
+
+fn game(files: &[(&str, &str)]) -> Layer {
+    Layer {
+        mod_id: None,
+        files: files
+            .iter()
+            .map(|(f, t)| ((*f).to_owned(), (*t).to_owned()))
+            .collect(),
+    }
+}
+
+fn modded(id: &str, files: &[(&str, &str)]) -> Layer {
+    Layer {
+        mod_id: Some(id.to_owned()),
+        files: files
+            .iter()
+            .map(|(f, t)| (format!("mods/{id}/{f}"), (*t).to_owned()))
+            .collect(),
+    }
+}
+
+const ITEMS: &str = "[[item]]\nid = \"sword\"\nvalue = 10\nstats = { damage = 5, speed = 3 }\n";
+
+fn value(report: &StackReport, id: &str) -> Option<i64> {
+    match report
+        .content
+        .get("item", id)?
+        .entry
+        .fields
+        .get("value")?
+        .kind
+    {
+        ValueKind::Int(v) => Some(v),
+        _ => None,
+    }
+}
+
+// req: ENG-DATA-009, ENG-DATA-033
+#[test]
+fn a_mod_with_invalid_content_is_disabled_whole() {
+    let mut text = String::new();
+    for i in 0..10 {
+        text.push_str(&format!("[[item]]\nid = \"m{i}\"\nvalue = {i}\n"));
+    }
+    text.push_str("[[item]]\nid = \"broken\"\nvalue = \"lots\"\n");
+    let report = validate_stack(
+        &[
+            game(&[("items.toml", ITEMS)]),
+            modded("bad_mod", &[("items.toml", &text)]),
+        ],
+        &kinds(),
+        &logic(),
+    );
+    assert_eq!(
+        report.content.entries.len(),
+        1,
+        "none of the mod's 11 entries is active"
+    );
+    let status = &report.mods[0];
+    assert_eq!((status.mod_id.as_str(), status.active), ("bad_mod", false));
+    assert_eq!(status.errors.len(), 1);
+    assert_eq!(status.errors[0].location.entry(), "broken");
+    assert_eq!(status.errors[0].location.mod_id(), Some("bad_mod"));
+}
+
+// req: ENG-DATA-010, ENG-DATA-041
+#[test]
+fn a_mod_refers_to_earlier_content_only_and_falls_with_a_disabled_one() {
+    let a = modded(
+        "mod_a",
+        &[("items.toml", "[[item]]\nid = \"relic\"\nvalue = 5\n")],
+    );
+    let b = modded(
+        "mod_b",
+        &[(
+            "quests.toml",
+            "[[quest]]\nid = \"find\"\nreward = \"relic\"\n\n[[quest]]\nid = \"also\"\nreward = \"sword\"\n",
+        )],
+    );
+    // A before B: both cook.
+    let report = validate_stack(
+        &[game(&[("items.toml", ITEMS)]), a.clone(), b.clone()],
+        &kinds(),
+        &logic(),
+    );
+    assert!(report.mods.iter().all(|m| m.active), "{:?}", report.mods);
+    // B before A: B can't see A's entry.
+    let report = validate_stack(
+        &[game(&[("items.toml", ITEMS)]), b.clone(), a],
+        &kinds(),
+        &logic(),
+    );
+    assert!(!report.mods[0].active && report.mods[1].active);
+    assert!(report.mods[0].errors[0].message.contains("`relic`"));
+    // A invalid: B is disabled too, naming A.
+    let bad_a = modded(
+        "mod_a",
+        &[("items.toml", "[[item]]\nid = \"relic\"\nvalue = \"five\"\n")],
+    );
+    let report = validate_stack(
+        &[game(&[("items.toml", ITEMS)]), bad_a, b],
+        &kinds(),
+        &logic(),
+    );
+    assert!(!report.mods[0].active && !report.mods[1].active);
+    assert!(
+        report.mods[1].errors[0].message.contains("`mod_a`"),
+        "{}",
+        report.mods[1].errors[0]
+    );
+}
+
+// req: ENG-DATA-023, ENG-DATA-038
+#[test]
+fn adding_an_existing_entry_without_a_marker_is_invalid_naming_both() {
+    let clash = modded(
+        "clash",
+        &[("items.toml", "[[item]]\nid = \"sword\"\nvalue = 99\n")],
+    );
+    let report = validate_stack(&[game(&[("items.toml", ITEMS)]), clash], &kinds(), &logic());
+    assert!(!report.mods[0].active);
+    let text = report.mods[0].errors[0].to_string();
+    assert!(
+        text.contains("mods/clash/items.toml") && text.contains("items.toml, line 2"),
+        "{text}"
+    );
+    assert_eq!(
+        value(&report, "sword"),
+        Some(10),
+        "the game's item stays unchanged"
+    );
+    // Two mods each adding `relic`: the later one is invalid.
+    let one = modded(
+        "one",
+        &[("i.toml", "[[item]]\nid = \"relic\"\nvalue = 1\n")],
+    );
+    let two = modded(
+        "two",
+        &[("i.toml", "[[item]]\nid = \"relic\"\nvalue = 2\n")],
+    );
+    let report = validate_stack(&[game(&[]), one, two], &kinds(), &logic());
+    assert!(report.mods[0].active && !report.mods[1].active);
+    let text = report.mods[1].errors[0].to_string();
+    assert!(
+        text.contains("mods/one/i.toml") && text.contains("mods/two/i.toml"),
+        "{text}"
+    );
+}
+
+// req: ENG-DATA-024
+#[test]
+fn a_replace_marker_with_nothing_to_replace_is_invalid() {
+    let typo = modded(
+        "typo",
+        &[(
+            "i.toml",
+            "[[item]]\nid = \"swrod\"\nreplace = true\nvalue = 1\n",
+        )],
+    );
+    let report = validate_stack(&[game(&[("items.toml", ITEMS)]), typo], &kinds(), &logic());
+    assert!(!report.mods[0].active);
+    assert_eq!(report.mods[0].errors[0].location.entry(), "swrod");
+}
+
+// req: ENG-DATA-025
+#[test]
+fn a_replace_marker_in_the_games_content_is_invalid() {
+    let report = validate_stack(
+        &[game(&[(
+            "items.toml",
+            "[[item]]\nid = \"sword\"\nreplace = true\nvalue = 1\n",
+        )])],
+        &kinds(),
+        &logic(),
+    );
+    assert_eq!(report.content.errors.len(), 1);
+    assert_eq!(report.content.errors[0].location.entry(), "sword");
+}
+
+#[test]
+fn a_replacement_replaces_and_a_patch_merges() {
+    let replace = modded(
+        "rep",
+        &[(
+            "i.toml",
+            "[[item]]\nid = \"sword\"\nreplace = true\nvalue = 50\n",
+        )],
+    );
+    let report = validate_stack(
+        &[game(&[("items.toml", ITEMS)]), replace],
+        &kinds(),
+        &logic(),
+    );
+    assert_eq!(value(&report, "sword"), Some(50));
+    assert!(
+        report
+            .content
+            .get("item", "sword")
+            .unwrap()
+            .entry
+            .fields
+            .get("stats")
+            .is_none()
+    );
+    // A patch changes only what it names, key by key, and merges sub-entries by ID.
+    let patch = modded(
+        "pat",
+        &[(
+            "i.toml",
+            "[[item]]\nid = \"sword\"\npatch = true\nstats = { damage = 8 }\n",
+        )],
+    );
+    let report = validate_stack(&[game(&[("items.toml", ITEMS)]), patch], &kinds(), &logic());
+    let fields = &report.content.get("item", "sword").unwrap().entry.fields;
+    assert_eq!(value(&report, "sword"), Some(10));
+    let stats = fields.get("stats").unwrap();
+    assert_eq!(
+        stats.get("damage").map(|v| &v.kind),
+        Some(&ValueKind::Int(8))
+    );
+    assert_eq!(
+        stats.get("speed").map(|v| &v.kind),
+        Some(&ValueKind::Int(3))
+    );
+}
+
+// req: ENG-DATA-053
+#[test]
+fn a_mod_replacing_a_named_condition_affects_the_games_entries_that_use_it() {
+    let base = game(&[
+        (
+            "c.toml",
+            "[[condition]]\nid = \"is_night\"\nwhen = 'hour() > 20'\n",
+        ),
+        ("q.toml", "[[quest]]\nid = \"smith\"\nwhen = 'is_night'\n"),
+    ]);
+    let night = modded(
+        "night",
+        &[(
+            "c.toml",
+            "[[condition]]\nid = \"is_night\"\nreplace = true\nwhen = 'hour() > 18'\n",
+        )],
+    );
+    let report = validate_stack(&[base, night], &kinds(), &logic());
+    assert!(report.mods[0].active);
+    // The quest's condition stays a reference; the condition it names is the mod's.
+    let quest = report.content.get("quest", "smith").unwrap();
+    assert!(
+        matches!(quest.conditions[0].1.tree, crate::logic::Compiled::Named(ref n) if n == "is_night")
+    );
+    let condition = report.content.get("condition", "is_night").unwrap();
+    assert!(condition.entry.file.starts_with("mods/night/"));
+}
+
+// req: ENG-DATA-054
+#[test]
+fn a_mod_that_breaks_a_use_by_game_content_is_disabled_naming_it() {
+    let base = game(&[
+        (
+            "q.toml",
+            "[[quest]]\nid = \"smith\"\nvars = { tries = 0 }\n",
+        ),
+        (
+            "d.toml",
+            "[[quest]]\nid = \"talk\"\nwhen = 'quest.smith.tries > 2'\n",
+        ),
+    ]);
+    let retype = modded(
+        "retype",
+        &[(
+            "q.toml",
+            "[[quest]]\nid = \"smith\"\nreplace = true\nvars = { tries = false }\n",
+        )],
+    );
+    let report = validate_stack(&[base, retype], &kinds(), &logic());
+    assert!(!report.mods[0].active);
+    assert!(
+        report.mods[0]
+            .errors
+            .iter()
+            .any(|e| e.location.entry() == "talk"),
+        "{:?}",
+        report.mods[0].errors
+    );
+    // The game's own content is unchanged.
+    assert!(report.content.get("quest", "talk").is_some());
+}

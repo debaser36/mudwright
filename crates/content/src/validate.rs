@@ -374,6 +374,22 @@ pub fn validate(
     logic: &LogicRegistry,
 ) -> Validated {
     let root = check_root(files, kinds);
+    validate_entries(&root.entries, root.errors, files, kinds, logic)
+}
+
+/// Stages 3 to 6 over entries already through stages 1 and 2, with the errors those
+/// stages found; `files` gives the texts that positions point into.
+pub fn validate_entries(
+    entries: &BTreeMap<(String, String), Entry>,
+    early: Vec<ContentError>,
+    files: &[(String, String)],
+    kinds: &KindRegistry,
+    logic: &LogicRegistry,
+) -> Validated {
+    let root = crate::index::RootReport {
+        entries: entries.clone(),
+        errors: early,
+    };
     let mut p = Pipeline {
         texts: files
             .iter()

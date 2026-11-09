@@ -428,6 +428,8 @@ fn check_value(
                 check_value(cx, entry, inner, v, subs, field);
             }
         }
+        // The kind's check function knows the components and their forms.
+        (FieldType::Components, ValueKind::Table(_)) => {}
         _ => wrong(cx),
     }
 }

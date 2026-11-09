@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 use mudwright_assets::{AssetRef, Assets, LoadGroup, Priority};
 use mudwright_content::{Checked, Value, ValueKind};
 use mudwright_core::math::{EulerRot, Quat, Vec3};
+use mudwright_core::serial::EntryRef;
 use mudwright_core::{JobClass, WorkerPool};
 use mudwright_ecs::{Entity, Transform, World};
 
 use crate::area::{AreaInfo, AreaTable, Relation};
+use crate::define::{Definition, Definitions};
 use crate::ids::placed_id;
 
 /// The component of a spawned persistent entity: its persistent ID.
@@ -122,6 +124,8 @@ struct Placed {
     id: u64,
     transform: Transform,
     parent: Option<u64>,
+    /// The defining entry its `defines` names.
+    defines: Option<String>,
 }
 
 pub(crate) struct Area {
@@ -221,6 +225,10 @@ fn placed_entities(entry: &Checked) -> Vec<Placed> {
                 id: placed_id(id, name),
                 transform,
                 parent,
+                defines: item
+                    .get("defines")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             },
             depth(name),
         ));
@@ -258,6 +266,10 @@ pub struct Streaming {
     /// The stored records as capture shares them, brought up to date from the changes
     /// since the last capture.
     pub(crate) cache: RefCell<StoredCache>,
+    /// The definitions of the defining entries (ENG-ENT, Entity definitions).
+    definitions: Arc<Definitions>,
+    /// The defining entries of live entities spawned during play.
+    pub(crate) spawned_entries: HashMap<u64, EntryRef>,
 }
 
 /// What capture keeps between captures: the stored records, the destroyed record, and the
@@ -292,7 +304,63 @@ impl Streaming {
             known_placed: None,
             counter: u64::MAX,
             cache: RefCell::default(),
+            definitions: Arc::default(),
+            spawned_entries: HashMap::new(),
         }
+    }
+
+    /// Sets the definitions that spawning reads.
+    pub fn set_definitions(&mut self, definitions: Arc<Definitions>) {
+        self.definitions = definitions;
+    }
+
+    /// The definitions that spawning reads.
+    pub fn definitions(&self) -> &Arc<Definitions> {
+        &self.definitions
+    }
+
+    /// Gives a new entity the components of its definition.
+    fn apply_definition(world: &mut World, e: Entity, def: &Definition) {
+        for (name, value) in &def.components {
+            if let Err(err) = world.deserialize_component(e, name, value) {
+                log::warn!("`{}`: {err}", def.entry.id);
+            }
+        }
+    }
+
+    /// Spawns an entity from a defining entry during play, as [`spawn_at`] does, with its
+    /// definition's components (ENG-ENT-001). `id` is a fresh spawned ID from the world
+    /// state's counter. `None` if no such entry is defined.
+    ///
+    /// [`spawn_at`]: Self::spawn_at
+    pub fn spawn_defined(
+        &mut self,
+        world: &mut World,
+        id: u64,
+        entry: &EntryRef,
+        transform: Transform,
+    ) -> Option<Entity> {
+        let def = self.definitions.get(entry)?.clone();
+        let e = self.spawn_at(world, id, transform);
+        Self::apply_definition(world, e, &def);
+        self.spawned_entries.insert(id, entry.clone());
+        Some(e)
+    }
+
+    /// The defining entry of an entity: a placed entity's `defines`, or the entry a spawned
+    /// one came from.
+    pub fn entry_of(&self, id: u64) -> Option<EntryRef> {
+        if let Some(p) = self.content_placed(id) {
+            return p
+                .defines
+                .as_deref()
+                .and_then(|d| self.definitions.named(d))
+                .map(|d| d.entry.clone());
+        }
+        self.spawned_entries
+            .get(&id)
+            .cloned()
+            .or_else(|| self.extras.get(&id).and_then(|x| x.entry.clone()))
     }
 
     /// The area table.
@@ -688,9 +756,16 @@ impl Streaming {
                 None => return,
             },
         };
+        let def = placed
+            .and_then(|p| p.defines.as_deref())
+            .and_then(|d| self.definitions.named(d))
+            .cloned();
         let e = world.spawn();
         world.insert(e, Persistent(id));
         world.insert(e, transform);
+        if let Some(def) = def {
+            Self::apply_definition(world, e, &def);
+        }
         if let Some(parent) = placed.and_then(|p| p.parent)
             && let Some(&pe) = self.entities.get(&parent)
         {
@@ -761,26 +836,28 @@ impl Streaming {
             self.store_one(world, area, a, cid);
         }
         let transform = world.get::<Transform>(e).map(|t| *t);
+        let content = self.content_values(id);
         let extra = StoredExtra {
             components: world
                 .serialize_entity(e)
                 .into_iter()
-                .filter(|(n, _)| *n != "transform")
+                .filter(|(n, v)| {
+                    *n != "transform" && !content.iter().any(|(c, cv)| c == n && cv == v)
+                })
                 .map(|(n, v)| (n.to_owned(), v))
                 .collect(),
             lost: Vec::new(),
             parent: world
                 .parent(e)
                 .and_then(|p| world.get::<Persistent>(p).map(|p| p.0)),
-            entry: None,
+            entry: self.spawned_entries.remove(&id),
             carrier: None,
         };
         let present: Vec<&str> = world.serialize_entity(e).iter().map(|(n, _)| *n).collect();
         let lost: Vec<String> = self
             .content_components(id)
             .into_iter()
-            .filter(|n| !present.contains(n))
-            .map(str::to_owned)
+            .filter(|n| !present.contains(&n.as_str()))
             .collect();
         let extra = StoredExtra { lost, ..extra };
         world.despawn(e);
@@ -1016,14 +1093,26 @@ impl Streaming {
         self.content_placed(id).map(|p| p.transform)
     }
 
-    /// The serializable components content gives an entity: a placed entity's transform,
-    /// until defining entries give more (ENG-ENT).
-    pub fn content_components(&self, id: u64) -> Vec<&'static str> {
-        if self.content_placed(id).is_some() {
-            vec!["transform"]
-        } else {
-            Vec::new()
+    /// The serializable components content gives an entity, with their values: a placed
+    /// entity's transform, and its defining entry's components.
+    pub fn content_values(&self, id: u64) -> Vec<(String, mudwright_core::serial::Value)> {
+        use mudwright_core::serial::Serial;
+        let mut out = Vec::new();
+        if let Some(p) = self.content_placed(id) {
+            out.push(("transform".to_owned(), p.transform.to_value()));
         }
+        if let Some(def) = self.entry_of(id).and_then(|e| self.definitions.get(&e)) {
+            out.extend(def.components.iter().cloned());
+        }
+        out
+    }
+
+    /// The names of the serializable components content gives an entity.
+    pub fn content_components(&self, id: u64) -> Vec<String> {
+        self.content_values(id)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
     }
 
     /// The persistent parent content gives a placed entity.
@@ -1043,6 +1132,15 @@ impl Streaming {
     /// ones it lost, its parent, and then the entities it carries, which spawn with it.
     pub(crate) fn apply_extra(&mut self, world: &mut World, id: u64, e: Entity) {
         if let Some(extra) = self.extras.remove(&id) {
+            // A spawned entity's definition comes first; its saved components override.
+            if let Some(entry) = &extra.entry
+                && !crate::state::is_placed(id)
+            {
+                if let Some(def) = self.definitions.get(entry).cloned() {
+                    Self::apply_definition(world, e, &def);
+                }
+                self.spawned_entries.insert(id, entry.clone());
+            }
             for (name, value) in &extra.components {
                 // A field the save lacks takes content's value, or the field's default
                 // where content gives none.
@@ -1110,6 +1208,7 @@ impl Streaming {
     /// Destroys a persistent entity: despawned if live, and in the destroyed record for good.
     pub fn destroy(&mut self, world: &mut World, id: u64) {
         self.extras.remove(&id);
+        self.spawned_entries.remove(&id);
         if let Some(e) = self.entities.remove(&id) {
             world.despawn(e);
         }

@@ -58,6 +58,10 @@ fn merge(base: &Value, patch: &Value, schema: &Schema) -> Value {
                 *old = match ty {
                     Some(FieldType::Table(s)) => merge(old, value, s),
                     Some(FieldType::Map(elem)) => merge_map(old, value, elem),
+                    // Component by component, and each component's fields by key.
+                    Some(FieldType::Components) => {
+                        merge_map(old, value, &FieldType::Table(Schema::default()))
+                    }
                     Some(FieldType::SubEntries(s)) => merge_subs(old, value, s),
                     // The reserved `vars` table merges key by key too.
                     None if key == "vars" => merge(old, value, &Schema::default()),

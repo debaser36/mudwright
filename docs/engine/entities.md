@@ -42,6 +42,8 @@ items = [
 ]
 ```
 
+In a `components` table, a component's value is a table of its fields, a field left out takes the component's default, and an unknown component name, an unknown field, or a value that doesn't fit the field's type is invalid content. A field that refers to an entity or an entry can't be set there; game systems set it at run time.
+
 A defining entry is a template: it can be placed or spawned any number of times. An entry with `unique = true` is a **unique entry**: its entity exists once, the cooker rejects a second placement, and content can name that entity by the entry ID.
 
 So one kind covers the smith and ten bandits, at the cost of one more rule to learn.

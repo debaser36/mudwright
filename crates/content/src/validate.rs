@@ -499,6 +499,18 @@ pub fn validate_entries(
         }
     }
     // Stage 5 too: checks across the entries of a kind.
+    {
+        let all: Vec<&Entry> = checked.values().map(|c| &c.entry).collect();
+        let mut found = Vec::new();
+        for check in kinds.checks_kinds() {
+            found.extend(check(&all));
+        }
+        for (kind, e) in found {
+            if let Some(c) = checked.get(&(kind, e.id.clone())) {
+                p.fail(&c.entry, e.at, e.message);
+            }
+        }
+    }
     for (kind, check) in kinds.checks_across() {
         let entries: Vec<&Entry> = checked
             .values()

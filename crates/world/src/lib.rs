@@ -6,6 +6,7 @@ pub mod area;
 pub mod bound;
 pub mod bounds;
 pub mod check;
+pub mod define;
 pub mod effects;
 pub mod holder;
 pub mod ids;
@@ -29,6 +30,10 @@ pub use bound::{BoundCheck, OutOfBoundsHook};
 pub use bounds::{Aabb, BOUND};
 pub use check::{
     CheckedSave, Current, Declared, Migrating, Migration, ModChanges, check_save, resolve,
+};
+pub use define::{
+    BOUND_NAMES, CHARACTER_KIND, ComponentTypes, Definition, Definitions, EntityKinds, ITEM_KIND,
+    PLAYER_NAME, SLOT_KIND, character_kind, item_kind, slot_kind,
 };
 pub use effects::{
     DEFERRED_LIMIT, DEFERRED_WARNING, Effect, EffectCx, EffectFn, EffectQueue, LogicFns, QueryFn,

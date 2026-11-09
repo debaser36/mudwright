@@ -96,6 +96,7 @@ Schema field types form a closed set, which the editor's generic inspector (ENG-
 | List | Array of one element type; a list of sub-entries is an array of tables | Schema |
 | Table | Inline or standard table with its own fields | Schema |
 | Map | Table whose keys are names the kind's check function validates, such as `actions` in `bindings` | Schema and Kind |
+| Component table | Table of components by registered name, each value in its component's form, such as `components` in a defining entry (ENG-ARCH-015) | Schema and Kind |
 
 Player-visible text holds the default language inline, and its key derives from the kind, entry ID, sub-entry ID, and field (ENG-GOAL, Other capabilities); ENG-LOC defines the rest.
 

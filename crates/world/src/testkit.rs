@@ -106,8 +106,15 @@ impl Fixture {
         stack.push(Package::open(&path).unwrap());
         let stack = Arc::new(stack);
         let assets = Assets::new(Arc::new(asset_kinds()), stack.clone());
+        let mut world = World::new();
+        register_components(&mut world);
+        register(&mut world);
+        world.end_startup();
         let mut kinds = KindRegistry::with_engine_kinds();
         register_world_kinds(&mut kinds, Arc::new(NoBounds));
+        let entity_kinds =
+            crate::define::EntityKinds::new(crate::define::ComponentTypes::of(&world));
+        entity_kinds.register(&mut kinds);
         let files = vec![
             (
                 "r.toml".to_owned(),
@@ -120,6 +127,7 @@ impl Fixture {
         let tables = area_tables(v.entries.values(), &NoBounds);
         let table = tables.get("vale").cloned().unwrap_or_default();
         let active = table.areas.keys().cloned().collect();
+        let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
         let entries: BTreeMap<String, Checked> = v
             .entries
             .into_iter()
@@ -127,10 +135,8 @@ impl Fixture {
             .map(|((_, id), c)| (id, c))
             .collect();
         let places: Places = Arc::new(entries.clone());
-        let mut world = World::new();
-        register_components(&mut world);
-        register(&mut world);
-        world.end_startup();
+        let mut streaming = Streaming::new(table, active);
+        streaming.set_definitions(definitions);
         Self {
             dir,
             pool: WorkerPool::with_logical_cores(4),
@@ -139,7 +145,7 @@ impl Fixture {
             world,
             places,
             entries,
-            streaming: Streaming::new(table, active),
+            streaming,
             tables,
         }
     }

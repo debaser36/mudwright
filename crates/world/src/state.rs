@@ -100,7 +100,7 @@ impl WorldState {
     }
 }
 
-fn is_placed(id: u64) -> bool {
+pub(crate) fn is_placed(id: u64) -> bool {
     id & PLACED_BIT != 0
 }
 
@@ -191,13 +191,14 @@ fn live_record(
                 c.1 = t.to_value();
             }
         }
-    } else if let Some(content) = streaming.content_transform(id)
-        && components
-            .iter()
-            .any(|(n, v)| n == "transform" && *v == content.to_value())
-    {
-        components.retain(|(n, _)| n != "transform");
     }
+    // What equals content's value isn't saved: the place entry's transform, and the
+    // defining entry's components.
+    let content = streaming.content_values(id);
+    let detached = parent_entity.is_some() && parent.is_none();
+    components.retain(|(n, v)| {
+        detached && n == "transform" || !content.iter().any(|(c, cv)| c == n && cv == v)
+    });
     let held = match streaming.holder(id) {
         Some(Holder::Player) => Held::Player,
         Some(Holder::Carried(c)) => Held::Carrier(c),
@@ -215,7 +216,6 @@ fn live_record(
         .content_components(id)
         .into_iter()
         .filter(|n| !held_now.iter().any(|(c, _)| c == n))
-        .map(str::to_owned)
         .collect();
     if components.is_empty()
         && lost.is_empty()
@@ -231,7 +231,7 @@ fn live_record(
     Some((
         EntityRecord {
             id,
-            entry: None,
+            entry: streaming.spawned_entries.get(&id).cloned(),
             parent,
             carrier,
             components,

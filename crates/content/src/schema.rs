@@ -36,6 +36,9 @@ pub enum FieldType {
     Table(Schema),
     /// A table whose keys the kind's check function validates, with values of one type.
     Map(Box<FieldType>),
+    /// A table of components by registered name, each value in its component's form,
+    /// which the kind's check function validates (ENG-ARCH-015).
+    Components,
 }
 
 impl FieldType {
@@ -53,6 +56,7 @@ impl FieldType {
             Self::Effects => "a list of effects".to_owned(),
             Self::List(_) | Self::SubEntries(_) => "a list".to_owned(),
             Self::Table(_) | Self::Map(_) => "a table".to_owned(),
+            Self::Components => "a table of components".to_owned(),
         }
     }
 }
@@ -152,11 +156,18 @@ pub struct KindError {
 pub type CheckAllFn =
     std::sync::Arc<dyn Fn(&[&crate::parse::Entry]) -> Vec<KindError> + Send + Sync>;
 
+/// A check across the active entries of every kind, for rules that relate entries of
+/// several kinds, such as a unique entry placed by a place entry: each problem with the
+/// kind of the entry it is in.
+pub type CheckKindsFn =
+    std::sync::Arc<dyn Fn(&[&crate::parse::Entry]) -> Vec<(String, KindError)> + Send + Sync>;
+
 /// The content kind registry, complete after startup.
 #[derive(Default)]
 pub struct KindRegistry {
     kinds: Vec<ContentKind>,
     checks_across: Vec<(String, CheckAllFn)>,
+    checks_kinds: Vec<CheckKindsFn>,
 }
 
 impl std::fmt::Debug for KindRegistry {
@@ -234,6 +245,16 @@ impl KindRegistry {
             "a check across entries of the unregistered kind `{kind}`"
         );
         self.checks_across.push((kind.to_owned(), check));
+    }
+
+    /// Adds a check across the entries of every kind.
+    pub fn register_check_kinds(&mut self, check: CheckKindsFn) {
+        self.checks_kinds.push(check);
+    }
+
+    /// The checks across the entries of every kind.
+    pub fn checks_kinds(&self) -> impl Iterator<Item = &CheckKindsFn> {
+        self.checks_kinds.iter()
     }
 
     /// The checks across entries, with their kinds.

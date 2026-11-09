@@ -86,17 +86,36 @@ impl ModChanges {
     }
 }
 
-/// A save that passed the check: the prepared state, ready to install.
+/// A save that passed the check: the prepared state, ready to install. Only the save check
+/// creates one, so a Loading request can't carry an unchecked save (ENG-LOOP-024).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckedSave {
+    pub(crate) state: WorldState,
+    pub(crate) listing: Listing,
+    pub(crate) mods: ModChanges,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl CheckedSave {
     /// The state to install.
-    pub state: WorldState,
+    pub fn state(&self) -> &WorldState {
+        &self.state
+    }
+
     /// The listing, which carries the playthrough the load continues.
-    pub listing: Listing,
-    /// What changed in the mods since the save.
-    pub mods: ModChanges,
+    pub fn listing(&self) -> &Listing {
+        &self.listing
+    }
+
+    /// What changed in the mods since the save, for the load screen's warning.
+    pub fn mods(&self) -> &ModChanges {
+        &self.mods
+    }
+
     /// The warnings the check logged.
-    pub warnings: Vec<String>,
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
 }
 
 fn compare_mods(saved: &[SavedMod], active: &[SavedMod]) -> ModChanges {

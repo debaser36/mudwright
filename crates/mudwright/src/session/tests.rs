@@ -250,6 +250,8 @@ impl Harness {
         let report = self.runner.frame(TICK, &mut steps);
         let _ = steps.failure;
         let mut s = self.session.borrow_mut();
+        // The save point, between step 3 and step 4.
+        s.save_point(&self.runner.states);
         let (requests, end) = s.after_step2(&self.runner.states, TICK);
         for r in requests {
             self.runner.request(r);
@@ -307,7 +309,16 @@ fn install(states: &mut States, session: &Rc<RefCell<Session>>) {
     let s = session.clone();
     states.engine_on_enter(
         StateId::LOADING,
-        Box::new(move |_| s.borrow_mut().enter_loading()),
+        Box::new(move |cx| {
+            let save = cx
+                .payload
+                .and_then(|p| p.downcast_ref::<crate::states::LoadTarget>())
+                .and_then(|t| match t {
+                    crate::states::LoadTarget::Save(c) => Some(c.clone()),
+                    crate::states::LoadTarget::NewGame => None,
+                });
+            s.borrow_mut().enter_loading_with(save);
+        }),
     );
     let s = session.clone();
     states.engine_on_enter(
@@ -1043,4 +1054,481 @@ fn post_tick_destroys_an_entity_that_leaves_the_bound() {
     );
     assert_eq!(s.reports.len(), 1, "{:?}", s.reports);
     assert!(s.reports[0].contains(&format!("{coin:#x}")));
+}
+
+mod saves {
+    use super::*;
+    use mudwright_world::{BuildInfo, SaveStore, Slot};
+
+    fn build() -> BuildInfo {
+        BuildInfo {
+            game_id: "testgame".to_owned(),
+            save_version: 2,
+            oldest_supported: 1,
+        }
+    }
+
+    fn enable(h: &Harness, dir: &Dir) {
+        h.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, build(), 3),
+            build: build(),
+            migrations: Vec::new(),
+            variables: Vec::new(),
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+    }
+
+    fn content() -> String {
+        [
+            place(
+                "home",
+                0.0,
+                "",
+                "tex/a",
+                "{ id = \"chest\", position = [3, 0, 0] }",
+            ),
+            place("far", 2000.0, "", "tex/b", ""),
+        ]
+        .concat()
+    }
+
+    fn request(h: &Harness, slot: Slot) -> Result<(), String> {
+        let states = &h.runner.states;
+        h.session.borrow_mut().request_save(slot, states)
+    }
+
+    fn settle_writes(h: &mut Harness) -> Vec<SaveOutcome> {
+        let mut out = Vec::new();
+        for _ in 0..500 {
+            h.frame();
+            let pending = h.session.borrow().pool.pending();
+            if pending > 0 {
+                h.session.borrow_mut().pool.wait_for_results(1);
+            }
+            out.extend(h.session.borrow_mut().take_save_outcomes());
+            if !h.session.borrow().saves_pending() {
+                break;
+            }
+        }
+        out
+    }
+
+    // req: ENG-LOOP-022
+    #[test]
+    fn a_save_without_a_world_or_in_exit_is_rejected() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        assert!(request(&h, Slot::Quick).unwrap_err().contains("no world"));
+        h.new_game();
+        assert!(request(&h, Slot::Quick).is_ok());
+        h.runner.request(Request::to(StateId::EXIT, "quit").0);
+        h.frame();
+        assert!(request(&h, Slot::Auto).unwrap_err().contains("exiting"));
+    }
+
+    // req: ENG-LOOP-045, ENG-LOOP-058
+    #[test]
+    fn a_request_is_pending_at_once_and_one_per_slot() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        request(&h, Slot::Quick).unwrap();
+        request(&h, Slot::Quick).unwrap();
+        request(&h, Slot::Auto).unwrap();
+        assert_eq!(
+            h.session.borrow().pending_saves(),
+            [Slot::Quick, Slot::Auto]
+        );
+        let outcomes = settle_writes(&mut h);
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes.iter().all(|o| o.result.is_ok()));
+    }
+
+    // req: ENG-LOOP-010
+    #[test]
+    fn a_save_requested_in_hold_waits_until_the_surroundings_load() {
+        let dir = Dir::new();
+        let mut h = Harness::with_read_delay(&content(), 0.0, &[], &[], Duration::from_millis(30));
+        enable(&h, &dir);
+        h.new_game();
+        h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
+        h.frame();
+        assert_eq!(h.state(), StateId::HOLD);
+        request(&h, Slot::Quick).unwrap();
+        h.frame();
+        assert_eq!(
+            h.session.borrow().pending_saves(),
+            [Slot::Quick],
+            "held back"
+        );
+        let outcomes = settle_writes(&mut h);
+        assert_eq!(h.state(), StateId::PLAY);
+        assert!(outcomes[0].result.is_ok());
+    }
+
+    // req: ENG-LOOP-021, ENG-LOOP-030, ENG-LOOP-019
+    #[test]
+    fn pending_saves_are_written_before_unloading_or_exiting_and_held_ones_drop() {
+        let dir = Dir::new();
+        // Save and quit to the main menu in one frame: written before the world unloads.
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        request(&h, Slot::Quick).unwrap();
+        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        h.frame();
+        request(&h, Slot::Auto).unwrap();
+        h.runner.request(Request::to(StateId::MAIN_MENU, "test").0);
+        let outcomes = settle_writes(&mut h);
+        assert_eq!(h.state(), StateId::MAIN_MENU);
+        assert!(
+            outcomes.iter().filter(|o| o.result.is_ok()).count() >= 2,
+            "{outcomes:?}"
+        );
+        // A save pending at Exit, not held back, is written.
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        request(&h, Slot::NewManual).unwrap();
+        h.runner.request(Request::to(StateId::EXIT, "quit").0);
+        let outcomes = settle_writes(&mut h);
+        assert!(
+            outcomes
+                .iter()
+                .any(|o| o.slot == Slot::NewManual && o.result.is_ok())
+        );
+        // A save held back when Exit is entered drops, reported as not written.
+        let mut h = Harness::with_read_delay(&content(), 0.0, &[], &[], Duration::from_millis(200));
+        enable(&h, &dir);
+        h.new_game();
+        h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
+        h.frame();
+        request(&h, Slot::Quick).unwrap();
+        h.runner.request(Request::to(StateId::EXIT, "quit").0);
+        h.frame();
+        let outcomes = h.session.borrow_mut().take_save_outcomes();
+        assert_eq!(outcomes.len(), 1);
+        assert!(
+            outcomes[0]
+                .result
+                .as_ref()
+                .unwrap_err()
+                .contains("wasn't written")
+        );
+    }
+
+    // req: ENG-LOOP-024, ENG-SAVE-067
+    #[test]
+    fn a_failed_check_changes_nothing() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        request(&h, Slot::Quick).unwrap();
+        let outcomes = settle_writes(&mut h);
+        let path = outcomes[0].result.clone().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        let entities = h.session.borrow().world.entity_count();
+        assert!(h.session.borrow().check(&bytes).is_err());
+        assert_eq!(h.state(), StateId::PLAY);
+        assert_eq!(h.session.borrow().world.entity_count(), entities);
+        // A checked save the screen discards is freed.
+        let checked = Rc::new(
+            h.session
+                .borrow()
+                .check(&std::fs::read(&path).unwrap())
+                .unwrap(),
+        );
+        let weak = Rc::downgrade(&checked);
+        drop(checked);
+        assert!(weak.upgrade().is_none());
+    }
+
+    // req: ENG-SAVE-033, ENG-SAVE-052
+    #[test]
+    fn loading_a_save_continues_its_playthrough_and_saves_in_the_builds_version() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        let first = h.session.borrow().playthrough();
+        request(&h, Slot::NewManual).unwrap();
+        let path = settle_writes(&mut h)[0].result.clone().unwrap();
+        // A new game is another playthrough.
+        h.runner.request(
+            Request::to(StateId::LOADING, "test")
+                .0
+                .with_payload(crate::states::LoadTarget::NewGame),
+        );
+        h.frame();
+        h.until(StateId::PLAY, 500);
+        assert_ne!(h.session.borrow().playthrough(), first);
+        let checked = h
+            .session
+            .borrow()
+            .check(&std::fs::read(&path).unwrap())
+            .unwrap();
+        h.runner.request(
+            Request::to(StateId::LOADING, "load screen")
+                .0
+                .with_payload(crate::states::LoadTarget::Save(Rc::new(checked))),
+        );
+        h.frame();
+        h.until(StateId::PLAY, 500);
+        assert_eq!(h.session.borrow().playthrough(), first);
+        request(&h, Slot::Quick).unwrap();
+        let quick = settle_writes(&mut h)[0].result.clone().unwrap();
+        assert_eq!(
+            quick.parent(),
+            path.parent(),
+            "the loaded playthrough's quicksave"
+        );
+        let file = mudwright_world::decode_save(&std::fs::read(&quick).unwrap(), &build()).unwrap();
+        assert_eq!(file.save_version, 2);
+    }
+
+    // req: ENG-LOOP-025
+    #[test]
+    fn a_load_failure_in_loading_a_save_enters_main_menu() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        request(&h, Slot::Quick).unwrap();
+        let path = settle_writes(&mut h)[0].result.clone().unwrap();
+        // The same content, with the area under the saved player now corrupted on disk.
+        let mut g = Harness::new(&content(), 0.0, &["home"], &[]);
+        enable(&g, &dir);
+        let checked = g
+            .session
+            .borrow()
+            .check(&std::fs::read(&path).unwrap())
+            .unwrap();
+        g.runner.request(
+            Request::to(StateId::LOADING, "load screen")
+                .0
+                .with_payload(crate::states::LoadTarget::Save(Rc::new(checked))),
+        );
+        g.frame();
+        g.until(StateId::MAIN_MENU, 200);
+        let shown = g.shown.borrow().clone().unwrap_or_default();
+        assert!(shown.contains("`home`"), "{shown}");
+    }
+}
+
+mod exit_with_saves {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::exit::{CloseAction, ExitLifecycle, ExitReport, ExitStep};
+    use mudwright_world::{BuildInfo, SaveStore, Slot};
+
+    fn enable(h: &Harness, dir: &Dir) {
+        let build = BuildInfo {
+            game_id: "testgame".to_owned(),
+            save_version: 1,
+            oldest_supported: 1,
+        };
+        h.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, build.clone(), 3),
+            build,
+            migrations: Vec::new(),
+            variables: Vec::new(),
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+    }
+
+    /// Enters Exit with the saves the session holds, and runs frames as the app does: the
+    /// session's outcomes become Exit's reports, and Exit waits while saves are pending.
+    fn quit(
+        h: &mut Harness,
+        fatal: &[&str],
+        confirm: bool,
+        max: usize,
+    ) -> (ExitLifecycle, Vec<ExitStep>) {
+        h.runner.request(Request::to(StateId::EXIT, "quit").0);
+        h.frame();
+        let mut exit = ExitLifecycle::enter(Instant::now(), fatal.iter().map(|f| (*f).to_owned()));
+        let mut steps = Vec::new();
+        for _ in 0..max {
+            for o in h.session.borrow_mut().take_save_outcomes() {
+                if let Err(e) = o.result {
+                    let report = if e.contains("wasn't written") {
+                        ExitReport::SaveDropped(e)
+                    } else {
+                        ExitReport::SaveFailed(e)
+                    };
+                    exit.save_not_written(report);
+                }
+            }
+            let pending = h.session.borrow().saves_pending();
+            let step = exit.step(pending, false);
+            steps.push(step.clone());
+            match step {
+                ExitStep::Done(_) => break,
+                ExitStep::Show(_) if confirm => exit.confirm(),
+                _ => {}
+            }
+            h.frame();
+            if h.session.borrow().pool.pending() > 0 {
+                h.session.borrow_mut().pool.wait_for_results(1);
+            }
+        }
+        (exit, steps)
+    }
+
+    fn game(dir: &Dir) -> Harness {
+        let mut h = Harness::new(&place("home", 0.0, "", "tex/a", ""), 0.0, &[], &[]);
+        enable(&h, dir);
+        h.new_game();
+        h
+    }
+
+    // req: ENG-LOOP-011, ENG-CORE-032, ENG-LOOP-059
+    #[test]
+    fn exit_waits_for_a_slowed_save_write_and_ends_with_code_0() {
+        let dir = Dir::new();
+        let mut h = game(&dir);
+        let hooks = h.session.borrow_mut().writer_mut().unwrap().hooks.clone();
+        hooks.stall();
+        h.session
+            .borrow_mut()
+            .request_save(Slot::NewManual, &h.runner.states)
+            .unwrap();
+        h.frame();
+        // The stalled write keeps Exit waiting; released, it finishes and Exit ends.
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            hooks.release();
+        });
+        let (exit, steps) = quit(&mut h, &[], true, 2000);
+        releaser.join().unwrap();
+        assert!(matches!(steps.first(), Some(ExitStep::Wait)));
+        assert!(matches!(steps.last(), Some(ExitStep::Done(0))), "{steps:?}");
+        assert_eq!(exit.exit_code(), 0);
+        let saves = SaveStore::new(
+            &dir.0,
+            BuildInfo {
+                game_id: "testgame".to_owned(),
+                save_version: 1,
+                oldest_supported: 1,
+            },
+            3,
+        )
+        .list();
+        assert_eq!(saves.len(), 1);
+        assert!(saves[0].listing.is_ok(), "complete and loadable");
+    }
+
+    // req: ENG-LOOP-039, ENG-LOOP-059
+    #[test]
+    fn a_failed_write_in_exit_is_shown_until_confirmed_and_exits_non_zero() {
+        let dir = Dir::new();
+        let mut h = game(&dir);
+        *h.session
+            .borrow_mut()
+            .writer_mut()
+            .unwrap()
+            .hooks
+            .fail_after
+            .lock()
+            .unwrap() = Some(3);
+        h.session
+            .borrow_mut()
+            .request_save(Slot::Quick, &h.runner.states)
+            .unwrap();
+        // Not confirmed: Exit keeps showing the failure.
+        let (exit, steps) = quit(&mut h, &[], false, 50);
+        assert!(
+            matches!(steps.last(), Some(ExitStep::Show(r)) if matches!(r[0], ExitReport::SaveFailed(_)))
+        );
+        assert_ne!(exit.exit_code(), 0);
+    }
+
+    // req: ENG-LOOP-044, ENG-LOOP-050
+    #[test]
+    fn fatal_errors_show_after_the_pending_save_is_written() {
+        let dir = Dir::new();
+        let mut h = game(&dir);
+        h.session
+            .borrow_mut()
+            .request_save(Slot::Quick, &h.runner.states)
+            .unwrap();
+        let (exit, steps) = quit(&mut h, &["the GPU was lost", "a second error"], true, 200);
+        let shown = steps.iter().find_map(|s| match s {
+            ExitStep::Show(r) => Some(r.clone()),
+            _ => None,
+        });
+        assert_eq!(
+            shown,
+            Some(vec![
+                ExitReport::Fatal("the GPU was lost".to_owned()),
+                ExitReport::Fatal("a second error".to_owned())
+            ])
+        );
+        assert!(
+            !h.session.borrow().saves_pending(),
+            "the save was written first"
+        );
+        assert_ne!(exit.exit_code(), 0);
+    }
+
+    // req: ENG-LOOP-020, ENG-LOOP-059
+    #[test]
+    fn a_late_close_request_abandons_the_write_with_a_non_zero_code() {
+        let dir = Dir::new();
+        let mut h = game(&dir);
+        let hooks = h.session.borrow_mut().writer_mut().unwrap().hooks.clone();
+        hooks.stall();
+        h.session
+            .borrow_mut()
+            .request_save(Slot::Quick, &h.runner.states)
+            .unwrap();
+        h.runner.request(Request::to(StateId::EXIT, "quit").0);
+        h.frame();
+        let entered = Instant::now();
+        let exit = ExitLifecycle::enter(entered, Vec::<String>::new());
+        assert_eq!(
+            exit.close_request(entered + Duration::from_millis(500)),
+            CloseAction::Ignore
+        );
+        assert_eq!(
+            exit.close_request(entered + Duration::from_secs(3)),
+            CloseAction::EndNow
+        );
+        assert!(
+            h.session.borrow().saves_pending(),
+            "the write is still in progress"
+        );
+        assert_ne!(exit.abandoned_code(true), 0);
+        hooks.release();
+        // A save held back when Exit is entered counts as dropped.
+        let content = [
+            place("home", 0.0, "", "tex/a", ""),
+            place("far", 3000.0, "", "tex/b", ""),
+        ]
+        .concat();
+        let mut g = Harness::with_read_delay(&content, 0.0, &[], &[], Duration::from_millis(200));
+        enable(&g, &dir);
+        g.new_game();
+        g.session.borrow_mut().teleport(Vec3::new(3000.0, 0.0, 0.0));
+        g.frame();
+        g.session
+            .borrow_mut()
+            .request_save(Slot::Auto, &g.runner.states)
+            .unwrap();
+        let (exit, _) = quit(&mut g, &[], true, 50);
+        assert!(
+            exit.reports()
+                .iter()
+                .any(|r| matches!(r, ExitReport::SaveDropped(_)))
+        );
+        assert_ne!(exit.exit_code(), 0);
+    }
 }

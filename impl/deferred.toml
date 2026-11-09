@@ -54,11 +54,10 @@ ENG-ASSET-056 = { reason = "later:M11", note = "glTF import and its meshes come 
 ENG-CORE-012 = { reason = "later:M22", note = "a 600-frame capture of simulated frames has every column; a release build of the test game in the benchmark scene comes with M22" }
 ENG-CORE-013 = { reason = "ref-machine", note = "the microbenchmark of one timer start and stop, times the timer pairs per frame of the benchmark scene, runs on the reference machine" }
 ENG-CORE-017 = { reason = "ref-machine", note = "the 100,000-entity chain is built, propagated, teleported, and despawned in a test; its 10 s bound is measured on the reference machine" }
-ENG-CORE-032 = { reason = "later:M7", note = "Exit shuts the pool down, keeping save writes and the log writer; the save writes and their applied results need saves (M7)" }
 ENG-CORE-046 = { reason = "later:M17", note = "one warning, standard error, the ring buffer, and the crash report are checked on the sink; the test game reaching its main menu needs the main loop (M3) and the screens (M17)" }
 ENG-CORE-049 = { reason = "later:M19", note = "core test runs; stopping a play test in the test game and comparing render objects needs the editor (M19) and render (M11)" }
 ENG-CORE-051 = { reason = "later:M22", note = "checked on simulated frames with a save point; the 600-frame capture of the benchmark scene with one save comes with M22" }
-ENG-CORE-053 = { reason = "later:M7", note = "a clean quit and a fatal window error leave every line in the log file once; a close request 3 s into an Exit with a stalled save write needs saves (M7)" }
+ENG-CORE-053 = { reason = "later:M22", note = "a clean quit and a fatal window error leave every line in the log file once, and the session ends a stalled write when a late close request abandons it; missing: the test game process with a world and saves, whose scenes come with M22" }
 ENG-CORE-054 = { reason = "later:M22", note = "replacement resets the allocator to ascending reuse, checked on a scripted world; loading a real save (M7) after 10 minutes of the benchmark scene (M22)" }
 ENG-CORE-056 = { reason = "later:M22", note = "rows, step 0, and the save point add up on simulated frames, and a 2 ms job result raises only worker results; the benchmark scene comes with M22" }
 ENG-DATA-001 = { reason = "later:M10", note = "tested: one TOML file holds 3 items, each read by ID; missing: a dialogue file with 2 entries, which comes with dialogue (M10)" }
@@ -84,34 +83,19 @@ ENG-DATA-059 = { reason = "later:M7", note = "tested: a reference variable holdi
 ENG-GOAL-001 = { reason = "later:M22", note = "the test game uses the core and ECS crates in its tests but has no main loop to run on the engine yet (M3); benchmark scene; CI building the shipped game from the same commit" }
 ENG-GOAL-017 = { reason = "later:M19", note = "release-tree check runs; the edit-mode input having no effect without the editor needs the editor (M19)" }
 ENG-LOOP-008 = { reason = "later:M22", note = "freeze and step requests are ignored with a warning in release builds; the test hook script rejecting them (M22) and the console command list (M21) come later" }
-ENG-LOOP-010 = { reason = "later:M7", note = "saves held back while the surroundings are missing need saves (M7)" }
-ENG-LOOP-011 = { reason = "later:M7", note = "Exit waits while saves are pending or jobs run, then shows its reports until confirmed, and ends with its exit code; the save write slowed by a test hook and the complete save file need saves (M7)" }
 ENG-LOOP-013 = { reason = "later:M17", note = "the pre-tick queue needs deferred effects (M5) and UI commands (M17)" }
 ENG-LOOP-014 = { reason = "later:M19", note = "the edit-mode snapshot of a play test comes with the editor (M19)" }
-ENG-LOOP-019 = { reason = "later:M7", note = "held-back saves dropped on entering Exit need saves (M7)" }
-ENG-LOOP-020 = { reason = "later:M7", note = "close requests in Exit are ignored for 2 s and end it after; the app passes no write-in-progress flag yet, so the stalled save write and its non-zero code need saves (M7)" }
-ENG-LOOP-021 = { reason = "later:M7", note = "serializing a pending save before unloading needs saves (M7)" }
-ENG-LOOP-022 = { reason = "later:M7", note = "rejecting save requests needs saves (M7)" }
 ENG-LOOP-023 = { reason = "later:M7", note = "the deferred-effect queue in saves needs effects (M5) and saves (M7)" }
-ENG-LOOP-024 = { reason = "later:M7", note = "the save check before unloading needs saves (M7)" }
-ENG-LOOP-025 = { reason = "later:M7", note = "a load failure in Loading entering Main menu is resolved by the state machine; a save referring to a corrupted area needs saves (M7) and areas (M6)" }
-ENG-LOOP-030 = { reason = "later:M7", note = "writing a pending save in Exit needs saves (M7)" }
 ENG-LOOP-033 = { reason = "later:M20", note = "Boot waits for base content (M4) and the mod cook (M20)" }
 ENG-LOOP-036 = { reason = "later:M17", note = "unloading clears the deferred-effect queue (M5) and the UI commands (M17)" }
-ENG-LOOP-039 = { reason = "later:M7", note = "a failed save write in Exit needs saves (M7); Exit already reports failed saves before exiting non-zero" }
 ENG-LOOP-040 = { reason = "later:M19", note = "stopping a play test and restoring the snapshot comes with the editor (M19)" }
 ENG-LOOP-042 = { reason = "later:M19", note = "Main menu becomes Edit during a play test, keeping its payload, also for a load failure in Hold; a play test and its error display come with the editor (M19)" }
 ENG-LOOP-043 = { reason = "later:M19", note = "the world Edit loads comes with the editor (M19)" }
-ENG-LOOP-044 = { reason = "later:M7", note = "a fatal error is shown after pending saves, and the exit code is non-zero once confirmed; the save written first needs saves (M7), and the device-loss message box render (M11)" }
-ENG-LOOP-045 = { reason = "later:M7", note = "pending saves need saves (M7)" }
 ENG-LOOP-046 = { reason = "later:M11", note = "a hold request outranks a game request in the same batch, and Hold then applies the converted request; no frame drawing geometry from the unloaded area needs render (M11)" }
-ENG-LOOP-050 = { reason = "later:M7", note = "fatal errors of every Exit request are kept in request order, also ones made in Exit; showing them after a slowed save write needs saves (M7)" }
 ENG-LOOP-052 = { reason = "later:M20", note = "the mod cook in Boot comes with mods (M20)" }
 ENG-LOOP-053 = { reason = "later:M11", note = "drawing no world geometry while the surroundings are missing needs render (M11)" }
 ENG-LOOP-055 = { reason = "later:M11", note = "the factor keeps its value in frames without ticks and resets to 0 with the world; drawn positions of a moving entity need render extract (M11)" }
 ENG-LOOP-056 = { reason = "later:M17", note = "queued UI commands come with the UI (M17)" }
-ENG-LOOP-058 = { reason = "later:M7", note = "one pending save per slot needs saves (M7)" }
-ENG-LOOP-059 = { reason = "later:M7", note = "the exit code is 0 unless a save failed, was dropped, or was abandoned, or a fatal error came; quits with real failed and dropped saves need saves (M7)" }
 ENG-PLAT-001 = { reason = "later:M17", note = "windows open natively on Weston without DISPLAY and on Xvfb, and the log names the server; the test game reaching its main menu and accepting input needs M3 and M17" }
 ENG-PLAT-002 = { reason = "later:M22", note = "the glibc-floor build path, its symbol-version and DT_NEEDED checks, and the runs on Ubuntu 20.04 and Fedora come with the release build of the test game (M22); the test game reaches no main menu before M17" }
 ENG-PLAT-003 = { reason = "blocked:Q-025", note = "the Windows cross-build needs cargo-xwin, which accepts Microsoft licenses; until Q-025 is answered, Windows builds come from the CI runner" }
@@ -136,7 +120,7 @@ ENG-PLAT-026 = { reason = "later:M17", note = "the OS folders are resolved and t
 ENG-PLAT-027 = { reason = "later:M17", note = "a deleted cache is created again with user data intact; the test game reaching its main menu and loading a save needs M7 and M17" }
 ENG-PLAT-028 = { reason = "later:M17", note = "portable resolution leaves the OS folders absent; the test game saving and changing settings in portable mode needs M7 and M17" }
 ENG-PLAT-029 = { reason = "later:M17", note = "no resolved folder lies in the install directory; the test game saving and changing settings with a read-only install needs M7 and M17" }
-ENG-PLAT-033 = { reason = "later:M7", note = "without a handler a close request requests Exit, with one the handler gets it; Exit finishing a save first needs saves (M7), and the confirmation screen M17" }
+ENG-PLAT-033 = { reason = "later:M17", note = "without a handler a close request requests Exit, with one the handler gets it, and Exit finishes pending saves first (tested with the session); missing: the confirmation screen, which comes with the screens (M17)" }
 ENG-PLAT-035 = { reason = "hardware", note = "on X11, a 3840x2160 display with Xft.dpi 144 reports 3840x2160 in borderless fullscreen and 1.5 (private Xvfb); the same on Windows and Wayland" }
 ENG-PLAT-037 = { reason = "later:M17", note = "checked on the mapper; the test game dialogue screen closing while E is held comes with the screens (M17)" }
 ENG-PLAT-038 = { reason = "later:M17", note = "steps and repeat arming are checked on the mapper; the test game main menu moving focus and the toolkit repeating sticks need the UI (M17)" }

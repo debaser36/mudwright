@@ -8,9 +8,13 @@ use std::time::Duration;
 use mudwright_assets::{Assets, step2};
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
+use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Entity, Transform, World};
 use mudwright_world::{
-    AreaTable, BoundCheck, LogicFns, Places, RefreshRequested, Regions, Slice, condition_holds,
+    AreaTable, BoundCheck, BuildInfo, Capture, CheckedSave, Current, Declared, Listing, LogicFns,
+    Migration, Places, Playthrough, RefreshRequested, Regions, SaveKind, SaveStore, SaveWriter,
+    SavedMod, Slice, Slot, capture, check_save, condition_holds, install, new_playthrough,
+    schema_of,
 };
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
@@ -48,6 +52,32 @@ pub struct WorldSource {
     pub start: (String, Vec3),
 }
 
+/// What saving needs: the store, the build, its migration steps, the declared variables,
+/// the active mods, and how to tell whether a content entry exists.
+pub struct SaveSetup {
+    /// The save files.
+    pub store: SaveStore,
+    /// The build's game ID and versions.
+    pub build: BuildInfo,
+    /// The migration steps.
+    pub migrations: Vec<Migration>,
+    /// The declared world-state variables.
+    pub variables: Vec<Declared>,
+    /// The active mods.
+    pub mods: Vec<SavedMod>,
+    /// Whether a content entry exists.
+    pub entry_exists: Box<dyn Fn(&EntryRef) -> bool>,
+}
+
+/// What became of a save the game requested: written, or not, with the reason.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SaveOutcome {
+    /// The slot.
+    pub slot: Slot,
+    /// The file, or why it wasn't written.
+    pub result: Result<std::path::PathBuf, String>,
+}
+
 /// Where distances are measured from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Focus {
@@ -83,6 +113,13 @@ pub struct Session {
     on_ground: bool,
     /// The warnings the session logged, for tests and the debug overlay.
     pub reports: Vec<String>,
+    saves: Option<(SaveSetup, SaveWriter)>,
+    playthrough: Playthrough,
+    /// Saves requested and not yet serialized, one per slot, in request order.
+    pending: Vec<Slot>,
+    outcomes: Vec<SaveOutcome>,
+    loading_save: Option<std::rc::Rc<CheckedSave>>,
+    counter: u64,
 }
 
 impl Session {
@@ -112,6 +149,12 @@ impl Session {
             bound: BoundCheck::new(),
             on_ground: false,
             reports: Vec::new(),
+            saves: None,
+            playthrough: [0; 16],
+            pending: Vec::new(),
+            outcomes: Vec::new(),
+            loading_save: None,
+            counter: 1,
         }
     }
 
@@ -149,7 +192,13 @@ impl Session {
     /// The engine's on-enter work for Loading: the old world unloads at once, and the new
     /// game is built after the game's on-enter hook has run (ENG-LOOP-060).
     pub fn enter_loading(&mut self) {
+        self.enter_loading_with(None);
+    }
+
+    /// Loading's on-enter work with its payload: a new game, or a checked save.
+    pub fn enter_loading_with(&mut self, save: Option<std::rc::Rc<CheckedSave>>) {
         self.unload();
+        self.loading_save = save;
         self.pending_load = true;
         self.loaded_at = None;
         for (_, passed) in &mut self.gates {
@@ -181,6 +230,13 @@ impl Session {
     /// (ENG-WORLD-035).
     fn build_world(&mut self) {
         self.pending_load = false;
+        if let Some(checked) = self.loading_save.take() {
+            self.build_from_save(&checked);
+            return;
+        }
+        // A new game starts a new playthrough (ENG-SAVE-051).
+        self.playthrough = new_playthrough();
+        self.counter = 1;
         let (region, start) = self.source.start.clone();
         let mut regions = Regions::new(self.source.tables.clone(), &region);
         if let Some(table) = self.source.tables.get(&region) {
@@ -200,6 +256,224 @@ impl Session {
         self.regions = Some(regions);
     }
 
+    /// Installs a checked save (ENG-SAVE, Save check and loading): its state, then the
+    /// player and the region-held entities, then the load set at the player's position. The
+    /// load continues the save's playthrough.
+    fn build_from_save(&mut self, checked: &CheckedSave) {
+        let state = checked.state();
+        self.playthrough = checked.listing().playthrough;
+        self.counter = state.counter;
+        let mut regions = Regions::new(self.source.tables.clone(), &state.region);
+        let table = self
+            .source
+            .tables
+            .get(&state.region)
+            .cloned()
+            .unwrap_or_default();
+        let index = self
+            .source
+            .tables
+            .values()
+            .flat_map(|t| t.placed.keys().copied())
+            .collect();
+        let streaming = regions.streaming_mut();
+        streaming.set_placed_index(index);
+        streaming.set_counter(state.counter);
+        for w in install(state, &mut self.world, streaming, &table) {
+            log::warn!("{w}");
+            self.reports.push(w);
+        }
+        let active = Self::active_areas(&self.world, &table);
+        regions.streaming_mut().set_active(active);
+        self.player = regions.streaming().player_entity();
+        self.focus = Focus::Player;
+        let at = self.focus_position();
+        self.bound.arrived(at);
+        regions.update(at, &mut self.assets, &mut self.pool, &self.source.places);
+        regions.streaming_mut().raise_required(&mut self.assets);
+        self.regions = Some(regions);
+    }
+
+    /// Enables saving.
+    pub fn enable_saves(&mut self, setup: SaveSetup) {
+        let writer = SaveWriter::new(
+            setup.store.clone(),
+            &setup.build.game_id,
+            setup.build.save_version,
+        );
+        self.saves = Some((setup, writer));
+    }
+
+    /// The save writer, for its test hooks and settings.
+    pub fn writer_mut(&mut self) -> Option<&mut SaveWriter> {
+        self.saves.as_mut().map(|(_, w)| w)
+    }
+
+    /// The current playthrough.
+    pub fn playthrough(&self) -> Playthrough {
+        self.playthrough
+    }
+
+    /// A save request from the game (ENG-LOOP, Save point): rejected with no world present,
+    /// in Edit, or after Exit is entered; otherwise pending at once, one per slot, a later
+    /// request for a slot replacing the pending one.
+    pub fn request_save(&mut self, slot: Slot, states: &States) -> Result<(), String> {
+        let state = states.current();
+        if self.regions.is_none() || self.pending_load {
+            return Err("the save was rejected: no world is present".to_owned());
+        }
+        if state == StateId::EDIT {
+            return Err("the save was rejected: saves aren't made in Edit".to_owned());
+        }
+        if state == StateId::EXIT || self.exiting {
+            return Err("the save was rejected: the game is exiting".to_owned());
+        }
+        if self.saves.is_none() {
+            return Err("the save was rejected: saving isn't enabled".to_owned());
+        }
+        self.pending.retain(|s| *s != slot);
+        self.pending.push(slot);
+        Ok(())
+    }
+
+    /// Saves requested and not yet serialized.
+    pub fn pending_saves(&self) -> &[Slot] {
+        &self.pending
+    }
+
+    /// Whether any save is pending or being written: Exit waits for none.
+    pub fn saves_pending(&self) -> bool {
+        !self.pending.is_empty() || self.saves.as_ref().is_some_and(|(_, w)| w.pending() > 0)
+    }
+
+    /// What became of requested saves since the last call.
+    pub fn take_save_outcomes(&mut self) -> Vec<SaveOutcome> {
+        std::mem::take(&mut self.outcomes)
+    }
+
+    fn held_back(&self, states: &States) -> bool {
+        let state = states.current();
+        !self.surroundings_loaded()
+            || [StateId::LOADING, StateId::HOLD].contains(&state)
+            || (state == StateId::PAUSED && states.resume_target() == Some(StateId::HOLD))
+    }
+
+    fn serialize(&mut self, slot: Slot) {
+        let (Some(regions), Some((setup, writer))) = (self.regions.as_ref(), self.saves.as_mut())
+        else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        let state = capture(
+            &self.world,
+            regions.streaming(),
+            regions.region(),
+            self.counter,
+        );
+        let kind = match slot {
+            Slot::Quick => SaveKind::Quick,
+            Slot::Auto => SaveKind::Auto,
+            _ => SaveKind::Manual,
+        };
+        let made_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let c = Capture {
+            slot: slot.clone(),
+            state,
+            schema: schema_of(&self.world),
+            listing: Listing {
+                playthrough: self.playthrough,
+                kind,
+                sequence: 0,
+                made_at,
+                played: self.clock.as_secs(),
+                build: format!(
+                    "{} save version {}",
+                    setup.build.game_id, setup.build.save_version
+                ),
+                game_value: Vec::new(),
+                thumbnail: None,
+            },
+            mods: setup.mods.clone(),
+            capture_time: start.elapsed(),
+        };
+        if let Err(e) = writer.queue(c) {
+            self.outcomes.push(SaveOutcome {
+                slot,
+                result: Err(e),
+            });
+        }
+    }
+
+    /// The save point, between step 3 and step 4: pending saves are serialized, in request
+    /// order, while the surroundings are loaded; otherwise they are held back. Then writes
+    /// progress.
+    pub fn save_point(&mut self, states: &States) {
+        if !self.pending.is_empty() && !self.held_back(states) {
+            for slot in std::mem::take(&mut self.pending) {
+                self.serialize(slot);
+            }
+        }
+        self.pump_writes();
+    }
+
+    /// Starts the next write and collects finished ones; runs in Exit too.
+    pub fn pump_writes(&mut self) {
+        if let Some((_, writer)) = self.saves.as_mut() {
+            writer.pump(&mut self.pool);
+            for r in writer.take_reports() {
+                self.outcomes.push(SaveOutcome {
+                    slot: r.slot,
+                    result: r.result,
+                });
+            }
+        }
+    }
+
+    /// Before the world unloads: a pending save is serialized if the surroundings are
+    /// loaded, and otherwise dropped and reported as not written.
+    fn before_unload(&mut self) {
+        let loaded = self.surroundings_loaded();
+        for slot in std::mem::take(&mut self.pending) {
+            if loaded {
+                self.serialize(slot);
+            } else {
+                let e = format!(
+                    "the save {slot:?} wasn't written: the surroundings weren't loaded before the world unloaded"
+                );
+                log::warn!("{e}");
+                self.outcomes.push(SaveOutcome {
+                    slot,
+                    result: Err(e),
+                });
+            }
+        }
+        self.pump_writes();
+    }
+
+    /// The save check (ENG-SAVE, Save check and loading): everything that can fail on the
+    /// save's own data, before the world is unloaded.
+    pub fn check(&self, bytes: &[u8]) -> Result<CheckedSave, String> {
+        let Some((setup, _)) = self.saves.as_ref() else {
+            return Err("saving isn't enabled".to_owned());
+        };
+        let schema = schema_of(&self.world);
+        check_save(
+            bytes,
+            &Current {
+                build: &setup.build,
+                schema: &schema,
+                tables: &self.source.tables,
+                entry_exists: setup.entry_exists.as_ref(),
+                variables: &setup.variables,
+                mods: &setup.mods,
+                migrations: &setup.migrations,
+            },
+        )
+        .map_err(|e| e.0)
+    }
+
     /// Sets whether the player stands on the ground, as physics reports it; the safe
     /// position is sampled only then.
     pub fn set_on_ground(&mut self, on_ground: bool) {
@@ -214,6 +488,9 @@ impl Session {
     /// The engine's work when the world unloads: on entering Main menu, or Loading again,
     /// before the game's hooks run (ENG-LOOP-060).
     pub fn unload(&mut self) {
+        if self.regions.is_some() {
+            self.before_unload();
+        }
         self.regions = None;
         self.player = None;
         self.world.replace();
@@ -223,12 +500,29 @@ impl Session {
     pub fn exit(&mut self) {
         self.exiting = true;
         self.pool.shutdown();
+        // A save held back now won't see its surroundings loaded before the process ends:
+        // it is dropped and reported as not written (ENG-LOOP-019).
+        if !self.surroundings_loaded() {
+            for slot in std::mem::take(&mut self.pending) {
+                let e = format!(
+                    "the save {slot:?} wasn't written: the game exited while it was held back"
+                );
+                log::warn!("{e}");
+                self.outcomes.push(SaveOutcome {
+                    slot,
+                    result: Err(e),
+                });
+            }
+        }
     }
 
     /// Step 2: asset results, then spawning and unloading within the state's slice. Returns
     /// a load failure, if one happened.
     pub fn step2(&mut self, state: StateId) -> Option<String> {
-        if !self.exiting {
+        if self.exiting {
+            // Only save writes and the log writer still run; their results still apply.
+            self.pool.apply_results(&mut self.assets, || true);
+        } else {
             step2(&mut self.pool, &mut self.assets);
         }
         let regions = self.regions.as_mut()?;

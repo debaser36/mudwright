@@ -39,12 +39,12 @@ impl StateId {
 }
 
 /// The payload a request for Loading carries: what to load.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LoadTarget {
     /// A new game.
     NewGame,
-    /// A save, by slot name.
-    Save(String),
+    /// A checked save, which only the save check creates (ENG-LOOP-024).
+    Save(std::rc::Rc<mudwright_world::CheckedSave>),
 }
 
 /// The optional payload of a request for Main menu or Edit: an error to show.

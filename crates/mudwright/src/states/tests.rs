@@ -494,7 +494,7 @@ fn the_engines_on_enter_work_runs_before_the_games_hook() {
     let mut s = States::new();
     in_play(&mut s);
     let (r, _) = Request::to(StateId::LOADING, "test");
-    s.resolve(vec![r.with_payload(LoadTarget::Save("slot1".to_owned()))]);
+    s.resolve(vec![r.with_payload(LoadTarget::NewGame)]);
     let n = s.work_log.len();
     assert_eq!(
         s.work_log[n - 2..],

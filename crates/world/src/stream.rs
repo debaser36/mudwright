@@ -85,6 +85,23 @@ pub enum EntityState {
     Destroyed,
 }
 
+/// A stored entity's state besides its transform: its other serializable components, the
+/// components content gives it that it lost, its persistent parent, and the entry it was
+/// spawned from (ENG-SAVE, Changed state).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredExtra {
+    /// Serializable components other than `transform`, by registered name.
+    pub components: Vec<(String, mudwright_core::serial::Value)>,
+    /// Components content gives the entity that it lost at run time.
+    pub lost: Vec<String>,
+    /// Its persistent parent.
+    pub parent: Option<u64>,
+    /// The entry it was spawned from, if any.
+    pub entry: Option<mudwright_core::serial::EntryRef>,
+    /// Its carrier, if another entity carries it.
+    pub carrier: Option<u64>,
+}
+
 /// What a reference to a persistent entity resolves to (ENG-ARCH-017).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolved {
@@ -231,6 +248,8 @@ pub struct Streaming {
     generation: u64,
     /// Each area's entities as last read, for a reload while it isn't loaded.
     placed_cache: HashMap<String, Vec<Placed>>,
+    /// The state of stored entities besides their transforms.
+    pub(crate) extras: HashMap<u64, StoredExtra>,
 }
 
 impl Streaming {
@@ -252,6 +271,7 @@ impl Streaming {
             entry_results: Rc::default(),
             generation: 0,
             placed_cache: HashMap::new(),
+            extras: HashMap::new(),
         }
     }
 
@@ -625,6 +645,8 @@ impl Streaming {
         self.entities.insert(id, e);
         self.last_pos.insert(id, transform.translation);
         a.live.push(id);
+        // Stored state beyond the transform comes back too, and what it carries.
+        self.apply_extra(world, id, e);
         log::trace!("spawned {id:#x} in `{area}`");
     }
 
@@ -635,11 +657,30 @@ impl Streaming {
             return;
         };
         let transform = world.get::<Transform>(e).map(|t| *t);
+        let extra = StoredExtra {
+            components: world
+                .serialize_entity(e)
+                .into_iter()
+                .filter(|(n, _)| *n != "transform")
+                .map(|(n, v)| (n.to_owned(), v))
+                .collect(),
+            lost: Vec::new(),
+            parent: world
+                .parent(e)
+                .and_then(|p| world.get::<Persistent>(p).map(|p| p.0)),
+            entry: None,
+            carrier: None,
+        };
         world.despawn(e);
         let placed = a.placed.iter().find(|p| p.id == id);
+        let unchanged_extra =
+            extra.components.is_empty() && extra.parent == placed.and_then(|p| p.parent);
+        if !unchanged_extra || placed.is_none() {
+            self.extras.insert(id, extra);
+        }
         match (transform, placed) {
             // Unchanged placed entities return to pristine.
-            (Some(t), Some(p)) if t == p.transform => {
+            (Some(t), Some(p)) if t == p.transform && unchanged_extra => {
                 self.states.remove(&id);
             }
             (Some(t), _) => {
@@ -856,6 +897,68 @@ impl Streaming {
         warnings
     }
 
+    /// The transform content gives a placed entity, from its place entry as last read.
+    pub fn content_transform(&self, id: u64) -> Option<Transform> {
+        self.content_placed(id).map(|p| p.transform)
+    }
+
+    /// The persistent parent content gives a placed entity.
+    pub fn content_parent(&self, id: u64) -> Option<u64> {
+        self.content_placed(id).and_then(|p| p.parent)
+    }
+
+    fn content_placed(&self, id: u64) -> Option<&Placed> {
+        self.areas
+            .values()
+            .flat_map(|a| a.placed.iter())
+            .chain(self.placed_cache.values().flatten())
+            .find(|p| p.id == id)
+    }
+
+    /// Applies a spawned entity's stored state beyond its transform: its components, the
+    /// ones it lost, its parent, and then the entities it carries, which spawn with it.
+    pub(crate) fn apply_extra(&mut self, world: &mut World, id: u64, e: Entity) {
+        if let Some(extra) = self.extras.remove(&id) {
+            for (name, value) in &extra.components {
+                if let Err(err) = world.deserialize_component(e, name, value) {
+                    log::warn!("{id:#x}: {err}");
+                }
+            }
+            for name in &extra.lost {
+                world.remove_component_named(e, name);
+            }
+            if let Some(pe) = extra.parent.and_then(|p| self.entities.get(&p).copied()) {
+                world.attach(e, pe);
+            }
+        }
+        let carried: Vec<u64> = self
+            .extras
+            .iter()
+            .filter(|(c, x)| {
+                x.carrier == Some(id) && !matches!(self.states.get(c), Some(EntityState::Live(_)))
+            })
+            .map(|(c, _)| *c)
+            .collect();
+        for c in carried {
+            let t = self
+                .extras
+                .get(&c)
+                .and_then(|x| x.components.iter().find(|(n, _)| n == "transform"))
+                .and_then(|(_, v)| <Transform as mudwright_core::serial::Serial>::from_value(v))
+                .or_else(|| self.content_transform(c))
+                .unwrap_or_default();
+            let ce = world.spawn();
+            world.insert(ce, Persistent(c));
+            world.insert(ce, t);
+            world.teleport(ce, t);
+            self.states.insert(c, EntityState::Live(ce));
+            self.entities.insert(c, ce);
+            self.carried.insert(c, id);
+            world.attach(ce, e);
+            self.apply_extra(world, c, ce);
+        }
+    }
+
     /// Whether an area is active: its condition held at the last check, or it has none.
     pub fn is_active(&self, area: &str) -> bool {
         self.active.contains(area)
@@ -863,6 +966,7 @@ impl Streaming {
 
     /// Destroys a persistent entity: despawned if live, and in the destroyed record for good.
     pub fn destroy(&mut self, world: &mut World, id: u64) {
+        self.extras.remove(&id);
         if let Some(e) = self.entities.remove(&id) {
             world.despawn(e);
         }

@@ -12,7 +12,10 @@ pub mod place;
 pub mod regions;
 pub mod savefile;
 pub mod slots;
+pub mod state;
 pub mod stream;
+#[cfg(test)]
+mod testkit;
 
 pub use area::{
     AreaInfo, AreaTable, LEAD, MARGIN, REPORT_GRID, RegionReport, Relation, area_tables,
@@ -38,7 +41,11 @@ pub use savefile::{
     SchemaCategory, SchemaEntry, Thumbnail, decode_save, encode_save, read_listing,
 };
 pub use slots::{DEFAULT_AUTOSAVES, Playthrough, SaveEntry, SaveStore, Slot, new_playthrough};
+pub use state::{
+    EntityRecord, Held, SectionKey, WorldState, capture, decode_body, encode_body, install,
+    match_to_build, schema_of,
+};
 pub use stream::{
-    AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, Streaming,
-    register_components,
+    AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, StoredExtra,
+    Streaming, register_components,
 };

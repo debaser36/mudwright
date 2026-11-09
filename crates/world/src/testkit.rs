@@ -1,0 +1,185 @@
+//! The streaming test fixture, shared by the world crate's tests.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use mudwright_assets::{
+    AssetId, AssetKind, CookOutput, CookedAsset, KindId, KindRegistry as AssetKinds, Package,
+    PackageStack, step2, write_package,
+};
+use mudwright_content::{KindRegistry, LogicRegistry, validate};
+use mudwright_core::WorkerPool;
+
+use crate::area::AreaTable;
+use crate::area::area_tables;
+use crate::place::{NoBounds, register_world_kinds};
+use crate::stream::*;
+use mudwright_assets::Assets;
+use mudwright_content::Checked;
+use mudwright_core::math::Vec3;
+use mudwright_ecs::World;
+use std::collections::BTreeMap;
+
+pub(crate) struct Dir(pub(crate) PathBuf);
+
+impl Dir {
+    pub(crate) fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "mudwright-stream-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn asset_kinds() -> AssetKinds {
+    let mut kinds = AssetKinds::new();
+    for (name, placeholder) in [("texture", true), ("collision", false)] {
+        kinds.register(AssetKind {
+            name: name.to_owned(),
+            extensions: vec![name.to_owned()],
+            cook_version: 1,
+            settings: Default::default(),
+            cook: Box::new(|_, _| Ok(CookOutput::default())),
+            load: Some(Arc::new(|_, bytes| {
+                Ok(Arc::new(bytes) as mudwright_assets::Value)
+            })),
+            placeholder,
+        });
+    }
+    kinds
+}
+
+pub(crate) fn cooked(name: &str, kind: &str) -> CookedAsset {
+    CookedAsset {
+        id: AssetId::of(name),
+        name: name.to_owned(),
+        kind: KindId::of(kind),
+        parts: vec![format!("bytes of {name}").into_bytes()],
+        dependencies: Vec::new(),
+        sub_assets: Vec::new(),
+        file_level: true,
+    }
+}
+
+pub(crate) struct Fixture {
+    pub(crate) dir: Dir,
+    pub(crate) pool: WorkerPool<Assets>,
+    pub(crate) assets: Assets,
+    pub(crate) stack: Arc<PackageStack>,
+    pub(crate) world: World,
+    pub(crate) places: Places,
+    pub(crate) entries: BTreeMap<String, Checked>,
+    pub(crate) streaming: Streaming,
+    pub(crate) tables: BTreeMap<String, AreaTable>,
+}
+
+pub(crate) const ASSETS: [(&str, &str); 3] = [
+    ("tex/shared", "texture"),
+    ("col/rock", "collision"),
+    ("tex/other", "texture"),
+];
+
+impl Fixture {
+    pub(crate) fn new(places: &str) -> Self {
+        Self::new_with(places, |_| {})
+    }
+
+    /// A fixture whose world also registers the test's components before startup ends.
+    pub(crate) fn new_with(places: &str, register: impl FnOnce(&mut World)) -> Self {
+        let dir = Dir::new();
+        let path = dir.0.join("base.pak");
+        let list: Vec<CookedAsset> = ASSETS.iter().map(|(n, k)| cooked(n, k)).collect();
+        write_package(&path, &list).unwrap();
+        let mut stack = PackageStack::new();
+        stack.push(Package::open(&path).unwrap());
+        let stack = Arc::new(stack);
+        let assets = Assets::new(Arc::new(asset_kinds()), stack.clone());
+        let mut kinds = KindRegistry::with_engine_kinds();
+        register_world_kinds(&mut kinds, Arc::new(NoBounds));
+        let files = vec![
+            (
+                "r.toml".to_owned(),
+                "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
+            ),
+            ("p.toml".to_owned(), places.to_owned()),
+        ];
+        let v = validate(&files, &kinds, &LogicRegistry::new());
+        assert!(v.errors.is_empty(), "{:?}", v.errors);
+        let tables = area_tables(v.entries.values(), &NoBounds);
+        let table = tables.get("vale").cloned().unwrap_or_default();
+        let active = table.areas.keys().cloned().collect();
+        let entries: BTreeMap<String, Checked> = v
+            .entries
+            .into_iter()
+            .filter(|((k, _), _)| k == "place")
+            .map(|((_, id), c)| (id, c))
+            .collect();
+        let places: Places = Arc::new(entries.clone());
+        let mut world = World::new();
+        register_components(&mut world);
+        register(&mut world);
+        world.end_startup();
+        Self {
+            dir,
+            pool: WorkerPool::with_logical_cores(4),
+            assets,
+            stack,
+            world,
+            places,
+            entries,
+            streaming: Streaming::new(table, active),
+            tables,
+        }
+    }
+
+    pub(crate) fn update(&mut self, x: f32) {
+        self.streaming.update(
+            Vec3::new(x, 0.0, 0.0),
+            &mut self.assets,
+            &mut self.pool,
+            &self.places,
+        );
+    }
+
+    /// Loads assets until nothing is pending, then runs the streaming step without a limit.
+    pub(crate) fn settle(&mut self) {
+        for _ in 0..10_000 {
+            step2(&mut self.pool, &mut self.assets);
+            if self.pool.pending() == 0 {
+                step2(&mut self.pool, &mut self.assets);
+                if self.pool.pending() == 0 {
+                    break;
+                }
+            }
+            self.pool.wait_for_results(1);
+        }
+        self.streaming
+            .step(&mut self.world, &self.assets, Slice::Unlimited);
+    }
+
+    pub(crate) fn bytes_read(&self) -> u64 {
+        self.stack.package(0).unwrap().bytes_read()
+    }
+
+    pub(crate) fn stage(&self, area: &str) -> Option<AreaStage> {
+        self.streaming.stage(area)
+    }
+}
+
+pub(crate) fn place(id: &str, x: f32, extra: &str, entities: &str, asset: &str) -> String {
+    format!(
+        "[[place]]\nid = \"{id}\"\nregion = \"vale\"\n{extra}scenery = [{{ position = [{x}, 0, 0], asset = \"{asset}\" }}]\nentities = [{entities}]\n\n"
+    )
+}

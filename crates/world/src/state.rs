@@ -1,0 +1,811 @@
+//! World state as a save holds it (ENG-SAVE, World state in memory; Changed state; Area
+//! and destroyed records): capture from the running world, the canonical body encoding in
+//! entity sections, and installing a decoded state.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mudwright_content::RunValue;
+use mudwright_core::serial::{EntryRef, FieldType, Reader, Serial, Value, encode};
+use mudwright_ecs::{Transform, World, WorldTransform};
+
+use crate::area::AreaTable;
+use crate::effects::WorldVars;
+use crate::holder::Holder;
+use crate::ids::PLACED_BIT;
+use crate::savefile::{SaveError, SchemaCategory, SchemaEntry};
+use crate::stream::{EntityState, Persistent, StoredExtra, Streaming};
+
+/// Where an entity's section is: the player's, the region's, or an area's.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SectionKey {
+    /// The player's section, first.
+    Player,
+    /// A region's held entities.
+    Region(String),
+    /// An area's entities.
+    Area(String),
+}
+
+/// One entity's saved state: what differs from content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntityRecord {
+    /// Its persistent ID.
+    pub id: u64,
+    /// The entry it was spawned from, if any.
+    pub entry: Option<EntryRef>,
+    /// Its persistent parent.
+    pub parent: Option<u64>,
+    /// Its carrier.
+    pub carrier: Option<u64>,
+    /// Changed and gained components, by registered name, in name order.
+    pub components: Vec<(String, Value)>,
+    /// Components content gives it that it lost.
+    pub lost: Vec<String>,
+}
+
+/// An area-record entry: an exception to "held by its own place entry's area".
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Held {
+    /// An area other than its place entry's.
+    Area(String),
+    /// The region.
+    Region,
+    /// A carrier, by persistent ID.
+    Carrier(u64),
+    /// Nothing: the player.
+    Player,
+}
+
+/// World state as a save holds it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WorldState {
+    /// The active region's entry ID.
+    pub region: String,
+    /// The persistent-ID counter: spawned IDs below it were issued.
+    pub counter: u64,
+    /// World-state resources, by registered name.
+    pub resources: Vec<(String, Value)>,
+    /// Every world-state variable, by full name.
+    pub variables: Vec<(String, RunValue)>,
+    /// The area record.
+    pub area_record: BTreeMap<u64, Held>,
+    /// The destroyed record: placed IDs only.
+    pub destroyed: BTreeSet<u64>,
+    /// Entity sections, by key, each in family order.
+    pub sections: BTreeMap<SectionKey, Vec<EntityRecord>>,
+}
+
+impl WorldState {
+    /// Every entity record, section by section.
+    pub fn entities(&self) -> impl Iterator<Item = &EntityRecord> {
+        self.sections.values().flatten()
+    }
+}
+
+fn is_placed(id: u64) -> bool {
+    id & PLACED_BIT != 0
+}
+
+/// Captures the world state at a save point (ENG-SAVE, Capture and write): live entities as
+/// deltas against content, stored ones as they are stored, the records, resources, and
+/// variables.
+pub fn capture(world: &World, streaming: &Streaming, region: &str, counter: u64) -> WorldState {
+    let table = streaming.table();
+    let mut records: BTreeMap<u64, (EntityRecord, Held)> = BTreeMap::new();
+    let mut destroyed = BTreeSet::new();
+    for (&id, state) in &streaming.states {
+        match state {
+            EntityState::Destroyed => {
+                if is_placed(id) {
+                    destroyed.insert(id);
+                }
+            }
+            EntityState::Live(e) => {
+                let e = *e;
+                let mut components: Vec<(String, Value)> = world
+                    .serialize_entity(e)
+                    .into_iter()
+                    .map(|(n, v)| (n.to_owned(), v))
+                    .collect();
+                let parent_entity = world.parent(e);
+                let parent = parent_entity.and_then(|p| world.get::<Persistent>(p).map(|p| p.0));
+                let carrier = streaming.carried.get(&id).copied();
+                if parent_entity.is_some() && parent.is_none() {
+                    // A parent without a persistent ID: saved detached at the world transform.
+                    if let Some(w) = world.get::<WorldTransform>(e) {
+                        let t = w.get();
+                        if let Some(c) = components.iter_mut().find(|(n, _)| n == "transform") {
+                            c.1 = t.to_value();
+                        }
+                    }
+                } else if let Some(content) = streaming.content_transform(id)
+                    && components
+                        .iter()
+                        .any(|(n, v)| n == "transform" && *v == content.to_value())
+                {
+                    components.retain(|(n, _)| n != "transform");
+                }
+                let held = match streaming.holder(id) {
+                    Some(Holder::Player) => Held::Player,
+                    Some(Holder::Carried(c)) => Held::Carrier(c),
+                    Some(Holder::Region) => Held::Region,
+                    Some(Holder::Area(a)) => Held::Area(a),
+                    None => match parent.and_then(|p| streaming.holder(p)) {
+                        Some(Holder::Area(a)) => Held::Area(a),
+                        _ => Held::Region,
+                    },
+                };
+                let content_parent = streaming.content_parent(id);
+                if components.is_empty()
+                    && carrier.is_none()
+                    && parent == content_parent
+                    && is_placed(id)
+                {
+                    let own = table.placed.get(&id);
+                    if matches!(&held, Held::Area(a) if Some(a) == own) {
+                        continue;
+                    }
+                }
+                records.insert(
+                    id,
+                    (
+                        EntityRecord {
+                            id,
+                            entry: None,
+                            parent,
+                            carrier,
+                            components,
+                            lost: Vec::new(),
+                        },
+                        held,
+                    ),
+                );
+            }
+            EntityState::Stored { transform, holder } => {
+                let extra = streaming.extras.get(&id).cloned().unwrap_or_default();
+                let mut components = extra.components.clone();
+                if streaming.content_transform(id) != Some(*transform) {
+                    components.push(("transform".to_owned(), transform.to_value()));
+                }
+                components.sort_by(|a, b| a.0.cmp(&b.0));
+                let held = match extra.carrier {
+                    Some(c) => Held::Carrier(c),
+                    None => Held::Area(holder.clone()),
+                };
+                records.insert(
+                    id,
+                    (
+                        EntityRecord {
+                            id,
+                            entry: extra.entry.clone(),
+                            parent: extra.parent,
+                            carrier: extra.carrier,
+                            components,
+                            lost: extra.lost.clone(),
+                        },
+                        held,
+                    ),
+                );
+            }
+        }
+    }
+    // Pristine placed entities whose stored extras hold state (changed components on an
+    // unchanged transform).
+    for (&id, extra) in &streaming.extras {
+        if records.contains_key(&id) || streaming.states.contains_key(&id) {
+            continue;
+        }
+        let mut components = extra.components.clone();
+        components.sort_by(|a, b| a.0.cmp(&b.0));
+        let held = table
+            .placed
+            .get(&id)
+            .map_or(Held::Region, |a| Held::Area(a.clone()));
+        records.insert(
+            id,
+            (
+                EntityRecord {
+                    id,
+                    entry: extra.entry.clone(),
+                    parent: extra.parent,
+                    carrier: extra.carrier,
+                    components,
+                    lost: extra.lost.clone(),
+                },
+                held,
+            ),
+        );
+    }
+    let mut state = WorldState {
+        region: region.to_owned(),
+        counter,
+        resources: world
+            .serialize_resources()
+            .into_iter()
+            .map(|(n, v)| (n.to_owned(), v))
+            .collect(),
+        variables: world
+            .try_resource::<WorldVars>()
+            .map(|v| v.0.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default(),
+        destroyed,
+        ..WorldState::default()
+    };
+    // The area record holds exceptions only.
+    for (id, (_, held)) in &records {
+        let own = table.placed.get(id);
+        let exception = match held {
+            Held::Area(a) => !is_placed(*id) || Some(a) != own,
+            _ => true,
+        };
+        if exception {
+            state.area_record.insert(*id, held.clone());
+        }
+    }
+    state.sections = sections(records);
+    state
+}
+
+/// Groups records into sections, families together: a child goes with its parent, a carried
+/// entity after its carrier, roots in ascending ID order.
+fn sections(
+    mut records: BTreeMap<u64, (EntityRecord, Held)>,
+) -> BTreeMap<SectionKey, Vec<EntityRecord>> {
+    let link = |r: &EntityRecord| r.carrier.or(r.parent);
+    let ids: Vec<u64> = records.keys().copied().collect();
+    let mut children: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    for id in &ids {
+        let up = records.get(id).and_then(|(r, _)| link(r));
+        match up.filter(|u| records.contains_key(u)) {
+            Some(u) => children.entry(u).or_default().push(*id),
+            None => roots.push(*id),
+        }
+    }
+    let mut out: BTreeMap<SectionKey, Vec<EntityRecord>> = BTreeMap::new();
+    for root in roots {
+        let key = match records.get(&root).map(|(_, h)| h.clone()) {
+            Some(Held::Player) => SectionKey::Player,
+            Some(Held::Region) | Some(Held::Carrier(_)) | None => SectionKey::Region(String::new()),
+            Some(Held::Area(a)) => SectionKey::Area(a),
+        };
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if let Some((r, _)) = records.remove(&id) {
+                out.entry(key.clone()).or_default().push(r);
+            }
+            if let Some(kids) = children.get(&id) {
+                stack.extend(kids.iter().rev());
+            }
+        }
+    }
+    out
+}
+
+/// The schema table of a world: its serializable components and resources.
+pub fn schema_of(world: &World) -> Vec<SchemaEntry> {
+    let mut out: Vec<SchemaEntry> = world
+        .serial_components()
+        .into_iter()
+        .map(|(n, ty)| SchemaEntry {
+            category: SchemaCategory::Component,
+            name: n.to_owned(),
+            ty,
+        })
+        .collect();
+    out.extend(
+        world
+            .serial_resources()
+            .into_iter()
+            .map(|(n, ty)| SchemaEntry {
+                category: SchemaCategory::Resource,
+                name: n.to_owned(),
+                ty,
+            }),
+    );
+    out
+}
+
+struct Out(Vec<u8>);
+
+impl Out {
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn u32(&mut self, v: usize) {
+        self.0
+            .extend_from_slice(&u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn str(&mut self, s: &str) {
+        self.u32(s.len());
+        self.0.extend_from_slice(s.as_bytes());
+    }
+    fn opt_u64(&mut self, v: Option<u64>) {
+        match v {
+            Some(x) => {
+                self.u8(1);
+                self.u64(x);
+            }
+            None => self.u8(0),
+        }
+    }
+}
+
+fn type_of<'a>(
+    schema: &'a [SchemaEntry],
+    category: SchemaCategory,
+    name: &str,
+) -> Option<&'a FieldType> {
+    schema
+        .iter()
+        .find(|e| e.category == category && e.name == name)
+        .map(|e| &e.ty)
+}
+
+fn encode_run_value(out: &mut Out, v: &RunValue) {
+    match v {
+        RunValue::Bool(b) => {
+            out.u8(0);
+            out.u8(u8::from(*b));
+        }
+        RunValue::Int(i) => {
+            out.u8(1);
+            out.u64(*i as u64);
+        }
+        RunValue::Float(f) => {
+            out.u8(2);
+            out.u64(f.to_bits());
+        }
+        RunValue::Entry(k, id) => {
+            out.u8(3);
+            out.str(k);
+            out.str(id);
+        }
+        RunValue::SubEntry(k, e, s) => {
+            out.u8(4);
+            out.str(k);
+            out.str(e);
+            out.str(s);
+        }
+        RunValue::Asset(a) => {
+            out.u8(5);
+            out.str(a);
+        }
+        RunValue::Entity(e) => {
+            out.u8(6);
+            out.u64(*e);
+        }
+        RunValue::Collection(_) => out.u8(7),
+    }
+}
+
+/// Encodes a world state as a save body: canonical, so equal states give equal bytes.
+/// Everything keyed by an ID or a name is written in ascending order.
+pub fn encode_body(state: &WorldState, schema: &[SchemaEntry]) -> Result<Vec<u8>, SaveError> {
+    let mut out = Out(Vec::new());
+    let fail = |e: mudwright_core::serial::DecodeError| SaveError(e.0);
+    out.str(&state.region);
+    out.u64(state.counter);
+    let mut resources = state.resources.clone();
+    resources.sort_by(|a, b| a.0.cmp(&b.0));
+    out.u32(resources.len());
+    for (name, v) in &resources {
+        let ty = type_of(schema, SchemaCategory::Resource, name)
+            .ok_or_else(|| SaveError(format!("the resource `{name}` has no schema")))?;
+        out.str(name);
+        encode(v, ty, &mut out.0).map_err(fail)?;
+    }
+    let mut vars = state.variables.clone();
+    vars.sort_by(|a, b| a.0.cmp(&b.0));
+    out.u32(vars.len());
+    for (name, v) in &vars {
+        out.str(name);
+        encode_run_value(&mut out, v);
+    }
+    out.u32(state.destroyed.len());
+    for id in &state.destroyed {
+        out.u64(*id);
+    }
+    out.u32(state.area_record.len());
+    for (id, held) in &state.area_record {
+        out.u64(*id);
+        match held {
+            Held::Area(a) => {
+                out.u8(0);
+                out.str(a);
+            }
+            Held::Region => out.u8(1),
+            Held::Carrier(c) => {
+                out.u8(2);
+                out.u64(*c);
+            }
+            Held::Player => out.u8(3),
+        }
+    }
+    out.u32(state.sections.len());
+    for (key, records) in &state.sections {
+        match key {
+            SectionKey::Player => out.u8(0),
+            SectionKey::Region(r) => {
+                out.u8(1);
+                out.str(r);
+            }
+            SectionKey::Area(a) => {
+                out.u8(2);
+                out.str(a);
+            }
+        }
+        // The directory, then the records' bytes; the directory gives each byte range.
+        let mut data = Out(Vec::new());
+        let mut directory = Out(Vec::new());
+        directory.u32(records.len());
+        for r in records {
+            let start = data.0.len();
+            let mut components = r.components.clone();
+            components.sort_by(|a, b| a.0.cmp(&b.0));
+            data.u32(components.len());
+            for (name, v) in &components {
+                let ty = type_of(schema, SchemaCategory::Component, name)
+                    .ok_or_else(|| SaveError(format!("the component `{name}` has no schema")))?;
+                data.str(name);
+                encode(v, ty, &mut data.0).map_err(fail)?;
+            }
+            let mut lost = r.lost.clone();
+            lost.sort();
+            data.u32(lost.len());
+            for l in &lost {
+                data.str(l);
+            }
+            directory.u64(r.id);
+            match &r.entry {
+                Some(e) => {
+                    directory.u8(1);
+                    directory.str(&e.kind);
+                    directory.str(&e.id);
+                }
+                None => directory.u8(0),
+            }
+            directory.opt_u64(r.parent);
+            directory.opt_u64(r.carrier);
+            directory.u32(start);
+            directory.u32(data.0.len() - start);
+        }
+        out.0.extend_from_slice(&directory.0);
+        out.u32(data.0.len());
+        out.0.extend_from_slice(&data.0);
+    }
+    Ok(out.0)
+}
+
+struct In<'a> {
+    b: &'a [u8],
+}
+
+impl<'a> In<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], SaveError> {
+        if self.b.len() < n {
+            return Err(SaveError("the save's body ends early".to_owned()));
+        }
+        let (h, r) = self.b.split_at(n);
+        self.b = r;
+        Ok(h)
+    }
+    fn u8(&mut self) -> Result<u8, SaveError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u32(&mut self) -> Result<usize, SaveError> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    }
+    fn count(&mut self) -> Result<usize, SaveError> {
+        let n = self.u32()?;
+        if n > self.b.len() {
+            return Err(SaveError(format!(
+                "the save's body declares {n} items, more than it holds"
+            )));
+        }
+        Ok(n)
+    }
+    fn u64(&mut self) -> Result<u64, SaveError> {
+        let mut a = [0u8; 8];
+        a.copy_from_slice(self.take(8)?);
+        Ok(u64::from_le_bytes(a))
+    }
+    fn str(&mut self) -> Result<String, SaveError> {
+        let n = self.count()?;
+        String::from_utf8(self.take(n)?.to_vec())
+            .map_err(|_| SaveError("bad text in the save's body".to_owned()))
+    }
+    fn opt_u64(&mut self) -> Result<Option<u64>, SaveError> {
+        Ok(match self.u8()? {
+            0 => None,
+            _ => Some(self.u64()?),
+        })
+    }
+    fn value(&mut self, ty: &FieldType) -> Result<Value, SaveError> {
+        let mut r = Reader::new(self.b);
+        let v = r.value(ty).map_err(|e| SaveError(e.0))?;
+        self.b = r.rest();
+        Ok(v)
+    }
+}
+
+fn decode_run_value(r: &mut In<'_>) -> Result<RunValue, SaveError> {
+    Ok(match r.u8()? {
+        0 => RunValue::Bool(r.u8()? != 0),
+        1 => RunValue::Int(r.u64()? as i64),
+        2 => RunValue::Float(f64::from_bits(r.u64()?)),
+        3 => RunValue::Entry(r.str()?, r.str()?),
+        4 => RunValue::SubEntry(r.str()?, r.str()?, r.str()?),
+        5 => RunValue::Asset(r.str()?),
+        6 => RunValue::Entity(r.u64()?),
+        7 => RunValue::Collection(Vec::new()),
+        t => return Err(SaveError(format!("unknown variable tag {t}"))),
+    })
+}
+
+/// Decodes a save body under the save's own schema table, checking it for consistency as
+/// it reads (ENG-SAVE, Save check and loading): a count past the data, a byte range outside
+/// its section, a persistent ID that appears twice, and a cycle among parents or carriers
+/// each fail.
+pub fn decode_body(bytes: &[u8], schema: &[SchemaEntry]) -> Result<WorldState, SaveError> {
+    let mut r = In { b: bytes };
+    let mut state = WorldState {
+        region: r.str()?,
+        counter: r.u64()?,
+        ..WorldState::default()
+    };
+    for _ in 0..r.count()? {
+        let name = r.str()?;
+        let ty = type_of(schema, SchemaCategory::Resource, &name)
+            .ok_or_else(|| SaveError(format!("the resource `{name}` isn't in the schema table")))?
+            .clone();
+        state.resources.push((name, r.value(&ty)?));
+    }
+    for _ in 0..r.count()? {
+        let name = r.str()?;
+        state.variables.push((name, decode_run_value(&mut r)?));
+    }
+    for _ in 0..r.count()? {
+        state.destroyed.insert(r.u64()?);
+    }
+    for _ in 0..r.count()? {
+        let id = r.u64()?;
+        let held = match r.u8()? {
+            0 => Held::Area(r.str()?),
+            1 => Held::Region,
+            2 => Held::Carrier(r.u64()?),
+            3 => Held::Player,
+            t => return Err(SaveError(format!("unknown holder tag {t}"))),
+        };
+        state.area_record.insert(id, held);
+    }
+    let mut seen = BTreeSet::new();
+    for _ in 0..r.count()? {
+        let key = match r.u8()? {
+            0 => SectionKey::Player,
+            1 => SectionKey::Region(r.str()?),
+            2 => SectionKey::Area(r.str()?),
+            t => return Err(SaveError(format!("unknown section tag {t}"))),
+        };
+        let n = r.count()?;
+        let mut directory = Vec::with_capacity(n);
+        for _ in 0..n {
+            let id = r.u64()?;
+            let entry = match r.u8()? {
+                0 => None,
+                _ => Some(EntryRef {
+                    kind: r.str()?,
+                    id: r.str()?,
+                }),
+            };
+            let parent = r.opt_u64()?;
+            let carrier = r.opt_u64()?;
+            let start = r.u32()?;
+            let len = r.u32()?;
+            if !seen.insert(id) {
+                return Err(SaveError(format!(
+                    "the persistent ID {id:#x} appears twice in the save"
+                )));
+            }
+            directory.push((id, entry, parent, carrier, start, len));
+        }
+        let data_len = r.count()?;
+        let data = r.take(data_len)?;
+        let mut records = Vec::with_capacity(n);
+        for (id, entry, parent, carrier, start, len) in directory {
+            let bytes = start
+                .checked_add(len)
+                .and_then(|end| data.get(start..end))
+                .ok_or_else(|| {
+                    SaveError(format!(
+                        "the byte range of {id:#x} lies outside its section"
+                    ))
+                })?;
+            let mut d = In { b: bytes };
+            let mut components = Vec::new();
+            for _ in 0..d.count()? {
+                let name = d.str()?;
+                let ty = type_of(schema, SchemaCategory::Component, &name)
+                    .ok_or_else(|| {
+                        SaveError(format!("the component `{name}` isn't in the schema table"))
+                    })?
+                    .clone();
+                components.push((name, d.value(&ty)?));
+            }
+            let mut lost = Vec::new();
+            for _ in 0..d.count()? {
+                lost.push(d.str()?);
+            }
+            records.push(EntityRecord {
+                id,
+                entry,
+                parent,
+                carrier,
+                components,
+                lost,
+            });
+        }
+        state.sections.insert(key, records);
+    }
+    if !r.b.is_empty() {
+        return Err(SaveError(
+            "the save's body has bytes after its last section".to_owned(),
+        ));
+    }
+    check_cycles(&state)?;
+    Ok(state)
+}
+
+fn check_cycles(state: &WorldState) -> Result<(), SaveError> {
+    let up: BTreeMap<u64, u64> = state
+        .entities()
+        .filter_map(|r| r.carrier.or(r.parent).map(|u| (r.id, u)))
+        .collect();
+    for &start in up.keys() {
+        let mut at = start;
+        for _ in 0..=up.len() {
+            match up.get(&at) {
+                Some(&next) if next == start => {
+                    return Err(SaveError(format!(
+                        "the save's parents or carriers form a cycle through {start:#x}"
+                    )));
+                }
+                Some(&next) => at = next,
+                None => break,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Matches a decoded state's components and resources to the build's types, field by
+/// field; types the build doesn't register are dropped (ENG-SAVE, Versioning and
+/// migration). Returns the warnings, one per type.
+pub fn match_to_build(
+    state: &mut WorldState,
+    saved: &[SchemaEntry],
+    build: &[SchemaEntry],
+) -> Vec<String> {
+    let mut warnings = BTreeSet::new();
+    let mut fit = |category: SchemaCategory, name: &str, value: Value| -> Option<Value> {
+        let Some(bty) = type_of(build, category, name) else {
+            warnings.insert(
+                format!(
+                    "the save's {category:?} `{name}` isn't registered in this build; it is dropped"
+                )
+                .to_lowercase(),
+            );
+            return None;
+        };
+        let sty = type_of(saved, category, name)?;
+        let (v, m) = mudwright_core::serial::match_fields(value, sty, bty);
+        for path in m.reset {
+            warnings.insert(format!(
+                "`{name}`: the field {path} changed its type; it resets"
+            ));
+        }
+        Some(v)
+    };
+    state.resources = std::mem::take(&mut state.resources)
+        .into_iter()
+        .filter_map(|(n, v)| fit(SchemaCategory::Resource, &n, v).map(|v| (n, v)))
+        .collect();
+    for records in state.sections.values_mut() {
+        for r in records {
+            r.components = std::mem::take(&mut r.components)
+                .into_iter()
+                .filter_map(|(n, v)| fit(SchemaCategory::Component, &n, v).map(|v| (n, v)))
+                .collect();
+        }
+    }
+    warnings.into_iter().collect()
+}
+
+/// Installs a world state into a fresh world and streaming of its region, as Loading does
+/// on enter: resources, records, and every entity as stored state; then the player and the
+/// region-held entities spawn (ENG-SAVE, Save check and loading). Areas spawn as the load
+/// set brings them.
+pub fn install(
+    state: &WorldState,
+    world: &mut World,
+    streaming: &mut Streaming,
+    table: &AreaTable,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (name, v) in &state.resources {
+        if let Err(e) = world.deserialize_resource(name, v) {
+            warnings.push(e);
+        }
+    }
+    world.insert_resource(WorldVars(state.variables.iter().cloned().collect()));
+    for id in &state.destroyed {
+        streaming.states.insert(*id, EntityState::Destroyed);
+    }
+    let mut spawn_now: Vec<(u64, bool)> = Vec::new();
+    for r in state.entities() {
+        let held = state.area_record.get(&r.id).cloned().unwrap_or_else(|| {
+            table
+                .placed
+                .get(&r.id)
+                .map_or(Held::Region, |a| Held::Area(a.clone()))
+        });
+        let transform = r
+            .components
+            .iter()
+            .find(|(n, _)| n == "transform")
+            .and_then(|(_, v)| Transform::from_value(v));
+        let extra = StoredExtra {
+            components: r
+                .components
+                .iter()
+                .filter(|(n, _)| n != "transform")
+                .cloned()
+                .collect(),
+            lost: r.lost.clone(),
+            parent: r.parent,
+            entry: r.entry.clone(),
+            carrier: r.carrier,
+        };
+        streaming.extras.insert(r.id, extra);
+        match (&held, transform) {
+            (Held::Player, _) => spawn_now.push((r.id, true)),
+            (Held::Region, _) => spawn_now.push((r.id, false)),
+            (Held::Area(a), Some(t)) => {
+                streaming.states.insert(
+                    r.id,
+                    EntityState::Stored {
+                        transform: t,
+                        holder: a.clone(),
+                    },
+                );
+            }
+            // A placed entity in its own area whose transform is content's: it spawns from
+            // the place entry, with its extra state.
+            (Held::Area(_), None) => {}
+            (Held::Carrier(_), _) => {}
+        }
+    }
+    // The player and the region-held entities spawn now, before the load set.
+    for (id, player) in spawn_now {
+        let t = state
+            .entities()
+            .find(|r| r.id == id)
+            .and_then(|r| r.components.iter().find(|(n, _)| n == "transform"))
+            .and_then(|(_, v)| Transform::from_value(v))
+            .unwrap_or_default();
+        let e = if player {
+            streaming.spawn_player(world, id, t)
+        } else {
+            streaming.spawn_at(world, id, t)
+        };
+        streaming.apply_extra(world, id, e);
+    }
+    warnings
+}
+
+#[cfg(test)]
+mod tests;

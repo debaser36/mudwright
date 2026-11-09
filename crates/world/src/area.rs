@@ -108,6 +108,9 @@ pub struct AreaTable {
     pub areas: BTreeMap<String, AreaInfo>,
     /// Its transition points to other regions.
     pub transitions: Vec<TransitionPoint>,
+    /// The placed-ID index: every placed entity's persistent ID with its area (ENG-SAVE,
+    /// Area and destroyed records).
+    pub placed: BTreeMap<u64, String>,
 }
 
 fn collect_assets(v: &Value, out: &mut BTreeSet<String>) {
@@ -153,6 +156,7 @@ pub fn area_tables<'a>(
             });
         let mut assets = BTreeSet::new();
         collect_assets(&e.fields, &mut assets);
+
         let condition = c
             .conditions
             .iter()
@@ -164,7 +168,13 @@ pub fn area_tables<'a>(
                 region: region.to_owned(),
                 areas: BTreeMap::new(),
                 transitions: Vec::new(),
+                placed: BTreeMap::new(),
             });
+        for (name, _) in entity_items(c) {
+            table
+                .placed
+                .insert(crate::ids::placed_id(&e.id, name), e.id.clone());
+        }
         table.areas.insert(
             e.id.clone(),
             AreaInfo {

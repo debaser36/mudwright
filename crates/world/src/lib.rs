@@ -52,8 +52,8 @@ pub use savefile::{
 };
 pub use slots::{DEFAULT_AUTOSAVES, Playthrough, SaveEntry, SaveStore, Slot, new_playthrough};
 pub use state::{
-    Captured, EntityRecord, Held, SectionKey, WorldState, capture, capture_shared, decode_body,
-    encode_body, install, match_to_build, schema_of,
+    COMPONENT_DECODES, Captured, EntityRecord, Held, RawRecord, SectionKey, WorldState, capture,
+    capture_shared, decode_body, decode_body_with, encode_body, install, match_to_build, schema_of,
 };
 pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, StoredExtra,

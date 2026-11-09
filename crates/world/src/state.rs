@@ -41,7 +41,23 @@ pub struct EntityRecord {
     pub components: Vec<(String, Value)>,
     /// Components content gives it that it lost.
     pub lost: Vec<String>,
+    /// The record's component bytes, kept undecoded by a check that needs no decoding;
+    /// [`WorldState::materialize`] decodes them into `components` and `lost`.
+    pub raw: Option<RawRecord>,
 }
+
+/// A record's component bytes as a save holds them, with the schema they were written in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawRecord {
+    /// The bytes.
+    pub bytes: std::sync::Arc<[u8]>,
+    /// The save's schema table.
+    pub schema: std::sync::Arc<Vec<SchemaEntry>>,
+}
+
+/// Component values decoded from saves since the process started: a counter for tests of
+/// what a check decodes (ENG-SAVE-077).
+pub static COMPONENT_DECODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// An area-record entry: an exception to "held by its own place entry's area".
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,6 +139,7 @@ fn stored_record(streaming: &Streaming, id: u64) -> Option<(EntityRecord, Held)>
             carrier: extra.carrier,
             components,
             lost: extra.lost.clone(),
+            raw: None,
         },
         held,
     ))
@@ -206,6 +223,7 @@ fn live_record(
             carrier,
             components,
             lost: Vec::new(),
+            raw: None,
         },
         held,
     ))
@@ -654,6 +672,54 @@ fn decode_run_value(r: &mut In<'_>) -> Result<RunValue, SaveError> {
 /// its section, a persistent ID that appears twice, and a cycle among parents or carriers
 /// each fail.
 pub fn decode_body(bytes: &[u8], schema: &[SchemaEntry]) -> Result<WorldState, SaveError> {
+    decode_body_with(bytes, schema, false)
+}
+
+/// A record's components and the names of the components it lost.
+type RecordParts = (Vec<(String, Value)>, Vec<String>);
+
+/// One record's components and lost components.
+fn decode_record(bytes: &[u8], schema: &[SchemaEntry]) -> Result<RecordParts, SaveError> {
+    let mut d = In { b: bytes };
+    let mut components = Vec::new();
+    for _ in 0..d.count()? {
+        let name = d.str()?;
+        let ty = type_of(schema, SchemaCategory::Component, &name)
+            .ok_or_else(|| SaveError(format!("the component `{name}` isn't in the schema table")))?
+            .clone();
+        components.push((name, d.value(&ty)?));
+        COMPONENT_DECODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let mut lost = Vec::new();
+    for _ in 0..d.count()? {
+        lost.push(d.str()?);
+    }
+    Ok((components, lost))
+}
+
+impl WorldState {
+    /// Decodes every record whose component bytes were kept undecoded.
+    pub fn materialize(&mut self) -> Result<(), SaveError> {
+        for r in self.sections.values_mut().flatten() {
+            if let Some(raw) = r.raw.take() {
+                let (c, l) = decode_record(&raw.bytes, &raw.schema)?;
+                r.components = c;
+                r.lost = l;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Decodes a save body; with `keep_raw`, each record's component bytes stay undecoded
+/// until [`WorldState::materialize`], as a check that needs no decoding does
+/// (ENG-SAVE-077).
+pub fn decode_body_with(
+    bytes: &[u8],
+    schema: &[SchemaEntry],
+    keep_raw: bool,
+) -> Result<WorldState, SaveError> {
+    let shared_schema = std::sync::Arc::new(schema.to_vec());
     let mut r = In { b: bytes };
     let mut state = WorldState {
         region: r.str()?,
@@ -743,21 +809,19 @@ pub fn decode_body(bytes: &[u8], schema: &[SchemaEntry]) -> Result<WorldState, S
                         "the byte range of {id:#x} lies outside its section"
                     ))
                 })?;
-            let mut d = In { b: bytes };
-            let mut components = Vec::new();
-            for _ in 0..d.count()? {
-                let name = d.str()?;
-                let ty = type_of(schema, SchemaCategory::Component, &name)
-                    .ok_or_else(|| {
-                        SaveError(format!("the component `{name}` isn't in the schema table"))
-                    })?
-                    .clone();
-                components.push((name, d.value(&ty)?));
-            }
-            let mut lost = Vec::new();
-            for _ in 0..d.count()? {
-                lost.push(d.str()?);
-            }
+            let (components, lost, raw) = if keep_raw {
+                (
+                    Vec::new(),
+                    Vec::new(),
+                    Some(RawRecord {
+                        bytes: bytes.into(),
+                        schema: shared_schema.clone(),
+                    }),
+                )
+            } else {
+                let (c, l) = decode_record(bytes, schema)?;
+                (c, l, None)
+            };
             records.push(EntityRecord {
                 id,
                 entry,
@@ -765,6 +829,7 @@ pub fn decode_body(bytes: &[u8], schema: &[SchemaEntry]) -> Result<WorldState, S
                 carrier,
                 components,
                 lost,
+                raw,
             });
         }
         state.sections.insert(key, records);
@@ -870,6 +935,18 @@ pub fn install(
     table: &AreaTable,
 ) -> Vec<String> {
     let mut warnings = Vec::new();
+    // Records the check left undecoded are decoded now, as Loading installs them.
+    let owned;
+    let state = if state.entities().any(|r| r.raw.is_some()) {
+        let mut copy = state.clone();
+        if let Err(e) = copy.materialize() {
+            warnings.push(e.0);
+        }
+        owned = copy;
+        &owned
+    } else {
+        state
+    };
     for (name, v) in &state.resources {
         if let Err(e) = world.deserialize_resource(name, v) {
             warnings.push(e);

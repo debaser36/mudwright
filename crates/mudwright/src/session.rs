@@ -481,6 +481,7 @@ impl Session {
                 variables: &setup.variables,
                 mods: &setup.mods,
                 migrations: &setup.migrations,
+                lazy: !cfg!(debug_assertions),
             },
         )
         .map_err(|e| e.0)

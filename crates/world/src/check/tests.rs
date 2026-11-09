@@ -115,6 +115,10 @@ impl Env {
     }
 
     fn check(&self, bytes: &[u8]) -> Result<CheckedSave, SaveError> {
+        self.check_with(bytes, false)
+    }
+
+    fn check_with(&self, bytes: &[u8], lazy: bool) -> Result<CheckedSave, SaveError> {
         let exists = |e: &EntryRef| self.entries.contains(e);
         check_save(
             bytes,
@@ -126,6 +130,7 @@ impl Env {
                 variables: &self.variables,
                 mods: &self.mods,
                 migrations: &self.migrations,
+                lazy,
             },
         )
     }
@@ -246,6 +251,7 @@ fn spawned_carried_and_child_entities_fall_with_what_they_depend_on() {
         carrier: Some(hermit),
         components: vec![("transform".to_owned(), Transform::IDENTITY.to_value())],
         lost: Vec::new(),
+        raw: None,
     };
     let child = crate::state::EntityRecord {
         id: 602,
@@ -254,6 +260,7 @@ fn spawned_carried_and_child_entities_fall_with_what_they_depend_on() {
         carrier: None,
         components: vec![("transform".to_owned(), Transform::IDENTITY.to_value())],
         lost: Vec::new(),
+        raw: None,
     };
     let section = state.sections.values_mut().next().unwrap();
     section.push(carried);
@@ -270,6 +277,7 @@ fn spawned_carried_and_child_entities_fall_with_what_they_depend_on() {
             variables: &env.variables,
             mods: &env.mods,
             migrations: &env.migrations,
+            lazy: false,
         },
     )
     .unwrap();
@@ -410,6 +418,7 @@ fn old_save(old_health: FieldType, value: Value, version: u32) -> Vec<u8> {
                 ("ghost".to_owned(), Value::U8(1)),
             ],
             lost: Vec::new(),
+            raw: None,
         }],
     );
     let mut schema = schema_of(&f.world);
@@ -632,6 +641,7 @@ fn inconsistent_data_with_matching_checksums_fails() {
         carrier: None,
         components: Vec::new(),
         lost: Vec::new(),
+        raw: None,
     };
     let save = |state: &crate::state::WorldState| {
         encode_save(&SaveFile {
@@ -672,4 +682,40 @@ fn inconsistent_data_with_matching_checksums_fails() {
     );
     let e = Env::of(&game()).check(&save(&cycle)).unwrap_err();
     assert!(e.0.contains("cycle"), "{e}");
+}
+
+// req: ENG-SAVE-077
+#[test]
+fn an_unchanged_release_check_decodes_no_component() {
+    use std::sync::atomic::Ordering;
+    let mut f = loaded(&game());
+    let guard = placed_id("yard", "guard");
+    f.world.insert(live(&f, guard), Health { current: 7.0 });
+    let bytes = file_of(&f, 2, &[]);
+    let env = Env::of(&game());
+    let before = crate::state::COMPONENT_DECODES.load(Ordering::Relaxed);
+    let checked = env.check_with(&bytes, true).unwrap();
+    assert_eq!(
+        crate::state::COMPONENT_DECODES.load(Ordering::Relaxed),
+        before,
+        "no component decoded"
+    );
+    // Loading decodes them when it installs the state.
+    let mut g = Fixture::new_with(&game(), register);
+    let table = g.tables["vale"].clone();
+    install(checked.state(), &mut g.world, &mut g.streaming, &table);
+    g.update(0.0);
+    g.settle();
+    assert_eq!(
+        g.world.get::<Health>(live(&g, guard)).map(|h| h.clone()),
+        Some(Health { current: 7.0 })
+    );
+    // With other mods, the check decodes.
+    let mut modded = Env::of(&game());
+    modded.mods = vec![SavedMod {
+        id: "m".to_owned(),
+        version: "1".to_owned(),
+    }];
+    modded.check_with(&bytes, true).unwrap();
+    assert!(crate::state::COMPONENT_DECODES.load(Ordering::Relaxed) > before);
 }

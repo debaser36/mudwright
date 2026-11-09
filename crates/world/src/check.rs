@@ -11,7 +11,7 @@ use mudwright_core::serial::{EntryRef, Value};
 use crate::area::AreaTable;
 use crate::ids::PLACED_BIT;
 use crate::savefile::{BuildInfo, Listing, SaveError, SavedMod, SchemaEntry, decode_save};
-use crate::state::{Held, WorldState, decode_body, match_to_build};
+use crate::state::{Held, WorldState, decode_body_with, match_to_build};
 
 /// What a migration step edits: the generic records of a save, and its schema table, so a
 /// step can rename fields, change types, and move data between components without any old
@@ -64,6 +64,10 @@ pub struct Current<'a> {
     pub mods: &'a [SavedMod],
     /// The migration steps, in registration order.
     pub migrations: &'a [Migration],
+    /// Whether the check may leave component bytes undecoded when the build and mods are
+    /// those of the save: true in release builds, where content doesn't change without a
+    /// new build (ENG-SAVE-077).
+    pub lazy: bool,
 }
 
 /// The differences between a save's mods and the active ones (ENG-SAVE-061).
@@ -355,7 +359,13 @@ pub fn check_save(bytes: &[u8], cur: &Current<'_>) -> Result<CheckedSave, SaveEr
     // 2. Convert: decode under the save's schema, run the steps after its version in
     // version order, then match fields to the build.
     let mut schema = file.schema.clone();
-    let mut state = decode_body(&file.body, &schema)?;
+    // A release build with the save's own build and mods has nothing to match or resolve
+    // in components, so it decodes none.
+    let unchanged = cur.lazy
+        && file.save_version == cur.build.save_version
+        && schema.as_slice() == cur.schema
+        && compare_mods(&file.mods, cur.mods).is_empty();
+    let mut state = decode_body_with(&file.body, &schema, unchanged)?;
     let mut steps: Vec<&Migration> = cur
         .migrations
         .iter()

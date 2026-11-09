@@ -40,6 +40,7 @@ fn state(x: f32) -> WorldState {
             carrier: None,
             components: vec![("spot".to_owned(), Value::F32(x))],
             lost: Vec::new(),
+            raw: None,
         }],
     );
     s

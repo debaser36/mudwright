@@ -158,6 +158,7 @@ fn a_deferred_effect_whose_entry_is_gone_drops_and_the_rest_apply_in_order() {
             variables: &Vec::<Declared>::new(),
             mods: &[],
             migrations: &[],
+            lazy: false,
         },
     )
     .unwrap();

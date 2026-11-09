@@ -17,6 +17,7 @@ pub mod state;
 pub mod stream;
 #[cfg(test)]
 mod testkit;
+pub mod writer;
 
 pub use area::{
     AreaInfo, AreaTable, LEAD, MARGIN, REPORT_GRID, RegionReport, Relation, area_tables,
@@ -52,4 +53,7 @@ pub use state::{
 pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, StoredExtra,
     Streaming, register_components,
+};
+pub use writer::{
+    Capture, DEFAULT_WARNING_SIZE, MAX_WAITING_MANUAL, SaveWriter, WriteHooks, WriteReport,
 };

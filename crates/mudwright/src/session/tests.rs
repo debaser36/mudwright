@@ -1582,3 +1582,89 @@ mod snapshots {
         out
     }
 }
+
+mod conditions_on_load {
+    use super::*;
+    use mudwright_content::RunValue;
+    use mudwright_world::{BuildInfo, SaveStore, Slot, WorldVars};
+
+    // req: ENG-WORLD-020
+    #[test]
+    fn loading_a_save_checks_conditions_against_its_world_state() {
+        let dir = Dir::new();
+        let content = format!(
+            "[[vars]]\nid = \"world\"\nvars = {{ burned = false }}\n\n{}{}",
+            place(
+                "intact",
+                0.0,
+                "when = 'not vars.world.burned'\n",
+                "tex/a",
+                ""
+            ),
+            place("ruins", 0.0, "when = 'vars.world.burned'\n", "tex/b", ""),
+        );
+        let mut h = Harness::new(&content, 0.0, &[], &[]);
+        let build = BuildInfo {
+            game_id: "testgame".to_owned(),
+            save_version: 1,
+            oldest_supported: 1,
+        };
+        h.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, build.clone(), 3),
+            build,
+            migrations: Vec::new(),
+            variables: vec![mudwright_world::Declared {
+                name: "vars.world.burned".to_owned(),
+                default: RunValue::Bool(false),
+            }],
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+        h.new_game();
+        assert_eq!(
+            (h.stage("intact"), h.stage("ruins")),
+            (Some(AreaStage::Loaded), None)
+        );
+        // The variable flips; no check runs, so nothing changes, and the game saves.
+        let mut vars = WorldVars::default();
+        vars.0
+            .insert("vars.world.burned".to_owned(), RunValue::Bool(true));
+        h.session.borrow_mut().world.insert_resource(vars);
+        for _ in 0..30 {
+            h.frame();
+        }
+        assert_eq!(h.stage("ruins"), None);
+        h.session
+            .borrow_mut()
+            .request_save(Slot::Quick, &h.runner.states)
+            .unwrap();
+        let mut path = None;
+        for _ in 0..300 {
+            h.frame();
+            if h.session.borrow().pool.pending() > 0 {
+                h.session.borrow_mut().pool.wait_for_results(1);
+            }
+            if let Some(o) = h.session.borrow_mut().take_save_outcomes().pop() {
+                path = Some(o.result.unwrap());
+                break;
+            }
+        }
+        // Loading that save checks the conditions: the ruins are active now.
+        let checked = h
+            .session
+            .borrow()
+            .check(&std::fs::read(path.unwrap()).unwrap())
+            .unwrap();
+        h.runner.request(
+            Request::to(StateId::LOADING, "load screen")
+                .0
+                .with_payload(crate::states::LoadTarget::Save(Rc::new(checked))),
+        );
+        h.frame();
+        h.until(StateId::PLAY, 500);
+        assert_eq!(
+            (h.stage("intact"), h.stage("ruins")),
+            (None, Some(AreaStage::Loaded))
+        );
+    }
+}

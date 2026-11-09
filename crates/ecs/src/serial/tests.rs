@@ -139,3 +139,52 @@ fn a_persistent_id_is_how_a_saved_value_names_an_entity() {
         FieldType::Struct(vec![("who".to_owned(), FieldType::PersistentId)])
     );
 }
+
+fn extract_world(
+    system: impl FnMut(&mut World, &mut crate::Context<'_>) + 'static,
+) -> (World, crate::Schedule) {
+    let mut w = World::new();
+    w.register_serial::<Health>("health");
+    w.register_transient::<Glow>("glow");
+    let mut b = crate::ScheduleBuilder::new();
+    b.add(crate::Phase::RenderExtract, "draw_health", system);
+    w.end_startup();
+    let s = b.build(&mut w);
+    (w, s)
+}
+
+// req: ENG-ARCH-044
+#[test]
+#[should_panic(expected = "the render-extract system `draw_health` writes the component `health`")]
+fn a_render_extract_system_that_writes_a_serializable_component_panics() {
+    let (mut w, mut s) = extract_world(|world, _| {
+        let e = world.spawn();
+        world.insert(
+            e,
+            Health {
+                current: 1.0,
+                max: 1.0,
+            },
+        );
+    });
+    s.run_phase(&mut w, crate::Phase::RenderExtract);
+}
+
+#[test]
+fn a_render_extract_system_may_write_a_transient_component() {
+    let (mut w, mut s) = extract_world(|world, _| {
+        let e = world.spawn();
+        world.insert(e, Glow(3));
+        let _ = world.get_mut::<Glow>(e);
+    });
+    s.run_phase(&mut w, crate::Phase::RenderExtract);
+    // Outside render-extract, serializable writes are fine.
+    let e = w.spawn();
+    w.insert(
+        e,
+        Health {
+            current: 1.0,
+            max: 1.0,
+        },
+    );
+}

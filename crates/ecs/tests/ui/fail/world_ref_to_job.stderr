@@ -58,6 +58,36 @@ note: required by a bound in `WorkerPool::<C>::submit`
   |         W: FnOnce() -> O + Send + 'static,
   |                            ^^^^ required by this bound in `WorkerPool::<C>::submit`
 
+error[E0277]: `Cell<Option<&'static str>>` cannot be shared between threads safely
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
+  |
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |          ------                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Cell<Option<&'static str>>` cannot be shared between threads safely
+  |          |
+  |          required by a bound introduced by this call
+  |
+  = help: within `World`, the trait `Sync` is not implemented for `Cell<Option<&'static str>>`
+  = note: if you want to do aliasing and mutation between multiple threads, use `std::sync::RwLock`
+note: required because it appears within the type `World`
+ --> src/world.rs
+  |
+  | pub struct World {
+  |            ^^^^^
+  = note: required for `&World` to implement `Send`
+note: required because it's used within this closure
+ --> tests/ui/fail/world_ref_to_job.rs:7:39
+  |
+7 |     pool.submit(JobClass::Background, move || world.entity_count(), |_, _| {});
+  |                                       ^^^^^^^
+note: required by a bound in `WorkerPool::<C>::submit`
+ --> $WORKSPACE/crates/core/src/jobs.rs
+  |
+  |     pub fn submit<O, W, A>(&mut self, class: JobClass, work: W, apply: A) -> JobHandle
+  |            ------ required by a bound in this associated function
+...
+  |         W: FnOnce() -> O + Send + 'static,
+  |                            ^^^^ required by this bound in `WorkerPool::<C>::submit`
+
 error[E0277]: `RefCell<removal::RemovalLog>` cannot be shared between threads safely
  --> tests/ui/fail/world_ref_to_job.rs:7:39
   |

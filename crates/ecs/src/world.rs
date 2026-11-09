@@ -1,7 +1,7 @@
 //! The world: entities, component storages, resources, and the change epoch (ENG-CORE, ECS).
 
 use std::any::{Any, TypeId, type_name};
-use std::cell::{self, RefCell};
+use std::cell::{self, Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use mudwright_core::HandleAllocator;
@@ -53,6 +53,9 @@ pub struct World {
     /// The serializable resources of world state, by registered name.
     pub(crate) serial_resources:
         std::collections::BTreeMap<&'static str, crate::serial::ResourceFns>,
+    /// The render-extract system running now, if any: it may write transient components
+    /// only (ENG-ARCH-044).
+    pub(crate) extracting: Cell<Option<&'static str>>,
 }
 
 /// What a consumer that isn't a system remembers of the world it last saw, for
@@ -89,6 +92,7 @@ impl World {
             propagation: Propagation::default(),
             serial: Vec::new(),
             serial_resources: std::collections::BTreeMap::new(),
+            extracting: Cell::new(None),
         };
         world.propagation = hierarchy::register(&mut world);
         world
@@ -129,6 +133,20 @@ impl World {
     /// The component registry.
     pub fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// Panics if a render-extract system writes a serializable component: render-extract
+    /// runs once per frame, so such a change would depend on the frame rate (ENG-ARCH-044).
+    pub(crate) fn forbid_extract_write<T: 'static>(&self) {
+        if let Some(system) = self.extracting.get() {
+            let id = self.registry.expect::<T>();
+            if self.serial.get(id.0).is_some_and(Option::is_some) {
+                panic!(
+                    "the render-extract system `{system}` writes the component `{}`, which isn't transient; render-extract changes no simulation state",
+                    self.registry.info(id).name()
+                );
+            }
+        }
     }
 
     pub(crate) fn storage<T: 'static>(&self) -> &Storage<T> {
@@ -271,6 +289,7 @@ impl World {
     /// If `T` isn't registered (ENG-CORE-004), or is `Parent` or `Children` (ENG-CORE-036).
     pub fn insert<T: 'static>(&mut self, entity: Entity, value: T) -> Option<T> {
         self.forbid_hierarchy::<T>("inserted");
+        self.forbid_extract_write::<T>();
         let epoch = self.epoch;
         let alive = self.is_alive(entity);
         let storage = self.storage_mut::<T>();
@@ -296,6 +315,7 @@ impl World {
     /// If `T` isn't registered, or is `Parent` or `Children` (ENG-CORE-036).
     pub fn remove<T: 'static>(&mut self, entity: Entity) -> Option<T> {
         self.forbid_hierarchy::<T>("removed");
+        self.forbid_extract_write::<T>();
         let removed = self.remove_unchecked::<T>(entity);
         if removed.is_some() && TypeId::of::<T>() == TypeId::of::<Transform>() {
             self.on_transform_removed(entity);
@@ -519,6 +539,7 @@ impl World {
     ///
     /// On a borrow conflict, or if `T` isn't registered.
     pub fn get_mut<T: 'static>(&self, entity: Entity) -> Option<Mut<'_, T>> {
+        self.forbid_extract_write::<T>();
         let storage = self.storage::<T>();
         let guard = storage.flag.exclusive().unwrap_or_else(|held| {
             conflict(&format!("&mut {}", storage.name), &held.term(storage.name))

@@ -60,6 +60,7 @@ fn shared<T: 'static>(world: &World) -> (&Storage<T>, SharedGuard<'_>) {
 }
 
 fn exclusive<T: 'static>(world: &World) -> (&Storage<T>, ExclusiveGuard<'_>) {
+    world.forbid_extract_write::<T>();
     let storage = world.storage::<T>();
     match storage.flag.exclusive() {
         Ok(guard) => (storage, guard),

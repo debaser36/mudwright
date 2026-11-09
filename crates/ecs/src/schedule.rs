@@ -556,7 +556,11 @@ impl Schedule {
             };
             let start = Instant::now();
             world.set_since(system.last_run);
+            if phase == Phase::RenderExtract {
+                world.extracting.set(Some(system.name));
+            }
             (system.run)(world, &mut context);
+            world.extracting.set(None);
             world.set_since(0);
             self.row_times[system.row.index()] += start.elapsed();
             system.last_run = epoch;

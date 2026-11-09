@@ -1,0 +1,560 @@
+use std::collections::BTreeMap;
+
+use mudwright_content::RunValue;
+use mudwright_core::math::Vec3;
+use mudwright_core::serial::{EntryRef, FieldType, Serial, Value};
+use mudwright_core::serial_struct;
+use mudwright_ecs::{Transform, World};
+
+use super::*;
+use crate::ids::placed_id;
+use crate::savefile::{Listing, SaveFile, SaveKind, SavedMod, encode_save};
+use crate::state::{capture, encode_body, install, schema_of};
+use crate::stream::Resolved;
+use crate::testkit::*;
+
+serial_struct! {
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Health { pub current: f32 }
+}
+
+serial_struct! {
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Home { pub place: EntryRef, pub rank: u8 }
+}
+
+fn register(w: &mut World) {
+    w.register_serial::<Health>("health");
+    w.register_serial::<Home>("home");
+}
+
+fn build() -> BuildInfo {
+    BuildInfo {
+        game_id: "testgame".to_owned(),
+        save_version: 2,
+        oldest_supported: 1,
+    }
+}
+
+const GAME: &str = "{ id = \"guard\", position = [1, 0, 0] }";
+const MOD: &str =
+    "{ id = \"hermit\", position = [5, 0, 0] }, { id = \"idol\", position = [6, 0, 0] }";
+
+fn game() -> String {
+    place("yard", 0.0, "load_distance = 50\n", GAME, "tex/other")
+}
+
+fn modded() -> String {
+    format!(
+        "{}{}",
+        game(),
+        place("hut", 300.0, "load_distance = 50\n", MOD, "tex/other")
+    )
+}
+
+fn loaded(content: &str) -> Fixture {
+    let mut f = Fixture::new_with(content, register);
+    f.update(0.0);
+    f.settle();
+    f
+}
+
+fn live(f: &Fixture, id: u64) -> mudwright_ecs::Entity {
+    match f.streaming.resolve(id) {
+        Resolved::Live(e) => e,
+        other => panic!("{id:#x}: {other:?}"),
+    }
+}
+
+fn file_of(f: &Fixture, version: u32, mods: &[SavedMod]) -> Vec<u8> {
+    let schema = schema_of(&f.world);
+    let state = capture(&f.world, &f.streaming, "vale", 1000);
+    encode_save(&SaveFile {
+        game_id: "testgame".to_owned(),
+        save_version: version,
+        listing: Listing {
+            playthrough: [1; 16],
+            kind: SaveKind::Manual,
+            sequence: 1,
+            made_at: 0,
+            played: 0,
+            build: "test".to_owned(),
+            game_value: Vec::new(),
+            thumbnail: None,
+        },
+        mods: mods.to_vec(),
+        schema,
+        body: encode_body(&state, &schema_of(&f.world)).unwrap(),
+    })
+    .0
+}
+
+struct Env {
+    tables: BTreeMap<String, crate::area::AreaTable>,
+    schema: Vec<SchemaEntry>,
+    variables: Vec<Declared>,
+    mods: Vec<SavedMod>,
+    migrations: Vec<Migration>,
+    entries: Vec<EntryRef>,
+}
+
+impl Env {
+    fn of(content: &str) -> Self {
+        let f = Fixture::new_with(content, register);
+        Self {
+            tables: f.tables.clone(),
+            schema: schema_of(&f.world),
+            variables: Vec::new(),
+            mods: Vec::new(),
+            migrations: Vec::new(),
+            entries: vec![EntryRef {
+                kind: "item".to_owned(),
+                id: "sword".to_owned(),
+            }],
+        }
+    }
+
+    fn check(&self, bytes: &[u8]) -> Result<CheckedSave, SaveError> {
+        let exists = |e: &EntryRef| self.entries.contains(e);
+        check_save(
+            bytes,
+            &Current {
+                build: &build(),
+                schema: &self.schema,
+                tables: &self.tables,
+                entry_exists: &exists,
+                variables: &self.variables,
+                mods: &self.mods,
+                migrations: &self.migrations,
+            },
+        )
+    }
+}
+
+/// A modded world: the hermit live and changed, the idol stored and changed, and items
+/// tied to them.
+fn modded_world() -> Fixture {
+    let mut f = loaded(&modded());
+    f.update(300.0);
+    f.settle();
+    let (hermit, idol) = (placed_id("hut", "hermit"), placed_id("hut", "idol"));
+    f.world.insert(live(&f, hermit), Health { current: 3.0 });
+    f.world.insert(live(&f, idol), Health { current: 4.0 });
+    f
+}
+
+// req: ENG-SAVE-005, ENG-SAVE-053, ENG-ARCH-031
+#[test]
+fn placed_entities_whose_content_is_gone_are_dropped_and_resolve_unknown() {
+    let mut f = modded_world();
+    // The idol's area unloads, so it is stored.
+    let idol = placed_id("hut", "idol");
+    f.world.teleport(
+        live(&f, idol),
+        Transform::from_translation(Vec3::new(305.0, 0.0, 0.0)),
+    );
+    f.update(0.0);
+    f.settle();
+    let hermit = placed_id("hut", "hermit");
+    f.update(300.0);
+    f.settle();
+    f.update(0.0);
+    let bytes = file_of(&f, 2, &[]);
+    let checked = Env::of(&game()).check(&bytes).unwrap();
+    assert!(
+        checked
+            .state
+            .entities()
+            .all(|r| r.id != hermit && r.id != idol)
+    );
+    let w: Vec<&String> = checked
+        .warnings
+        .iter()
+        .filter(|w| w.contains("placed entities"))
+        .collect();
+    assert_eq!(w.len(), 1);
+    assert!(
+        w[0].starts_with("2 ")
+            && w[0].contains(&format!("{hermit:#x}"))
+            && w[0].contains(&format!("{idol:#x}")),
+        "{}",
+        w[0]
+    );
+    // Installed, references to them resolve to "unknown".
+    let mut g = Fixture::new_with(&game(), register);
+    g.streaming.set_placed_index(
+        g.tables
+            .values()
+            .flat_map(|t| t.placed.keys().copied())
+            .collect(),
+    );
+    let table = g.tables["vale"].clone();
+    install(&checked.state, &mut g.world, &mut g.streaming, &table);
+    assert_eq!(g.streaming.resolve(hermit), Resolved::Unknown);
+    // A placed entity of present content in an unloaded area: "not loaded".
+    assert_eq!(
+        g.streaming.resolve(placed_id("yard", "guard")),
+        Resolved::NotLoaded
+    );
+}
+
+// req: ENG-SAVE-064, ENG-SAVE-032
+#[test]
+fn destroyed_entries_whose_content_is_gone_are_removed() {
+    let mut f = modded_world();
+    let idol = placed_id("hut", "idol");
+    f.streaming.destroy(&mut f.world, idol);
+    let checked = Env::of(&game()).check(&file_of(&f, 2, &[])).unwrap();
+    assert!(!checked.state.destroyed.contains(&idol));
+    // A save made after this load holds nothing that was dropped.
+    let mut g = Fixture::new_with(&game(), register);
+    let table = g.tables["vale"].clone();
+    install(&checked.state, &mut g.world, &mut g.streaming, &table);
+    let again = capture(&g.world, &g.streaming, "vale", 1000);
+    assert!(again.entities().all(|r| r.id != placed_id("hut", "hermit")));
+    assert!(!again.destroyed.contains(&idol));
+}
+
+// req: ENG-SAVE-065, ENG-SAVE-040, ENG-SAVE-058
+#[test]
+fn spawned_carried_and_child_entities_fall_with_what_they_depend_on() {
+    let mut f = modded_world();
+    let hermit = placed_id("hut", "hermit");
+    // An item spawned from an entry that the mod brings.
+    let relic = 600;
+    f.streaming.spawn_at(
+        &mut f.world,
+        relic,
+        Transform::from_translation(Vec3::new(301.0, 0.0, 0.0)),
+    );
+    f.streaming.extras.entry(relic).or_default();
+    let mut state = capture(&f.world, &f.streaming, "vale", 1000);
+    // Mark the relic as spawned from the mod's entry, and give the hermit a carried game
+    // item and a child.
+    for r in state.sections.values_mut().flatten() {
+        if r.id == relic {
+            r.entry = Some(EntryRef {
+                kind: "item".to_owned(),
+                id: "relic".to_owned(),
+            });
+        }
+    }
+    let carried = crate::state::EntityRecord {
+        id: 601,
+        entry: None,
+        parent: None,
+        carrier: Some(hermit),
+        components: vec![("transform".to_owned(), Transform::IDENTITY.to_value())],
+        lost: Vec::new(),
+    };
+    let child = crate::state::EntityRecord {
+        id: 602,
+        entry: None,
+        parent: Some(hermit),
+        carrier: None,
+        components: vec![("transform".to_owned(), Transform::IDENTITY.to_value())],
+        lost: Vec::new(),
+    };
+    let section = state.sections.values_mut().next().unwrap();
+    section.push(carried);
+    section.push(child);
+    let mut env = Env::of(&game());
+    let exists = |e: &EntryRef| env.entries.contains(e);
+    let warnings = resolve(
+        &mut state,
+        &Current {
+            build: &build(),
+            schema: &env.schema,
+            tables: &env.tables,
+            entry_exists: &exists,
+            variables: &env.variables,
+            mods: &env.mods,
+            migrations: &env.migrations,
+        },
+    )
+    .unwrap();
+    let ids: Vec<u64> = state.entities().map(|r| r.id).collect();
+    for gone in [hermit, relic, 601, 602] {
+        assert!(!ids.contains(&gone), "{gone:#x} stayed");
+    }
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("carrier") && w.contains("0x259"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("parent") && w.contains("0x25a"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("entry is gone") && w.contains("0x258"))
+    );
+    env.entries.clear();
+}
+
+// req: ENG-SAVE-036
+#[test]
+fn a_save_whose_region_is_gone_fails() {
+    let f = loaded(&game());
+    let bytes = file_of(&f, 2, &[]);
+    let mut env = Env::of(&game());
+    env.tables.clear();
+    let e = env.check(&bytes).unwrap_err();
+    assert!(e.0.contains("`vale`"), "{e}");
+}
+
+// req: ENG-SAVE-037, ENG-SAVE-038, ENG-SAVE-039, ENG-SAVE-069
+#[test]
+fn variables_follow_their_current_declarations() {
+    let mut f = loaded(&game());
+    let mut vars = crate::effects::WorldVars::default();
+    vars.0.insert("quest.a.gone".to_owned(), RunValue::Int(1));
+    vars.0.insert("quest.a.tries".to_owned(), RunValue::Int(3));
+    vars.0.insert(
+        "quest.a.carried".to_owned(),
+        RunValue::Entry("item".to_owned(), "relic".to_owned()),
+    );
+    vars.0.insert("quest.a.kept".to_owned(), RunValue::Int(7));
+    f.world.insert_resource(vars);
+    let mut env = Env::of(&game());
+    env.variables = vec![
+        Declared {
+            name: "quest.a.tries".to_owned(),
+            default: RunValue::Bool(false),
+        },
+        Declared {
+            name: "quest.a.carried".to_owned(),
+            default: RunValue::Entry("item".to_owned(), "sword".to_owned()),
+        },
+        Declared {
+            name: "quest.a.kept".to_owned(),
+            default: RunValue::Int(0),
+        },
+        Declared {
+            name: "quest.a.new".to_owned(),
+            default: RunValue::Int(42),
+        },
+    ];
+    let checked = env.check(&file_of(&f, 2, &[])).unwrap();
+    let v: BTreeMap<String, RunValue> = checked.state.variables.into_iter().collect();
+    assert!(!v.contains_key("quest.a.gone"));
+    assert_eq!(v["quest.a.tries"], RunValue::Bool(false));
+    assert_eq!(
+        v["quest.a.carried"],
+        RunValue::Entry("item".to_owned(), "sword".to_owned())
+    );
+    assert_eq!(v["quest.a.kept"], RunValue::Int(7));
+    assert_eq!(v["quest.a.new"], RunValue::Int(42));
+    let w = &checked.warnings;
+    assert!(
+        w.iter()
+            .any(|w| w.contains("no longer declared") && w.contains("quest.a.gone"))
+    );
+    assert!(
+        w.iter()
+            .any(|w| w.contains("type changed") && w.contains("quest.a.tries"))
+    );
+    assert!(
+        w.iter()
+            .any(|w| w.contains("entry is gone") && w.contains("relic"))
+    );
+    assert!(
+        !w.iter().any(|w| w.contains("quest.a.new")),
+        "no warning for a new variable"
+    );
+}
+
+// req: ENG-SAVE-061
+#[test]
+fn the_check_names_every_mod_difference() {
+    let f = loaded(&game());
+    let m = |id: &str, v: &str| SavedMod {
+        id: id.to_owned(),
+        version: v.to_owned(),
+    };
+    let bytes = file_of(&f, 2, &[m("a", "1"), m("b", "1")]);
+    let mut env = Env::of(&game());
+    env.mods = vec![m("b", "1"), m("c", "1")];
+    let c = env.check(&bytes).unwrap().mods;
+    assert_eq!(
+        (c.added.as_slice(), c.removed.as_slice()),
+        (&["c".to_owned()][..], &["a".to_owned()][..])
+    );
+    env.mods = vec![m("b", "1"), m("a", "1")];
+    assert!(env.check(&bytes).unwrap().mods.reordered);
+    env.mods = vec![m("a", "1"), m("b", "2")];
+    let c = env.check(&bytes).unwrap().mods;
+    assert_eq!(
+        c.updated,
+        [("b".to_owned(), "1".to_owned(), "2".to_owned())]
+    );
+}
+
+/// A save made by an older build whose `health` had another shape.
+fn old_save(old_health: FieldType, value: Value, version: u32) -> Vec<u8> {
+    let f = loaded(&game());
+    let guard = placed_id("yard", "guard");
+    let mut state = capture(&f.world, &f.streaming, "vale", 1000);
+    state.sections.insert(
+        crate::state::SectionKey::Area("yard".to_owned()),
+        vec![crate::state::EntityRecord {
+            id: guard,
+            entry: None,
+            parent: None,
+            carrier: None,
+            components: vec![
+                ("health".to_owned(), value),
+                ("ghost".to_owned(), Value::U8(1)),
+            ],
+            lost: Vec::new(),
+        }],
+    );
+    let mut schema = schema_of(&f.world);
+    for e in &mut schema {
+        if e.name == "health" {
+            e.ty = old_health.clone();
+        }
+    }
+    schema.push(SchemaEntry {
+        category: crate::savefile::SchemaCategory::Component,
+        name: "ghost".to_owned(),
+        ty: FieldType::U8,
+    });
+    encode_save(&SaveFile {
+        game_id: "testgame".to_owned(),
+        save_version: version,
+        listing: Listing {
+            playthrough: [1; 16],
+            kind: SaveKind::Manual,
+            sequence: 1,
+            made_at: 0,
+            played: 0,
+            build: "old".to_owned(),
+            game_value: Vec::new(),
+            thumbnail: None,
+        },
+        mods: Vec::new(),
+        body: encode_body(&state, &schema).unwrap(),
+        schema,
+    })
+    .0
+}
+
+fn health_of(c: &CheckedSave) -> Value {
+    c.state
+        .entities()
+        .find(|r| r.id == placed_id("yard", "guard"))
+        .and_then(|r| r.components.iter().find(|(n, _)| n == "health"))
+        .map(|(_, v)| v.clone())
+        .unwrap()
+}
+
+// req: ENG-SAVE-008, ENG-SAVE-009, ENG-SAVE-011, ENG-SAVE-012
+#[test]
+fn fields_match_by_name_and_unknown_components_drop_with_a_warning() {
+    // The old build had `current` as an integer, and a `max` field this build lacks.
+    let old = FieldType::Struct(vec![
+        ("current".to_owned(), FieldType::I32),
+        ("max".to_owned(), FieldType::F32),
+    ]);
+    let value = Value::Struct(vec![
+        ("current".to_owned(), Value::I32(5)),
+        ("max".to_owned(), Value::F32(9.0)),
+    ]);
+    let checked = Env::of(&game()).check(&old_save(old, value, 2)).unwrap();
+    assert_eq!(
+        health_of(&checked),
+        Value::Struct(vec![("current".to_owned(), Value::Absent)])
+    );
+    let w = &checked.warnings;
+    assert!(
+        w.iter()
+            .any(|w| w.contains("current") && w.contains("type")),
+        "{w:?}"
+    );
+    assert!(w.iter().any(|w| w.contains("`ghost`")), "{w:?}");
+    // A removed field drops; an added one is absent; the other keeps its value.
+    let old = FieldType::Struct(vec![
+        ("max".to_owned(), FieldType::F32),
+        ("current".to_owned(), FieldType::F32),
+    ]);
+    let value = Value::Struct(vec![
+        ("max".to_owned(), Value::F32(9.0)),
+        ("current".to_owned(), Value::F32(2.5)),
+    ]);
+    let checked = Env::of(&game()).check(&old_save(old, value, 2)).unwrap();
+    assert_eq!(
+        health_of(&checked),
+        Value::Struct(vec![("current".to_owned(), Value::F32(2.5))])
+    );
+}
+
+// req: ENG-SAVE-010, ENG-SAVE-034
+#[test]
+fn a_migration_step_edits_generic_records() {
+    // Version 1 had `hp` as an integer; version 2 calls it `current`, a float.
+    let old = FieldType::Struct(vec![("hp".to_owned(), FieldType::I32)]);
+    let bytes = old_save(
+        old,
+        Value::Struct(vec![("hp".to_owned(), Value::I32(7))]),
+        1,
+    );
+    let mut env = Env::of(&game());
+    env.migrations.push(Migration {
+        version: 2,
+        name: "hp to current".to_owned(),
+        step: Box::new(|m: &mut Migrating<'_>| {
+            for r in m.state.sections.values_mut().flatten() {
+                for (name, v) in &mut r.components {
+                    if name == "health"
+                        && let Value::Struct(fields) = v
+                    {
+                        let hp = match fields.iter().find(|(n, _)| n == "hp") {
+                            Some((_, Value::I32(i))) => *i as f32,
+                            _ => return Err("health without hp".to_owned()),
+                        };
+                        *fields = vec![("current".to_owned(), Value::F32(hp))];
+                    }
+                }
+            }
+            for e in m.schema.iter_mut().filter(|e| e.name == "health") {
+                e.ty = FieldType::Struct(vec![("current".to_owned(), FieldType::F32)]);
+            }
+            Ok(())
+        }),
+    });
+    let checked = env.check(&bytes).unwrap();
+    assert_eq!(health_of(&checked), Health { current: 7.0 }.to_value());
+    // A step that fails fails the check, naming the step.
+    let mut env = Env::of(&game());
+    env.migrations.push(Migration {
+        version: 2,
+        name: "broken".to_owned(),
+        step: Box::new(|_| Err("no".to_owned())),
+    });
+    let e = env.check(&bytes).unwrap_err();
+    assert!(e.0.contains("`broken`"), "{e}");
+}
+
+// req: ENG-SAVE-035, ENG-SAVE-026
+#[test]
+fn a_checked_save_holds_its_state_whatever_happens_to_the_file() {
+    let f = loaded(&game());
+    let dir = Dir::new();
+    let path = dir.0.join("manual-1");
+    let bytes = file_of(&f, 2, &[]);
+    std::fs::write(&path, &bytes).unwrap();
+    let env = Env::of(&game());
+    let checked = env.check(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes,
+        "the check leaves the file unchanged"
+    );
+    std::fs::write(&path, b"replaced").unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(checked.state.region, "vale");
+}

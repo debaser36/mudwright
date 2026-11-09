@@ -109,8 +109,11 @@ pub enum Resolved {
     Live(Entity),
     /// It exists, but its area isn't loaded.
     NotLoaded,
-    /// Destroyed.
+    /// Destroyed, or a spawned entity no longer in the area record.
     Gone,
+    /// An ID that matches nothing: a placed ID missing from the placed-ID index, or a
+    /// spawned ID the counter never issued (ENG-ARCH-031).
+    Unknown,
 }
 
 /// One entity of a place entry, as spawning needs it.
@@ -250,6 +253,8 @@ pub struct Streaming {
     placed_cache: HashMap<String, Vec<Placed>>,
     /// The state of stored entities besides their transforms.
     pub(crate) extras: HashMap<u64, StoredExtra>,
+    known_placed: Option<BTreeSet<u64>>,
+    counter: u64,
 }
 
 impl Streaming {
@@ -272,6 +277,8 @@ impl Streaming {
             generation: 0,
             placed_cache: HashMap::new(),
             extras: HashMap::new(),
+            known_placed: None,
+            counter: u64::MAX,
         }
     }
 
@@ -987,8 +994,28 @@ impl Streaming {
         match self.states.get(&id) {
             Some(EntityState::Live(e)) => Resolved::Live(*e),
             Some(EntityState::Destroyed) => Resolved::Gone,
-            _ => Resolved::NotLoaded,
+            Some(EntityState::Stored { .. }) => Resolved::NotLoaded,
+            None if id & crate::ids::PLACED_BIT != 0 => match &self.known_placed {
+                Some(index) if !index.contains(&id) => Resolved::Unknown,
+                _ => Resolved::NotLoaded,
+            },
+            // A spawned ID: an entity that exists has an area-record entry, so one with no
+            // state below the counter is gone, and one at or above it was never issued.
+            None if id >= self.counter => Resolved::Unknown,
+            None if self.extras.contains_key(&id) => Resolved::NotLoaded,
+            None => Resolved::Gone,
         }
+    }
+
+    /// Sets the placed-ID index of every region, so a placed ID that matches nothing
+    /// resolves to "unknown".
+    pub fn set_placed_index(&mut self, index: BTreeSet<u64>) {
+        self.known_placed = Some(index);
+    }
+
+    /// Sets the persistent-ID counter: spawned IDs below it were issued.
+    pub fn set_counter(&mut self, counter: u64) {
+        self.counter = counter;
     }
 
     /// The live entities of an area.

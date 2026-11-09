@@ -5,6 +5,7 @@
 pub mod area;
 pub mod bound;
 pub mod bounds;
+pub mod check;
 pub mod effects;
 pub mod holder;
 pub mod ids;
@@ -23,6 +24,9 @@ pub use area::{
 };
 pub use bound::{BoundCheck, OutOfBoundsHook};
 pub use bounds::{Aabb, BOUND};
+pub use check::{
+    CheckedSave, Current, Declared, Migrating, Migration, ModChanges, check_save, resolve,
+};
 pub use effects::{
     DEFERRED_LIMIT, DEFERRED_WARNING, Effect, EffectCx, EffectFn, EffectQueue, LogicFns, QueryFn,
     WorldEnv, WorldVars, apply_ui, content_effects, install_effects, queue_effect,

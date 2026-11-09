@@ -6,6 +6,7 @@ pub mod action;
 pub mod binding;
 pub mod device;
 pub mod error;
+pub mod files;
 pub mod mapper;
 pub mod names;
 pub mod options;
@@ -25,6 +26,7 @@ pub use device::{
     Keycode, MouseButton, Scancode, Stick,
 };
 pub use error::PlatformError;
+pub use files::{ReplaceStep, replace_file, temporary_path};
 pub use mapper::{EnabledSets, InputMapper, ScreenRead, Tuning};
 pub use names::{keycode_from_name, scancode_from_name};
 pub use options::Options;

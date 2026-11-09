@@ -16,6 +16,8 @@ mudwright-core.workspace = true
 mudwright-ecs.workspace = true
 log.workspace = true
 twox-hash.workspace = true
+ruzstd.workspace = true
+mudwright-platform.workspace = true
 
 [lints]
 workspace = true

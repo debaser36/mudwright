@@ -10,6 +10,7 @@ pub mod holder;
 pub mod ids;
 pub mod place;
 pub mod regions;
+pub mod savefile;
 pub mod stream;
 
 pub use area::{
@@ -31,6 +32,10 @@ pub use place::{
     register_world_kinds_with, view_distance,
 };
 pub use regions::Regions;
+pub use savefile::{
+    BuildInfo, CONTAINER_VERSION, Header, Listing, MAGIC, SaveError, SaveFile, SaveKind, SavedMod,
+    SchemaCategory, SchemaEntry, Thumbnail, decode_save, encode_save, read_listing,
+};
 pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, Streaming,
     register_components,

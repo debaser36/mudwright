@@ -228,6 +228,8 @@ dependencies = [
  "mudwright-content",
  "mudwright-core",
  "mudwright-ecs",
+ "mudwright-platform",
+ "ruzstd",
  "twox-hash",
 ]
 

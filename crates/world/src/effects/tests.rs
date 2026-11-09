@@ -262,3 +262,66 @@ fn a_content_effect_list_applies_in_written_order() {
         RunValue::Int(5)
     );
 }
+
+// req: ENG-DATA-020, ENG-DATA-059
+#[test]
+fn hot_reload_drops_resets_and_empties_world_state_variables_with_a_warning_each() {
+    use mudwright_content::{ContentKind, ContentStore, Field, FieldType, KindRegistry, Schema};
+    let mut kinds = KindRegistry::with_engine_kinds();
+    kinds.register(ContentKind {
+        name: "item".to_owned(),
+        schema: Schema::new(vec![Field::optional("value", FieldType::Int)]),
+        cook_version: 1,
+        check: None,
+    });
+    kinds.register(ContentKind {
+        name: "quest".to_owned(),
+        schema: Schema::default(),
+        cook_version: 1,
+        check: None,
+    });
+    let logic = LogicRegistry::new();
+    let items = "[[item]]\nid = \"letter\"\n\n[[item]]\nid = \"map\"\n";
+    let quest = "[[quest]]\nid = \"q\"\nvars = { old = 1, tries = 0, carried = { ref = \"item\", default = \"letter\" } }\n";
+    let (mut store, errors) = ContentStore::load(
+        vec![
+            ("i.toml".to_owned(), items.to_owned()),
+            ("q.toml".to_owned(), quest.to_owned()),
+        ],
+        &kinds,
+        &logic,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let before: Vec<mudwright_content::Variable> =
+        store.entries().flat_map(|c| c.vars.clone()).collect();
+    let mut vars = WorldVars::default();
+    vars.0.insert("quest.q.old".to_owned(), RunValue::Int(5));
+    vars.0.insert("quest.q.tries".to_owned(), RunValue::Int(3));
+    vars.0.insert(
+        "quest.q.carried".to_owned(),
+        RunValue::Entry("item".to_owned(), "map".to_owned()),
+    );
+    // `old` goes, `tries` becomes a boolean, and the map item is removed.
+    let report = store.reload(
+        vec![
+            ("q.toml".to_owned(), Some("[[quest]]\nid = \"q\"\nvars = { tries = false, carried = { ref = \"item\", default = \"letter\" } }\n".to_owned())),
+            ("i.toml".to_owned(), Some("[[item]]\nid = \"letter\"\n".to_owned())),
+        ],
+        &kinds,
+        &logic,
+    );
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let warnings = reconcile_world_vars(&store, &before, &mut vars);
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(!vars.0.contains_key("quest.q.old"));
+    assert_eq!(vars.0["quest.q.tries"], RunValue::Bool(false));
+    assert_eq!(
+        vars.0["quest.q.carried"],
+        RunValue::Entry("item".to_owned(), "letter".to_owned())
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("`quest.q.carried`") && w.contains("`map`"))
+    );
+}

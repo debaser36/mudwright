@@ -186,6 +186,7 @@ fn the_listing_reads_without_the_body() {
     assert!(decode_save(&damaged, &build()).is_err());
 }
 
+// req: ENG-SAVE-014
 #[test]
 fn encoding_is_stable_byte_for_byte() {
     // A golden file encoded once; every OS must produce and read the same bytes.

@@ -434,3 +434,68 @@ pub fn content_effects(entry: &str, list: &[CompiledEffect], fns: &Rc<LogicFns>)
 
 #[cfg(test)]
 mod tests;
+
+/// A variable's starting value as the world-state store holds it.
+pub fn initial_run_value(var: &mudwright_content::Variable) -> RunValue {
+    use mudwright_content::{Type, ValueKind};
+    let v = mudwright_content::initial_value(var);
+    match (&var.ty, &v.kind) {
+        (_, ValueKind::Bool(b)) => RunValue::Bool(*b),
+        (_, ValueKind::Int(i)) => RunValue::Int(*i),
+        (_, ValueKind::Float(f)) => RunValue::Float(*f),
+        (Type::Entry(kind), ValueKind::String(id)) => RunValue::Entry(kind.clone(), id.clone()),
+        _ => RunValue::Bool(false),
+    }
+}
+
+/// Brings the world-state store in line with hot-reloaded content: a removed variable is
+/// dropped, a retyped one resets to its default, and a reference variable whose entry is
+/// gone resets to its default, each with one warning (ENG-DATA-020, ENG-DATA-059).
+pub fn reconcile_world_vars(
+    store: &mudwright_content::ContentStore,
+    before: &[mudwright_content::Variable],
+    vars: &mut WorldVars,
+) -> Vec<String> {
+    let now: BTreeMap<String, mudwright_content::Variable> = store
+        .entries()
+        .flat_map(|c| c.vars.iter().cloned())
+        .map(|v| (v.full_name.clone(), v))
+        .collect();
+    let mut warnings = Vec::new();
+    for old in before {
+        let name = &old.full_name;
+        match now.get(name) {
+            None => {
+                if vars.0.remove(name).is_some() {
+                    warnings.push(format!(
+                        "the variable `{name}` was removed; its value is dropped"
+                    ));
+                }
+            }
+            Some(var) if var.ty != old.ty => {
+                vars.0.insert(name.clone(), initial_run_value(var));
+                warnings.push(format!(
+                    "the variable `{name}` changed its type; it is reset to its default"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    for var in now.values() {
+        if let (mudwright_content::Type::Entry(kind), Some(RunValue::Entry(_, held))) =
+            (&var.ty, vars.0.get(&var.full_name))
+            && store.get(kind, held).is_none()
+        {
+            let held = held.clone();
+            vars.0.insert(var.full_name.clone(), initial_run_value(var));
+            warnings.push(format!(
+                "the variable `{}` held `{held}`, which is gone; it is reset to its default",
+                var.full_name
+            ));
+        }
+    }
+    for w in &warnings {
+        log::warn!("{w}");
+    }
+    warnings
+}

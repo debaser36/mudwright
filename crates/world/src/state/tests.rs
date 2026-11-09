@@ -332,3 +332,139 @@ fn a_persistent_child_stores_and_spawns_with_its_parent() {
     f.settle();
     assert_eq!(f.world.parent(live(&f, wheel)), Some(live(&f, cart)));
 }
+
+// req: ENG-SAVE-078
+#[test]
+fn an_entity_with_a_parent_and_a_carrier_follows_its_carrier() {
+    let content = place(
+        "yard",
+        0.0,
+        "load_distance = 50\n",
+        "{ id = \"npc\", position = [5, 0, 0] }, { id = \"lamp\", position = [6, 0, 0] }",
+        "tex/other",
+    );
+    let mut f = loaded(&content);
+    let player = f.streaming.spawn_player(
+        &mut f.world,
+        1,
+        Transform::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+    );
+    let (npc, lamp) = (placed_id("yard", "npc"), placed_id("yard", "lamp"));
+    f.streaming.carry(&mut f.world, lamp, 1);
+    // Carried by the player, but parented to the NPC.
+    f.world.detach(live(&f, lamp));
+    f.world.attach(live(&f, lamp), live(&f, npc));
+    let mut b = mudwright_ecs::ScheduleBuilder::new();
+    mudwright_ecs::add_transform_propagation(&mut b);
+    let mut schedule = b.build(&mut f.world);
+    f.world.teleport(
+        live(&f, lamp),
+        Transform::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+    );
+    schedule.run_phase(&mut f.world, mudwright_ecs::Phase::PostTick);
+    // The NPC's area unloads; the lamp stays with the player, not stored.
+    f.world.teleport(
+        player,
+        Transform::from_translation(Vec3::new(500.0, 0.0, 0.0)),
+    );
+    f.update(500.0);
+    f.settle();
+    assert!(!matches!(f.streaming.resolve(npc), Resolved::Live(_)));
+    let l = live(&f, lamp);
+    assert!(f.world.parent(l).is_none() || f.world.parent(l) == Some(player));
+    // Saved while parented to the NPC: detached, at its world transform.
+    let mut g = loaded(&content);
+    g.streaming
+        .spawn_player(&mut g.world, 1, Transform::IDENTITY);
+    g.streaming.carry(&mut g.world, lamp, 1);
+    g.world.detach(live(&g, lamp));
+    g.world.attach(live(&g, lamp), live(&g, npc));
+    let mut b = mudwright_ecs::ScheduleBuilder::new();
+    mudwright_ecs::add_transform_propagation(&mut b);
+    let mut schedule = b.build(&mut g.world);
+    g.world.teleport(
+        live(&g, lamp),
+        Transform::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+    );
+    schedule.run_phase(&mut g.world, mudwright_ecs::Phase::PostTick);
+    let state = capture(&g.world, &g.streaming, "vale", 0);
+    let rec = state.entities().find(|r| r.id == lamp).unwrap();
+    assert_eq!((rec.parent, rec.carrier), (None, Some(1)));
+    let t = rec
+        .components
+        .iter()
+        .find(|(n, _)| n == "transform")
+        .unwrap();
+    assert_eq!(
+        Transform::from_value(&t.1).unwrap().translation.x,
+        6.0,
+        "5 + 1: the world transform"
+    );
+}
+
+// req: ENG-SAVE-056, ENG-WORLD-024
+#[test]
+fn a_save_on_any_frame_of_a_sliced_spawn_or_unload_holds_each_entity_once() {
+    let many: Vec<String> = (0..5000)
+        .map(|i| {
+            format!(
+                "{{ id = \"e{i}\", position = [{}, 0, {}] }}",
+                i % 70,
+                i / 70
+            )
+        })
+        .collect();
+    let content = place(
+        "town",
+        0.0,
+        "load_distance = 200\n",
+        &many.join(", "),
+        "tex/other",
+    );
+    let mut f = Fixture::new_with(&content, register);
+    f.update(0.0);
+    // Every entity carries a changed component, so each one is in every save.
+    let check = |f: &Fixture| {
+        let state = capture(&f.world, &f.streaming, "vale", 0);
+        let ids: Vec<u64> = state.entities().map(|r| r.id).collect();
+        let unique: BTreeSet<u64> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), unique.len(), "an entity twice");
+        ids.len()
+    };
+    for _ in 0..1000 {
+        mudwright_assets::step2(&mut f.pool, &mut f.assets);
+        if f.pool.pending() == 0 {
+            break;
+        }
+        f.pool.wait_for_results(1);
+    }
+    mudwright_assets::step2(&mut f.pool, &mut f.assets);
+    let mut frames = 0;
+    while f.streaming.stage("town") != Some(crate::stream::AreaStage::Loaded) {
+        f.streaming.step(
+            &mut f.world,
+            &f.assets,
+            Slice::Budget(std::time::Duration::from_micros(300)),
+        );
+        for e in f.streaming.live_in("town") {
+            let ent = live(&f, e);
+            if f.world.get::<Health>(ent).is_none() {
+                f.world.insert(ent, Health { current: 1.0 });
+            }
+        }
+        check(&f);
+        frames += 1;
+    }
+    assert!(frames > 1);
+    assert_eq!(check(&f), 5000);
+    // And every frame of the unload.
+    f.update(1000.0);
+    while f.streaming.stage("town").is_some() {
+        f.streaming.step(
+            &mut f.world,
+            &f.assets,
+            Slice::Budget(std::time::Duration::from_micros(300)),
+        );
+        assert_eq!(check(&f), 5000);
+    }
+}

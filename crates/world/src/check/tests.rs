@@ -558,3 +558,118 @@ fn a_checked_save_holds_its_state_whatever_happens_to_the_file() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(checked.state.region, "vale");
 }
+
+// req: ENG-SAVE-076
+#[test]
+fn a_component_naming_a_gone_entry_reverts_to_content() {
+    let mut f = loaded(&game());
+    let guard = placed_id("yard", "guard");
+    f.world.insert(
+        live(&f, guard),
+        Home {
+            place: EntryRef {
+                kind: "item".to_owned(),
+                id: "relic".to_owned(),
+            },
+            rank: 2,
+        },
+    );
+    f.world.insert(live(&f, guard), Health { current: 7.0 });
+    let checked = Env::of(&game()).check(&file_of(&f, 2, &[])).unwrap();
+    let rec = checked.state.entities().find(|r| r.id == guard).unwrap();
+    let names: Vec<&str> = rec.components.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        ["health"],
+        "`home` left the delta; content has none, so it is absent"
+    );
+    assert_eq!(
+        checked
+            .warnings
+            .iter()
+            .filter(|w| w.contains("gone entries"))
+            .count(),
+        1
+    );
+}
+
+// req: ENG-ARCH-025, ENG-DATA-003
+#[test]
+fn placed_ids_survive_another_cook_with_an_unrelated_entry_added() {
+    let mut f = loaded(&game());
+    let guard = placed_id("yard", "guard");
+    f.world.insert(live(&f, guard), Health { current: 7.0 });
+    let bytes = file_of(&f, 2, &[]);
+    // The second cook: the place entry gained an unrelated entity and moved to another file.
+    let recooked = game().replace(
+        GAME,
+        &format!("{GAME}, {{ id = \"well\", position = [9, 0, 0] }}"),
+    );
+    let env = Env::of(&recooked);
+    let checked = env.check(&bytes).unwrap();
+    assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+    let mut g = Fixture::new_with(&recooked, register);
+    let table = g.tables["vale"].clone();
+    install(&checked.state, &mut g.world, &mut g.streaming, &table);
+    g.update(0.0);
+    g.settle();
+    assert_eq!(
+        g.world.get::<Health>(live(&g, guard)).map(|h| h.clone()),
+        Some(Health { current: 7.0 })
+    );
+}
+
+// req: ENG-SAVE-080
+#[test]
+fn inconsistent_data_with_matching_checksums_fails() {
+    use crate::state::{EntityRecord, SectionKey};
+    let f = loaded(&game());
+    let schema = schema_of(&f.world);
+    let record = |id: u64, parent: Option<u64>| EntityRecord {
+        id,
+        entry: None,
+        parent,
+        carrier: None,
+        components: Vec::new(),
+        lost: Vec::new(),
+    };
+    let save = |state: &crate::state::WorldState| {
+        encode_save(&SaveFile {
+            game_id: "testgame".to_owned(),
+            save_version: 2,
+            listing: Listing {
+                playthrough: [1; 16],
+                kind: SaveKind::Manual,
+                sequence: 1,
+                made_at: 0,
+                played: 0,
+                build: "t".to_owned(),
+                game_value: Vec::new(),
+                thumbnail: None,
+            },
+            mods: Vec::new(),
+            schema: schema.clone(),
+            body: encode_body(state, &schema).unwrap(),
+        })
+        .0
+    };
+    let base = capture(&f.world, &f.streaming, "vale", 1000);
+    // One persistent ID in two sections.
+    let mut twice = base.clone();
+    twice
+        .sections
+        .insert(SectionKey::Area("a".to_owned()), vec![record(9, None)]);
+    twice
+        .sections
+        .insert(SectionKey::Area("b".to_owned()), vec![record(9, None)]);
+    let e = Env::of(&game()).check(&save(&twice)).unwrap_err();
+    assert!(e.0.contains("twice"), "{e}");
+    // A parent cycle.
+    let mut cycle = base.clone();
+    cycle.sections.insert(
+        SectionKey::Area("a".to_owned()),
+        vec![record(7, Some(8)), record(8, Some(7))],
+    );
+    let e = Env::of(&game()).check(&save(&cycle)).unwrap_err();
+    assert!(e.0.contains("cycle"), "{e}");
+}

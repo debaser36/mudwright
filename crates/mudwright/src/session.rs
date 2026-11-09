@@ -452,6 +452,18 @@ impl Session {
         self.pump_writes();
     }
 
+    /// An edit-mode snapshot (ENG-SAVE, Edit-mode snapshots): the same capture as a save,
+    /// kept in memory, with no file and nothing in the save list.
+    pub fn snapshot(&self) -> Option<mudwright_world::WorldState> {
+        let regions = self.regions.as_ref()?;
+        Some(capture(
+            &self.world,
+            regions.streaming(),
+            regions.region(),
+            self.counter,
+        ))
+    }
+
     /// The save check (ENG-SAVE, Save check and loading): everything that can fail on the
     /// save's own data, before the world is unloaded.
     pub fn check(&self, bytes: &[u8]) -> Result<CheckedSave, String> {

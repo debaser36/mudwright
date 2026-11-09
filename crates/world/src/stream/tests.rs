@@ -1258,3 +1258,16 @@ fn a_tie_keeps_the_current_holder() {
     f.streaming.check_holders(&mut f.world);
     assert_eq!(held(&f, 1), area("b_meadow"));
 }
+
+// req: ENG-ARCH-031
+#[test]
+fn a_spawned_id_the_counter_never_issued_resolves_unknown() {
+    let mut f = Fixture::new(&place("yard", 0.0, "", "", "tex/other"));
+    f.streaming.set_counter(100);
+    assert_eq!(f.streaming.resolve(150), Resolved::Unknown);
+    assert_eq!(
+        f.streaming.resolve(50),
+        Resolved::Gone,
+        "issued, and no longer anywhere"
+    );
+}

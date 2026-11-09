@@ -110,8 +110,30 @@ pub fn capture(world: &World, streaming: &Streaming, region: &str, counter: u64)
                     .map(|(n, v)| (n.to_owned(), v))
                     .collect();
                 let parent_entity = world.parent(e);
-                let parent = parent_entity.and_then(|p| world.get::<Persistent>(p).map(|p| p.0));
+                let mut parent =
+                    parent_entity.and_then(|p| world.get::<Persistent>(p).map(|p| p.0));
                 let carrier = streaming.carried.get(&id).copied();
+                // A carried entity keeps its parent only if that is its carrier or one of the
+                // carrier's descendants; otherwise it is saved detached (ENG-SAVE-078).
+                let carrier_entity = carrier.and_then(|c| streaming.entities.get(&c).copied());
+                let parent_in_carrier = match (parent_entity, carrier_entity) {
+                    (Some(p), Some(c)) => {
+                        let mut at = Some(p);
+                        let mut found = false;
+                        while let Some(x) = at {
+                            if x == c {
+                                found = true;
+                                break;
+                            }
+                            at = world.parent(x);
+                        }
+                        found
+                    }
+                    _ => true,
+                };
+                if !parent_in_carrier {
+                    parent = None;
+                }
                 if parent_entity.is_some() && parent.is_none() {
                     // A parent without a persistent ID: saved detached at the world transform.
                     if let Some(w) = world.get::<WorldTransform>(e) {

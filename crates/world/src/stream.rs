@@ -663,6 +663,15 @@ impl Streaming {
         let Some(e) = self.entities.remove(&id) else {
             return;
         };
+        // Carried entities parented here stay with their carrier (ENG-SAVE-078).
+        for child in world.children(e) {
+            if world
+                .get::<Persistent>(child)
+                .is_some_and(|p| self.carried.contains_key(&p.0))
+            {
+                world.detach(child);
+            }
+        }
         let transform = world.get::<Transform>(e).map(|t| *t);
         let extra = StoredExtra {
             components: world

@@ -1532,3 +1532,53 @@ mod exit_with_saves {
         assert_ne!(exit.exit_code(), 0);
     }
 }
+
+mod snapshots {
+    use super::*;
+    use mudwright_world::{BuildInfo, SaveStore};
+
+    // req: ENG-SAVE-028
+    #[test]
+    fn a_snapshot_writes_no_file() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&place("home", 0.0, "", "tex/a", ""), 0.0, &[], &[]);
+        let build = BuildInfo {
+            game_id: "testgame".to_owned(),
+            save_version: 1,
+            oldest_supported: 1,
+        };
+        h.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, build.clone(), 3),
+            build,
+            migrations: Vec::new(),
+            variables: Vec::new(),
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+        h.new_game();
+        let listing = |d: &Dir| -> Vec<PathBuf> {
+            let mut v: Vec<PathBuf> = walk(&d.0);
+            v.sort();
+            v
+        };
+        let before = listing(&dir);
+        let snapshot = h.session.borrow().snapshot().unwrap();
+        assert_eq!(snapshot.region, "vale");
+        assert_eq!(listing(&dir), before);
+    }
+
+    fn walk(p: &std::path::Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(d) = std::fs::read_dir(p) {
+            for e in d.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    out.extend(walk(&path));
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        out
+    }
+}

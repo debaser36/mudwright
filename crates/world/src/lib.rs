@@ -32,7 +32,10 @@ pub use effects::{
     DEFERRED_LIMIT, DEFERRED_WARNING, Effect, EffectCx, EffectFn, EffectQueue, LogicFns, QueryFn,
     WorldEnv, WorldVars, apply_ui, content_effects, install_effects, queue_effect,
 };
-pub use effects::{REFRESH_EFFECT, RefreshRequested, condition_holds, register_world_effects};
+pub use effects::{
+    EffectTypes, REFRESH_EFFECT, RefreshRequested, SavedEffect, condition_holds,
+    register_world_effects,
+};
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, placed_id};
 pub use place::{

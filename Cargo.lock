@@ -230,6 +230,7 @@ dependencies = [
  "mudwright-ecs",
  "mudwright-platform",
  "ruzstd",
+ "trybuild",
  "twox-hash",
 ]
 

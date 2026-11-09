@@ -9,7 +9,7 @@ use mudwright_core::serial::{EntryRef, FieldType, Reader, Serial, Value, encode}
 use mudwright_ecs::{Transform, World, WorldTransform};
 
 use crate::area::AreaTable;
-use crate::effects::WorldVars;
+use crate::effects::{EffectQueue, EffectTypes, SavedEffect, WorldVars};
 use crate::holder::Holder;
 use crate::ids::PLACED_BIT;
 use crate::savefile::{SaveError, SchemaCategory, SchemaEntry};
@@ -67,6 +67,8 @@ pub struct WorldState {
     pub resources: Vec<(String, Value)>,
     /// Every world-state variable, by full name.
     pub variables: Vec<(String, RunValue)>,
+    /// The deferred-effect queue, in order.
+    pub effects: Vec<SavedEffect>,
     /// The area record.
     pub area_record: BTreeMap<u64, Held>,
     /// The destroyed record: placed IDs only.
@@ -228,6 +230,10 @@ pub fn capture(world: &World, streaming: &Streaming, region: &str, counter: u64)
             .try_resource::<WorldVars>()
             .map(|v| v.0.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default(),
+        effects: world
+            .try_resource::<EffectQueue>()
+            .map(|q| q.saved_deferred())
+            .unwrap_or_default(),
         destroyed,
         ..WorldState::default()
     };
@@ -303,6 +309,13 @@ pub fn schema_of(world: &World) -> Vec<SchemaEntry> {
                 ty,
             }),
     );
+    if let Some(types) = world.try_resource::<EffectTypes>() {
+        out.extend(types.schema().into_iter().map(|(n, ty)| SchemaEntry {
+            category: SchemaCategory::Effect,
+            name: n,
+            ty,
+        }));
+    }
     out
 }
 
@@ -404,6 +417,15 @@ pub fn encode_body(state: &WorldState, schema: &[SchemaEntry]) -> Result<Vec<u8>
     for (name, v) in &vars {
         out.str(name);
         encode_run_value(&mut out, v);
+    }
+    // The deferred effects, in queue order.
+    out.u32(state.effects.len());
+    for e in &state.effects {
+        let ty = type_of(schema, SchemaCategory::Effect, &e.name)
+            .ok_or_else(|| SaveError(format!("the effect type `{}` has no schema", e.name)))?;
+        out.str(&e.name);
+        out.str(&e.entry);
+        encode(&e.params, ty, &mut out.0).map_err(fail)?;
     }
     out.u32(state.destroyed.len());
     for id in &state.destroyed {
@@ -570,6 +592,22 @@ pub fn decode_body(bytes: &[u8], schema: &[SchemaEntry]) -> Result<WorldState, S
         state.variables.push((name, decode_run_value(&mut r)?));
     }
     for _ in 0..r.count()? {
+        let name = r.str()?;
+        let entry = r.str()?;
+        let ty = type_of(schema, SchemaCategory::Effect, &name)
+            .ok_or_else(|| {
+                SaveError(format!(
+                    "the effect type `{name}` isn't in the schema table"
+                ))
+            })?
+            .clone();
+        state.effects.push(SavedEffect {
+            name,
+            entry,
+            params: r.value(&ty)?,
+        });
+    }
+    for _ in 0..r.count()? {
         state.destroyed.insert(r.u64()?);
     }
     for _ in 0..r.count()? {
@@ -722,6 +760,22 @@ pub fn match_to_build(
                 .collect();
         }
     }
+    // An effect type's parameters have no defaults: changed ones drop the effect.
+    state.effects.retain(|e| {
+        let saved = type_of(saved, SchemaCategory::Effect, &e.name);
+        let now = type_of(build, SchemaCategory::Effect, &e.name);
+        match (saved, now) {
+            (Some(a), Some(b)) if a == b => true,
+            (_, None) => {
+                warnings.insert(format!("the effect type `{}` isn't registered in this build; its queued effects are dropped", e.name));
+                false
+            }
+            _ => {
+                warnings.insert(format!("the effect type `{}` changed its parameters; its queued effects are dropped", e.name));
+                false
+            }
+        }
+    });
     warnings.into_iter().collect()
 }
 
@@ -742,6 +796,24 @@ pub fn install(
         }
     }
     world.insert_resource(WorldVars(state.variables.iter().cloned().collect()));
+    // The deferred effects, rebuilt from their registered types.
+    let types = world
+        .try_resource::<EffectTypes>()
+        .map(|t| t.clone())
+        .unwrap_or_default();
+    let mut effects = Vec::new();
+    for e in &state.effects {
+        match types.rebuild(e) {
+            Some(effect) => effects.push(effect),
+            None => warnings.push(format!(
+                "the deferred effect `{}` can't be rebuilt; it is dropped",
+                e.name
+            )),
+        }
+    }
+    if let Some(mut q) = world.try_resource_mut::<EffectQueue>() {
+        q.restore(effects);
+    }
     for id in &state.destroyed {
         streaming.states.insert(*id, EntityState::Destroyed);
     }
@@ -809,3 +881,6 @@ pub fn install(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod effect_tests;

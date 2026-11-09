@@ -300,6 +300,32 @@ pub fn resolve(state: &mut WorldState, cur: &Current<'_>) -> Result<Vec<String>,
         "entities had components referring to gone entries, which take content's values",
         &left,
     ));
+    // 10. Deferred effects whose entry is gone; the ones after them still run, in order.
+    let mut gone_effects = Vec::new();
+    state.effects.retain(|e| {
+        let gone = e.entry.split_once(':').is_some_and(|(kind, id)| {
+            !(cur.entry_exists)(&EntryRef {
+                kind: kind.to_owned(),
+                id: id.to_owned(),
+            })
+        });
+        if gone {
+            gone_effects.push(format!("`{}` of `{}`", e.name, e.entry));
+        }
+        !gone
+    });
+    if !gone_effects.is_empty() {
+        warnings.push(format!(
+            "{} deferred effects whose entry is gone were dropped: {}",
+            gone_effects.len(),
+            gone_effects
+                .iter()
+                .take(10)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     Ok(warnings)
 }
 

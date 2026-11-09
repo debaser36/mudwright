@@ -22,6 +22,8 @@ pub struct Effect {
     entry: Arc<str>,
     name: Arc<str>,
     apply: Apply,
+    /// Its parameters as a value, for an effect of a registered type, so a save can hold it.
+    params: Option<mudwright_core::serial::Value>,
 }
 
 impl Effect {
@@ -36,7 +38,25 @@ impl Effect {
             entry: entry.into(),
             name: name.into(),
             apply: Box::new(apply),
+            params: None,
         }
+    }
+
+    /// An effect of a registered type with typed parameters, which a save can hold: an
+    /// entity parameter is a persistent ID, so no runtime entity ID reaches a save
+    /// (ENG-SAVE-041, ENG-SAVE-079).
+    pub fn typed<P: mudwright_core::serial::Serial + 'static>(
+        entry: impl Into<Arc<str>>,
+        name: &'static str,
+        params: P,
+        apply: fn(&P, &mut EffectCx<'_, '_>),
+    ) -> Self {
+        let value = params.to_value();
+        let mut e = Self::new(entry, name, move |cx: &mut EffectCx<'_, '_>| {
+            apply(&params, cx)
+        });
+        e.params = Some(value);
+        e
     }
 
     /// The entry it comes from.
@@ -239,6 +259,78 @@ pub struct LogicFns {
     pub queries: Vec<QueryFn>,
     /// Effect types.
     pub effects: Vec<EffectFn>,
+}
+
+/// A deferred effect as a save holds it: its type, the entry that queued it, and its
+/// parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedEffect {
+    /// The effect type's registered name.
+    pub name: String,
+    /// The entry it comes from.
+    pub entry: String,
+    /// Its parameters.
+    pub params: mudwright_core::serial::Value,
+}
+
+type Rebuild = Rc<dyn Fn(&str, &mudwright_core::serial::Value) -> Option<Effect>>;
+
+/// The registered effect types with typed parameters: each one's parameter type, and how to
+/// rebuild a queued effect from a save.
+#[derive(Default, Clone)]
+pub struct EffectTypes {
+    types: BTreeMap<String, (mudwright_core::serial::FieldType, Rebuild)>,
+}
+
+impl EffectTypes {
+    /// Registers an effect type by name, with its parameters' type and implementation.
+    pub fn register<P: mudwright_core::serial::Serial + 'static>(
+        &mut self,
+        name: &'static str,
+        apply: fn(&P, &mut EffectCx<'_, '_>),
+    ) {
+        let rebuild: Rebuild = Rc::new(move |entry, value| {
+            P::from_value(value).map(|p| Effect::typed(entry.to_owned(), name, p, apply))
+        });
+        self.types
+            .insert(name.to_owned(), (P::field_type(), rebuild));
+    }
+
+    /// Every type's name and parameter type, for a save's schema table.
+    pub fn schema(&self) -> Vec<(String, mudwright_core::serial::FieldType)> {
+        self.types
+            .iter()
+            .map(|(n, (t, _))| (n.clone(), t.clone()))
+            .collect()
+    }
+
+    /// Rebuilds a saved effect, if its type is registered and its parameters fit.
+    pub fn rebuild(&self, saved: &SavedEffect) -> Option<Effect> {
+        let (_, rebuild) = self.types.get(&saved.name)?;
+        rebuild(&saved.entry, &saved.params)
+    }
+}
+
+impl EffectQueue {
+    /// The deferred effects a save holds, in order: those of registered types. An effect
+    /// without saved parameters is internal to the engine and isn't saved.
+    pub fn saved_deferred(&self) -> Vec<SavedEffect> {
+        self.deferred
+            .iter()
+            .filter_map(|(_, e)| {
+                e.params.as_ref().map(|p| SavedEffect {
+                    name: e.name.to_string(),
+                    entry: e.entry.to_string(),
+                    params: p.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Replaces the deferred effects with loaded ones, applied in the next pre-tick.
+    pub fn restore(&mut self, effects: Vec<Effect>) {
+        self.deferred = effects.into_iter().map(|e| (e.entry.clone(), e)).collect();
+    }
 }
 
 /// The refresh effect's name: it re-checks the conditions of the active region's areas

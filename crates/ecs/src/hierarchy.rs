@@ -116,11 +116,47 @@ pub(crate) struct Propagation {
     pub(crate) last_count: usize,
 }
 
+impl mudwright_core::serial::Serial for Transform {
+    fn field_type() -> mudwright_core::serial::FieldType {
+        use mudwright_core::serial::FieldType as F;
+        F::Struct(vec![
+            ("translation".to_owned(), F::Vec3),
+            ("rotation".to_owned(), F::Quat),
+            ("scale".to_owned(), F::F32),
+        ])
+    }
+    fn to_value(&self) -> mudwright_core::serial::Value {
+        use mudwright_core::serial::Value as V;
+        V::Struct(vec![
+            ("translation".to_owned(), V::Vec3(self.translation)),
+            ("rotation".to_owned(), V::Quat(self.rotation)),
+            ("scale".to_owned(), V::F32(self.scale)),
+        ])
+    }
+    fn from_value(value: &mudwright_core::serial::Value) -> Option<Self> {
+        use mudwright_core::serial::Value as V;
+        match (
+            value.field("translation")?,
+            value.field("rotation")?,
+            value.field("scale")?,
+        ) {
+            (V::Vec3(t), V::Quat(r), V::F32(s)) => Some(Self {
+                translation: *t,
+                rotation: *r,
+                scale: *s,
+            }),
+            _ => None,
+        }
+    }
+    fn default_value() -> mudwright_core::serial::Value {
+        Self::IDENTITY.to_value()
+    }
+}
+
 /// Registers the engine components of the hierarchy and creates propagation's state.
 pub(crate) fn register(world: &mut World) -> Propagation {
-    // `Transform` is serializable (see the engine component table); it is registered as
-    // transient until the registry registers serialization functions (ENG-CORE-005).
-    world.register_transient::<Transform>("transform");
+    // `Transform` is serializable (see the engine component table).
+    world.register_serial::<Transform>("transform");
     world.register_transient::<WorldTransform>("world_transform");
     world.register_transient::<PreviousTransform>("previous_transform");
     world.register_transient::<Teleported>("teleported");

@@ -29,8 +29,8 @@ pub struct World {
     /// IDs a command buffer reserved for a spawn not yet flushed: allocated, but missing
     /// from the world until the flush (ENG-CORE-025).
     reserved: RefCell<HashSet<Entity>>,
-    registry: Registry,
-    storages: Vec<Box<dyn ErasedStorage>>,
+    pub(crate) registry: Registry,
+    pub(crate) storages: Vec<Box<dyn ErasedStorage>>,
     resources: HashMap<TypeId, Box<dyn Any>>,
     epoch: u64,
     /// The epoch `Changed` terms of [`World::query`] compare against.
@@ -48,6 +48,11 @@ pub struct World {
     replacements: u64,
     /// Transform propagation's change-detection state.
     pub(crate) propagation: Propagation,
+    /// The serialization functions of each serializable component, by component ID.
+    pub(crate) serial: Vec<Option<crate::serial::SerialFns>>,
+    /// The serializable resources of world state, by registered name.
+    pub(crate) serial_resources:
+        std::collections::BTreeMap<&'static str, crate::serial::ResourceFns>,
 }
 
 /// What a consumer that isn't a system remembers of the world it last saw, for
@@ -82,6 +87,8 @@ impl World {
             tick: 0,
             replacements: 0,
             propagation: Propagation::default(),
+            serial: Vec::new(),
+            serial_resources: std::collections::BTreeMap::new(),
         };
         world.propagation = hierarchy::register(&mut world);
         world
@@ -99,6 +106,7 @@ impl World {
     pub fn register_transient<T: 'static>(&mut self, name: &'static str) {
         self.registry.add::<T>(name);
         self.storages.push(Box::new(Storage::<T>::new(name)));
+        self.serial.push(None);
     }
 
     /// Ends startup; from now on registering a type panics (ENG-CORE-022).

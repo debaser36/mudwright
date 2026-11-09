@@ -51,8 +51,6 @@ ENG-ASSET-051 = { reason = "later:M20", note = "cooked mod packages come with mo
 ENG-ASSET-052 = { reason = "later:M20", note = "a request for an asset that doesn't exist fails naming it; a save naming a disabled mod's asset needs saves (M7) and mods (M20)" }
 ENG-ASSET-055 = { reason = "later:M20", note = "rules cook only files of their own content root; a test mod in a development build comes with mods (M20)" }
 ENG-ASSET-056 = { reason = "later:M11", note = "glTF import and its meshes come with render (M11)" }
-ENG-CORE-002 = { reason = "later:M7", note = "serialization functions follow ENG-SAVE's schema and closed field types (persistent IDs, entry and asset references), built with saves" }
-ENG-CORE-005 = { reason = "later:M7", note = "as ENG-CORE-002; until then the engine registers `Transform` as transient, and the registry has no serializable registration" }
 ENG-CORE-012 = { reason = "later:M22", note = "a 600-frame capture of simulated frames has every column; a release build of the test game in the benchmark scene comes with M22" }
 ENG-CORE-013 = { reason = "ref-machine", note = "the microbenchmark of one timer start and stop, times the timer pairs per frame of the benchmark scene, runs on the reference machine" }
 ENG-CORE-017 = { reason = "ref-machine", note = "the 100,000-entity chain is built, propagated, teleported, and despawned in a test; its 10 s bound is measured on the reference machine" }

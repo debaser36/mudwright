@@ -10,6 +10,7 @@ pub mod query;
 pub mod registry;
 pub mod removal;
 pub mod schedule;
+pub mod serial;
 mod storage;
 #[cfg(test)]
 mod testutil;

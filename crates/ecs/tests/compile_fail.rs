@@ -27,3 +27,10 @@ fn the_world_stays_on_the_main_thread() {
     t.compile_fail("tests/ui/fail/world_to_job.rs");
     t.compile_fail("tests/ui/fail/world_ref_to_job.rs");
 }
+
+#[test]
+fn a_serializable_component_cant_hold_a_runtime_entity_id() {
+    let t = trybuild::TestCases::new();
+    t.pass("tests/ui/pass/serial_persistent_id.rs");
+    t.compile_fail("tests/ui/fail/serial_entity_field.rs");
+}

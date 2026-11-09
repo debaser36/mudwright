@@ -13,8 +13,8 @@ use mudwright_ecs::{Entity, Transform, World};
 use mudwright_world::{
     AreaTable, BoundCheck, BuildInfo, Capture, CheckedSave, Current, Declared, Listing, LogicFns,
     Migration, Places, Playthrough, RefreshRequested, Regions, SaveKind, SaveStore, SaveWriter,
-    SavedMod, Slice, Slot, capture, check_save, condition_holds, install, new_playthrough,
-    schema_of,
+    SavedMod, Slice, Slot, capture, capture_shared, check_save, condition_holds, install,
+    new_playthrough, schema_of,
 };
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
@@ -364,7 +364,7 @@ impl Session {
             return;
         };
         let start = std::time::Instant::now();
-        let state = capture(
+        let state = capture_shared(
             &self.world,
             regions.streaming(),
             regions.region(),

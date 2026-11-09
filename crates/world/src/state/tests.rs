@@ -468,3 +468,46 @@ fn a_save_on_any_frame_of_a_sliced_spawn_or_unload_holds_each_entity_once() {
         assert_eq!(check(&f), 5000);
     }
 }
+
+// req: ENG-SAVE-022, ENG-SAVE-004
+#[test]
+fn capture_grows_with_changes_not_with_stored_state() {
+    let mut f = Fixture::new_with(&yard(), register);
+    // A million area-record entries in stored state.
+    for i in 0..1_000_000u64 {
+        f.streaming.store(
+            10_000 + i,
+            "yard",
+            Transform::from_translation(Vec3::new(i as f32 % 100.0, 0.0, 0.0)),
+        );
+    }
+    // The first capture brings the shared records up to date: work that, in play, happens
+    // spread over the unload slices that stored the entities.
+    let state = capture_shared(&f.world, &f.streaming, "vale", 0).into_state();
+    assert_eq!(state.entities().count(), 1_000_000);
+    // A save point after a few changes: its main-thread work doesn't visit stored state.
+    for i in 0..10u64 {
+        f.streaming.store(
+            10_000 + i,
+            "yard",
+            Transform::from_translation(Vec3::new(5.0, 1.0, 0.0)),
+        );
+    }
+    let start = std::time::Instant::now();
+    let captured = capture_shared(&f.world, &f.streaming, "vale", 0);
+    let main_thread = start.elapsed();
+    eprintln!("capture with 1,000,000 stored entries: {main_thread:?} on the main thread");
+    // Generous here; the 10 ms budget is measured on the reference machine.
+    assert!(
+        main_thread < std::time::Duration::from_millis(100),
+        "{main_thread:?}"
+    );
+    let state = captured.into_state();
+    let moved = state.entities().find(|r| r.id == 10_000).unwrap();
+    let t = moved
+        .components
+        .iter()
+        .find(|(n, _)| n == "transform")
+        .unwrap();
+    assert_eq!(Transform::from_value(&t.1).unwrap().translation.y, 1.0);
+}

@@ -12,7 +12,7 @@ use mudwright_core::{JobClass, WorkerPool};
 
 use crate::savefile::{Listing, SaveFile, SavedMod, SchemaEntry};
 use crate::slots::{SaveStore, Slot};
-use crate::state::{WorldState, encode_body};
+use crate::state::{Captured, encode_body};
 
 /// Manual captures that may wait at once; another is rejected (ENG-SAVE-066).
 pub const MAX_WAITING_MANUAL: usize = 4;
@@ -23,8 +23,9 @@ pub const DEFAULT_WARNING_SIZE: u64 = 64 << 20;
 pub struct Capture {
     /// Where it goes.
     pub slot: Slot,
-    /// The captured state, owned, so later changes don't reach it (ENG-SAVE-029).
-    pub state: WorldState,
+    /// The captured state: live entities serialized, stored records shared, so later
+    /// changes don't reach it (ENG-SAVE-029).
+    pub state: Captured,
     /// The build's schema table.
     pub schema: Vec<SchemaEntry>,
     /// The listing; the sequence number is set when the write starts.
@@ -204,7 +205,8 @@ impl SaveWriter {
                     world_size: 0,
                 };
                 report.result = (|| {
-                    let body = encode_body(&capture.state, &capture.schema).map_err(|e| e.0)?;
+                    let state = capture.state.into_state();
+                    let body = encode_body(&state, &capture.schema).map_err(|e| e.0)?;
                     report.world_size = body.len() as u64;
                     let mut file = SaveFile {
                         game_id,

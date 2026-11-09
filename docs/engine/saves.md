@@ -24,7 +24,7 @@ World state is everything a running game must remember (see the glossary). ENG-W
 | Part of world state | In memory | In a save |
 | --- | --- | --- |
 | Live persistent entities | Component storages | Delta records (see Changed state) |
-| Stored state of unloaded areas | Stored blocks and the stored table (see Capture and write) | Entity sections (see File format) |
+| Stored state of unloaded areas | Stored records in the stored table (see Capture and write) | Entity sections (see File format) |
 | World-state variables | A resource | Name and value of every variable |
 | Active region | A resource | Its region entry's ID |
 | In-game clock, random state, persistent-ID counter | Resources | Under their registered names |
@@ -122,17 +122,14 @@ Meeting that budget means capture must not grow with everything the player has c
 | --- | --- |
 | Live entities | Serializes the components that changed. Grows with the loaded world only. |
 | Resources, including variables and the deferred-effect queue | Serializes them. Grows with declared variables and queued effects. |
-| Area record, destroyed record, and stored table | One flat memory copy each, which grows with them; ENG-SAVE-022 bounds it up to 1,000,000 entries. |
-| Stored blocks | Hands them to the writer without copying. |
+| Area record, destroyed record, and stored table | The stored table: one pointer per chunk, after updating the records that changed; the destroyed record is a flat copy. ENG-SAVE-022 bounds it up to 1,000,000 entries. |
+| Stored records | Hands them to the writer without copying; the writer builds the entity sections on its worker. |
 
-Stored state is held in memory in its serialized form, as immutable **stored blocks**. The **stored table** says, for each stored entity, which block and byte range hold its state, and its holder is in the table too.
+Stored state is held in memory as immutable **stored records**, one per stored entity, in the **stored table**, which is split into chunks of a few thousand entries. A chunk is shared by every copy of the table until a change touches it, and only that chunk is copied then. The table records each stored entity's holder too.
 
-- Each slice of an unload serializes its families into a new block, and adds them to the table in the same step that despawns them. A slice of a spawn removes them from the table in the step that spawns them. So at every save point an entity is either live or in the table, never both and never neither, even mid-slice (ENG-WORLD-024). A save needs no special case for an area that is partly spawned or unloading.
-- A change to stored state writes a new block and repoints the table, and a write in progress keeps its own copy of the table, so it holds the state as captured.
-- Bytes the table no longer points at are dead. A worker job merges an area's blocks, and step 2 installs the result, repointing only the table entries that still point at the bytes it merged. So a change made during a merge wins, and the merge can't bring back old state.
-- A block's memory is freed only when nothing refers to it: not the current table, a write's table copy, a waiting capture, or an edit-mode snapshot. Each of these holds a counted reference to the blocks it uses, so a merge or a change during a write never frees bytes the write still reads.
-
-A merge runs once more than half of an area's stored bytes are dead.
+- Each slice of an unload makes the records of its families and adds them to the table in the same step that despawns them. A slice of a spawn removes them from the table in the step that spawns them. So at every save point an entity is either live or in the table, never both and never neither, even mid-slice (ENG-WORLD-024). A save needs no special case for an area that is partly spawned or unloading.
+- Capture brings the table up to date with the entities that changed since the last capture, then copies one pointer per chunk; a write in progress keeps its own copy, so it holds the state as captured, and a change made during the write replaces a record only in the table.
+- A replaced or removed record leaves no dead bytes behind: its slot is reused, and its memory is freed once nothing refers to it: not the current table, a write's copy, a waiting capture, or an edit-mode snapshot. So no merge is needed, and none can bring back old state.
 
 The **write** runs on a worker, and play continues during it (ENG-ARCH, Frame sequence). It sorts entities into their sections, compresses the body, and replaces the file. A capture made during a write waits in memory, as a queued urgent job, so Exit waits for it (ENG-LOOP, Exit). Writes run one at a time, in capture order. At most one capture of each kind but manual waits, and a newer one replaces it, so autosaves can't outrun the disk. Each manual save waits, because the player asked for that one, up to 4 waiting manual captures; a fifth is rejected with an error to the game, as a failed write is.
 
@@ -162,7 +159,7 @@ A failure at any step fails the check, and the world stays as it was (ENG-LOOP-0
 
 Loading then runs on enter:
 
-1. The prepared resources, records, stored blocks, and stored table are installed.
+1. The prepared resources, records, and stored table are installed.
 2. The player and the entities held by the region spawn.
 3. The load set is computed from the player's position in the active region, conditions are checked, and areas spawn as ENG-WORLD defines (ENG-WORLD, Spawning).
 
@@ -207,7 +204,7 @@ Dropped state isn't carried along, so the running game and its next save hold no
 
 Finding a dead entry reference needs decoding. The schema table shows which types have such fields, so the check decodes only those, and only when the build or the mods differ from the save's, or in a development build, where content changes without a new build. A normal load in a release build pays nothing.
 
-An entity section starts with a directory of each entity's persistent ID, spawn entry, parent or carrier, and byte range. Dropping therefore removes byte ranges without decoding any component, and the check builds the stored blocks and table from what remains.
+An entity section starts with a directory of each entity's persistent ID, spawn entry, parent or carrier, and byte range. Dropping therefore removes byte ranges without decoding any component, and the check builds the stored table from what remains.
 
 ### Versioning and migration
 
@@ -239,7 +236,7 @@ A step's position is its game save version, so two steps for one version run in 
 
 An edit-mode snapshot is a capture kept in memory (ENG-ARCH, Edit mode). It is taken when the transition that starts a play test is applied (ENG-LOOP, Save point), and it uses the same capture and the same records as a save. It has no file, header, listing, or compression, and needs no field matching or migration, because the schemas can't change within a run.
 
-Restoring a snapshot installs its resources, records, and stored blocks, as Save check and loading does, and resolves them against current content (ENG-DATA, Hot reload). Stored blocks are immutable, so a snapshot shares them with the running world until play changes them.
+Restoring a snapshot installs its resources, records, and stored table, as Save check and loading does, and resolves them against current content (ENG-DATA, Hot reload). Stored records are immutable, so a snapshot shares them with the running world until play changes them.
 
 ## Requirements
 
@@ -417,9 +414,9 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
   - Accept: Saving to a full disk and to a read-only directory each report an error naming the cause, and the previous save still loads.
   - Refs: ENG-GOAL-034
 - **ENG-SAVE-074** (MUST): An area's dead stored bytes stay bounded.
-  - Accept: 10,000 changes to one stored test entity, followed by 1 s, leave the area's blocks at most twice the size of the state the table points at.
-- **ENG-SAVE-075** (MUST): A merge never replaces a newer change.
-  - Accept: With a merge slowed by a test hook, moving a stored test NPC during the merge keeps the new position after step 2 installs the result.
+  - Accept: 10,000 changes to one stored test entity leave the stored table holding one record for it, in no more memory than before the changes.
+- **ENG-SAVE-075** (MUST): Older stored state never replaces a newer change.
+  - Accept: Moving a stored test NPC while a write holds a copy of the stored table keeps the new position in the table after the write ends, and the write's copy holds the old one.
 - **ENG-SAVE-076** (MUST): A saved component whose entry reference is gone is reverted to content on load, with a warning.
   - Accept: A test NPC's changed component names a test mod's item. Loaded with the mod disabled, the component has content's value, and one warning names the type. On an entity whose content lacks that component, it is absent.
 - **ENG-SAVE-077** (MUST): In a release build, a save check with the build and mods unchanged decodes no component.
@@ -431,8 +428,8 @@ Restoring a snapshot installs its resources, records, and stored blocks, as Save
 - **ENG-SAVE-080** (MUST): A save whose checksums match but whose data is inconsistent fails the save check.
   - Accept: Test saves with correct checksums and, one each, a declared length larger than the file, a file block that decompresses past 1 MiB, a directory byte range outside its block, one persistent ID in two sections, and a parent cycle each fail the check within 10 s with an error naming the problem, and the world is unchanged.
   - Refs: ENG-GOAL-025
-- **ENG-SAVE-081** (MUST): A stored block's memory is freed only once no table, write, waiting capture, or snapshot refers to it.
-  - Accept: With a write slowed by a test hook, forcing a merge of a test area's stored blocks during the write gives a file that holds the captured state, and the stored-block memory returns to its level before the write within one frame after the write ends.
+- **ENG-SAVE-081** (MUST): A stored record's memory is freed only once no table, write, waiting capture, or snapshot refers to it.
+  - Accept: With a write slowed by a test hook, changing a test area's stored records during the write gives a file that holds the captured state, and the replaced records' memory is freed once the write ends.
 
 ## Open questions
 

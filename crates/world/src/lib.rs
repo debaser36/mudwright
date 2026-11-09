@@ -17,6 +17,8 @@ pub mod state;
 pub mod stream;
 #[cfg(test)]
 mod testkit;
+pub mod tracked;
+pub use tracked::{Chunked, SharedChunks, Tracked};
 pub mod writer;
 
 pub use area::{
@@ -50,8 +52,8 @@ pub use savefile::{
 };
 pub use slots::{DEFAULT_AUTOSAVES, Playthrough, SaveEntry, SaveStore, Slot, new_playthrough};
 pub use state::{
-    EntityRecord, Held, SectionKey, WorldState, capture, decode_body, encode_body, install,
-    match_to_build, schema_of,
+    Captured, EntityRecord, Held, SectionKey, WorldState, capture, capture_shared, decode_body,
+    encode_body, install, match_to_build, schema_of,
 };
 pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, StoredExtra,

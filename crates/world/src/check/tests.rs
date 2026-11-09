@@ -227,7 +227,7 @@ fn spawned_carried_and_child_entities_fall_with_what_they_depend_on() {
         relic,
         Transform::from_translation(Vec3::new(301.0, 0.0, 0.0)),
     );
-    f.streaming.extras.entry(relic).or_default();
+    f.streaming.extras.get_or_default(relic);
     let mut state = capture(&f.world, &f.streaming, "vale", 1000);
     // Mark the relic as spawned from the mod's entry, and give the hermit a carried game
     // item and a child.

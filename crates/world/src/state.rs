@@ -88,190 +88,248 @@ fn is_placed(id: u64) -> bool {
     id & PLACED_BIT != 0
 }
 
-/// Captures the world state at a save point (ENG-SAVE, Capture and write): live entities as
-/// deltas against content, stored ones as they are stored, the records, resources, and
-/// variables.
-pub fn capture(world: &World, streaming: &Streaming, region: &str, counter: u64) -> WorldState {
-    let table = streaming.table();
-    let mut records: BTreeMap<u64, (EntityRecord, Held)> = BTreeMap::new();
-    let mut destroyed = BTreeSet::new();
-    for (&id, state) in &streaming.states {
-        match state {
-            EntityState::Destroyed => {
-                if is_placed(id) {
-                    destroyed.insert(id);
-                }
-            }
-            EntityState::Live(e) => {
-                let e = *e;
-                let mut components: Vec<(String, Value)> = world
-                    .serialize_entity(e)
-                    .into_iter()
-                    .map(|(n, v)| (n.to_owned(), v))
-                    .collect();
-                let parent_entity = world.parent(e);
-                let mut parent =
-                    parent_entity.and_then(|p| world.get::<Persistent>(p).map(|p| p.0));
-                let carrier = streaming.carried.get(&id).copied();
-                // A carried entity keeps its parent only if that is its carrier or one of the
-                // carrier's descendants; otherwise it is saved detached (ENG-SAVE-078).
-                let carrier_entity = carrier.and_then(|c| streaming.entities.get(&c).copied());
-                let parent_in_carrier = match (parent_entity, carrier_entity) {
-                    (Some(p), Some(c)) => {
-                        let mut at = Some(p);
-                        let mut found = false;
-                        while let Some(x) = at {
-                            if x == c {
-                                found = true;
-                                break;
-                            }
-                            at = world.parent(x);
-                        }
-                        found
-                    }
-                    _ => true,
-                };
-                if !parent_in_carrier {
-                    parent = None;
-                }
-                if parent_entity.is_some() && parent.is_none() {
-                    // A parent without a persistent ID: saved detached at the world transform.
-                    if let Some(w) = world.get::<WorldTransform>(e) {
-                        let t = w.get();
-                        if let Some(c) = components.iter_mut().find(|(n, _)| n == "transform") {
-                            c.1 = t.to_value();
-                        }
-                    }
-                } else if let Some(content) = streaming.content_transform(id)
-                    && components
-                        .iter()
-                        .any(|(n, v)| n == "transform" && *v == content.to_value())
-                {
-                    components.retain(|(n, _)| n != "transform");
-                }
-                let held = match streaming.holder(id) {
-                    Some(Holder::Player) => Held::Player,
-                    Some(Holder::Carried(c)) => Held::Carrier(c),
-                    Some(Holder::Region) => Held::Region,
-                    Some(Holder::Area(a)) => Held::Area(a),
-                    None => match parent.and_then(|p| streaming.holder(p)) {
-                        Some(Holder::Area(a)) => Held::Area(a),
-                        _ => Held::Region,
-                    },
-                };
-                let content_parent = streaming.content_parent(id);
-                if components.is_empty()
-                    && carrier.is_none()
-                    && parent == content_parent
-                    && is_placed(id)
-                {
-                    let own = table.placed.get(&id);
-                    if matches!(&held, Held::Area(a) if Some(a) == own) {
-                        continue;
-                    }
-                }
-                records.insert(
-                    id,
-                    (
-                        EntityRecord {
-                            id,
-                            entry: None,
-                            parent,
-                            carrier,
-                            components,
-                            lost: Vec::new(),
-                        },
-                        held,
-                    ),
-                );
-            }
-            EntityState::Stored { transform, holder } => {
-                let extra = streaming.extras.get(&id).cloned().unwrap_or_default();
-                let mut components = extra.components.clone();
-                if streaming.content_transform(id) != Some(*transform) {
-                    components.push(("transform".to_owned(), transform.to_value()));
-                }
-                components.sort_by(|a, b| a.0.cmp(&b.0));
-                let held = match extra.carrier {
-                    Some(c) => Held::Carrier(c),
-                    None => Held::Area(holder.clone()),
-                };
-                records.insert(
-                    id,
-                    (
-                        EntityRecord {
-                            id,
-                            entry: extra.entry.clone(),
-                            parent: extra.parent,
-                            carrier: extra.carrier,
-                            components,
-                            lost: extra.lost.clone(),
-                        },
-                        held,
-                    ),
-                );
-            }
-        }
+/// A stored entity's record and holder, as the shared table holds it: its stored transform
+/// where content's differs, its stored extras, and its holder.
+fn stored_record(streaming: &Streaming, id: u64) -> Option<(EntityRecord, Held)> {
+    let extra = streaming.extras.get(&id).cloned();
+    let (transform, holder) = match streaming.states.get(&id) {
+        Some(EntityState::Stored { transform, holder }) => (Some(*transform), Some(holder.clone())),
+        // A placed entity whose stored extras hold state on an unchanged transform.
+        None if extra.is_some() => (None, None),
+        _ => return None,
+    };
+    let extra = extra.unwrap_or_default();
+    let mut components = extra.components.clone();
+    if let Some(t) = transform
+        && streaming.content_transform(id) != Some(t)
+    {
+        components.push(("transform".to_owned(), t.to_value()));
     }
-    // Pristine placed entities whose stored extras hold state (changed components on an
-    // unchanged transform).
-    for (&id, extra) in &streaming.extras {
-        if records.contains_key(&id) || streaming.states.contains_key(&id) {
-            continue;
-        }
-        let mut components = extra.components.clone();
-        components.sort_by(|a, b| a.0.cmp(&b.0));
-        let held = table
+    components.sort_by(|a, b| a.0.cmp(&b.0));
+    let held = match (extra.carrier, holder) {
+        (Some(c), _) => Held::Carrier(c),
+        (None, Some(h)) => Held::Area(h),
+        (None, None) => streaming
+            .table()
             .placed
             .get(&id)
-            .map_or(Held::Region, |a| Held::Area(a.clone()));
-        records.insert(
-            id,
-            (
-                EntityRecord {
-                    id,
-                    entry: extra.entry.clone(),
-                    parent: extra.parent,
-                    carrier: extra.carrier,
-                    components,
-                    lost: extra.lost.clone(),
-                },
-                held,
-            ),
-        );
-    }
-    let mut state = WorldState {
-        region: region.to_owned(),
-        counter,
-        resources: world
-            .serialize_resources()
-            .into_iter()
-            .map(|(n, v)| (n.to_owned(), v))
-            .collect(),
-        variables: world
-            .try_resource::<WorldVars>()
-            .map(|v| v.0.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default(),
-        effects: world
-            .try_resource::<EffectQueue>()
-            .map(|q| q.saved_deferred())
-            .unwrap_or_default(),
-        destroyed,
-        ..WorldState::default()
+            .map_or(Held::Region, |a| Held::Area(a.clone())),
     };
-    // The area record holds exceptions only.
-    for (id, (_, held)) in &records {
-        let own = table.placed.get(id);
-        let exception = match held {
-            Held::Area(a) => !is_placed(*id) || Some(a) != own,
-            _ => true,
-        };
-        if exception {
-            state.area_record.insert(*id, held.clone());
+    Some((
+        EntityRecord {
+            id,
+            entry: extra.entry.clone(),
+            parent: extra.parent,
+            carrier: extra.carrier,
+            components,
+            lost: extra.lost.clone(),
+        },
+        held,
+    ))
+}
+
+/// A live entity's record and holder: its serializable components as deltas against
+/// content, its persistent parent and carrier. `None` for a placed entity held by its own
+/// area with nothing changed.
+fn live_record(
+    world: &World,
+    streaming: &Streaming,
+    id: u64,
+    e: mudwright_ecs::Entity,
+) -> Option<(EntityRecord, Held)> {
+    let mut components: Vec<(String, Value)> = world
+        .serialize_entity(e)
+        .into_iter()
+        .map(|(n, v)| (n.to_owned(), v))
+        .collect();
+    let parent_entity = world.parent(e);
+    let mut parent = parent_entity.and_then(|p| world.get::<Persistent>(p).map(|p| p.0));
+    let carrier = streaming.carried.get(&id).copied();
+    // A carried entity keeps its parent only if that is its carrier or one of the
+    // carrier's descendants; otherwise it is saved detached (ENG-SAVE-078).
+    let carrier_entity = carrier.and_then(|c| streaming.entities.get(&c).copied());
+    let parent_in_carrier = match (parent_entity, carrier_entity) {
+        (Some(p), Some(c)) => {
+            let mut at = Some(p);
+            let mut found = false;
+            while let Some(x) = at {
+                if x == c {
+                    found = true;
+                    break;
+                }
+                at = world.parent(x);
+            }
+            found
+        }
+        _ => true,
+    };
+    if !parent_in_carrier {
+        parent = None;
+    }
+    if parent_entity.is_some() && parent.is_none() {
+        // A parent without a persistent ID: saved detached at the world transform.
+        if let Some(w) = world.get::<WorldTransform>(e) {
+            let t = w.get();
+            if let Some(c) = components.iter_mut().find(|(n, _)| n == "transform") {
+                c.1 = t.to_value();
+            }
+        }
+    } else if let Some(content) = streaming.content_transform(id)
+        && components
+            .iter()
+            .any(|(n, v)| n == "transform" && *v == content.to_value())
+    {
+        components.retain(|(n, _)| n != "transform");
+    }
+    let held = match streaming.holder(id) {
+        Some(Holder::Player) => Held::Player,
+        Some(Holder::Carried(c)) => Held::Carrier(c),
+        Some(Holder::Region) => Held::Region,
+        Some(Holder::Area(a)) => Held::Area(a),
+        None => match parent.and_then(|p| streaming.holder(p)) {
+            Some(Holder::Area(a)) => Held::Area(a),
+            _ => Held::Region,
+        },
+    };
+    let content_parent = streaming.content_parent(id);
+    if components.is_empty() && carrier.is_none() && parent == content_parent && is_placed(id) {
+        let own = streaming.table().placed.get(&id);
+        if matches!(&held, Held::Area(a) if Some(a) == own) {
+            return None;
         }
     }
-    state.sections = sections(records);
-    state
+    Some((
+        EntityRecord {
+            id,
+            entry: None,
+            parent,
+            carrier,
+            components,
+            lost: Vec::new(),
+        },
+        held,
+    ))
+}
+
+/// A capture as the save point takes it: the live entities serialized, and the stored
+/// records shared, not copied, with the stored table (ENG-SAVE, Capture and write). The
+/// write turns it into a [`WorldState`] on its worker.
+pub struct Captured {
+    /// A state built whole, as tests and snapshots hand over.
+    whole: Option<WorldState>,
+    live: BTreeMap<u64, (EntityRecord, Held)>,
+    stored: crate::tracked::SharedChunks<(EntityRecord, Held)>,
+    placed: std::sync::Arc<BTreeMap<u64, String>>,
+    base: WorldState,
+}
+
+/// Captures at a save point. Its main-thread work grows with the loaded world and with what
+/// changed since the last capture, not with all stored state (ENG-SAVE-004, ENG-SAVE-022).
+pub fn capture_shared(
+    world: &World,
+    streaming: &Streaming,
+    region: &str,
+    counter: u64,
+) -> Captured {
+    // Bring the shared stored records up to date with what changed.
+    let mut dirty = streaming.states.take_dirty();
+    dirty.extend(streaming.extras.take_dirty());
+    let mut cache = streaming.cache.borrow_mut();
+    for id in dirty {
+        match stored_record(streaming, id) {
+            Some(r) => cache.table.set(id, r),
+            None => cache.table.remove(id),
+        }
+        if matches!(streaming.states.get(&id), Some(EntityState::Destroyed)) && is_placed(id) {
+            cache.destroyed.insert(id);
+        } else {
+            cache.destroyed.remove(&id);
+        }
+    }
+    let placed = cache
+        .placed
+        .get_or_insert_with(|| std::sync::Arc::new(streaming.table().placed.clone()))
+        .clone();
+    let stored = cache.table.share();
+    let destroyed = cache.destroyed.clone();
+    drop(cache);
+    let mut live = BTreeMap::new();
+    for (&id, &e) in &streaming.entities {
+        if let Some(r) = live_record(world, streaming, id, e) {
+            live.insert(id, r);
+        }
+    }
+    Captured {
+        whole: None,
+        live,
+        stored,
+        placed,
+        base: WorldState {
+            region: region.to_owned(),
+            counter,
+            resources: world
+                .serialize_resources()
+                .into_iter()
+                .map(|(n, v)| (n.to_owned(), v))
+                .collect(),
+            variables: world
+                .try_resource::<WorldVars>()
+                .map(|v| v.0.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .unwrap_or_default(),
+            effects: world
+                .try_resource::<EffectQueue>()
+                .map(|q| q.saved_deferred())
+                .unwrap_or_default(),
+            destroyed,
+            ..WorldState::default()
+        },
+    }
+}
+
+impl Captured {
+    /// The world state: live and stored records in their sections, with the area record of
+    /// exceptions. Runs on the write's worker.
+    pub fn into_state(self) -> WorldState {
+        if let Some(whole) = self.whole {
+            return whole;
+        }
+        let mut records = self.live;
+        for (r, h) in self.stored.iter() {
+            records
+                .entry(r.id)
+                .or_insert_with(|| (r.clone(), h.clone()));
+        }
+        let mut state = self.base;
+        for (id, (_, held)) in &records {
+            let own = self.placed.get(id);
+            let exception = match held {
+                Held::Area(a) => !is_placed(*id) || Some(a) != own,
+                _ => true,
+            };
+            if exception {
+                state.area_record.insert(*id, held.clone());
+            }
+        }
+        state.sections = sections(records);
+        state
+    }
+}
+
+impl From<WorldState> for Captured {
+    fn from(state: WorldState) -> Self {
+        Self {
+            whole: Some(state),
+            live: BTreeMap::new(),
+            stored: crate::tracked::SharedChunks::default(),
+            placed: std::sync::Arc::default(),
+            base: WorldState::default(),
+        }
+    }
+}
+
+/// Captures the world state at a save point, as one value (ENG-SAVE, Capture and write).
+pub fn capture(world: &World, streaming: &Streaming, region: &str, counter: u64) -> WorldState {
+    capture_shared(world, streaming, region, counter).into_state()
 }
 
 /// Groups records into sections, families together: a child goes with its parent, a carried

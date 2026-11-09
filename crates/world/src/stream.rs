@@ -234,7 +234,7 @@ pub struct Streaming {
     pub(crate) table: AreaTable,
     active: BTreeSet<String>,
     pub(crate) areas: BTreeMap<String, Area>,
-    pub(crate) states: HashMap<u64, EntityState>,
+    pub(crate) states: crate::tracked::Tracked<EntityState>,
     pub(crate) entities: HashMap<u64, Entity>,
     pub(crate) focus: Vec3,
     load_failures: Vec<String>,
@@ -252,9 +252,21 @@ pub struct Streaming {
     /// Each area's entities as last read, for a reload while it isn't loaded.
     placed_cache: HashMap<String, Vec<Placed>>,
     /// The state of stored entities besides their transforms.
-    pub(crate) extras: HashMap<u64, StoredExtra>,
+    pub(crate) extras: crate::tracked::Tracked<StoredExtra>,
     known_placed: Option<BTreeSet<u64>>,
     counter: u64,
+    /// The stored records as capture shares them, brought up to date from the changes
+    /// since the last capture.
+    pub(crate) cache: RefCell<StoredCache>,
+}
+
+/// What capture keeps between captures: the stored records, the destroyed record, and the
+/// placed-ID index, so a capture visits only what changed.
+#[derive(Default)]
+pub(crate) struct StoredCache {
+    pub(crate) table: crate::tracked::Chunked<(crate::state::EntityRecord, crate::state::Held)>,
+    pub(crate) destroyed: BTreeSet<u64>,
+    pub(crate) placed: Option<Arc<BTreeMap<u64, String>>>,
 }
 
 impl Streaming {
@@ -265,7 +277,7 @@ impl Streaming {
             table,
             active,
             areas: BTreeMap::new(),
-            states: HashMap::new(),
+            states: crate::tracked::Tracked::default(),
             entities: HashMap::new(),
             focus: Vec3::ZERO,
             load_failures: Vec::new(),
@@ -276,9 +288,10 @@ impl Streaming {
             entry_results: Rc::default(),
             generation: 0,
             placed_cache: HashMap::new(),
-            extras: HashMap::new(),
+            extras: crate::tracked::Tracked::default(),
             known_placed: None,
             counter: u64::MAX,
+            cache: RefCell::default(),
         }
     }
 
@@ -794,6 +807,7 @@ impl Streaming {
     /// active areas replace the old ones; persistent entity states carry over.
     pub fn switch_region(&mut self, table: AreaTable, active: BTreeSet<String>) {
         self.areas.clear();
+        self.cache.get_mut().placed = None;
         self.table = table;
         self.active = active;
     }

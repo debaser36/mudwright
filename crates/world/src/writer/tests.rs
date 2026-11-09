@@ -6,7 +6,7 @@ use mudwright_core::serial::{FieldType, Value};
 use super::*;
 use crate::savefile::{BuildInfo, SaveKind, SchemaCategory, decode_save};
 use crate::slots::new_playthrough;
-use crate::state::{Held, SectionKey, decode_body};
+use crate::state::{Held, SectionKey, WorldState, decode_body};
 use crate::testkit::Dir;
 
 fn build() -> BuildInfo {
@@ -48,7 +48,7 @@ fn state(x: f32) -> WorldState {
 fn capture(slot: Slot, p: [u8; 16], x: f32) -> Capture {
     Capture {
         slot,
-        state: state(x),
+        state: state(x).into(),
         schema: schema(),
         listing: Listing {
             playthrough: p,
@@ -217,7 +217,7 @@ fn a_change_during_a_write_doesnt_reach_the_file() {
     let mut live_state = state(1.0);
     w.hooks.stall();
     let mut c = kinded(Slot::Quick, p, 0.0);
-    c.state = live_state.clone();
+    c.state = live_state.clone().into();
     w.queue(c).unwrap();
     w.pump(&mut pool);
     // The stored NPC moves during the write.

@@ -11,6 +11,7 @@ pub mod ids;
 pub mod place;
 pub mod regions;
 pub mod savefile;
+pub mod slots;
 pub mod stream;
 
 pub use area::{
@@ -36,6 +37,7 @@ pub use savefile::{
     BuildInfo, CONTAINER_VERSION, Header, Listing, MAGIC, SaveError, SaveFile, SaveKind, SavedMod,
     SchemaCategory, SchemaEntry, Thumbnail, decode_save, encode_save, read_listing,
 };
+pub use slots::{DEFAULT_AUTOSAVES, Playthrough, SaveEntry, SaveStore, Slot, new_playthrough};
 pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, Streaming,
     register_components,

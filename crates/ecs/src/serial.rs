@@ -14,6 +14,7 @@ pub(crate) struct SerialFns {
     get: fn(&World, Entity) -> Option<Value>,
     set: fn(&mut World, Entity, &Value) -> bool,
     remove: fn(&mut World, Entity),
+    default: fn() -> Value,
 }
 
 /// A serializable resource's functions.
@@ -71,6 +72,7 @@ impl World {
             get: get_component::<T>,
             set: set_component::<T>,
             remove: remove_component::<T>,
+            default: T::default_value,
         }));
     }
 
@@ -159,6 +161,14 @@ impl World {
         } else {
             Err(format!("the value of `{name}` doesn't fit its type"))
         }
+    }
+
+    /// The value of a serializable component type's default, by registered name, which
+    /// fills fields a save lacks where content gives none (ENG-SAVE, Versioning and
+    /// migration).
+    pub fn serial_default(&self, name: &str) -> Option<Value> {
+        let id = self.registry.id_named(name)?;
+        self.serial.get(id.0)?.as_ref().map(|f| (f.default)())
     }
 
     /// Removes an entity's serializable component by registered name, as a save's list of

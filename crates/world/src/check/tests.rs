@@ -548,24 +548,92 @@ fn a_migration_step_edits_generic_records() {
     assert!(e.0.contains("`broken`"), "{e}");
 }
 
-// req: ENG-SAVE-035, ENG-SAVE-026
+fn noop_step() -> Migration {
+    Migration {
+        version: 2,
+        name: "to 2".to_owned(),
+        step: Box::new(|_: &mut Migrating<'_>| Ok(())),
+    }
+}
+
+/// The hermit's health after installing a checked save into a fresh modded world.
+fn hermit_after_install(checked: &CheckedSave) -> Option<Health> {
+    let mut g = Fixture::new_with(&modded(), register);
+    let table = g.tables["vale"].clone();
+    let warnings = install(&checked.state, &mut g.world, &mut g.streaming, &table);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    g.update(300.0);
+    g.settle();
+    let e = live(&g, placed_id("hut", "hermit"));
+    g.world.get::<Health>(e).map(|h| h.clone())
+}
+
+// req: ENG-SAVE-026
 #[test]
-fn a_checked_save_holds_its_state_whatever_happens_to_the_file() {
-    let f = loaded(&game());
+fn loading_never_changes_the_file_and_a_reenabled_mod_gets_its_state_back() {
+    let f = modded_world();
     let dir = Dir::new();
     let path = dir.0.join("manual-1");
-    let bytes = file_of(&f, 2, &[]);
+    let m = SavedMod {
+        id: "hut".to_owned(),
+        version: "1".to_owned(),
+    };
+    // A save of version 1, which needs the step to version 2.
+    let bytes = file_of(&f, 1, std::slice::from_ref(&m));
     std::fs::write(&path, &bytes).unwrap();
-    let env = Env::of(&game());
+    // The mod disabled: its entities are dropped from the prepared state only.
+    let mut env = Env::of(&game());
+    env.migrations.push(noop_step());
     let checked = env.check(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        bytes,
-        "the check leaves the file unchanged"
+    assert_eq!(checked.mods.removed, ["hut".to_owned()]);
+    assert!(
+        checked
+            .state
+            .entities()
+            .all(|r| r.id != placed_id("hut", "hermit"))
     );
-    std::fs::write(&path, b"replaced").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "byte-identical");
+    // The mod enabled again: the file still holds its state.
+    let mut env = Env::of(&modded());
+    env.migrations.push(noop_step());
+    env.mods = vec![m];
+    let checked = env.check(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        hermit_after_install(&checked),
+        Some(Health { current: 3.0 })
+    );
+}
+
+// req: ENG-SAVE-035
+#[test]
+fn a_checked_save_holds_its_state_whatever_happens_to_the_file() {
+    let f = modded_world();
+    let dir = Dir::new();
+    let path = dir.0.join("manual-1");
+    std::fs::write(&path, file_of(&f, 2, &[])).unwrap();
+    let env = Env::of(&modded());
+    // The file is replaced after the check: the checked state loads.
+    let checked = env.check(&std::fs::read(&path).unwrap()).unwrap();
+    let other = {
+        let mut g = modded_world();
+        let e = live(&g, placed_id("hut", "hermit"));
+        g.world.insert(e, Health { current: 99.0 });
+        file_of(&g, 2, &[])
+    };
+    std::fs::write(&path, other).unwrap();
+    assert_eq!(
+        hermit_after_install(&checked),
+        Some(Health { current: 3.0 })
+    );
+    // A second run: the file is deleted after the check.
+    std::fs::write(&path, file_of(&f, 2, &[])).unwrap();
+    let checked = env.check(&std::fs::read(&path).unwrap()).unwrap();
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(checked.state.region, "vale");
+    assert_eq!(
+        hermit_after_install(&checked),
+        Some(Health { current: 3.0 })
+    );
 }
 
 // req: ENG-SAVE-076
@@ -718,4 +786,195 @@ fn an_unchanged_release_check_decodes_no_component() {
     }];
     modded.check_with(&bytes, true).unwrap();
     assert!(crate::state::COMPONENT_DECODES.load(Ordering::Relaxed) > before);
+}
+
+/// `health` as a later build has it, with an added `max` whose default is 100.
+#[derive(Debug, Clone, PartialEq)]
+struct HealthMax {
+    current: f32,
+    max: f32,
+}
+
+impl Serial for HealthMax {
+    fn field_type() -> FieldType {
+        FieldType::Struct(vec![
+            ("current".to_owned(), FieldType::F32),
+            ("max".to_owned(), FieldType::F32),
+        ])
+    }
+    fn to_value(&self) -> Value {
+        Value::Struct(vec![
+            ("current".to_owned(), Value::F32(self.current)),
+            ("max".to_owned(), Value::F32(self.max)),
+        ])
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        Some(Self {
+            current: f32::from_value(v.field("current")?)?,
+            max: f32::from_value(v.field("max")?)?,
+        })
+    }
+    fn default_value() -> Value {
+        HealthMax {
+            current: 0.0,
+            max: 100.0,
+        }
+        .to_value()
+    }
+}
+
+fn register_max(w: &mut World) {
+    w.register_serial::<HealthMax>("health");
+    w.register_serial::<Home>("home");
+}
+
+// req: ENG-SAVE-008, ENG-SAVE-012
+#[test]
+fn an_added_field_spawns_with_its_default_and_no_step_runs() {
+    let mut f = loaded(&game());
+    let guard = placed_id("yard", "guard");
+    let g = live(&f, guard);
+    f.world.insert(g, Health { current: 3.0 });
+    let home = Home {
+        place: EntryRef {
+            kind: "item".to_owned(),
+            id: "sword".to_owned(),
+        },
+        rank: 2,
+    };
+    f.world.insert(g, home.clone());
+    let wanderer = 900;
+    let w = f.streaming.spawn_at(
+        &mut f.world,
+        wanderer,
+        Transform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+    );
+    f.world.insert(w, Health { current: 4.0 });
+    let bytes = file_of(&f, 2, &[]);
+    // The later build: `health` has a field more; no migration step is registered.
+    let mut later = Fixture::new_with(&game(), register_max);
+    let mut env = Env::of(&game());
+    env.schema = schema_of(&later.world);
+    let checked = env.check(&bytes).unwrap();
+    assert!(checked.warnings.is_empty(), "{:?}", checked.warnings);
+    let table = later.tables["vale"].clone();
+    let warnings = install(
+        &checked.state,
+        &mut later.world,
+        &mut later.streaming,
+        &table,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    later.update(0.0);
+    later.settle();
+    // Content gives the placed guard no health, so both take the field's default; the
+    // saved fields and the other components keep their values.
+    let health = |id| {
+        later
+            .world
+            .get::<HealthMax>(live(&later, id))
+            .map(|h| h.clone())
+    };
+    assert_eq!(
+        health(guard),
+        Some(HealthMax {
+            current: 3.0,
+            max: 100.0
+        })
+    );
+    assert_eq!(
+        health(wanderer),
+        Some(HealthMax {
+            current: 4.0,
+            max: 100.0
+        })
+    );
+    assert_eq!(
+        later
+            .world
+            .get::<Home>(live(&later, guard))
+            .map(|h| h.clone()),
+        Some(home)
+    );
+}
+
+// req: ENG-SAVE-049
+#[test]
+fn a_large_save_with_every_schema_changed_checks_within_the_load_budget() {
+    // Scaled: 16 MiB of world state, every record under an older `health` schema, so each
+    // needs field matching; the 64 MiB median runs on the reference machine.
+    let f = loaded(&game());
+    let mut state = capture(&f.world, &f.streaming, "vale", 0);
+    let old = FieldType::Struct(vec![
+        ("current".to_owned(), FieldType::I32),
+        ("max".to_owned(), FieldType::F32),
+        ("note".to_owned(), FieldType::String),
+    ]);
+    let note = "x".repeat(40);
+    let records: Vec<crate::state::EntityRecord> = (1..=250_000u64)
+        .map(|id| crate::state::EntityRecord {
+            id,
+            entry: None,
+            parent: None,
+            carrier: None,
+            components: vec![
+                (
+                    "transform".to_owned(),
+                    Transform::from_translation(Vec3::new(1.0, 0.0, 0.0)).to_value(),
+                ),
+                (
+                    "health".to_owned(),
+                    Value::Struct(vec![
+                        ("current".to_owned(), Value::I32(5)),
+                        ("max".to_owned(), Value::F32(9.0)),
+                        ("note".to_owned(), Value::String(note.clone())),
+                    ]),
+                ),
+            ],
+            lost: Vec::new(),
+            raw: None,
+        })
+        .collect();
+    state.counter = 250_000;
+    state
+        .sections
+        .insert(crate::state::SectionKey::Region("vale".to_owned()), records);
+    let mut schema = schema_of(&f.world);
+    for e in &mut schema {
+        if e.name == "health" {
+            e.ty = old.clone();
+        }
+    }
+    let body = encode_body(&state, &schema).unwrap();
+    assert!(body.len() >= 16 << 20, "{} bytes", body.len());
+    let bytes = encode_save(&SaveFile {
+        game_id: "testgame".to_owned(),
+        save_version: 2,
+        listing: Listing {
+            playthrough: [1; 16],
+            kind: SaveKind::Manual,
+            sequence: 1,
+            made_at: 0,
+            played: 0,
+            build: "old".to_owned(),
+            game_value: Vec::new(),
+            thumbnail: None,
+        },
+        mods: Vec::new(),
+        body,
+        schema,
+    })
+    .0;
+    let env = Env::of(&game());
+    let start = std::time::Instant::now();
+    let checked = env.check(&bytes).unwrap();
+    let took = start.elapsed();
+    eprintln!("checked 16 MiB with every record matched in {took:?}");
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    assert_eq!(checked.state.entities().count(), 250_000);
+    assert!(checked.state.entities().all(|r| {
+        r.components
+            .iter()
+            .any(|(n, v)| n == "health" && v.field("current") == Some(&Value::Absent))
+    }));
 }

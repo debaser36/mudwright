@@ -188,3 +188,29 @@ fn a_render_extract_system_may_write_a_transient_component() {
         },
     );
 }
+
+// req: ENG-ARCH-044
+#[test]
+#[should_panic(expected = "the render-extract system `draw_health` writes the component `health`")]
+fn a_render_extract_system_that_mutably_borrows_a_serializable_component_panics() {
+    let (mut w, mut s) = extract_world(|world, _| {
+        let found: Vec<crate::Entity> = world
+            .query::<(crate::Entity, &Health)>()
+            .map(|(e, _)| e)
+            .collect();
+        for e in found {
+            if let Some(mut h) = world.get_mut::<Health>(e) {
+                h.current = 0.0;
+            }
+        }
+    });
+    let e = w.spawn();
+    w.insert(
+        e,
+        Health {
+            current: 1.0,
+            max: 1.0,
+        },
+    );
+    s.run_phase(&mut w, crate::Phase::RenderExtract);
+}

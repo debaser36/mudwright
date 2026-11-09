@@ -209,7 +209,20 @@ fn live_record(
         },
     };
     let content_parent = streaming.content_parent(id);
-    if components.is_empty() && carrier.is_none() && parent == content_parent && is_placed(id) {
+    // Components content gives it that it lost at run time.
+    let held_now = world.serialize_entity(e);
+    let lost: Vec<String> = streaming
+        .content_components(id)
+        .into_iter()
+        .filter(|n| !held_now.iter().any(|(c, _)| c == n))
+        .map(str::to_owned)
+        .collect();
+    if components.is_empty()
+        && lost.is_empty()
+        && carrier.is_none()
+        && parent == content_parent
+        && is_placed(id)
+    {
         let own = streaming.table().placed.get(&id);
         if matches!(&held, Held::Area(a) if Some(a) == own) {
             return None;
@@ -222,11 +235,34 @@ fn live_record(
             parent,
             carrier,
             components,
-            lost: Vec::new(),
+            lost,
             raw: None,
         },
         held,
     ))
+}
+
+/// Brings the shared stored records up to date with the entities that changed. Step 2
+/// runs it every frame, so the work lands in the frames that stored or spawned the
+/// entities, and a capture finds little left to do (ENG-SAVE, Capture and write).
+pub fn refresh_stored(streaming: &Streaming) {
+    let mut dirty = streaming.states.take_dirty();
+    dirty.extend(streaming.extras.take_dirty());
+    if dirty.is_empty() {
+        return;
+    }
+    let mut cache = streaming.cache.borrow_mut();
+    for id in dirty {
+        match stored_record(streaming, id) {
+            Some(r) => cache.table.set(id, r),
+            None => cache.table.remove(id),
+        }
+        if matches!(streaming.states.get(&id), Some(EntityState::Destroyed)) && is_placed(id) {
+            cache.destroyed.insert(id);
+        } else {
+            cache.destroyed.remove(&id);
+        }
+    }
 }
 
 /// A capture as the save point takes it: the live entities serialized, and the stored
@@ -249,21 +285,9 @@ pub fn capture_shared(
     region: &str,
     counter: u64,
 ) -> Captured {
-    // Bring the shared stored records up to date with what changed.
-    let mut dirty = streaming.states.take_dirty();
-    dirty.extend(streaming.extras.take_dirty());
+    // Bring the shared stored records up to date with what changed since step 2.
+    refresh_stored(streaming);
     let mut cache = streaming.cache.borrow_mut();
-    for id in dirty {
-        match stored_record(streaming, id) {
-            Some(r) => cache.table.set(id, r),
-            None => cache.table.remove(id),
-        }
-        if matches!(streaming.states.get(&id), Some(EntityState::Destroyed)) && is_placed(id) {
-            cache.destroyed.insert(id);
-        } else {
-            cache.destroyed.remove(&id);
-        }
-    }
     let placed = cache
         .placed
         .get_or_insert_with(|| std::sync::Arc::new(streaming.table().placed.clone()))
@@ -304,7 +328,16 @@ pub fn capture_shared(
     }
 }
 
+/// A weak handle to one chunk of stored records.
+pub type StoredChunkWatch = std::sync::Weak<Vec<Option<(EntityRecord, Held)>>>;
+
 impl Captured {
+    /// Weak handles to the stored-record chunks this capture holds, for tests of when
+    /// their memory is freed (ENG-SAVE-081).
+    pub fn watch_stored(&self) -> Vec<StoredChunkWatch> {
+        self.stored.watch()
+    }
+
     /// The world state: live and stored records in their sections, with the area record of
     /// exceptions. Runs on the write's worker.
     pub fn into_state(self) -> WorldState {

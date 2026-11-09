@@ -262,6 +262,11 @@ impl Session {
     fn build_from_save(&mut self, checked: &CheckedSave) {
         let state = checked.state();
         self.playthrough = checked.listing().playthrough;
+        if let Some((_, writer)) = self.saves.as_mut()
+            && let Some(w) = writer.size_check(checked.world_size())
+        {
+            self.reports.push(w);
+        }
         self.counter = state.counter;
         let mut regions = Regions::new(self.source.tables.clone(), &state.region);
         let table = self

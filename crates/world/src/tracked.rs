@@ -162,9 +162,14 @@ impl<T> SharedChunks<T> {
         self.0.iter().flat_map(|c| c.iter().flatten())
     }
 
-    /// Whether this copy shares a chunk with another: a test of what memory stays alive.
+    /// The number of chunks.
     pub fn chunk_count(&self) -> usize {
         self.0.len()
+    }
+
+    /// Weak handles to the chunks, which show when their memory is freed.
+    pub fn watch(&self) -> Vec<std::sync::Weak<Vec<Option<T>>>> {
+        self.0.iter().map(Arc::downgrade).collect()
     }
 }
 

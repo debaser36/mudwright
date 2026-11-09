@@ -126,6 +126,12 @@ fn place(id: &str, x: f32, extra: &str, asset: &str, entities: &str) -> String {
     )
 }
 
+mudwright_core::serial_struct! {
+    /// A test component of any size, for the save size warning.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Blob { pub data: String }
+}
+
 impl Harness {
     fn new(places: &str, start: f32, broken: &[&str], corrupt: &[&str]) -> Self {
         Self::with_read_delay(places, start, broken, corrupt, Duration::ZERO)
@@ -185,6 +191,7 @@ impl Harness {
             .collect();
         let mut world = World::new();
         register_components(&mut world);
+        world.register_serial::<Blob>("blob");
         world.end_startup();
         let source = WorldSource {
             tables,
@@ -1290,6 +1297,222 @@ mod saves {
         );
         let file = mudwright_world::decode_save(&std::fs::read(&quick).unwrap(), &build()).unwrap();
         assert_eq!(file.save_version, 2);
+    }
+
+    fn load(h: &mut Harness, path: &std::path::Path) {
+        let checked = h
+            .session
+            .borrow()
+            .check(&std::fs::read(path).unwrap())
+            .unwrap();
+        h.runner.request(
+            Request::to(StateId::LOADING, "load screen")
+                .0
+                .with_payload(crate::states::LoadTarget::Save(Rc::new(checked))),
+        );
+        h.frame();
+        h.until(StateId::PLAY, 500);
+    }
+
+    // req: ENG-SAVE-024
+    #[test]
+    fn a_load_past_the_size_warns_once_naming_both_sizes() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        {
+            let mut s = h.session.borrow_mut();
+            let player = s.regions().unwrap().streaming().player_entity().unwrap();
+            s.world.insert(
+                player,
+                Blob {
+                    data: "x".repeat(2 << 20),
+                },
+            );
+        }
+        request(&h, Slot::Quick).unwrap();
+        let path = settle_writes(&mut h)[0].result.clone().unwrap();
+        // Another run of the build, with the size set to 1 MiB.
+        let mut g = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&g, &dir);
+        g.session
+            .borrow_mut()
+            .writer_mut()
+            .unwrap()
+            .set_warning_size(1 << 20);
+        load(&mut g, &path);
+        let warned = |g: &Harness| {
+            g.session
+                .borrow()
+                .reports
+                .iter()
+                .filter(|r| r.contains("world state is"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let w = warned(&g);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains(&(1u64 << 20).to_string()), "{}", w[0]);
+        let size: u64 = w[0]
+            .split_whitespace()
+            .find_map(|t| t.parse().ok())
+            .unwrap();
+        assert!(size > 2 << 20, "{}", w[0]);
+        // Loading it again in the same run warns no more, and the game runs on.
+        load(&mut g, &path);
+        assert_eq!(warned(&g).len(), 1);
+        assert_eq!(g.state(), StateId::PLAY);
+    }
+
+    // req: ENG-SAVE-027
+    #[test]
+    fn a_save_in_the_second_region_loads_there_from_main_menu() {
+        let content = format!(
+            "{}[[place]]\nid = \"hall\"\nregion = \"cave\"\nscenery = [{{ position = [1000, 0, 0], asset = \"tex/b\" }}]\nentities = [{{ id = \"entry\", position = [1000, 0, 0] }}]\n",
+            place(
+                "home",
+                0.0,
+                "",
+                "tex/a",
+                "{ id = \"gate\", position = [500, 0, 0], transition = { region = \"cave\", target = \"hall#entry\" } }",
+            )
+        );
+        let dir = Dir::new();
+        let mut h = Harness::new(&content, 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        let hold = h.session.borrow_mut().cross("home#gate").expect("Hold");
+        h.runner.request(hold);
+        h.frame();
+        h.until(StateId::PLAY, 500);
+        assert_eq!(h.session.borrow().regions().unwrap().region(), "cave");
+        let at = Vec3::new(1004.0, 0.0, 2.0);
+        {
+            let mut s = h.session.borrow_mut();
+            let player = s.regions().unwrap().streaming().player_entity().unwrap();
+            s.world.teleport(player, Transform::from_translation(at));
+        }
+        h.frame();
+        request(&h, Slot::NewManual).unwrap();
+        let path = settle_writes(&mut h)[0].result.clone().unwrap();
+        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        h.frame();
+        h.runner.request(Request::to(StateId::MAIN_MENU, "test").0);
+        h.frame();
+        h.until(StateId::MAIN_MENU, 200);
+        load(&mut h, &path);
+        let s = h.session.borrow();
+        assert_eq!(s.regions().unwrap().region(), "cave");
+        assert_eq!(s.focus_position(), at);
+    }
+
+    // req: ENG-SAVE-033
+    #[test]
+    fn saving_after_loading_an_older_save_writes_the_builds_versions() {
+        let dir = Dir::new();
+        let old = BuildInfo {
+            save_version: 1,
+            ..build()
+        };
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        h.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, old.clone(), 3),
+            build: old.clone(),
+            migrations: Vec::new(),
+            variables: Vec::new(),
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+        h.new_game();
+        request(&h, Slot::NewManual).unwrap();
+        let path = settle_writes(&mut h)[0].result.clone().unwrap();
+        assert_eq!(
+            mudwright_world::decode_save(&std::fs::read(&path).unwrap(), &old)
+                .unwrap()
+                .save_version,
+            1
+        );
+        // The build at version 2, with its step from version 1.
+        let ran = Rc::new(std::cell::Cell::new(false));
+        let mut g = Harness::new(&content(), 0.0, &[], &[]);
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = flag.clone();
+        g.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, build(), 3),
+            build: build(),
+            migrations: vec![mudwright_world::Migration {
+                version: 2,
+                name: "to 2".to_owned(),
+                step: Box::new(move |_| {
+                    seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                }),
+            }],
+            variables: Vec::new(),
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+        load(&mut g, &path);
+        ran.set(flag.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(ran.get(), "the step ran");
+        request(&g, Slot::Quick).unwrap();
+        let quick = settle_writes(&mut g)[0].result.clone().unwrap();
+        let (header, _) = mudwright_world::read_listing(&quick, &build()).unwrap();
+        assert_eq!(header.container_version, mudwright_world::CONTAINER_VERSION);
+        assert_eq!(header.save_version, 2);
+    }
+
+    // req: ENG-SAVE-034
+    #[test]
+    fn a_failing_step_in_play_names_the_step_and_changes_nothing() {
+        let dir = Dir::new();
+        let old = BuildInfo {
+            save_version: 1,
+            ..build()
+        };
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        h.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, old.clone(), 3),
+            build: old,
+            migrations: Vec::new(),
+            variables: Vec::new(),
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+        h.new_game();
+        request(&h, Slot::NewManual).unwrap();
+        let path = settle_writes(&mut h)[0].result.clone().unwrap();
+        // The build at version 2, whose step fails, in Play.
+        let mut g = Harness::new(&content(), 0.0, &[], &[]);
+        g.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, build(), 3),
+            build: build(),
+            migrations: vec![mudwright_world::Migration {
+                version: 2,
+                name: "split the inventory".to_owned(),
+                step: Box::new(|_| Err("no inventory".to_owned())),
+            }],
+            variables: Vec::new(),
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+        g.new_game();
+        let body = |g: &Harness| {
+            let s = g.session.borrow();
+            let state = s.snapshot().unwrap();
+            mudwright_world::encode_body(&state, &mudwright_world::schema_of(&s.world)).unwrap()
+        };
+        let before = body(&g);
+        let e = g
+            .session
+            .borrow()
+            .check(&std::fs::read(&path).unwrap())
+            .unwrap_err();
+        assert!(e.contains("`split the inventory`"), "{e}");
+        g.frame();
+        assert_eq!(g.state(), StateId::PLAY);
+        assert_eq!(body(&g), before);
     }
 
     // req: ENG-LOOP-025

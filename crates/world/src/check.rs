@@ -98,12 +98,18 @@ pub struct CheckedSave {
     pub(crate) listing: Listing,
     pub(crate) mods: ModChanges,
     pub(crate) warnings: Vec<String>,
+    pub(crate) world_size: u64,
 }
 
 impl CheckedSave {
     /// The state to install.
     pub fn state(&self) -> &WorldState {
         &self.state
+    }
+
+    /// The uncompressed world state's size, for the size warning (ENG-SAVE-024).
+    pub fn world_size(&self) -> u64 {
+        self.world_size
     }
 
     /// The listing, which carries the playthrough the load continues.
@@ -365,6 +371,7 @@ pub fn check_save(bytes: &[u8], cur: &Current<'_>) -> Result<CheckedSave, SaveEr
         && file.save_version == cur.build.save_version
         && schema.as_slice() == cur.schema
         && compare_mods(&file.mods, cur.mods).is_empty();
+    let world_size = file.body.len() as u64;
     let mut state = decode_body_with(&file.body, &schema, unchanged)?;
     let mut steps: Vec<&Migration> = cur
         .migrations
@@ -392,6 +399,7 @@ pub fn check_save(bytes: &[u8], cur: &Current<'_>) -> Result<CheckedSave, SaveEr
         listing: file.listing,
         state,
         warnings,
+        world_size,
     })
 }
 

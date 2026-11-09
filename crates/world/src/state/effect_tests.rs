@@ -235,3 +235,38 @@ fn a_saved_effect_names_its_entity_by_persistent_id() {
     assert_eq!(w2.get::<Hp>(target).map(|h| h.v), Some(100));
     assert!(strangers.iter().all(|e| w2.get::<Hp>(*e).is_none()));
 }
+
+// req: ENG-SAVE-054
+#[test]
+fn a_loaded_world_with_a_queued_effect_gives_the_saved_body_bytes() {
+    let (mut b, mut sb) = sim();
+    tick(&mut b, &mut sb);
+    assert_eq!(b.resource::<EffectQueue>().deferred_len(), 1);
+    let body = |w: &World| {
+        let streaming = Streaming::new(AreaTable::default(), Default::default());
+        encode_body(&capture(w, &streaming, "vale", 0), &schema_of(w)).unwrap()
+    };
+    let (c, _, warnings) = round_trip(&b);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(c.resource::<EffectQueue>().deferred_len(), 1);
+    assert_eq!(body(&c), body(&b));
+}
+
+// req: ENG-SAVE-021
+#[test]
+fn loading_one_save_twice_gives_identical_runs() {
+    // Scaled: the effect chain, not the benchmark scene's NPCs and combat.
+    let (mut b, mut sb) = sim();
+    tick(&mut b, &mut sb);
+    let run = || {
+        let (mut c, mut sc, warnings) = round_trip(&b);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        for _ in 0..600 {
+            tick(&mut c, &mut sc);
+        }
+        let streaming = Streaming::new(AreaTable::default(), Default::default());
+        encode_body(&capture(&c, &streaming, "vale", 0), &schema_of(&c)).unwrap()
+    };
+    let (first, second) = (run(), run());
+    assert_eq!(first, second);
+}

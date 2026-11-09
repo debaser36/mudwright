@@ -77,7 +77,7 @@ fn round_trip(f: &Fixture, content: &str) -> (Fixture, WorldState) {
     (g, decoded)
 }
 
-// req: ENG-SAVE-001, ENG-SAVE-030, ENG-SAVE-007
+// req: ENG-SAVE-001, ENG-SAVE-030
 #[test]
 fn a_save_holds_only_what_differs_from_content() {
     let mut f = loaded(&yard());
@@ -134,23 +134,22 @@ fn on_load_unsaved_components_come_from_current_content_and_saved_ones_stay() {
 // req: ENG-SAVE-031
 #[test]
 fn a_component_lost_at_run_time_stays_off() {
-    let mut f = loaded(&yard());
-    let guard = placed_id("yard", "guard");
-    let e = live(&f, guard);
-    f.world.insert(e, Health { current: 30.0 });
-    // Unloading stores it; the stored state names what it lost relative to content.
-    f.update(500.0);
-    f.settle();
-    f.streaming
-        .extras
-        .get_mut(&guard)
-        .unwrap()
-        .lost
-        .push("target".to_owned());
-    let (g, state) = round_trip(&f, &yard());
-    let rec = state.entities().find(|r| r.id == guard).unwrap();
-    assert_eq!(rec.lost, ["target"]);
-    assert!(g.world.get::<Target>(live(&g, guard)).is_none());
+    // Content gives a placed entity its transform; the game removes it at run time.
+    for unload_first in [false, true] {
+        let mut f = loaded(&yard());
+        let guard = placed_id("yard", "guard");
+        let e = live(&f, guard);
+        f.world.remove::<Transform>(e);
+        if unload_first {
+            f.update(500.0);
+            f.settle();
+            assert!(!matches!(f.streaming.resolve(guard), Resolved::Live(_)));
+        }
+        let (g, state) = round_trip(&f, &yard());
+        let rec = state.entities().find(|r| r.id == guard).unwrap();
+        assert_eq!(rec.lost, ["transform"], "unloaded first: {unload_first}");
+        assert!(g.world.get::<Transform>(live(&g, guard)).is_none());
+    }
 }
 
 // req: ENG-SAVE-043
@@ -168,6 +167,82 @@ fn equal_world_states_give_equal_body_bytes_live_or_stored() {
     f.update(500.0);
     f.settle();
     assert_eq!(bytes(&f), live_bytes);
+}
+
+fn entities(prefix: &str, x: f32, n: usize) -> String {
+    (0..n)
+        .map(|i| {
+            format!(
+                "{{ id = \"{prefix}{i}\", position = [{x}, 0, {}] }}",
+                i as f32 * 0.01
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// req: ENG-SAVE-007
+#[test]
+fn only_entities_moved_into_other_areas_get_area_record_entries() {
+    let content = [
+        place("west", 0.0, "", &entities("w", 0.0, 500), "tex/other"),
+        place("east", 100.0, "", &entities("e", 100.0, 500), "tex/other"),
+    ]
+    .concat();
+    let mut f = loaded(&content);
+    f.update(50.0);
+    f.settle();
+    let ids: Vec<u64> = (0..500)
+        .map(|i| placed_id("west", &format!("w{i}")))
+        .chain((0..500).map(|i| placed_id("east", &format!("e{i}"))))
+        .collect();
+    let mv = |f: &mut Fixture, id: u64, x: f32| {
+        let e = live(f, id);
+        f.world
+            .teleport(e, Transform::from_translation(Vec3::new(x, 0.0, 0.0)));
+    };
+    for &id in &ids[..3] {
+        mv(&mut f, id, 100.0);
+    }
+    for &id in &ids[3..8] {
+        mv(&mut f, id, 1.0);
+    }
+    f.streaming.check_holders(&mut f.world);
+    let state = capture(&f.world, &f.streaming, "vale", 0);
+    assert_eq!(
+        state.area_record.keys().copied().collect::<BTreeSet<_>>(),
+        ids[..3].iter().copied().collect()
+    );
+    // Both areas unload: the others resolve to "not loaded".
+    f.update(5000.0);
+    f.settle();
+    for &id in &ids[3..] {
+        assert_eq!(f.streaming.resolve(id), Resolved::NotLoaded, "{id:#x}");
+    }
+}
+
+// req: ENG-SAVE-006
+#[test]
+fn spawned_and_destroyed_entities_leave_the_save_as_it_was() {
+    let mut f = loaded(&yard());
+    let before = bytes(&f).len();
+    let arrows = 1..=100_000u64;
+    for id in arrows.clone() {
+        f.streaming.spawn_at(
+            &mut f.world,
+            id,
+            Transform::from_translation(Vec3::new(1.0, 0.0, 0.0)),
+        );
+        f.streaming.destroy(&mut f.world, id);
+    }
+    f.streaming.set_counter(100_000);
+    let state = capture(&f.world, &f.streaming, "vale", 100);
+    assert!(state.destroyed.is_empty());
+    let after = bytes(&f).len();
+    assert!(after.abs_diff(before) <= 1024, "{before} -> {after} bytes");
+    for id in arrows {
+        assert_eq!(f.streaming.resolve(id), Resolved::Gone, "{id}");
+    }
 }
 
 // req: ENG-SAVE-006
@@ -279,36 +354,69 @@ fn a_child_of_an_entity_without_a_persistent_id_loads_detached_where_it_was() {
 #[test]
 fn the_player_region_held_and_carried_entities_load_intact() {
     let mut f = loaded(&yard());
+    // The player in the wilderness, away from any area.
     let player = f.streaming.spawn_player(
         &mut f.world,
         1,
-        Transform::from_translation(Vec3::new(30.0, 0.0, 0.0)),
+        Transform::from_translation(Vec3::new(200.0, 0.0, 0.0)),
     );
     f.world.insert(player, Health { current: 12.0 });
-    let crate_id = placed_id("yard", "crate");
-    f.streaming.carry(&mut f.world, crate_id, 1);
-    // A wanderer beside the player in the wilderness, held by the region.
-    let wanderer = 900;
+    // A follower beside it, held by the region, carrying the crate.
+    let follower = 900;
     f.streaming.spawn_at(
         &mut f.world,
-        wanderer,
-        Transform::from_translation(Vec3::new(31.0, 0.0, 0.0)),
+        follower,
+        Transform::from_translation(Vec3::new(201.0, 0.0, 0.0)),
     );
+    let crate_id = placed_id("yard", "crate");
+    f.streaming.carry(&mut f.world, crate_id, follower);
     f.update(200.0);
     f.settle();
     f.streaming.check_holders(&mut f.world);
     assert_eq!(
-        f.streaming.holder(wanderer),
+        f.streaming.holder(follower),
         Some(crate::holder::Holder::Region)
     );
-    let (g, _) = round_trip(&f, &yard());
+    let schema = schema_of(&f.world);
+    let state = capture(&f.world, &f.streaming, "vale", 0);
+    let decoded = decode_body(&encode_body(&state, &schema).unwrap(), &schema).unwrap();
+    let mut g = Fixture::new_with(&yard(), register);
+    let table = g.tables["vale"].clone();
+    let warnings = install(&decoded, &mut g.world, &mut g.streaming, &table);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_ne!(g.streaming.resolve(1), Resolved::Gone, "at install");
+    for _ in 0..3 {
+        g.update(200.0);
+        g.settle();
+        assert_ne!(g.streaming.resolve(1), Resolved::Gone);
+    }
+    let x = |id| {
+        g.world
+            .get::<Transform>(live(&g, id))
+            .unwrap()
+            .translation
+            .x
+    };
+    assert_eq!((x(1), x(follower)), (200.0, 201.0));
     let p = live(&g, 1);
     assert_eq!(
         g.world.get::<Health>(p).map(|h| h.clone()),
         Some(Health { current: 12.0 })
     );
-    assert!(matches!(g.streaming.resolve(wanderer), Resolved::Live(_)));
-    assert_eq!(g.world.parent(live(&g, crate_id)), Some(p), "carried along");
+    assert_eq!(
+        g.world.parent(live(&g, crate_id)),
+        Some(live(&g, follower)),
+        "still carried"
+    );
+    // Each once.
+    let ids: Vec<u64> = g
+        .world
+        .query::<&crate::stream::Persistent>()
+        .map(|p| p.0)
+        .collect();
+    for id in [1, follower, crate_id] {
+        assert_eq!(ids.iter().filter(|&&i| i == id).count(), 1, "{id:#x}");
+    }
 }
 
 // req: ENG-SAVE-057
@@ -330,6 +438,87 @@ fn a_persistent_child_stores_and_spawns_with_its_parent() {
     assert!(!matches!(f.streaming.resolve(wheel), Resolved::Live(_)));
     f.update(0.0);
     f.settle();
+    assert_eq!(f.world.parent(live(&f, wheel)), Some(live(&f, cart)));
+}
+
+// req: ENG-SAVE-057
+#[test]
+fn a_child_parented_at_run_time_across_areas_goes_with_its_parent() {
+    let content = [
+        place(
+            "yard",
+            0.0,
+            "load_distance = 50\n",
+            "{ id = \"cart\", position = [1, 0, 0] }",
+            "tex/other",
+        ),
+        place(
+            "shed",
+            100.0,
+            "load_distance = 50\n",
+            "{ id = \"wheel\", position = [100, 0, 0] }",
+            "tex/other",
+        ),
+    ]
+    .concat();
+    let mut f = loaded(&content);
+    f.update(50.0);
+    f.settle();
+    let (cart, wheel) = (placed_id("yard", "cart"), placed_id("shed", "wheel"));
+    let (c, w) = (live(&f, cart), live(&f, wheel));
+    f.world.attach(w, c);
+    // Never live without its parent, on any frame.
+    let never_alone = |f: &Fixture| {
+        if let Resolved::Live(w) = f.streaming.resolve(wheel) {
+            let Resolved::Live(c) = f.streaming.resolve(cart) else {
+                panic!("the wheel is live without the cart");
+            };
+            assert_eq!(f.world.parent(w), Some(c));
+        }
+    };
+    let unload = |f: &mut Fixture, area: &str| {
+        while f.streaming.stage(area).is_some() {
+            f.streaming.step(
+                &mut f.world,
+                &f.assets,
+                Slice::Budget(std::time::Duration::from_micros(50)),
+            );
+            never_alone(f);
+        }
+    };
+    // The player leaves: both areas unload, and the wheel stores with the cart.
+    f.update(1000.0);
+    unload(&mut f, "shed");
+    unload(&mut f, "yard");
+    assert_eq!(f.streaming.resolve(wheel), Resolved::NotLoaded);
+    assert!(matches!(
+        f.streaming.state_of(wheel),
+        Some(crate::stream::EntityState::Stored { holder, .. }) if holder == "yard"
+    ));
+    // Only the wheel's own area loads: the wheel stays stored.
+    f.update(150.0);
+    f.settle();
+    assert_eq!(f.streaming.stage("yard"), None);
+    assert_eq!(f.streaming.resolve(wheel), Resolved::NotLoaded);
+    // And comes back with it.
+    f.update(50.0);
+    for _ in 0..1000 {
+        mudwright_assets::step2(&mut f.pool, &mut f.assets);
+        f.streaming.step(
+            &mut f.world,
+            &f.assets,
+            Slice::Budget(std::time::Duration::from_micros(50)),
+        );
+        never_alone(&f);
+        if f.streaming.stage("yard") == Some(crate::stream::AreaStage::Loaded) {
+            break;
+        }
+        if f.pool.pending() > 0 {
+            f.pool.wait_for_results(1);
+        }
+    }
+    f.settle();
+    never_alone(&f);
     assert_eq!(f.world.parent(live(&f, wheel)), Some(live(&f, cart)));
 }
 
@@ -423,12 +612,16 @@ fn a_save_on_any_frame_of_a_sliced_spawn_or_unload_holds_each_entity_once() {
     );
     let mut f = Fixture::new_with(&content, register);
     f.update(0.0);
-    // Every entity carries a changed component, so each one is in every save.
+    // Every spawned entity gets a changed component, so each one is in every later save.
+    let saves = std::cell::RefCell::new(Vec::new());
     let check = |f: &Fixture| {
         let state = capture(&f.world, &f.streaming, "vale", 0);
         let ids: Vec<u64> = state.entities().map(|r| r.id).collect();
         let unique: BTreeSet<u64> = ids.iter().copied().collect();
         assert_eq!(ids.len(), unique.len(), "an entity twice");
+        saves
+            .borrow_mut()
+            .push((encode_body(&state, &schema_of(&f.world)).unwrap(), unique));
         ids.len()
     };
     for _ in 0..1000 {
@@ -444,7 +637,7 @@ fn a_save_on_any_frame_of_a_sliced_spawn_or_unload_holds_each_entity_once() {
         f.streaming.step(
             &mut f.world,
             &f.assets,
-            Slice::Budget(std::time::Duration::from_micros(300)),
+            Slice::Budget(std::time::Duration::from_millis(4)),
         );
         for e in f.streaming.live_in("town") {
             let ent = live(&f, e);
@@ -463,51 +656,128 @@ fn a_save_on_any_frame_of_a_sliced_spawn_or_unload_holds_each_entity_once() {
         f.streaming.step(
             &mut f.world,
             &f.assets,
-            Slice::Budget(std::time::Duration::from_micros(300)),
+            Slice::Budget(std::time::Duration::from_millis(4)),
         );
         assert_eq!(check(&f), 5000);
+    }
+    // Each save loads to a world with every entity present once, the ones changed at the
+    // time of the save with their change.
+    let schema = schema_of(&f.world);
+    let all: Vec<u64> = (0..5000)
+        .map(|i| placed_id("town", &format!("e{i}")))
+        .collect();
+    let saves = saves.into_inner();
+    for (body, changed) in saves {
+        let state = decode_body(&body, &schema).unwrap();
+        let mut g = Fixture::new_with(&content, register);
+        let table = g.tables["vale"].clone();
+        assert!(install(&state, &mut g.world, &mut g.streaming, &table).is_empty());
+        g.update(0.0);
+        g.settle();
+        let live_ids: Vec<u64> = g
+            .world
+            .query::<&crate::stream::Persistent>()
+            .map(|p| p.0)
+            .collect();
+        assert_eq!(live_ids.len(), 5000);
+        assert_eq!(
+            live_ids.iter().copied().collect::<BTreeSet<_>>(),
+            all.iter().copied().collect()
+        );
+        for &id in &all {
+            assert_eq!(
+                g.world.get::<Health>(live(&g, id)).is_some(),
+                changed.contains(&id),
+                "{id:#x}"
+            );
+        }
     }
 }
 
 // req: ENG-SAVE-022, ENG-SAVE-004
 #[test]
 fn capture_grows_with_changes_not_with_stored_state() {
+    for count in [100_000u64, 1_000_000] {
+        let mut f = Fixture::new_with(&yard(), register);
+        // Area-record entries in stored state; the step-2 work of the frames that stored
+        // them keeps the shared records up to date.
+        for i in 0..count {
+            f.streaming.store(
+                10_000 + i,
+                "yard",
+                Transform::from_translation(Vec3::new(i as f32 % 100.0, 0.0, 0.0)),
+            );
+        }
+        f.streaming.step(&mut f.world, &f.assets, Slice::Unlimited);
+        // The first save point after that, and one after a few changes.
+        for round in 0..2 {
+            if round == 1 {
+                for i in 0..10u64 {
+                    f.streaming.store(
+                        10_000 + i,
+                        "yard",
+                        Transform::from_translation(Vec3::new(5.0, 1.0, 0.0)),
+                    );
+                }
+            }
+            let start = std::time::Instant::now();
+            let captured = capture_shared(&f.world, &f.streaming, "vale", 0);
+            let main_thread = start.elapsed();
+            eprintln!("capture {round} with {count} stored entries: {main_thread:?}");
+            // Generous here; the 10 ms budget is measured on the reference machine.
+            assert!(
+                main_thread < std::time::Duration::from_millis(50),
+                "{main_thread:?}"
+            );
+            let state = captured.into_state();
+            assert_eq!(state.entities().count() as u64, count);
+            if round == 1 {
+                let moved = state.entities().find(|r| r.id == 10_000).unwrap();
+                let t = moved
+                    .components
+                    .iter()
+                    .find(|(n, _)| n == "transform")
+                    .unwrap();
+                assert_eq!(Transform::from_value(&t.1).unwrap().translation.y, 1.0);
+            }
+        }
+    }
+}
+
+// req: ENG-SAVE-029, ENG-SAVE-075, ENG-SAVE-081
+#[test]
+fn a_write_keeps_its_copy_while_the_table_moves_on_and_frees_it_after() {
     let mut f = Fixture::new_with(&yard(), register);
-    // A million area-record entries in stored state.
-    for i in 0..1_000_000u64 {
-        f.streaming.store(
-            10_000 + i,
-            "yard",
-            Transform::from_translation(Vec3::new(i as f32 % 100.0, 0.0, 0.0)),
-        );
-    }
-    // The first capture brings the shared records up to date: work that, in play, happens
-    // spread over the unload slices that stored the entities.
-    let state = capture_shared(&f.world, &f.streaming, "vale", 0).into_state();
-    assert_eq!(state.entities().count(), 1_000_000);
-    // A save point after a few changes: its main-thread work doesn't visit stored state.
-    for i in 0..10u64 {
-        f.streaming.store(
-            10_000 + i,
-            "yard",
-            Transform::from_translation(Vec3::new(5.0, 1.0, 0.0)),
-        );
-    }
-    let start = std::time::Instant::now();
-    let captured = capture_shared(&f.world, &f.streaming, "vale", 0);
-    let main_thread = start.elapsed();
-    eprintln!("capture with 1,000,000 stored entries: {main_thread:?} on the main thread");
-    // Generous here; the 10 ms budget is measured on the reference machine.
-    assert!(
-        main_thread < std::time::Duration::from_millis(100),
-        "{main_thread:?}"
+    let npc = 900;
+    f.streaming.store(
+        npc,
+        "yard",
+        Transform::from_translation(Vec3::new(1.0, 0.0, 0.0)),
     );
-    let state = captured.into_state();
-    let moved = state.entities().find(|r| r.id == 10_000).unwrap();
-    let t = moved
-        .components
-        .iter()
-        .find(|(n, _)| n == "transform")
-        .unwrap();
-    assert_eq!(Transform::from_value(&t.1).unwrap().translation.y, 1.0);
+    f.streaming.step(&mut f.world, &f.assets, Slice::Unlimited);
+    // The capture a slowed write holds.
+    let captured = capture_shared(&f.world, &f.streaming, "vale", 0);
+    let watched = captured.watch_stored();
+    // The stored NPC moves during the write.
+    f.streaming.store(
+        npc,
+        "yard",
+        Transform::from_translation(Vec3::new(42.0, 0.0, 0.0)),
+    );
+    f.streaming.step(&mut f.world, &f.assets, Slice::Unlimited);
+    let x = |state: &WorldState| {
+        let r = state.entities().find(|r| r.id == npc).unwrap();
+        let t = r.components.iter().find(|(n, _)| n == "transform").unwrap();
+        Transform::from_value(&t.1).unwrap().translation.x
+    };
+    // The write holds the state as captured; the table holds the newer change.
+    let written = captured.into_state();
+    assert_eq!(x(&written), 1.0);
+    assert_eq!(x(&capture(&f.world, &f.streaming, "vale", 0)), 42.0);
+    // Once the write is done with it, the replaced record's chunk is freed.
+    drop(written);
+    assert!(
+        watched.iter().all(|w| w.upgrade().is_none()),
+        "freed after the write"
+    );
 }

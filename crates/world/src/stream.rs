@@ -3,7 +3,7 @@
 //! entities).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -483,6 +483,12 @@ impl Streaming {
     /// Step 2's work: finished groups start spawning, and spawning and unloading run within
     /// the slice. One entity with its descendants is the smallest unit.
     pub fn step(&mut self, world: &mut World, assets: &Assets, slice: Slice) {
+        self.step_areas(world, assets, slice);
+        // The stored records follow what this step stored and spawned.
+        crate::state::refresh_stored(self);
+    }
+
+    fn step_areas(&mut self, world: &mut World, assets: &Assets, slice: Slice) {
         let start = Instant::now();
         let over = |start: Instant| match slice {
             Slice::Budget(b) => start.elapsed() >= b,
@@ -639,7 +645,37 @@ impl Streaming {
             .collect();
         moved.sort_unstable();
         out.extend(moved);
-        out
+        // A parent spawns before the children stored with it (ENG-SAVE-057).
+        let placed_parent: HashMap<u64, u64> = a
+            .placed
+            .iter()
+            .filter_map(|p| p.parent.map(|q| (p.id, q)))
+            .collect();
+        let parent_of = |id: u64| {
+            self.extras
+                .get(&id)
+                .and_then(|x| x.parent)
+                .or_else(|| placed_parent.get(&id).copied())
+        };
+        let listed: HashSet<u64> = out.iter().copied().collect();
+        let mut done: HashSet<u64> = HashSet::with_capacity(out.len());
+        let mut ordered = Vec::with_capacity(out.len());
+        for id in out {
+            let mut chain = vec![id];
+            while let Some(p) = chain.last().and_then(|&c| parent_of(c))
+                && listed.contains(&p)
+                && !done.contains(&p)
+                && !chain.contains(&p)
+            {
+                chain.push(p);
+            }
+            for c in chain.into_iter().rev() {
+                if done.insert(c) {
+                    ordered.push(c);
+                }
+            }
+        }
+        ordered
     }
 
     pub(crate) fn spawn_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
@@ -671,19 +707,58 @@ impl Streaming {
     }
 
     pub(crate) fn unload_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
+        // A persistent child of a live entity goes with its parent (ENG-SAVE-057): it passes
+        // to the parent's holder and stores when the parent does.
+        if let Some(&e) = self.entities.get(&id)
+            && !self.carried.contains_key(&id)
+            && let Some(parent) = world
+                .parent(e)
+                .and_then(|p| world.get::<Persistent>(p).map(|p| p.0))
+            && self.entities.contains_key(&parent)
+        {
+            match self.holder(parent) {
+                Some(crate::holder::Holder::Area(other)) if other != area => {
+                    a.live.retain(|l| *l != id);
+                    if let Some(o) = self.areas.get_mut(&other) {
+                        o.live.push(id);
+                    }
+                }
+                // The parent is this area's, out of the map: its unload takes the child.
+                None => {}
+                Some(_) => {
+                    a.live.retain(|l| *l != id);
+                    self.region_live.push(id);
+                }
+            }
+            return;
+        }
+        self.store_one(world, area, a, id);
+    }
+
+    /// Despawns a live entity into the stored state, held by `area`, with its persistent
+    /// children.
+    fn store_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
         a.live.retain(|l| *l != id);
         self.last_pos.remove(&id);
         let Some(e) = self.entities.remove(&id) else {
             return;
         };
-        // Carried entities parented here stay with their carrier (ENG-SAVE-078).
+        // Carried entities parented here stay with their carrier (ENG-SAVE-078); other
+        // persistent children store with it, held by its area, wherever they were held
+        // (ENG-SAVE-057).
         for child in world.children(e) {
-            if world
-                .get::<Persistent>(child)
-                .is_some_and(|p| self.carried.contains_key(&p.0))
-            {
+            let Some(cid) = world.get::<Persistent>(child).map(|p| p.0) else {
+                continue;
+            };
+            if self.carried.contains_key(&cid) {
                 world.detach(child);
+                continue;
             }
+            for other in self.areas.values_mut() {
+                other.live.retain(|l| *l != cid);
+            }
+            self.region_live.retain(|l| *l != cid);
+            self.store_one(world, area, a, cid);
         }
         let transform = world.get::<Transform>(e).map(|t| *t);
         let extra = StoredExtra {
@@ -700,10 +775,19 @@ impl Streaming {
             entry: None,
             carrier: None,
         };
+        let present: Vec<&str> = world.serialize_entity(e).iter().map(|(n, _)| *n).collect();
+        let lost: Vec<String> = self
+            .content_components(id)
+            .into_iter()
+            .filter(|n| !present.contains(n))
+            .map(str::to_owned)
+            .collect();
+        let extra = StoredExtra { lost, ..extra };
         world.despawn(e);
         let placed = a.placed.iter().find(|p| p.id == id);
-        let unchanged_extra =
-            extra.components.is_empty() && extra.parent == placed.and_then(|p| p.parent);
+        let unchanged_extra = extra.components.is_empty()
+            && extra.lost.is_empty()
+            && extra.parent == placed.and_then(|p| p.parent);
         if !unchanged_extra || placed.is_none() {
             self.extras.insert(id, extra);
         }
@@ -932,6 +1016,16 @@ impl Streaming {
         self.content_placed(id).map(|p| p.transform)
     }
 
+    /// The serializable components content gives an entity: a placed entity's transform,
+    /// until defining entries give more (ENG-ENT).
+    pub fn content_components(&self, id: u64) -> Vec<&'static str> {
+        if self.content_placed(id).is_some() {
+            vec!["transform"]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The persistent parent content gives a placed entity.
     pub fn content_parent(&self, id: u64) -> Option<u64> {
         self.content_placed(id).and_then(|p| p.parent)
@@ -950,6 +1044,25 @@ impl Streaming {
     pub(crate) fn apply_extra(&mut self, world: &mut World, id: u64, e: Entity) {
         if let Some(extra) = self.extras.remove(&id) {
             for (name, value) in &extra.components {
+                // A field the save lacks takes content's value, or the field's default
+                // where content gives none.
+                let filled;
+                let value = if value.has_absent() {
+                    let mut v = value.clone();
+                    let content = world
+                        .serialize_entity(e)
+                        .into_iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, v)| v);
+                    let default = world
+                        .serial_default(name)
+                        .unwrap_or(mudwright_core::serial::Value::Absent);
+                    v.fill_absent(content.as_ref(), &default);
+                    filled = v;
+                    &filled
+                } else {
+                    value
+                };
                 if let Err(err) = world.deserialize_component(e, name, value) {
                     log::warn!("{id:#x}: {err}");
                 }

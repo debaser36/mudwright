@@ -11,6 +11,7 @@ pub mod define;
 pub mod effects;
 pub mod holder;
 pub mod ids;
+pub mod inventory;
 pub mod items;
 pub mod place;
 pub mod regions;
@@ -48,6 +49,7 @@ pub use effects::{
 };
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, derived_id, placed_id};
+pub use inventory::{DROP_DISTANCE, Dest};
 pub use items::{
     Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
 };

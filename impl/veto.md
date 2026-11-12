@@ -55,3 +55,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `spec` ENG-ENT: in a `components` table, a left-out field takes the component's default, and fields that refer to an entity or an entry can't be set from content.
 - `spec` ENG-WORLD: `defines` holds a bare entry ID, so an ID that two defining kinds share is invalid there.
 - `spec` ENG-ENT: the stack count component is registered as `stack` and every item entity has it; a character's name and body are required, as ENG-ENT-048's Accept has them; a row's `count` defaults to 1, and below 1 is invalid.
+- `spec` ENG-ENT: the drop position's forward direction is local −Z with Y up; no spec gave an axis convention.

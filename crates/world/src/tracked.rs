@@ -12,6 +12,9 @@ use std::sync::Arc;
 pub struct Tracked<V> {
     map: HashMap<u64, V>,
     dirty: RefCell<HashSet<u64>>,
+    /// Lookups and whole-map visits, which tests count (ENG-ENT-046).
+    #[cfg(test)]
+    pub(crate) visits: std::cell::Cell<(usize, usize)>,
 }
 
 impl<V> Default for Tracked<V> {
@@ -19,6 +22,8 @@ impl<V> Default for Tracked<V> {
         Self {
             map: HashMap::new(),
             dirty: RefCell::default(),
+            #[cfg(test)]
+            visits: std::cell::Cell::default(),
         }
     }
 }
@@ -26,6 +31,11 @@ impl<V> Default for Tracked<V> {
 impl<V> Tracked<V> {
     /// The value of a key.
     pub fn get(&self, id: &u64) -> Option<&V> {
+        #[cfg(test)]
+        {
+            let (g, i) = self.visits.get();
+            self.visits.set((g + 1, i));
+        }
         self.map.get(id)
     }
 
@@ -63,11 +73,21 @@ impl<V> Tracked<V> {
 
     /// Every entry.
     pub fn iter(&self) -> impl Iterator<Item = (&u64, &V)> {
+        #[cfg(test)]
+        {
+            let (g, i) = self.visits.get();
+            self.visits.set((g, i + 1));
+        }
         self.map.iter()
     }
 
     /// Every key.
     pub fn keys(&self) -> impl Iterator<Item = &u64> {
+        #[cfg(test)]
+        {
+            let (g, i) = self.visits.get();
+            self.visits.set((g, i + 1));
+        }
         self.map.keys()
     }
 

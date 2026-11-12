@@ -68,10 +68,23 @@ pub fn rows(items: Option<&Content>) -> Vec<Row> {
         .collect()
 }
 
-/// What starting items need of each item entry: its stack limit and its own rows.
+/// What an item entry gives at run time beyond its components.
+#[derive(Debug, Clone, Default)]
+pub struct ItemInfo {
+    /// Its stack limit, at least 1.
+    pub limit: u32,
+    /// Its own starting rows, if it is a container item.
+    pub rows: Vec<Row>,
+    /// Its tags.
+    pub tags: Vec<String>,
+    /// What it accepts, if it is a container item.
+    pub accepts: Vec<String>,
+}
+
+/// What starting items and transfers need of each item entry.
 #[derive(Debug, Clone, Default)]
 pub struct ItemIndex {
-    items: BTreeMap<String, (u32, Vec<Row>)>,
+    items: BTreeMap<String, ItemInfo>,
     /// The rows of every other entry that has `items`, by entry ID.
     carriers: BTreeMap<String, Vec<Row>>,
 }
@@ -93,7 +106,15 @@ impl ItemIndex {
             let r = rows(e.fields.get("items"));
             if e.kind == ITEM_KIND {
                 let limit = u32::try_from(stack_limit(&e.fields)).unwrap_or(1).max(1);
-                out.items.insert(e.id.clone(), (limit, r));
+                out.items.insert(
+                    e.id.clone(),
+                    ItemInfo {
+                        limit,
+                        rows: r,
+                        tags: tags(e, "tags"),
+                        accepts: tags(e, "accepts"),
+                    },
+                );
             } else if !r.is_empty() && e.kind != crate::place::PLACE_KIND {
                 out.carriers.insert(e.id.clone(), r);
             }
@@ -103,14 +124,28 @@ impl ItemIndex {
 
     /// An item entry's stack limit.
     pub fn limit(&self, item: &str) -> u32 {
-        self.items.get(item).map_or(1, |(l, _)| *l)
+        self.items.get(item).map_or(1, |i| i.limit)
+    }
+
+    /// An item entry's information.
+    pub fn item(&self, item: &str) -> Option<&ItemInfo> {
+        self.items.get(item)
+    }
+
+    /// Whether a container item entry takes an item entry: one of its tags is in the
+    /// container's `accepts`.
+    pub fn accepts(&self, container: &str, item: &str) -> bool {
+        match (self.items.get(container), self.items.get(item)) {
+            (Some(c), Some(i)) => i.tags.iter().any(|t| c.accepts.contains(t)),
+            _ => false,
+        }
     }
 
     /// The rows a defining entry gives each of its entities.
     pub fn rows_of(&self, entry: &str) -> &[Row] {
         self.items
             .get(entry)
-            .map(|(_, r)| r.as_slice())
+            .map(|i| i.rows.as_slice())
             .or_else(|| self.carriers.get(entry).map(Vec::as_slice))
             .unwrap_or(&[])
     }

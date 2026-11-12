@@ -139,6 +139,8 @@ pub(crate) struct Starting {
     pub(crate) carrier: u64,
     pub(crate) item: EntryRef,
     pub(crate) count: u32,
+    /// A container item's own starting stacks.
+    pub(crate) contents: Vec<u64>,
 }
 
 pub(crate) struct Area {
@@ -296,8 +298,11 @@ pub struct Streaming {
     definitions: Arc<Definitions>,
     /// The defining entries of live entities spawned during play.
     pub(crate) spawned_entries: HashMap<u64, EntryRef>,
-    /// The starting items of the place entries read so far.
+    /// The starting items of the place entries read so far, and of named entities.
     pub(crate) starting: HashMap<u64, Starting>,
+    /// The carried index: each carrier's carried entities, except starting items still
+    /// with the carrier content gives them (ENG-ENT, Entities that aren't loaded).
+    pub(crate) carried_index: HashMap<u64, BTreeSet<u64>>,
 }
 
 /// What capture keeps between captures: the stored records, the destroyed record, and the
@@ -335,7 +340,30 @@ impl Streaming {
             definitions: Arc::default(),
             spawned_entries: HashMap::new(),
             starting: HashMap::new(),
+            carried_index: HashMap::new(),
         }
+    }
+
+    /// The pristine starting stacks content gives a carrier directly: a placed carrier's
+    /// rows, or a starting container item's own.
+    pub(crate) fn starting_of(&self, carrier: u64) -> Vec<u64> {
+        if let Some(st) = self.starting.get(&carrier) {
+            return st.contents.clone();
+        }
+        self.content_placed(carrier)
+            .map(|p| p.items.iter().map(|s| s.id).collect())
+            .unwrap_or_default()
+    }
+
+    /// Records the starting items of the named-entity table's entities, so they are known
+    /// before their place entries are read.
+    fn note_named(&mut self) {
+        let named: Vec<u64> = self.table.named.keys().copied().collect();
+        let placed: Vec<Placed> = named
+            .into_iter()
+            .filter_map(|id| self.content_placed(id))
+            .collect();
+        self.note_starting(&placed);
     }
 
     /// Records the starting items of placed entities just read.
@@ -355,6 +383,7 @@ impl Streaming {
                             id: st.item.clone(),
                         },
                         count: st.count,
+                        contents: st.contents.iter().map(|c| c.id).collect(),
                     },
                 );
             }
@@ -363,7 +392,7 @@ impl Streaming {
 
     /// Gives a new entity what content gives it beyond its transform: its definition's
     /// components, its inline ones, and a starting item's count.
-    fn apply_content(&self, world: &mut World, id: u64, e: Entity) {
+    pub(crate) fn apply_content(&self, world: &mut World, id: u64, e: Entity) {
         for (name, value) in self.content_values(id) {
             if name == "transform" {
                 continue;
@@ -408,6 +437,7 @@ impl Streaming {
     /// Sets the definitions that spawning reads.
     pub fn set_definitions(&mut self, definitions: Arc<Definitions>) {
         self.definitions = definitions;
+        self.note_named();
     }
 
     /// The definitions that spawning reads.
@@ -474,6 +504,7 @@ impl Streaming {
             self.states.insert(id, EntityState::Live(e));
             self.entities.insert(id, e);
             self.carried.insert(id, carrier);
+            self.index_carrier(id, Some(carrier));
             self.spawn_given(world, ids, id, e, &st.contents);
         }
     }
@@ -1127,6 +1158,7 @@ impl Streaming {
         self.cache.get_mut().placed = None;
         self.table = table;
         self.active = active;
+        self.note_named();
     }
 
     /// Applies a hot-reloaded place entry (ENG-WORLD, Hot reload): entities are matched by
@@ -1474,13 +1506,17 @@ impl Streaming {
                 world.attach(e, pe);
             }
         }
-        let carried: Vec<u64> = self
-            .extras
-            .iter()
-            .filter(|(c, x)| {
-                x.carrier == Some(id) && !matches!(self.states.get(c), Some(EntityState::Live(_)))
+        // What it carries, found through the carried index and its starting items, not
+        // by scanning stored state (ENG-ENT-046).
+        let mut candidates: BTreeSet<u64> =
+            self.carried_index.get(&id).cloned().unwrap_or_default();
+        candidates.extend(self.starting_of(id));
+        let carried: Vec<u64> = candidates
+            .into_iter()
+            .filter(|c| {
+                self.extras.get(c).and_then(|x| x.carrier) == Some(id)
+                    && !matches!(self.states.get(c), Some(EntityState::Live(_)))
             })
-            .map(|(c, _)| *c)
             .collect();
         for c in carried {
             let t = self
@@ -1505,20 +1541,6 @@ impl Streaming {
     /// Whether an area is active: its condition held at the last check, or it has none.
     pub fn is_active(&self, area: &str) -> bool {
         self.active.contains(area)
-    }
-
-    /// Destroys a persistent entity: despawned if live, and in the destroyed record for good.
-    pub fn destroy(&mut self, world: &mut World, id: u64) {
-        self.extras.remove(&id);
-        self.spawned_entries.remove(&id);
-        if let Some(e) = self.entities.remove(&id) {
-            world.despawn(e);
-        }
-        for a in self.areas.values_mut() {
-            a.live.retain(|l| *l != id);
-            a.queue.retain(|l| *l != id);
-        }
-        self.states.insert(id, EntityState::Destroyed);
     }
 
     /// A persistent entity's state; `None` for a pristine placed entity.

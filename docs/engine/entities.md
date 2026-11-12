@@ -190,7 +190,7 @@ Dropping places the item in the world in front of the carrier. From there, ENG-W
 
 A stored carrier's drop uses its stored `Transform`, and the item stays stored with the carrier's holder, so it is there when that area loads.
 
-The drop position is 0.5 m along the forward direction of the nearest carrier up the chain that isn't an item, at its center height. It isn't checked for collision; the physics spec lets the item fall or settle.
+The drop position is 0.5 m along the forward direction, local −Z with Y up, of the nearest carrier up the chain that isn't an item, at its center height. It isn't checked for collision; the physics spec lets the item fall or settle.
 
 Destroying a carrier destroys what it carries, down the chain, matching ENG-SAVE's rule for a dropped carrier. Unloading a carrier stores what it carries with it. A game that wants the items to fall moves them first. A character that game logic treats as dead isn't destroyed by the engine: its entity stays until game logic removes it, so its inventory stays lootable.
 

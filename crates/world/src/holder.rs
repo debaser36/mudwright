@@ -278,6 +278,7 @@ impl Streaming {
         }
         self.region_live.retain(|l| *l != id);
         self.carried.insert(id, carrier);
+        self.index_carrier(id, Some(carrier));
         world.attach(e, c);
     }
 }

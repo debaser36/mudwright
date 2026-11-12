@@ -1038,7 +1038,11 @@ pub fn install(
             entry: r.entry.clone(),
             carrier: r.carrier,
         };
+        let carrier = extra.carrier;
         streaming.extras.insert(r.id, extra);
+        if carrier.is_some() {
+            streaming.index_carrier(r.id, carrier);
+        }
         match (&held, transform) {
             (Held::Player, _) => spawn_now.push((r.id, true)),
             (Held::Region, _) => spawn_now.push((r.id, false)),

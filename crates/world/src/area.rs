@@ -111,6 +111,83 @@ pub struct AreaTable {
     /// The placed-ID index: every placed entity's persistent ID with its area (ENG-SAVE,
     /// Area and destroyed records).
     pub placed: BTreeMap<u64, String>,
+    /// The named-entity table of every region, shared by all tables (ENG-ENT, Entities
+    /// that aren't loaded).
+    pub named: std::sync::Arc<BTreeMap<u64, NamedEntity>>,
+}
+
+/// A placed entity that a condition or effect names, as the named-entity table holds it:
+/// enough to read and change it while its place entry isn't in memory.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedEntity {
+    /// Its place entry, which is its area.
+    pub place: String,
+    /// The transform content gives it.
+    pub transform: mudwright_ecs::Transform,
+    /// Its persistent parent, if content gives one.
+    pub parent: Option<u64>,
+    /// The defining entry its `defines` names.
+    pub defines: Option<String>,
+}
+
+/// The placed entities that content's conditions and effects name: by `<place>#<name>`,
+/// or by a unique entry's ID, which names its one placement.
+fn named_entities(all: &[&Checked]) -> BTreeSet<(String, String)> {
+    use mudwright_content::{Compiled, CompiledEffect, EntityName};
+    let mut named = BTreeSet::new();
+    let mut unique = BTreeSet::new();
+    let mut collect = |c: &Compiled, named: &mut BTreeSet<(String, String)>| {
+        let mut stack = vec![c];
+        while let Some(c) = stack.pop() {
+            match c {
+                Compiled::Entity(EntityName::Placed { place, name }) => {
+                    named.insert((place.clone(), name.clone()));
+                }
+                Compiled::Entity(EntityName::Unique { id, .. }) => {
+                    unique.insert(id.clone());
+                }
+                Compiled::ToFloat(a) | Compiled::Not(a) | Compiled::Neg(a) => stack.push(a),
+                Compiled::And(a, b)
+                | Compiled::Or(a, b)
+                | Compiled::Add(a, b)
+                | Compiled::Sub(a, b)
+                | Compiled::Compare(_, a, b) => stack.extend([a.as_ref(), b.as_ref()]),
+                Compiled::Call { args, .. } => stack.extend(args.iter()),
+                Compiled::Quant {
+                    collection, body, ..
+                } => stack.extend([collection.as_ref(), body.as_ref()]),
+                _ => {}
+            }
+        }
+    };
+    for c in all {
+        for (_, cond) in &c.conditions {
+            collect(&cond.tree, &mut named);
+        }
+        for (_, list) in &c.effects {
+            for e in list {
+                match e {
+                    CompiledEffect::Call { args, .. } => {
+                        args.iter().for_each(|a| collect(a, &mut named));
+                    }
+                    CompiledEffect::Assign { value, .. } => collect(value, &mut named),
+                }
+            }
+        }
+    }
+    // A named unique entry's placement.
+    for c in all.iter().filter(|c| c.entry.kind == PLACE_KIND) {
+        for (name, item) in entity_items(c) {
+            if item
+                .get("defines")
+                .and_then(Value::as_str)
+                .is_some_and(|d| unique.contains(d))
+            {
+                named.insert((c.entry.id.clone(), name.to_owned()));
+            }
+        }
+    }
+    named
 }
 
 fn collect_assets(v: &Value, out: &mut BTreeSet<String>) {
@@ -136,10 +213,37 @@ pub fn area_tables<'a>(
     source: &dyn BoundsSource,
 ) -> BTreeMap<String, AreaTable> {
     let mut tables: BTreeMap<String, AreaTable> = BTreeMap::new();
-    let places: Vec<&Checked> = entries
-        .into_iter()
+    let all: Vec<&Checked> = entries.into_iter().collect();
+    let places: Vec<&Checked> = all
+        .iter()
+        .copied()
         .filter(|c| c.entry.kind == PLACE_KIND)
         .collect();
+    let wanted = named_entities(&all);
+    let mut named: BTreeMap<u64, NamedEntity> = BTreeMap::new();
+    for &c in &places {
+        for (name, item) in entity_items(c) {
+            if !wanted.contains(&(c.entry.id.clone(), name.to_owned())) {
+                continue;
+            }
+            named.insert(
+                crate::ids::placed_id(&c.entry.id, name),
+                NamedEntity {
+                    place: c.entry.id.clone(),
+                    transform: crate::place::transform(item).unwrap_or_default(),
+                    parent: item
+                        .get("parent")
+                        .and_then(Value::as_str)
+                        .map(|p| crate::ids::placed_id(&c.entry.id, p)),
+                    defines: item
+                        .get("defines")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                },
+            );
+        }
+    }
+    let named = std::sync::Arc::new(named);
     for &c in &places {
         let e = &c.entry;
         let Some(region) = e.fields.get("region").and_then(Value::as_str) else {
@@ -169,6 +273,7 @@ pub fn area_tables<'a>(
                 areas: BTreeMap::new(),
                 transitions: Vec::new(),
                 placed: BTreeMap::new(),
+                named: named.clone(),
             });
         for (name, _) in entity_items(c) {
             table

@@ -31,8 +31,9 @@ pub use cooked::{
 pub use index::{RootReport, check_root};
 pub use lines::LineIndex;
 pub use logic::{
-    Compiled, CompiledCondition, CompiledEffect, EffectSig, Env, LogicError, LogicRegistry, Names,
-    QuerySig, RunValue, Scope, Type, compile_condition, compile_effect, eval, report_non_finite,
+    Compiled, CompiledCondition, CompiledEffect, EffectSig, EntityName, Env, LogicError,
+    LogicRegistry, Names, PLACE_ENTITY_KIND, PLAYER_ENTITY, QuerySig, RunValue, Scope, Type,
+    compile_condition, compile_effect, eval, report_non_finite,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
 pub use parse::{ContentError, Entry, KEYWORDS, ParsedFile, SubEntry, is_valid_id, parse_file};

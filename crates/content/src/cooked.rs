@@ -8,7 +8,7 @@ use mudwright_assets::{AssetId, CookedAsset, KindId, Package, write_package};
 use mudwright_core::Position;
 
 use crate::condition::{CompareOp, Quantifier};
-use crate::logic::{Compiled, CompiledCondition, CompiledEffect, LogicRegistry, Type};
+use crate::logic::{Compiled, CompiledCondition, CompiledEffect, EntityName, LogicRegistry, Type};
 use crate::parse::{ContentError, Entry, SubEntry};
 use crate::schema::KindRegistry;
 use crate::validate::{Checked, Validated, Variable, validate};
@@ -164,6 +164,22 @@ impl Writer {
             Compiled::Bound(slot) => {
                 self.u8(9);
                 self.u32(*slot);
+            }
+            Compiled::Entity(name) => {
+                self.u8(20);
+                match name {
+                    EntityName::Player => self.u8(0),
+                    EntityName::Unique { kind, id } => {
+                        self.u8(1);
+                        self.str(kind);
+                        self.str(id);
+                    }
+                    EntityName::Placed { place, name } => {
+                        self.u8(2);
+                        self.str(place);
+                        self.str(name);
+                    }
+                }
             }
             Compiled::ToFloat(c) => {
                 self.u8(10);
@@ -433,6 +449,18 @@ impl Reader<'_> {
                     body: self.boxed()?,
                 }
             }
+            20 => Compiled::Entity(match self.u8()? {
+                0 => EntityName::Player,
+                1 => EntityName::Unique {
+                    kind: self.str()?,
+                    id: self.str()?,
+                },
+                2 => EntityName::Placed {
+                    place: self.str()?,
+                    name: self.str()?,
+                },
+                t => return Err(format!("unknown entity name tag {t}")),
+            }),
             t => return Err(format!("unknown logic tag {t}")),
         };
         self.depth -= 1;

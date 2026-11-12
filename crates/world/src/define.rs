@@ -387,9 +387,16 @@ impl EntityKinds {
     /// The definitions of the defining entries that passed validation.
     pub fn definitions<'a>(&self, entries: impl IntoIterator<Item = &'a Checked>) -> Definitions {
         let defining = self.defining();
-        let mut out = Definitions::default();
+        let mut out = Definitions {
+            player: self.player.clone(),
+            ..Definitions::default()
+        };
+        let mut places = Vec::new();
         for c in entries {
             let e = &c.entry;
+            if e.kind == PLACE_KIND {
+                places.push(e);
+            }
             if !defining.contains(&e.kind) {
                 continue;
             }
@@ -413,6 +420,21 @@ impl EntityKinds {
             out.defs
                 .insert((e.kind.clone(), e.id.clone()), Arc::new(def));
         }
+        // Each unique entry's entity is its one placement.
+        for place in places {
+            for item in entities(place) {
+                let (Some(name), Some(d)) = (
+                    item.get("id").and_then(Content::as_str),
+                    item.get("defines").and_then(Content::as_str),
+                ) else {
+                    continue;
+                };
+                if out.named(d).is_some_and(|def| def.unique) {
+                    out.unique
+                        .insert(d.to_owned(), crate::ids::placed_id(&place.id, name));
+                }
+            }
+        }
         out
     }
 }
@@ -434,6 +456,10 @@ pub struct Definition {
 pub struct Definitions {
     defs: BTreeMap<(String, String), Arc<Definition>>,
     by_id: BTreeMap<String, Vec<String>>,
+    /// Each placed unique entry's entity, by entry ID.
+    unique: BTreeMap<String, u64>,
+    /// The game's player entry.
+    player: Option<String>,
 }
 
 impl Definitions {
@@ -454,6 +480,16 @@ impl Definitions {
     /// Every definition.
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Definition>> {
         self.defs.values()
+    }
+
+    /// The persistent ID of a placed unique entry's entity.
+    pub fn unique_entity(&self, id: &str) -> Option<u64> {
+        self.unique.get(id).copied()
+    }
+
+    /// The game's player entry.
+    pub fn player(&self) -> Option<&str> {
+        self.player.as_deref()
     }
 }
 

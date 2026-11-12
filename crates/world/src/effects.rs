@@ -394,6 +394,9 @@ impl Env for WorldEnv<'_> {
     fn named(&self, _: &str) -> Option<&Compiled> {
         None
     }
+    fn entity(&self, name: &mudwright_content::EntityName) -> RunValue {
+        crate::access::entity_of(self.world, name).map_or(RunValue::Bool(false), RunValue::Entity)
+    }
 }
 
 /// The effects of a compiled effect list, in written order (ENG-DATA-027): an assignment

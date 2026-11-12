@@ -257,6 +257,11 @@ impl Streaming {
         e
     }
 
+    /// The player's persistent ID, once spawned.
+    pub fn player_id(&self) -> Option<u64> {
+        self.player
+    }
+
     /// The player's entity, if spawned.
     pub fn player_entity(&self) -> Option<Entity> {
         self.player.and_then(|id| self.entities.get(&id).copied())

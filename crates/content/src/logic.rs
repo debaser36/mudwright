@@ -112,6 +112,24 @@ impl LogicRegistry {
     }
 }
 
+/// The kind of place entries, whose entities content names as `<place entry>#<name>`
+/// (ENG-DATA, Condition language).
+pub const PLACE_ENTITY_KIND: &str = "place";
+/// The bare name of the player's entity in an entity parameter (ENG-ENT, Entity
+/// definitions).
+pub const PLAYER_ENTITY: &str = "player";
+
+/// An entity that content names in an entity parameter (ADR-0013).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EntityName {
+    /// The player's entity.
+    Player,
+    /// A unique entry's entity, by its kind and entry ID.
+    Unique { kind: String, id: String },
+    /// A placed entity, by its place entry and its name there.
+    Placed { place: String, name: String },
+}
+
 /// A compiled expression: what runs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Compiled {
@@ -136,6 +154,8 @@ pub enum Compiled {
     Named(String),
     /// A quantifier's bound name, by nesting slot.
     Bound(usize),
+    /// An entity content names.
+    Entity(EntityName),
     /// An integer converted to float.
     ToFloat(Box<Compiled>),
     Call {
@@ -186,6 +206,8 @@ pub struct Names {
     pub vars: BTreeMap<String, Type>,
     /// Named conditions by ID.
     pub named: Vec<String>,
+    /// Unique entries by entry ID, with their kinds.
+    pub unique: BTreeMap<String, String>,
 }
 
 /// The entry a condition belongs to.
@@ -312,6 +334,47 @@ impl Compiler<'_> {
                     return err(node.at, format!("no `{kind}` sub-entry `{id}#{s}`"));
                 }
                 _ => {}
+            }
+        }
+        if let (Expr::Name { parts, sub }, Type::Entity) = (&node.expr, want)
+            && parts.len() == 1
+        {
+            let id = &parts[0];
+            match sub {
+                Some(name) => {
+                    let place = (PLACE_ENTITY_KIND.to_owned(), id.clone());
+                    if self
+                        .names
+                        .sub_entries
+                        .get(&place)
+                        .is_some_and(|l| l.contains(name))
+                    {
+                        return Ok(Compiled::Entity(EntityName::Placed {
+                            place: id.clone(),
+                            name: name.clone(),
+                        }));
+                    }
+                    return err(node.at, format!("no placed entity `{id}#{name}`"));
+                }
+                None => {
+                    let named = if id == PLAYER_ENTITY {
+                        Some(EntityName::Player)
+                    } else {
+                        self.names.unique.get(id).map(|kind| EntityName::Unique {
+                            kind: kind.clone(),
+                            id: id.clone(),
+                        })
+                    };
+                    if let Some(named) = named {
+                        if self.bare(id, node.at).is_ok() {
+                            return err(
+                                node.at,
+                                format!("`{id}` could mean an entity or another name: rename one"),
+                            );
+                        }
+                        return Ok(Compiled::Entity(named));
+                    }
+                }
             }
         }
         if let (Expr::Asset(path), Type::Asset) = (&node.expr, want) {
@@ -686,6 +749,11 @@ pub trait Env {
     fn kind_name(&self, name: &str) -> RunValue;
     /// A named condition's compiled tree.
     fn named(&self, id: &str) -> Option<&Compiled>;
+    /// The entity a name gives, as an entity value; an environment without entities gives
+    /// false, which every query function takes as absent.
+    fn entity(&self, _name: &EntityName) -> RunValue {
+        RunValue::Bool(false)
+    }
     /// A query function's name, for the error about a non-finite result; an environment
     /// built on a [`LogicRegistry`] answers from its signatures.
     fn query_name(&self, index: usize) -> String {
@@ -750,6 +818,7 @@ fn eval_in(c: &Compiled, env: &dyn Env, bound: &mut Vec<RunValue>) -> RunValue {
             .named(id)
             .map_or(V::Bool(false), |t| eval_in(t, env, bound)),
         Compiled::Bound(slot) => bound.get(*slot).cloned().unwrap_or(V::Bool(false)),
+        Compiled::Entity(name) => env.entity(name),
         Compiled::ToFloat(a) => V::Float(num(eval_in(a, env, bound)).1),
         Compiled::Call { query, args } => {
             let args: Vec<V> = args.iter().map(|a| eval_in(a, env, bound)).collect();

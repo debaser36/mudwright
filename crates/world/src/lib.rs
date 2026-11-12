@@ -2,6 +2,7 @@
 //! persistent entity IDs, and streaming.
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod access;
 pub mod area;
 pub mod bound;
 pub mod bounds;
@@ -22,9 +23,10 @@ pub mod tracked;
 pub use tracked::{Chunked, SharedChunks, Tracked};
 pub mod writer;
 
+pub use access::{entity_of, exists, id_of, lend, read, read_as, register_access_logic, write};
 pub use area::{
-    AreaInfo, AreaTable, LEAD, MARGIN, REPORT_GRID, RegionReport, Relation, area_tables,
-    loaded_set_at, region_report,
+    AreaInfo, AreaTable, LEAD, MARGIN, NamedEntity, REPORT_GRID, RegionReport, Relation,
+    area_tables, loaded_set_at, region_report,
 };
 pub use bound::{BoundCheck, OutOfBoundsHook};
 pub use bounds::{Aabb, BOUND};

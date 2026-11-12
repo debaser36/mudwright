@@ -1120,12 +1120,120 @@ impl Streaming {
         self.content_placed(id).and_then(|p| p.parent)
     }
 
-    fn content_placed(&self, id: u64) -> Option<&Placed> {
+    /// A placed entity as content gives it: from its area's place entry while that is in
+    /// memory, otherwise from the named-entity table.
+    fn content_placed(&self, id: u64) -> Option<Placed> {
         self.areas
             .values()
             .flat_map(|a| a.placed.iter())
             .chain(self.placed_cache.values().flatten())
             .find(|p| p.id == id)
+            .cloned()
+            .or_else(|| {
+                self.table.named.get(&id).map(|n| Placed {
+                    id,
+                    transform: n.transform,
+                    parent: n.parent,
+                    defines: n.defines.clone(),
+                })
+            })
+    }
+
+    /// Whether content's definition of an entity is in memory: a placed entity's from its
+    /// place entry or the named-entity table, a spawned one's from its defining entry.
+    pub fn definition_in_memory(&self, id: u64) -> bool {
+        if crate::state::is_placed(id) {
+            self.content_placed(id).is_some()
+        } else {
+            true
+        }
+    }
+
+    /// A component of an entity that isn't live, by registered name: its stored value,
+    /// none if it lost the component, or content's value (ENG-ENT, Entities that aren't
+    /// loaded). Reads no file.
+    pub fn stored_component(&self, id: u64, name: &str) -> Option<mudwright_core::serial::Value> {
+        use mudwright_core::serial::Serial;
+        if name == "transform"
+            && let Some(EntityState::Stored { transform, .. }) = self.states.get(&id)
+        {
+            return Some(transform.to_value());
+        }
+        if let Some(x) = self.extras.get(&id) {
+            if let Some((_, v)) = x.components.iter().find(|(n, _)| n == name) {
+                return Some(v.clone());
+            }
+            if x.lost.iter().any(|n| n == name) {
+                return None;
+            }
+        }
+        self.content_values(id)
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v)
+    }
+
+    /// Sets a component of an entity that isn't live, by registered name: a pristine
+    /// entity becomes stored, held where content puts it. An error if its definition isn't
+    /// in memory (ENG-ENT-045).
+    pub fn set_stored_component(
+        &mut self,
+        id: u64,
+        name: &str,
+        value: mudwright_core::serial::Value,
+    ) -> Result<(), String> {
+        use mudwright_core::serial::Serial;
+        if self.states.get(&id).is_none()
+            && !self.extras.contains_key(&id)
+            && !self.definition_in_memory(id)
+        {
+            return Err(format!(
+                "the entity {id:#x} is pristine and its definition isn't in memory"
+            ));
+        }
+        if name == "transform" {
+            let t = Transform::from_value(&value)
+                .ok_or_else(|| "the value of `transform` doesn't fit its type".to_owned())?;
+            let holder = match self.states.get(&id) {
+                Some(EntityState::Stored { holder, .. }) => holder.clone(),
+                _ => self
+                    .table
+                    .placed
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| self.table.named.get(&id).map(|n| n.place.clone()))
+                    .ok_or_else(|| format!("the entity {id:#x} has no holder"))?,
+            };
+            self.states.insert(
+                id,
+                EntityState::Stored {
+                    transform: t,
+                    holder,
+                },
+            );
+            return Ok(());
+        }
+        if !self.extras.contains_key(&id) {
+            // A pristine entity's extras start as content gives it.
+            let parent = self.content_parent(id);
+            self.extras.insert(
+                id,
+                StoredExtra {
+                    parent,
+                    ..StoredExtra::default()
+                },
+            );
+        }
+        let x = self.extras.get_or_default(id);
+        x.lost.retain(|n| n != name);
+        match x.components.iter_mut().find(|(n, _)| n == name) {
+            Some(c) => c.1 = value,
+            None => {
+                x.components.push((name.to_owned(), value));
+                x.components.sort_by(|a, b| a.0.cmp(&b.0));
+            }
+        }
+        Ok(())
     }
 
     /// Applies a spawned entity's stored state beyond its transform: its components, the

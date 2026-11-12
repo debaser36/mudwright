@@ -146,6 +146,29 @@ impl<'c> Commands<'c> {
         self.change(move |world| world.teleport(entity, transform));
     }
 
+    /// Records setting a serializable component from its value, by registered name, as
+    /// content and entity access do (ENG-ARCH-015). A name or value that doesn't fit is
+    /// logged as a warning at the flush.
+    pub fn insert_serialized(
+        &mut self,
+        entity: Entity,
+        name: &str,
+        value: mudwright_core::serial::Value,
+    ) {
+        let name = name.to_owned();
+        self.change(move |world| {
+            if let Err(e) = world.deserialize_component(entity, &name, &value) {
+                log::warn!("{e}");
+            }
+        });
+    }
+
+    /// Records removing a serializable component by registered name.
+    pub fn remove_named(&mut self, entity: Entity, name: &str) {
+        let name = name.to_owned();
+        self.change(move |world| world.remove_component_named(entity, &name));
+    }
+
     fn change(&mut self, apply: impl FnOnce(&mut World) + 'static) {
         self.buffer.commands.push(Command::Change(Box::new(apply)));
     }

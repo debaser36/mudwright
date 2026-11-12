@@ -10,8 +10,8 @@ use crate::condition::{parse_condition, parse_effect};
 use crate::index::check_root;
 use crate::lines::LineIndex;
 use crate::logic::{
-    Compiled, CompiledCondition, CompiledEffect, LogicError, LogicRegistry, Names, Scope, Type,
-    compile_condition, compile_effect,
+    Compiled, CompiledCondition, CompiledEffect, EntityName, LogicError, LogicRegistry, Names,
+    PLACE_ENTITY_KIND, Scope, Type, compile_condition, compile_effect,
 };
 use crate::parse::{ContentError, Entry, is_valid_id};
 use crate::schema::{CONDITION_KIND, FieldType, KindRegistry, Schema};
@@ -178,6 +178,12 @@ fn tree_refs(c: &Compiled, out: &mut BTreeSet<(String, String)>) {
         }
         Compiled::SubEntry { kind, entry, .. } => {
             out.insert((kind.clone(), entry.clone()));
+        }
+        Compiled::Entity(EntityName::Unique { kind, id }) => {
+            out.insert((kind.clone(), id.clone()));
+        }
+        Compiled::Entity(EntityName::Placed { place, .. }) => {
+            out.insert((PLACE_ENTITY_KIND.to_owned(), place.clone()));
         }
         Compiled::Named(id) => {
             out.insert((CONDITION_KIND.to_owned(), id.clone()));
@@ -435,6 +441,10 @@ pub fn validate_entries(
         }
         if entry.kind == CONDITION_KIND {
             names.named.push(entry.id.clone());
+        }
+        // A unique entry's ID names its entity (ENG-ENT, Entity definitions).
+        if entry.fields.get("unique").and_then(Value::as_bool) == Some(true) {
+            names.unique.insert(entry.id.clone(), entry.kind.clone());
         }
         let vars = declared_vars(&mut p, entry);
         for v in &vars {

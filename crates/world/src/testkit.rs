@@ -83,6 +83,8 @@ pub(crate) struct Fixture {
     pub(crate) entries: BTreeMap<String, Checked>,
     pub(crate) streaming: Streaming,
     pub(crate) tables: BTreeMap<String, AreaTable>,
+    /// Every validated entry, by kind and ID.
+    pub(crate) all: BTreeMap<(String, String), Checked>,
 }
 
 pub(crate) const ASSETS: [(&str, &str); 3] = [
@@ -98,6 +100,15 @@ impl Fixture {
 
     /// A fixture whose world also registers the test's components before startup ends.
     pub(crate) fn new_with(places: &str, register: impl FnOnce(&mut World)) -> Self {
+        Self::new_full(places, register, &LogicRegistry::new())
+    }
+
+    /// A fixture whose content compiles against the test's query functions and effects.
+    pub(crate) fn new_full(
+        places: &str,
+        register: impl FnOnce(&mut World),
+        logic: &LogicRegistry,
+    ) -> Self {
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
         let list: Vec<CookedAsset> = ASSETS.iter().map(|(n, k)| cooked(n, k)).collect();
@@ -122,12 +133,13 @@ impl Fixture {
             ),
             ("p.toml".to_owned(), places.to_owned()),
         ];
-        let v = validate(&files, &kinds, &LogicRegistry::new());
+        let v = validate(&files, &kinds, logic);
         assert!(v.errors.is_empty(), "{:?}", v.errors);
         let tables = area_tables(v.entries.values(), &NoBounds);
         let table = tables.get("vale").cloned().unwrap_or_default();
         let active = table.areas.keys().cloned().collect();
         let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
+        let all = v.entries.clone();
         let entries: BTreeMap<String, Checked> = v
             .entries
             .into_iter()
@@ -147,6 +159,7 @@ impl Fixture {
             entries,
             streaming,
             tables,
+            all,
         }
     }
 
@@ -188,4 +201,52 @@ pub(crate) fn place(id: &str, x: f32, extra: &str, entities: &str, asset: &str) 
     format!(
         "[[place]]\nid = \"{id}\"\nregion = \"vale\"\n{extra}scenery = [{{ position = [{x}, 0, 0], asset = \"{asset}\" }}]\nentities = [{entities}]\n\n"
     )
+}
+
+/// A logger that captures each thread's log lines, for tests that check warnings.
+pub(crate) mod logs {
+    use std::cell::RefCell;
+    use std::sync::Once;
+
+    use log::{Level, Log, Metadata, Record};
+
+    struct Capture;
+
+    thread_local! {
+        static LINES: RefCell<Vec<(Level, String)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    impl Log for Capture {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn log(&self, record: &Record<'_>) {
+            LINES.with(|l| {
+                l.borrow_mut()
+                    .push((record.level(), record.args().to_string()));
+            });
+        }
+        fn flush(&self) {}
+    }
+
+    /// Installs the capturing logger, once per process, and clears this thread's lines.
+    pub(crate) fn start() {
+        static INSTALL: Once = Once::new();
+        INSTALL.call_once(|| {
+            let _ = log::set_logger(&Capture);
+            log::set_max_level(log::LevelFilter::Trace);
+        });
+        LINES.with(|l| l.borrow_mut().clear());
+    }
+
+    /// This thread's lines at a level since [`start`].
+    pub(crate) fn at(level: Level) -> Vec<String> {
+        LINES.with(|l| {
+            l.borrow()
+                .iter()
+                .filter(|(lv, _)| *lv == level)
+                .map(|(_, m)| m.clone())
+                .collect()
+        })
+    }
 }

@@ -706,6 +706,22 @@ impl Streaming {
                 }
             }
         }
+        // The assets of the stored entities this area holds from other areas, so they are
+        // loaded before the area counts as loaded (ENG-WORLD-043).
+        let mut extra: BTreeSet<String> = BTreeSet::new();
+        for (id, state) in self.states.iter() {
+            if let EntityState::Stored { holder, .. } = state
+                && *holder == info.id
+                && let Some(entry) = self.entry_of(*id)
+            {
+                extra.extend(self.definitions.assets_of(&entry).iter().cloned());
+            }
+        }
+        for path in extra.into_iter().filter(|p| !info.assets.contains(p)) {
+            if let Ok(r) = AssetRef::parse(&path) {
+                refs.push(r);
+            }
+        }
         let (priority, class) = if retry {
             (Priority::Urgent, JobClass::Urgent)
         } else {

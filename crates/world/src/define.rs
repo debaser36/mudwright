@@ -503,6 +503,22 @@ impl EntityKinds {
                 unique: e.fields.get("unique").and_then(Content::as_bool) == Some(true),
                 components,
             };
+            // Its own asset paths, such as an item's mesh or a character's body.
+            let paths: Vec<String> = self
+                .defining
+                .iter()
+                .find(|k| k.name == e.kind)
+                .map(|k| {
+                    k.schema
+                        .fields
+                        .iter()
+                        .filter(|f| f.ty == ContentType::AssetPath)
+                        .filter_map(|f| e.fields.get(&f.name).and_then(Content::as_str))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.assets.insert((e.kind.clone(), e.id.clone()), paths);
             out.by_id
                 .entry(e.id.clone())
                 .or_default()
@@ -558,6 +574,8 @@ pub struct Definitions {
     slots: BTreeSet<String>,
     /// Each item entry's use block.
     uses: BTreeMap<String, Arc<ItemUse>>,
+    /// Each defining entry's own asset paths.
+    assets: BTreeMap<(String, String), Vec<String>>,
 }
 
 /// An item's use block, compiled (ENG-ENT, Item use).
@@ -609,6 +627,13 @@ impl Definitions {
                 .items
                 .item(item)
                 .is_some_and(|i| i.slots.iter().any(|s| s == slot))
+    }
+
+    /// A defining entry's own asset paths, such as a mesh or a body.
+    pub fn assets_of(&self, entry: &EntryRef) -> &[String] {
+        self.assets
+            .get(&(entry.kind.clone(), entry.id.clone()))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// An item entry's use block.

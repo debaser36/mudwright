@@ -155,5 +155,5 @@ ENG-WORLD-016 = { reason = "later:M13", note = "tested: a walking player enters 
 ENG-WORLD-032 = { reason = "later:M11", note = "the scenery block goes to render and physics, which come with rendering (M11) and physics (M12)" }
 ENG-WORLD-033 = { reason = "later:M13", note = "terrain and its collision grid come with the terrain spec (M13)" }
 ENG-WORLD-035 = { reason = "later:M19", note = "tested: a new game loads the required and always-loaded areas at its start position without a tick; missing: a loaded save (M7), and entering Edit and moving the camera 500 m, which need the editor (M19)" }
-ENG-WORLD-043 = { reason = "later:M8", note = "stored entities spawn with their area; missing: their defining entries assets in the load group, which need entity definitions (M8)" }
+ENG-WORLD-043 = { reason = "later:M11", note = "tested: a stored entity moved into an area has its defining entry's assets in that area's load group, loaded before the area counts as loaded; missing: the NPC drawn in the first frame it spawns, which needs rendering (M11)" }
 ENG-WORLD-044 = { reason = "later:M11", note = "tested: spawn_at makes the entity live at once while its area still loads; missing: a condition seeing it in the next tick (conditions over entities, M8) and its mesh drawn once read (M11)" }

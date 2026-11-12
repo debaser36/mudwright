@@ -201,3 +201,70 @@ fn a_reload_that_takes_a_slot_away_unequips_with_a_warning_and_no_event() {
         events
     );
 }
+
+// req: ENG-WORLD-043
+#[test]
+fn a_stored_entity_moved_into_an_area_has_its_assets_in_that_areas_load_group() {
+    let text = format!(
+        "[[character]]\nid = \"wolf\"\nname = \"Wolf\"\nbody = \"tex/shared\"\n\n{}{}",
+        place(
+            "den",
+            0.0,
+            "load_distance = 50\n",
+            "{ id = \"rock\", position = [0, 0, 0] }",
+            "tex/other"
+        ),
+        place(
+            "hut",
+            300.0,
+            "load_distance = 50\n",
+            "{ id = \"post\", position = [300, 0, 0] }",
+            "tex/other"
+        ),
+    );
+    let mut f = Fixture::new_with(&text, register);
+    f.update(300.0);
+    f.settle();
+    // A wolf follows into the hut's area and is stored there when it unloads.
+    let wolf = f
+        .streaming
+        .spawn_defined(
+            &mut f.world,
+            &mut || 50,
+            &mudwright_core::serial::EntryRef {
+                kind: "character".to_owned(),
+                id: "wolf".to_owned(),
+            },
+            Transform::from_translation(mudwright_core::math::Vec3::new(300.0, 0.0, 0.0)),
+        )
+        .unwrap()
+        .0;
+    f.streaming.check_holders(&mut f.world);
+    f.update(1000.0);
+    f.settle();
+    assert!(matches!(
+        f.streaming.state_of(wolf),
+        Some(crate::stream::EntityState::Stored { holder, .. }) if holder == "hut"
+    ));
+    let body = mudwright_assets::AssetId::of("tex/shared");
+    assert!(!f.assets.is_loaded(body), "no one needed it yet");
+    // The area loads again: the wolf's body is loaded before the area counts as loaded.
+    f.update(300.0);
+    for _ in 0..10_000 {
+        mudwright_assets::step2(&mut f.pool, &mut f.assets);
+        f.streaming.step(
+            &mut f.world,
+            &f.assets,
+            crate::stream::Slice::Budget(std::time::Duration::from_micros(200)),
+        );
+        if f.stage("hut") == Some(crate::stream::AreaStage::Loaded) {
+            break;
+        }
+        if f.pool.pending() > 0 {
+            f.pool.wait_for_results(1);
+        }
+    }
+    assert_eq!(f.stage("hut"), Some(crate::stream::AreaStage::Loaded));
+    assert!(f.assets.is_loaded(body));
+    assert!(matches!(f.streaming.resolve(wolf), Resolved::Live(_)));
+}

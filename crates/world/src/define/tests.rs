@@ -57,7 +57,7 @@ const PLACE: &str = "[[place]]\nid = \"yard\"\nregion = \"vale\"\nentities = [\n
 // req: ENG-ENT-002, ENG-ARCH-015
 #[test]
 fn a_components_table_sets_components_by_registered_name() {
-    let content = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"b\"\ncomponents = { stats = { health = 60, tag = \"x\" } }\n\n[[item]]\nid = \"sword\"\nname = \"Sword\"\nmesh = \"items/sword\"\ncomponents = { stats = { speed = 2 } }\n";
+    let content = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"bodies/b\"\ncomponents = { stats = { health = 60, tag = \"x\" } }\n\n[[item]]\nid = \"sword\"\nname = \"Sword\"\nmesh = \"items/sword\"\ncomponents = { stats = { speed = 2 } }\n";
     for register in [
         (|w: &mut World| w.register_serial::<Stats>("stats")) as fn(&mut World),
         |w: &mut World| w.register_serial::<Renamed>("stats"),
@@ -84,7 +84,7 @@ fn a_components_table_sets_components_by_registered_name() {
     }
     // An unknown name is invalid content, at its position.
     let (kinds, _) = kinds_with(|w| w.register_serial::<Stats>("stats"), None);
-    let bad = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"b\"\ncomponents = { stat = { health = 60 } }\n";
+    let bad = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"bodies/b\"\ncomponents = { stat = { health = 60 } }\n";
     let v = run(&kinds, &[("c.toml", bad), ("p.toml", PLACE)]);
     let e = errors(&v);
     assert_eq!(e.len(), 1, "{e:?}");
@@ -98,7 +98,8 @@ fn a_components_table_sets_components_by_registered_name() {
         "components = { stats = { health = \"x\" } }",
         "components = { stats = { health = 3000000000 } }",
     ] {
-        let text = format!("[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"b\"\n{bad}\n");
+        let text =
+            format!("[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"bodies/b\"\n{bad}\n");
         let v = run(&kinds, &[("c.toml", &text), ("p.toml", PLACE)]);
         assert_eq!(v.errors.len(), 1, "{bad}: {:?}", errors(&v));
     }
@@ -108,7 +109,8 @@ fn a_components_table_sets_components_by_registered_name() {
 #[test]
 fn a_unique_entry_placed_twice_fails_naming_both_placements() {
     let (kinds, _) = kinds_with(|_| {}, None);
-    let content = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"b\"\nunique = true\n";
+    let content =
+        "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"bodies/b\"\nunique = true\n";
     let v = run(&kinds, &[("c.toml", content), ("p.toml", PLACE)]);
     let e = errors(&v);
     assert_eq!(e.len(), 1, "{e:?}");
@@ -122,7 +124,7 @@ fn a_unique_entry_placed_twice_fails_naming_both_placements() {
 #[test]
 fn a_unique_entry_placed_nowhere_fails_unless_it_is_the_players() {
     let (kinds, _) = kinds_with(|_| {}, Some("hero"));
-    let content = "[[character]]\nid = \"hermit\"\nname = \"x\"\nbody = \"b\"\nunique = true\n\n[[character]]\nid = \"hero\"\nname = \"x\"\nbody = \"b\"\nunique = true\n";
+    let content = "[[character]]\nid = \"hermit\"\nname = \"x\"\nbody = \"bodies/b\"\nunique = true\n\n[[character]]\nid = \"hero\"\nname = \"x\"\nbody = \"bodies/b\"\nunique = true\n";
     let v = run(&kinds, &[("c.toml", content)]);
     let e = errors(&v);
     assert_eq!(e.len(), 1, "{e:?}");
@@ -150,7 +152,7 @@ fn unique_ids_clashing_with_each_other_or_bound_names_are_invalid() {
     let item =
         |id: &str| format!("[[item]]\nid = \"{id}\"\nname = \"x\"\nmesh = \"m\"\nunique = true\n");
     // A unique `player` that isn't the registered entry.
-    let text = "[[character]]\nid = \"player\"\nname = \"x\"\nbody = \"b\"\nunique = true\n";
+    let text = "[[character]]\nid = \"player\"\nname = \"x\"\nbody = \"bodies/b\"\nunique = true\n";
     let v = run(&kinds, &[("c.toml", text), ("p.toml", &place(&["player"]))]);
     assert!(
         errors(&v).iter().any(|e| e.contains("`player`")),
@@ -159,7 +161,7 @@ fn unique_ids_clashing_with_each_other_or_bound_names_are_invalid() {
     );
     // A unique character and a unique item sharing an ID: both fail.
     let text = format!(
-        "[[character]]\nid = \"lamp\"\nname = \"x\"\nbody = \"b\"\nunique = true\n\n{}",
+        "[[character]]\nid = \"lamp\"\nname = \"x\"\nbody = \"bodies/b\"\nunique = true\n\n{}",
         item("lamp")
     );
     let v = run(&kinds, &[("c.toml", &text)]);
@@ -180,7 +182,7 @@ fn unique_ids_clashing_with_each_other_or_bound_names_are_invalid() {
     assert_eq!(e.len(), 1, "{e:?}");
     assert!(e[0].contains("`user`") && e[0].contains("binds"), "{e:?}");
     // The registered player entry, placed nowhere, is fine; placed, it fails.
-    let hero = "[[character]]\nid = \"hero\"\nname = \"x\"\nbody = \"b\"\nunique = true\n";
+    let hero = "[[character]]\nid = \"hero\"\nname = \"x\"\nbody = \"bodies/b\"\nunique = true\n";
     assert!(run(&kinds, &[("c.toml", hero)]).errors.is_empty());
     let v = run(&kinds, &[("c.toml", hero), ("p.toml", &place(&["hero"]))]);
     assert!(
@@ -199,7 +201,7 @@ fn defines_names_one_defining_entry() {
         "{:?}",
         errors(&v)
     );
-    let both = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"b\"\n\n[[item]]\nid = \"guard\"\nname = \"x\"\nmesh = \"m\"\n";
+    let both = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"bodies/b\"\n\n[[item]]\nid = \"guard\"\nname = \"x\"\nmesh = \"m\"\n";
     let v = run(&kinds, &[("c.toml", both), ("p.toml", PLACE)]);
     assert!(errors(&v)[0].contains("several kinds"), "{:?}", errors(&v));
 }
@@ -218,7 +220,7 @@ mod spawning {
         w.register_serial::<Stats>("stats");
     }
 
-    const GUARD: &str = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"b\"\ncomponents = { stats = { health = 60, tag = \"guard\" } }\n\n[[item]]\nid = \"sword\"\nname = \"Sword\"\nmesh = \"items/sword\"\ncomponents = { stats = { speed = 2 } }\n\n";
+    const GUARD: &str = "[[character]]\nid = \"guard\"\nname = \"x\"\nbody = \"bodies/b\"\ncomponents = { stats = { health = 60, tag = \"guard\" } }\n\n[[item]]\nid = \"sword\"\nname = \"Sword\"\nmesh = \"items/sword\"\ncomponents = { stats = { speed = 2 } }\n\n";
 
     fn content() -> String {
         format!(

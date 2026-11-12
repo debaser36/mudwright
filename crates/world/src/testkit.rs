@@ -111,7 +111,18 @@ impl Fixture {
     ) -> Self {
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
-        let list: Vec<CookedAsset> = ASSETS.iter().map(|(n, k)| cooked(n, k)).collect();
+        let mut list: Vec<CookedAsset> = ASSETS.iter().map(|(n, k)| cooked(n, k)).collect();
+        // The meshes and bodies the test content's entries name, as textures.
+        let mut named: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for prefix in ["\"items/", "\"bodies/"] {
+            for (i, _) in places.match_indices(prefix) {
+                let rest = &places[i + 1..];
+                if let Some(end) = rest.find('"') {
+                    named.insert(&rest[..end]);
+                }
+            }
+        }
+        list.extend(named.into_iter().map(|n| cooked(n, "texture")));
         write_package(&path, &list).unwrap();
         let mut stack = PackageStack::new();
         stack.push(Package::open(&path).unwrap());

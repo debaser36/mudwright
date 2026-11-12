@@ -18,6 +18,7 @@ pub mod item_use;
 pub mod items;
 pub mod place;
 pub mod regions;
+pub mod reload_defs;
 pub mod savefile;
 pub mod slots;
 pub mod state;

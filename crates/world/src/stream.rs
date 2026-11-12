@@ -123,16 +123,20 @@ pub enum Resolved {
 
 /// One entity of a place entry, as spawning needs it.
 #[derive(Debug, Clone)]
-struct Placed {
-    id: u64,
-    transform: Transform,
-    parent: Option<u64>,
+pub(crate) struct Placed {
+    pub(crate) id: u64,
+    pub(crate) transform: Transform,
+    pub(crate) parent: Option<u64>,
     /// The defining entry its `defines` names.
-    defines: Option<String>,
+    pub(crate) defines: Option<String>,
     /// Its inline components, sorted by registered name.
-    components: Vec<(String, mudwright_core::serial::Value)>,
+    pub(crate) components: Vec<(String, mudwright_core::serial::Value)>,
     /// Its starting stacks: its defining entry's rows, then its own.
-    items: Vec<crate::items::StartingStack>,
+    pub(crate) items: Vec<crate::items::StartingStack>,
+    /// Its own `items` rows, and its `<place>#<name>`, to derive its stacks again when the
+    /// definitions change.
+    pub(crate) rows: Vec<crate::items::Row>,
+    pub(crate) key: String,
 }
 
 /// A starting item as content gives it: its carrier, item entry, and count.
@@ -151,7 +155,7 @@ pub(crate) struct Area {
     pub(crate) stage: AreaStage,
     group: Option<LoadGroup>,
     /// The place entry's entities, parents before children.
-    placed: Vec<Placed>,
+    pub(crate) placed: Vec<Placed>,
     /// What still has to spawn, or to despawn, in order.
     pub(crate) queue: Vec<u64>,
     /// Its live entities, by persistent ID.
@@ -261,6 +265,8 @@ fn placed_entities(entry: &Checked, defs: &Definitions) -> Vec<Placed> {
                     rows.extend(crate::items::rows(item.get("items")));
                     defs.items().stacks(&format!("{id}#{name}"), &rows)
                 },
+                rows: crate::items::rows(item.get("items")),
+                key: format!("{id}#{name}"),
             },
             depth(name),
         ));
@@ -374,7 +380,7 @@ impl Streaming {
     }
 
     /// Records the starting items of placed entities just read.
-    fn note_starting(&mut self, placed: &[Placed]) {
+    pub(crate) fn note_starting(&mut self, placed: &[Placed]) {
         for p in placed {
             let mut flat = Vec::new();
             for st in &p.items {
@@ -414,7 +420,7 @@ impl Streaming {
     /// Spawns a carrier's pristine starting items, carried by it, and what container items
     /// among them hold (ENG-ENT, Starting items). One that has changed spawns from its
     /// stored state with its carrier; one that left or was destroyed doesn't spawn.
-    fn spawn_starting(
+    pub(crate) fn spawn_starting(
         &mut self,
         world: &mut World,
         carrier: u64,
@@ -1406,6 +1412,8 @@ impl Streaming {
                         items: defs
                             .items()
                             .stacks(&format!("{}#{}", n.place, n.name), &rows),
+                        rows: n.items.clone(),
+                        key: format!("{}#{}", n.place, n.name),
                     }
                 })
             })

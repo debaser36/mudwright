@@ -57,3 +57,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `spec` ENG-ENT: the stack count component is registered as `stack` and every item entity has it; a character's name and body are required, as ENG-ENT-048's Accept has them; a row's `count` defaults to 1, and below 1 is invalid.
 - `spec` ENG-ENT: the drop position's forward direction is local −Z with Y up; no spec gave an axis convention.
 - `spec` ENG-DATA: a kind can mark fields the cooker leaves out of cooked content, which ENG-ENT's character notes need.
+- `spec` ENG-ENT-034: its Accept asked for one warning naming the mod's sword, keyring, and key, but ENG-SAVE's resolve rules give one warning per rule (here the entities whose entry is gone, and those whose carrier was dropped); the Accept now names those warnings.

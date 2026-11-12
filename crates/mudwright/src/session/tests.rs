@@ -144,6 +144,22 @@ impl Harness {
         corrupt: &[&str],
         read_delay: Duration,
     ) -> Self {
+        Self::build(places, start, broken, corrupt, read_delay, false)
+    }
+
+    /// A harness whose content may hold invalid entries, which a development build drops.
+    fn dropping(places: &str, start: f32) -> Self {
+        Self::build(places, start, &[], &[], Duration::ZERO, true)
+    }
+
+    fn build(
+        places: &str,
+        start: f32,
+        broken: &[&str],
+        corrupt: &[&str],
+        read_delay: Duration,
+        allow_errors: bool,
+    ) -> Self {
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
@@ -190,7 +206,7 @@ impl Harness {
             ("p.toml".to_owned(), places.to_owned()),
         ];
         let v = validate(&files, &kinds, &LogicRegistry::new());
-        assert!(v.errors.is_empty(), "{:?}", v.errors);
+        assert!(allow_errors || v.errors.is_empty(), "{:?}", v.errors);
         let tables = area_tables(v.entries.values(), &NoBounds);
         let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
         let entries = v
@@ -580,6 +596,11 @@ fn a_load_failure_in_hold_ends_in_main_menu_with_the_error() {
             .with_payload(crate::states::LoadTarget::NewGame),
     );
     h.until(StateId::MAIN_MENU, 100);
+    // A dropped item, which nothing the player needs depends on: Loading ends normally.
+    let with_item = format!("[[item]]\nid = \"lamp\"\nname = \"Lamp\"\n\n{content}");
+    let mut h = Harness::dropping(&with_item, 0.0);
+    h.new_game();
+    assert_eq!(h.state(), StateId::PLAY);
 }
 
 // req: ENG-LOOP-038, ENG-WORLD-037, ENG-ASSET-046

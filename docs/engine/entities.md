@@ -327,7 +327,7 @@ The rules of ENG-SAVE (Changed content and mods) apply to items unchanged. An it
 - **ENG-ENT-033** (MUST): A starting item with `equipped` set is equipped when its carrier first spawns.
   - Accept: A test guard spawns with its armor equipped. After a transfer of the armor to the player, the player can equip it, and the guard's slot is empty.
 - **ENG-ENT-034** (MUST): Disabling a mod removes that mod's items from an inventory, with what they carry, and nothing else.
-  - Accept: A test player with a test mod's sword equipped, a mod's keyring holding a game key, and 5 game items, one equipped, is loaded with the mod disabled. The sword, the keyring, and the key are gone, the 5 items and the equipped mark remain, and one warning names them.
+  - Accept: A test player with a test mod's sword equipped, a mod's keyring holding a game key, and 5 game items, one equipped, is loaded with the mod disabled. The sword, the keyring, and the key are gone, the 5 items and the equipped mark remain, and the warnings of ENG-SAVE's resolve rules name them.
   - Refs: ADR-0012
 - **ENG-ENT-035** (MUST): A patched defining entry reaches carried and stored entities in components the game didn't change.
   - Accept: A carried test sword with one changed game component loads under a patched entry. The changed component keeps its saved value, and another component takes the patched value.

@@ -414,3 +414,218 @@ fn only_items_move_and_a_container_takes_only_what_it_accepts() {
     assert_eq!(capture(&w.f.world, &w.f.streaming, "vale", 0), after_give);
     assert!(w.give(1, "arrow", 0).is_err() && w.give(1, "arrow", -1).is_err());
 }
+
+serial_struct! {
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Weight { pub kg: i32 }
+}
+
+// req: ENG-ENT-035
+#[test]
+fn a_patched_entry_reaches_a_carried_item_in_components_the_game_didnt_change() {
+    let register2 = |w: &mut World| {
+        register(w);
+        w.register_serial::<Weight>("weight");
+    };
+    let text = content("items = [{ item = \"sword\" }]").replace(
+        "components = { edge = { sharp = 5 } }",
+        "components = { edge = { sharp = 5 }, weight = { kg = 3 } }",
+    );
+    let mut f = Fixture::new_with(&text, register2);
+    f.update(0.0);
+    f.settle();
+    let p = f
+        .streaming
+        .spawn_player(&mut f.world, 1, Transform::IDENTITY);
+    f.world.insert(p, Carrier {});
+    f.streaming.set_counter(1000);
+    let mut next = 100;
+    let sword = f
+        .streaming
+        .give(
+            &mut f.world,
+            &mut || {
+                next += 1;
+                next
+            },
+            1,
+            "sword",
+            1,
+        )
+        .unwrap()[0];
+    let Resolved::Live(e) = f.streaming.resolve(sword) else {
+        panic!()
+    };
+    f.world.get_mut::<Edge>(e).unwrap().sharp = 1;
+    let schema = schema_of(&f.world);
+    let state = capture(&f.world, &f.streaming, "vale", 1000);
+    let decoded = decode_body(&encode_body(&state, &schema).unwrap(), &schema).unwrap();
+    // The entry is patched: both components change in content.
+    let patched = text.replace(
+        "components = { edge = { sharp = 5 }, weight = { kg = 3 } }",
+        "components = { edge = { sharp = 8 }, weight = { kg = 4 } }",
+    );
+    let mut g = Fixture::new_with(&patched, register2);
+    let table = g.tables["vale"].clone();
+    assert!(install(&decoded, &mut g.world, &mut g.streaming, &table).is_empty());
+    g.update(0.0);
+    g.settle();
+    let Resolved::Live(e) = g.streaming.resolve(sword) else {
+        panic!()
+    };
+    assert_eq!(
+        g.world.get::<Edge>(e).unwrap().sharp,
+        1,
+        "the changed one keeps its value"
+    );
+    assert_eq!(
+        g.world.get::<Weight>(e).unwrap().kg,
+        4,
+        "the other takes the patch"
+    );
+}
+
+// req: ENG-WORLD-031
+#[test]
+fn a_chest_moved_by_hot_reload_still_holds_its_item() {
+    let mut w = World2::new();
+    let chest = placed_id("yard", "chest");
+    let sword = w.give(chest, "sword", 1).unwrap()[0];
+    let edited = content("items = [{ item = \"sword\" }]").replace(
+        "{ id = \"chest\", position = [6, 0, 0], components = { carrier = {} } }",
+        "{ id = \"chest\", position = [9, 0, 0], components = { carrier = {} } }",
+    );
+    let g = Fixture::new_with(&edited, register);
+    let entry = g.entries["yard"].clone();
+    let info = g.tables["vale"].areas["yard"].clone();
+    let warnings = w.f.streaming.reload_place(&mut w.f.world, &entry, info);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let c = w.live(chest);
+    assert_eq!(w.f.world.get::<Transform>(c).unwrap().translation.x, 9.0);
+    assert_eq!(w.f.streaming.carried_items(chest), [sword]);
+    assert_eq!(w.f.world.parent(w.live(sword)), Some(c));
+}
+
+// req: ENG-ENT-034
+#[test]
+fn disabling_a_mod_removes_its_items_and_what_they_carry_and_nothing_else() {
+    use crate::check::{Current, check_save};
+    use crate::savefile::{BuildInfo, Listing, SaveFile, SaveKind, encode_save};
+    let game = "[[slot]]\nid = \"hand\"\nname = \"Hand\"\n\n[[slot]]\nid = \"torso\"\nname = \"Torso\"\n\n[[item]]\nid = \"vest\"\nname = \"Vest\"\nmesh = \"items/vest\"\nslots = [\"torso\"]\n\n";
+    let modded = "[[slot]]\nid = \"tail\"\nname = \"Tail\"\n\n[[item]]\nid = \"msword\"\nname = \"Mod sword\"\nmesh = \"items/msword\"\nslots = [\"hand\"]\n\n[[item]]\nid = \"mring\"\nname = \"Mod ring\"\nmesh = \"items/mring\"\naccepts = [\"key\"]\n\n[[item]]\nid = \"mbell\"\nname = \"Mod bell\"\nmesh = \"items/mbell\"\nslots = [\"tail\"]\n\n";
+    let base = content("items = [{ item = \"sword\" }]");
+    // The mod also lets the game's vest go in its own slot.
+    let with_mod = format!(
+        "{}{modded}{base}",
+        game.replace("slots = [\"torso\"]", "slots = [\"torso\", \"tail\"]")
+    );
+    let mut w = World2::with(&with_mod);
+    let give = |w: &mut World2, item: &str, n: i64| w.give(1, item, n).unwrap();
+    let msword = give(&mut w, "msword", 1)[0];
+    let mring = give(&mut w, "mring", 1)[0];
+    let key = w.give(mring, "key", 1).unwrap()[0];
+    let mut kept = give(&mut w, "arrow", 3);
+    kept.extend(give(&mut w, "sword", 1));
+    let vest = give(&mut w, "vest", 1)[0];
+    kept.push(vest);
+    // A game item equipped in the mod's slot: the slot goes with the mod.
+    let tailed = give(&mut w, "vest", 1)[0];
+    w.f.streaming.equip(&mut w.f.world, msword, "hand").unwrap();
+    w.f.streaming.equip(&mut w.f.world, vest, "torso").unwrap();
+    w.f.streaming.equip(&mut w.f.world, tailed, "tail").unwrap();
+    // A save of this state.
+    let schema = schema_of(&w.f.world);
+    let state = capture(&w.f.world, &w.f.streaming, "vale", w.next + 1);
+    let file = SaveFile {
+        game_id: "testgame".to_owned(),
+        save_version: 1,
+        listing: Listing {
+            playthrough: [1; 16],
+            kind: SaveKind::Manual,
+            sequence: 1,
+            made_at: 0,
+            played: 0,
+            build: "test".to_owned(),
+            game_value: Vec::new(),
+            thumbnail: None,
+        },
+        mods: Vec::new(),
+        body: encode_body(&state, &schema).unwrap(),
+        schema: schema.clone(),
+    };
+    let bytes = encode_save(&file).0;
+    // Loaded with the mod disabled.
+    let game_only = format!("{game}{base}");
+    let g = Fixture::new_with(&game_only, register);
+    let mod_items = ["msword", "mring", "mbell"];
+    let exists = |e: &mudwright_core::serial::EntryRef| !mod_items.contains(&e.id.as_str());
+    let build = BuildInfo {
+        game_id: "testgame".to_owned(),
+        save_version: 1,
+        oldest_supported: 1,
+    };
+    let checked = check_save(
+        &bytes,
+        &Current {
+            build: &build,
+            schema: &schema,
+            tables: &g.tables,
+            entry_exists: &exists,
+            variables: &[],
+            mods: &[],
+            migrations: &[],
+            lazy: false,
+        },
+    )
+    .unwrap();
+    assert!(
+        checked
+            .warnings()
+            .iter()
+            .any(|w| w.contains(&format!("{msword:#x}")) && w.contains(&format!("{mring:#x}"))),
+        "{:?}",
+        checked.warnings()
+    );
+    assert!(
+        checked
+            .warnings()
+            .iter()
+            .any(|w| w.contains(&format!("{key:#x}")))
+    );
+    let mut h = Fixture::new_with(&game_only, register);
+    let table = h.tables["vale"].clone();
+    let warnings = install(checked.state(), &mut h.world, &mut h.streaming, &table);
+    // One warning names the item and the slot; no event is sent.
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(&format!("{tailed:#x}")) && warnings[0].contains("`tail`"),
+        "{warnings:?}"
+    );
+    h.update(0.0);
+    h.settle();
+    for id in [msword, mring, key] {
+        assert!(
+            !matches!(
+                h.streaming.resolve(id),
+                Resolved::Live(_) | Resolved::NotLoaded
+            ),
+            "{id:#x}"
+        );
+    }
+    let mut left = h.streaming.carried_items(1);
+    left.sort_unstable();
+    kept.push(tailed);
+    kept.sort_unstable();
+    assert_eq!(left, kept);
+    assert_eq!(
+        h.streaming.equipped_slot(&h.world, vest).as_deref(),
+        Some("torso"),
+        "the game's mark remains"
+    );
+    assert_eq!(
+        h.streaming.equipped_slot(&h.world, tailed),
+        None,
+        "carried, unequipped"
+    );
+    assert_eq!(h.world.queued_events::<crate::equipment::EquipChanged>(), 0);
+}

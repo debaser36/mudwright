@@ -451,6 +451,9 @@ impl EntityKinds {
             if e.kind == PLACE_KIND {
                 places.push(e);
             }
+            if e.kind == SLOT_KIND {
+                out.slots.insert(e.id.clone());
+            }
             if !defining.contains(&e.kind) {
                 continue;
             }
@@ -518,6 +521,8 @@ pub struct Definitions {
     items: crate::items::ItemIndex,
     /// The component types, for a placed entity's inline components.
     types: Arc<ComponentTypes>,
+    /// The slot entries.
+    slots: BTreeSet<String>,
 }
 
 impl Definitions {
@@ -548,6 +553,16 @@ impl Definitions {
     /// The component types.
     pub fn types(&self) -> &ComponentTypes {
         &self.types
+    }
+
+    /// Whether an item entry lists a slot that exists: an equipped mark there is valid
+    /// (ENG-ENT-057).
+    pub fn fits(&self, item: &str, slot: &str) -> bool {
+        self.slots.contains(slot)
+            && self
+                .items
+                .item(item)
+                .is_some_and(|i| i.slots.iter().any(|s| s == slot))
     }
 
     /// The persistent ID of a placed unique entry's entity.

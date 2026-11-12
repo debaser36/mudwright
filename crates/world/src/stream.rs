@@ -27,6 +27,7 @@ pub struct Persistent(pub u64);
 pub fn register_components(world: &mut World) {
     world.register_transient::<Persistent>("persistent");
     crate::items::register_item_components(world);
+    crate::equipment::register_equipment(world);
 }
 
 /// Reads a place entry, as the job of an area's first loading stage does, on a worker.
@@ -141,6 +142,8 @@ pub(crate) struct Starting {
     pub(crate) count: u32,
     /// A container item's own starting stacks.
     pub(crate) contents: Vec<u64>,
+    /// The slot it starts equipped in.
+    pub(crate) equipped: Option<String>,
 }
 
 pub(crate) struct Area {
@@ -384,6 +387,7 @@ impl Streaming {
                         },
                         count: st.count,
                         contents: st.contents.iter().map(|c| c.id).collect(),
+                        equipped: st.equipped.clone(),
                     },
                 );
             }
@@ -498,6 +502,16 @@ impl Streaming {
                 "stack",
                 &crate::items::Stack { count: st.count }.to_value(),
             ) {
+                log::warn!("{id:#x}: {err}");
+            }
+            // A row that starts equipped: no event, since content says so.
+            if let Some(slot) = &st.equipped
+                && let Err(err) = world.deserialize_component(
+                    e,
+                    "equipped",
+                    &crate::equipment::Equipped { slot: slot.clone() }.to_value(),
+                )
+            {
                 log::warn!("{id:#x}: {err}");
             }
             world.attach(e, carrier_entity);
@@ -1313,6 +1327,12 @@ impl Streaming {
         if let Some(count) = count {
             out.push(("stack".to_owned(), crate::items::Stack { count }.to_value()));
         }
+        if let Some(slot) = starting.and_then(|st| st.equipped.clone()) {
+            out.push((
+                "equipped".to_owned(),
+                crate::equipment::Equipped { slot }.to_value(),
+            ));
+        }
         out
     }
 
@@ -1444,10 +1464,12 @@ impl Streaming {
         if !self.extras.contains_key(&id) {
             // A pristine entity's extras start as content gives it.
             let parent = self.content_parent(id);
+            let carrier = self.content_carrier(id);
             self.extras.insert(
                 id,
                 StoredExtra {
                     parent,
+                    carrier,
                     ..StoredExtra::default()
                 },
             );

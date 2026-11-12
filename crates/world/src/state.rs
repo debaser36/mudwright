@@ -1038,6 +1038,27 @@ pub fn install(
             entry: r.entry.clone(),
             carrier: r.carrier,
         };
+        let mut extra = extra;
+        // An equipped mark whose slot is gone, or that its item no longer fits, is removed
+        // with one warning and no event (ENG-ENT-057).
+        if let Some(i) = extra.components.iter().position(|(n, _)| n == "equipped") {
+            let slot = crate::equipment::Equipped::from_value(&extra.components[i].1)
+                .map(|e| e.slot)
+                .unwrap_or_default();
+            let item = r
+                .entry
+                .as_ref()
+                .map(|e| e.id.clone())
+                .or_else(|| streaming.item_entry(r.id))
+                .unwrap_or_default();
+            if !streaming.definitions().fits(&item, &slot) {
+                extra.components.remove(i);
+                warnings.push(format!(
+                    "the item `{item}` ({:#x}) is no longer equipped: the slot `{slot}` is gone or no longer fits it",
+                    r.id
+                ));
+            }
+        }
         let carrier = extra.carrier;
         streaming.extras.insert(r.id, extra);
         if carrier.is_some() {

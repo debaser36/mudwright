@@ -79,6 +79,8 @@ pub struct ItemInfo {
     pub tags: Vec<String>,
     /// What it accepts, if it is a container item.
     pub accepts: Vec<String>,
+    /// The slots it fits.
+    pub slots: Vec<String>,
 }
 
 /// What starting items and transfers need of each item entry.
@@ -113,6 +115,7 @@ impl ItemIndex {
                         rows: r,
                         tags: tags(e, "tags"),
                         accepts: tags(e, "accepts"),
+                        slots: tags(e, "slots"),
                     },
                 );
             } else if !r.is_empty() && e.kind != crate::place::PLACE_KIND {
@@ -262,6 +265,7 @@ pub fn check_items(
     let check_rows =
         |rows: &[Row], accepts: Option<&[String]>, fail: &mut dyn FnMut(usize, String)| {
             let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut slots_seen: BTreeMap<String, String> = BTreeMap::new();
             for r in rows {
                 if let Some(first) = seen.insert(&r.item, r.at) {
                     let _ = first;
@@ -291,6 +295,29 @@ pub fn check_items(
                             r.item
                         ),
                     );
+                }
+                if let Some(slot) = &r.equipped {
+                    if !tags(item, "slots").contains(slot) {
+                        fail(
+                            r.at,
+                            format!(
+                                "`{}` doesn't list the slot `{slot}` it starts equipped in",
+                                r.item
+                            ),
+                        );
+                    }
+                    if r.count > limit {
+                        fail(
+                            r.at,
+                            format!("the equipped row of `{}` gives more than one stack", r.item),
+                        );
+                    }
+                    if let Some(other) = slots_seen.insert(slot.clone(), r.item.clone()) {
+                        fail(
+                            r.at,
+                            format!("`{}` and `{other}` both start equipped in `{slot}`", r.item),
+                        );
+                    }
                 }
                 if let Some(accepts) = accepts
                     && !tags(item, "tags").iter().any(|t| accepts.contains(t))

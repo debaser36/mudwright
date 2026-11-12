@@ -442,9 +442,7 @@ impl Streaming {
         let mut moved = if n < have {
             self.split(world, stack, ids(), n)
         } else {
-            if self.component(world, stack, "equipped").is_some() {
-                self.remove_component(world, stack, "equipped");
-            }
+            self.clear_mark(world, stack);
             stack
         };
         if crate::state::is_placed(moved) && self.content_carrier(moved).is_some() {
@@ -460,17 +458,6 @@ impl Streaming {
             Dest::Drop => {
                 self.drop_out(world, moved);
                 Ok(Some(moved))
-            }
-        }
-    }
-
-    fn remove_component(&mut self, world: &mut World, id: u64, name: &str) {
-        match self.resolve(id) {
-            Resolved::Live(e) => world.remove_component_named(e, name),
-            _ => {
-                if let Some(x) = self.extras.get_mut(&id) {
-                    x.components.retain(|(n, _)| n != name);
-                }
             }
         }
     }
@@ -648,6 +635,15 @@ impl Streaming {
     pub fn destroy(&mut self, world: &mut World, id: u64) {
         for c in self.carried_items(id) {
             self.destroy(world, c);
+        }
+        // An equipped item destroyed changes its mark.
+        if let Some(slot) = self.equipped_slot(world, id) {
+            world.send_event(crate::equipment::EquipChanged {
+                item: id,
+                carrier: self.carrier_of(id),
+                slot,
+                equipped: false,
+            });
         }
         self.extras.remove(&id);
         self.spawned_entries.remove(&id);

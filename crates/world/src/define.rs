@@ -380,6 +380,7 @@ impl EntityKinds {
     /// the check of their components, and the checks across kinds.
     pub fn register(&self, kinds: &mut KindRegistry) {
         kinds.register(slot_kind());
+        kinds.leave_uncooked(CHARACTER_KIND, "notes");
         // A use block names its user and its item (ENG-ENT, Item use).
         let entity = || mudwright_content::Type::Entity;
         let bound = vec![("user".to_owned(), entity()), ("item".to_owned(), entity())];

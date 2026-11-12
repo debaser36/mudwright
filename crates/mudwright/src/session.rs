@@ -50,6 +50,9 @@ pub struct WorldSource {
     pub places: Places,
     /// The new game's region and start position.
     pub start: (String, Vec3),
+    /// The definitions of the defining entries, which load at Boot (ENG-ENT, Entity
+    /// definitions).
+    pub definitions: std::sync::Arc<mudwright_world::Definitions>,
 }
 
 /// What saving needs: the store, the build, its migration steps, the declared variables,
@@ -236,9 +239,13 @@ impl Session {
         }
         // A new game starts a new playthrough (ENG-SAVE-051).
         self.playthrough = new_playthrough();
-        self.counter = 1;
+        self.counter = PLAYER_ID + 1;
         let (region, start) = self.source.start.clone();
         let mut regions = Regions::new(self.source.tables.clone(), &region);
+        regions
+            .streaming_mut()
+            .set_definitions(self.source.definitions.clone());
+        regions.streaming_mut().set_counter(self.counter);
         if let Some(table) = self.source.tables.get(&region) {
             let active = Self::active_areas(&self.world, table);
             regions.streaming_mut().set_active(active);
@@ -248,6 +255,16 @@ impl Session {
             PLAYER_ID,
             Transform::from_translation(start),
         );
+        // The game's player entry, with its components and starting items (ENG-ENT-055).
+        if let Some(id) = self.source.definitions.player() {
+            let entry = mudwright_core::serial::EntryRef {
+                kind: mudwright_world::CHARACTER_KIND.to_owned(),
+                id: id.to_owned(),
+            };
+            regions
+                .streaming_mut()
+                .define_spawned(&mut self.world, PLAYER_ID, &entry);
+        }
         self.player = Some(player);
         self.focus = Focus::Player;
         self.bound.arrived(start);
@@ -282,6 +299,7 @@ impl Session {
             .flat_map(|t| t.placed.keys().copied())
             .collect();
         let streaming = regions.streaming_mut();
+        streaming.set_definitions(self.source.definitions.clone());
         streaming.set_placed_index(index);
         streaming.set_counter(state.counter);
         for w in install(state, &mut self.world, streaming, &table) {
@@ -373,7 +391,7 @@ impl Session {
             &self.world,
             regions.streaming(),
             regions.region(),
-            self.counter,
+            regions.streaming().counter(),
         );
         let kind = match slot {
             Slot::Quick => SaveKind::Quick,
@@ -465,7 +483,7 @@ impl Session {
             &self.world,
             regions.streaming(),
             regions.region(),
-            self.counter,
+            regions.streaming().counter(),
         ))
     }
 

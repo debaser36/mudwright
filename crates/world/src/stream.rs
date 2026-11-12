@@ -477,6 +477,26 @@ impl Streaming {
         Some((id, e))
     }
 
+    /// Gives a live entity spawned during play, such as the player, its defining entry: the
+    /// entry's components and starting items, which take spawned IDs from the counter.
+    pub fn define_spawned(&mut self, world: &mut World, id: u64, entry: &EntryRef) {
+        let Some(&e) = self.entities.get(&id) else {
+            return;
+        };
+        self.spawned_entries.insert(id, entry.clone());
+        self.apply_content(world, id, e);
+        let rows = self.definitions.items().rows_of(&entry.id).to_vec();
+        let stacks = self.definitions.items().stacks("", &rows);
+        let mut next = self.counter;
+        let mut ids = || {
+            let n = next;
+            next += 1;
+            n
+        };
+        self.spawn_given(world, &mut ids, id, e, &stacks);
+        self.counter = next;
+    }
+
     /// Spawns the starting stacks of a carrier spawned during play, each with a spawned ID
     /// and carried by it, so each has an area-record entry.
     fn spawn_given(

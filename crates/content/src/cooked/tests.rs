@@ -132,7 +132,8 @@ fn moving_an_entry_to_another_file_changes_neither_its_key_nor_its_bytes() {
         ("misc/other.toml", ITEMS),
         ("places/smithy/quests.toml", QUESTS),
     ]);
-    let (a, b) = (cook_entries(&a), cook_entries(&b));
+    let kinds = KindRegistry::with_engine_kinds();
+    let (a, b) = (cook_entries(&a, &kinds), cook_entries(&b, &kinds));
     assert_eq!(a, b);
     assert!(a.iter().any(|x| x.id == entry_key("quest", "smith")));
 }

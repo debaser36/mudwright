@@ -98,6 +98,8 @@ Schema field types form a closed set, which the editor's generic inspector (ENG-
 | Map | Table whose keys are names the kind's check function validates, such as `actions` in `bindings` | Schema and Kind |
 | Component table | Table of components by registered name, each value in its component's form, such as `components` in a defining entry (ENG-ARCH-015) | Schema and Kind |
 
+A kind can mark fields that the cooker leaves out of cooked content, such as a character's notes, which only the editor reads (ENG-ENT, Entity definitions).
+
 Player-visible text holds the default language inline, and its key derives from the kind, entry ID, sub-entry ID, and field (ENG-GOAL, Other capabilities); ENG-LOC defines the rest.
 
 ### Default bindings

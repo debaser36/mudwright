@@ -576,15 +576,27 @@ pub fn decode(bytes: &[u8], file: &str) -> Result<Checked, String> {
 }
 
 /// The package assets of validated content, one per entry.
-pub fn cook_entries(validated: &Validated) -> Vec<CookedAsset> {
+pub fn cook_entries(validated: &Validated, kinds: &KindRegistry) -> Vec<CookedAsset> {
     validated
         .entries
         .values()
-        .map(|c| CookedAsset {
+        .map(|c| {
+            // Fields the cooker leaves out don't reach the package.
+            let leave = kinds.uncooked(&c.entry.kind);
+            if leave.is_empty() {
+                return (c, None);
+            }
+            let mut stripped = c.clone();
+            if let ValueKind::Table(fields) = &mut stripped.entry.fields.kind {
+                fields.retain(|(k, _, _)| !leave.contains(&k.as_str()));
+            }
+            (c, Some(stripped))
+        })
+        .map(|(c, stripped)| CookedAsset {
             id: entry_key(&c.entry.kind, &c.entry.id),
             name: entry_name(&c.entry.kind, &c.entry.id),
             kind: KindId::of(CONTENT_PACKAGE_KIND),
-            parts: vec![encode(c)],
+            parts: vec![encode(stripped.as_ref().unwrap_or(c))],
             dependencies: Vec::new(),
             sub_assets: Vec::new(),
             file_level: false,
@@ -656,7 +668,7 @@ pub fn cook_content_mode(
     if !validated.errors.is_empty() {
         return Err(CookFailure::Invalid(validated.errors));
     }
-    let assets = cook_entries(&validated);
+    let assets = cook_entries(&validated, kinds);
     write_package(package, &assets)
         .map_err(|e| CookFailure::Io(format!("can't write {}: {e}", package.display())))?;
     Ok(assets.len())

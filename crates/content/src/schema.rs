@@ -169,6 +169,7 @@ pub struct KindRegistry {
     checks_across: Vec<(String, CheckAllFn)>,
     checks_kinds: Vec<CheckKindsFn>,
     bound: Vec<(String, Vec<(String, crate::logic::Type)>)>,
+    uncooked: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for KindRegistry {
@@ -246,6 +247,21 @@ impl KindRegistry {
             "a check across entries of the unregistered kind `{kind}`"
         );
         self.checks_across.push((kind.to_owned(), check));
+    }
+
+    /// Marks a field of a kind as one the cooker leaves out of cooked content, such as a
+    /// character's notes for the editor (ENG-ENT, Entity definitions).
+    pub fn leave_uncooked(&mut self, kind: &str, field: &str) {
+        self.uncooked.push((kind.to_owned(), field.to_owned()));
+    }
+
+    /// The fields of a kind the cooker leaves out.
+    pub fn uncooked(&self, kind: &str) -> Vec<&str> {
+        self.uncooked
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, f)| f.as_str())
+            .collect()
     }
 
     /// Binds names for a kind's logic, such as `user` and `item` for an item's use block

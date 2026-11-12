@@ -186,7 +186,12 @@ pub fn cook_mods(
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         })
-        .and_then(|()| write_package(&cache.join(MODS_PACKAGE), &cook_entries(&report.content)))
+        .and_then(|()| {
+            write_package(
+                &cache.join(MODS_PACKAGE),
+                &cook_entries(&report.content, kinds),
+            )
+        })
         .and_then(|()| {
             let temp = cache.join(format!("{MODS_INDEX}.tmp"));
             std::fs::write(&temp, write_index(key, &report.mods))?;

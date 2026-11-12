@@ -350,6 +350,49 @@ pub fn check_items(
             );
         }
     }
+    // A container item can't hold another container item: the later of the two entries
+    // in load order is invalid, naming both (ENG-ENT-021).
+    let order = |e: &mudwright_content::Entry| {
+        let (line, column) = match &e.position {
+            mudwright_core::Position::LineColumn { line, column } => (*line, *column),
+            _ => (0, 0),
+        };
+        (e.file.clone(), line, column)
+    };
+    let containers: Vec<&mudwright_content::Entry> = items
+        .values()
+        .copied()
+        .filter(|e| !tags(e, "accepts").is_empty())
+        .collect();
+    for a in &containers {
+        let accepts = tags(a, "accepts");
+        for b in &containers {
+            if !tags(b, "tags").iter().any(|t| accepts.contains(t)) {
+                continue;
+            }
+            let later = if order(a) >= order(b) { a } else { b };
+            let message = if a.id == b.id {
+                format!("the container item `{}` accepts itself", a.id)
+            } else {
+                format!(
+                    "the container item `{}` accepts the container item `{}`; a container item can't hold another",
+                    a.id, b.id
+                )
+            };
+            out.push((
+                ITEM_KIND.to_owned(),
+                KindError {
+                    id: later.id.clone(),
+                    at: later
+                        .fields
+                        .get("accepts")
+                        .or(later.fields.get("tags"))
+                        .map(|v| v.span.start),
+                    message,
+                },
+            ));
+        }
+    }
     for place in entries
         .iter()
         .filter(|e| e.kind == crate::place::PLACE_KIND)

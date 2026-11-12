@@ -171,8 +171,17 @@ impl Harness {
         let mut stack = PackageStack::new();
         stack.push(Package::open(&path).unwrap());
         let assets = Assets::new(Arc::new(asset_kinds()), Arc::new(stack));
+        let mut world = World::new();
+        register_components(&mut world);
+        world.register_serial::<Blob>("blob");
+        world.end_startup();
         let mut kinds = KindRegistry::with_engine_kinds();
         register_world_kinds(&mut kinds, Arc::new(NoBounds));
+        // The test game's player entry is `hero`, where the content defines one.
+        let mut entity_kinds =
+            mudwright_world::EntityKinds::new(mudwright_world::ComponentTypes::of(&world));
+        entity_kinds.set_player("hero");
+        entity_kinds.register(&mut kinds);
         let files = vec![
             (
                 "r.toml".to_owned(),
@@ -183,16 +192,13 @@ impl Harness {
         let v = validate(&files, &kinds, &LogicRegistry::new());
         assert!(v.errors.is_empty(), "{:?}", v.errors);
         let tables = area_tables(v.entries.values(), &NoBounds);
+        let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
         let entries = v
             .entries
             .into_iter()
             .filter(|((k, _), _)| k == "place")
             .map(|((_, id), c)| (id, c))
             .collect();
-        let mut world = World::new();
-        register_components(&mut world);
-        world.register_serial::<Blob>("blob");
-        world.end_startup();
         let source = WorldSource {
             tables,
             places: Arc::new(Places {
@@ -202,6 +208,7 @@ impl Harness {
                 delay: read_delay,
             }),
             start: ("vale".to_owned(), Vec3::new(start, 0.0, 0.0)),
+            definitions,
         };
         let session = Rc::new(RefCell::new(Session::new(
             world,
@@ -1889,5 +1896,78 @@ mod conditions_on_load {
             (h.stage("intact"), h.stage("ruins")),
             (None, Some(AreaStage::Loaded))
         );
+    }
+}
+
+mod player_entry {
+    use super::*;
+    use mudwright_content::{LogicRegistry, RunValue};
+    use mudwright_world::{LogicFns, lend, register_entity_logic};
+
+    const HERO: &str = "[[item]]\nid = \"lantern\"\nname = \"Lantern\"\nmesh = \"items/lantern\"\n\n[[character]]\nid = \"hero\"\nname = \"Hero\"\nbody = \"bodies/hero\"\nunique = true\ncomponents = { carrier = {} }\nitems = [{ item = \"lantern\" }]\n\n";
+
+    // req: ENG-ENT-055
+    #[test]
+    fn a_new_game_spawns_the_players_entry_at_the_start() {
+        let content = format!(
+            "{HERO}{}",
+            place(
+                "home",
+                0.0,
+                "",
+                "tex/a",
+                "{ id = \"chest\", position = [3, 0, 0] }"
+            )
+        );
+        let mut h = Harness::new(&content, 5.0, &[], &[]);
+        h.new_game();
+        let mut s = h.session.borrow_mut();
+        let s = &mut *s;
+        let streaming = s.regions().unwrap().streaming();
+        assert_eq!(
+            streaming.entry_of(PLAYER_ID).map(|e| e.id),
+            Some("hero".to_owned())
+        );
+        assert_eq!(s.focus_position(), Vec3::new(5.0, 0.0, 0.0));
+        let lanterns: Vec<u64> = streaming
+            .carried_items(PLAYER_ID)
+            .into_iter()
+            .filter(|id| streaming.item_entry(*id).as_deref() == Some("lantern"))
+            .collect();
+        assert_eq!(lanterns.len(), 1);
+        // `carries(player, lantern)` reads it.
+        let mut logic = LogicRegistry::new();
+        let mut fns = LogicFns::default();
+        register_entity_logic(
+            &mut logic,
+            &mut fns,
+            &["character".to_owned(), "item".to_owned()],
+        );
+        let index = (0..)
+            .find(|i| logic.query_sig(*i).is_none_or(|q| q.name == "carries"))
+            .unwrap();
+        let world = &mut s.world;
+        let regions = s.regions.as_mut().unwrap();
+        let carries = lend(world, regions.streaming_mut(), |world| {
+            let player =
+                mudwright_world::entity_of(world, &mudwright_content::EntityName::Player).unwrap();
+            (fns.queries[index])(
+                world,
+                &[
+                    RunValue::Entity(player),
+                    RunValue::Entry("item".to_owned(), "lantern".to_owned()),
+                ],
+            )
+        });
+        assert_eq!(carries, RunValue::Bool(true));
+        // One entity from the entry.
+        let streaming = s.regions().unwrap().streaming();
+        let heroes = s
+            .world
+            .query::<&mudwright_world::Persistent>()
+            .map(|p| p.0)
+            .filter(|id| streaming.entry_of(*id).is_some_and(|e| e.id == "hero"))
+            .count();
+        assert_eq!(heroes, 1);
     }
 }

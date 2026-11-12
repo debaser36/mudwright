@@ -383,3 +383,55 @@ fn starting_items_are_in_the_placed_id_index() {
         );
     }
 }
+
+// req: ENG-ENT-021
+#[test]
+fn a_container_that_can_hold_a_container_is_invalid_and_the_later_entry_fails() {
+    let bag = item("bag", "tags = [\"bag\"]\naccepts = [\"coin\"]");
+    let sack = item("sack", "accepts = [\"bag\"]");
+    let v = run(&format!("{bag}{sack}"));
+    let e = errors(&v);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(
+        e[0].contains("entry `sack`") && e[0].contains("`bag`"),
+        "the later one, naming both: {e:?}"
+    );
+    assert!(v.get("item", "bag").is_some());
+    // A mod adding such an item is the one disabled; the game's entry stays.
+    let layers = [
+        mudwright_content::Layer {
+            mod_id: None,
+            files: vec![
+                (
+                    "r.toml".to_owned(),
+                    "[[region]]\nid = \"vale\"\n".to_owned(),
+                ),
+                ("g.toml".to_owned(), bag.clone()),
+            ],
+        },
+        mudwright_content::Layer {
+            mod_id: Some("sacks".to_owned()),
+            files: vec![("a.toml".to_owned(), sack.clone())],
+        },
+    ];
+    let report = mudwright_content::validate_stack(&layers, &kinds(), &LogicRegistry::new());
+    assert!(!report.mods[0].active, "{:?}", report.mods);
+    assert!(report.content.get("item", "bag").is_some());
+    assert!(report.content.get("item", "sack").is_none());
+}
+
+// req: ENG-ENT-056
+#[test]
+fn the_cooker_leaves_a_characters_notes_out() {
+    let text = "[[character]]\nid = \"monk\"\nname = \"Monk\"\nbody = \"bodies/monk\"\nnotes = \"SECRET-PLOT-NOTE\"\n";
+    let v = run(text);
+    assert!(v.errors.is_empty(), "{:?}", errors(&v));
+    assert!(v.get("character", "monk").is_some());
+    let assets = mudwright_content::cook_entries(&v, &kinds());
+    let bytes: Vec<u8> = assets
+        .iter()
+        .flat_map(|a| a.parts.iter().flatten().copied())
+        .collect();
+    let needle = b"SECRET-PLOT-NOTE";
+    assert!(!bytes.windows(needle.len()).any(|w| w == needle));
+}

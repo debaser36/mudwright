@@ -904,7 +904,11 @@ fn after_each_crossing_everything_loaded_belongs_to_the_target_region() {
             .entries
             .values()
             .filter(|c| c.entry.fields.get("region").and_then(Value::as_str) == Some(&region))
-            .flat_map(|c| placed_entities(c).into_iter().map(|p| p.id))
+            .flat_map(|c| {
+                placed_entities(c, &Definitions::default())
+                    .into_iter()
+                    .map(|p| p.id)
+            })
             .collect();
         for (_, p) in f.world.query::<(Entity, &Persistent)>() {
             assert!(

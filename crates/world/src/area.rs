@@ -122,12 +122,18 @@ pub struct AreaTable {
 pub struct NamedEntity {
     /// Its place entry, which is its area.
     pub place: String,
+    /// Its name in the place entry.
+    pub name: String,
     /// The transform content gives it.
     pub transform: mudwright_ecs::Transform,
     /// Its persistent parent, if content gives one.
     pub parent: Option<u64>,
     /// The defining entry its `defines` names.
     pub defines: Option<String>,
+    /// Its inline `components` table, as content wrote it.
+    pub components: Option<Value>,
+    /// Its own `items` rows.
+    pub items: Vec<crate::items::Row>,
 }
 
 /// The placed entities that content's conditions and effects name: by `<place>#<name>`,
@@ -220,6 +226,7 @@ pub fn area_tables<'a>(
         .filter(|c| c.entry.kind == PLACE_KIND)
         .collect();
     let wanted = named_entities(&all);
+    let items = crate::items::ItemIndex::of(all.iter().copied());
     let mut named: BTreeMap<u64, NamedEntity> = BTreeMap::new();
     for &c in &places {
         for (name, item) in entity_items(c) {
@@ -230,6 +237,7 @@ pub fn area_tables<'a>(
                 crate::ids::placed_id(&c.entry.id, name),
                 NamedEntity {
                     place: c.entry.id.clone(),
+                    name: name.to_owned(),
                     transform: crate::place::transform(item).unwrap_or_default(),
                     parent: item
                         .get("parent")
@@ -239,6 +247,8 @@ pub fn area_tables<'a>(
                         .get("defines")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    components: item.get("components").cloned(),
+                    items: crate::items::rows(item.get("items")),
                 },
             );
         }
@@ -275,10 +285,24 @@ pub fn area_tables<'a>(
                 placed: BTreeMap::new(),
                 named: named.clone(),
             });
-        for (name, _) in entity_items(c) {
-            table
-                .placed
-                .insert(crate::ids::placed_id(&e.id, name), e.id.clone());
+        for (name, item) in entity_items(c) {
+            let carrier = crate::ids::placed_id(&e.id, name);
+            table.placed.insert(carrier, e.id.clone());
+            // Its starting items' IDs too, which the cooker enumerates (ENG-ENT, Starting
+            // items).
+            let mut rows: Vec<crate::items::Row> = item
+                .get("defines")
+                .and_then(Value::as_str)
+                .map(|d| items.rows_of(d).to_vec())
+                .unwrap_or_default();
+            rows.extend(crate::items::rows(item.get("items")));
+            let mut flat = Vec::new();
+            for st in items.stacks(&format!("{}#{name}", e.id), &rows) {
+                st.flatten(carrier, &mut flat);
+            }
+            for (_, st) in flat {
+                table.placed.insert(st.id, e.id.clone());
+            }
         }
         table.areas.insert(
             e.id.clone(),

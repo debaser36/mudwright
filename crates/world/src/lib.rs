@@ -11,6 +11,7 @@ pub mod define;
 pub mod effects;
 pub mod holder;
 pub mod ids;
+pub mod items;
 pub mod place;
 pub mod regions;
 pub mod savefile;
@@ -46,7 +47,10 @@ pub use effects::{
     register_world_effects,
 };
 pub use holder::Holder;
-pub use ids::{PLACED_BIT, placed_id};
+pub use ids::{PLACED_BIT, derived_id, placed_id};
+pub use items::{
+    Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
+};
 pub use place::{
     BoundsSource, DEFAULT_LOAD_DISTANCE, DEFAULT_VIEW_DISTANCE, IdFn, NoBounds, PLACE_KIND,
     REGION_KIND, area_bounds, place_kind, region_kind, register_world_kinds,

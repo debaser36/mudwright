@@ -247,7 +247,8 @@ fn row_schema() -> Schema {
     ])
 }
 
-fn rows() -> ContentType {
+/// The type of an `items` list.
+pub(crate) fn rows() -> ContentType {
     ContentType::List(Box::new(ContentType::Table(row_schema())))
 }
 
@@ -256,8 +257,8 @@ pub fn character_kind() -> ContentKind {
     ContentKind {
         name: CHARACTER_KIND.to_owned(),
         schema: Schema::new(vec![
-            Field::optional("name", ContentType::PlayerText),
-            Field::optional("body", ContentType::AssetPath),
+            Field::required("name", ContentType::PlayerText),
+            Field::required("body", ContentType::AssetPath),
             Field::optional("items", rows()),
             Field::optional("notes", ContentType::Text),
         ]),
@@ -294,8 +295,31 @@ pub fn item_kind() -> ContentKind {
             ),
         ]),
         cook_version: 1,
-        check: None,
+        check: Some(Arc::new(check_item)),
     }
+}
+
+/// An item's own rules: a stack limit of at least 1, and a `consume` from 0 to it.
+fn check_item(entry: &Entry) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let limit = crate::items::stack_limit(&entry.fields);
+    if limit < 1 {
+        let at = entry.fields.get("stack_limit").map_or(0, |v| v.span.start);
+        out.push((
+            at,
+            format!("the stack limit is {limit}; it must be at least 1"),
+        ));
+    }
+    if let Some(c) = entry.fields.get("use").and_then(|u| u.get("consume"))
+        && let ValueKind::Int(n) = c.kind
+        && !(0..=limit.max(1)).contains(&n)
+    {
+        out.push((
+            c.span.start,
+            format!("`consume` is {n}; it must be from 0 to the stack limit"),
+        ));
+    }
+    out
 }
 
 /// The `slot` kind (ENG-ENT, Equipment).
@@ -379,16 +403,46 @@ impl EntityKinds {
         }
         let defining: BTreeSet<String> = self.defining().into_iter().collect();
         let player = self.player.clone();
+        let d = defining.clone();
         kinds.register_check_kinds(Arc::new(move |entries| {
-            check_kinds(entries, &defining, player.as_deref())
+            check_kinds(entries, &d, player.as_deref())
+        }));
+        let d = defining.clone();
+        kinds.register_check_kinds(Arc::new(move |entries| {
+            crate::items::check_items(entries, &d)
+        }));
+        // A placed entity's inline components.
+        let types = self.types.clone();
+        kinds.register_check_kinds(Arc::new(move |entries| {
+            let mut out = Vec::new();
+            for place in entries.iter().filter(|e| e.kind == PLACE_KIND) {
+                for item in entities(place) {
+                    if let Some(table) = item.get("components")
+                        && let Err((at, message)) = types.values(table)
+                    {
+                        out.push((
+                            PLACE_KIND.to_owned(),
+                            KindError {
+                                id: place.id.clone(),
+                                at: Some(at),
+                                message,
+                            },
+                        ));
+                    }
+                }
+            }
+            out
         }));
     }
 
     /// The definitions of the defining entries that passed validation.
     pub fn definitions<'a>(&self, entries: impl IntoIterator<Item = &'a Checked>) -> Definitions {
         let defining = self.defining();
+        let entries: Vec<&Checked> = entries.into_iter().collect();
         let mut out = Definitions {
             player: self.player.clone(),
+            items: crate::items::ItemIndex::of(entries.iter().copied()),
+            types: self.types.clone(),
             ..Definitions::default()
         };
         let mut places = Vec::new();
@@ -460,6 +514,10 @@ pub struct Definitions {
     unique: BTreeMap<String, u64>,
     /// The game's player entry.
     player: Option<String>,
+    /// What starting items need of each entry.
+    items: crate::items::ItemIndex,
+    /// The component types, for a placed entity's inline components.
+    types: Arc<ComponentTypes>,
 }
 
 impl Definitions {
@@ -480,6 +538,16 @@ impl Definitions {
     /// Every definition.
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Definition>> {
         self.defs.values()
+    }
+
+    /// What starting items need of each entry.
+    pub fn items(&self) -> &crate::items::ItemIndex {
+        &self.items
+    }
+
+    /// The component types.
+    pub fn types(&self) -> &ComponentTypes {
+        &self.types
     }
 
     /// The persistent ID of a placed unique entry's entity.

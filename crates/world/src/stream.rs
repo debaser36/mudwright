@@ -16,7 +16,7 @@ use mudwright_core::{JobClass, WorkerPool};
 use mudwright_ecs::{Entity, Transform, World};
 
 use crate::area::{AreaInfo, AreaTable, Relation};
-use crate::define::{Definition, Definitions};
+use crate::define::Definitions;
 use crate::ids::placed_id;
 
 /// The component of a spawned persistent entity: its persistent ID.
@@ -26,6 +26,7 @@ pub struct Persistent(pub u64);
 /// Registers the world layer's components; call before the world's startup ends.
 pub fn register_components(world: &mut World) {
     world.register_transient::<Persistent>("persistent");
+    crate::items::register_item_components(world);
 }
 
 /// Reads a place entry, as the job of an area's first loading stage does, on a worker.
@@ -126,6 +127,18 @@ struct Placed {
     parent: Option<u64>,
     /// The defining entry its `defines` names.
     defines: Option<String>,
+    /// Its inline components, sorted by registered name.
+    components: Vec<(String, mudwright_core::serial::Value)>,
+    /// Its starting stacks: its defining entry's rows, then its own.
+    items: Vec<crate::items::StartingStack>,
+}
+
+/// A starting item as content gives it: its carrier, item entry, and count.
+#[derive(Debug, Clone)]
+pub(crate) struct Starting {
+    pub(crate) carrier: u64,
+    pub(crate) item: EntryRef,
+    pub(crate) count: u32,
 }
 
 pub(crate) struct Area {
@@ -172,7 +185,7 @@ fn vec3(v: Option<&Value>) -> Option<Vec3> {
 }
 
 /// The entities of a place entry with their transforms, parents first.
-fn placed_entities(entry: &Checked) -> Vec<Placed> {
+fn placed_entities(entry: &Checked, defs: &Definitions) -> Vec<Placed> {
     let id = &entry.entry.id;
     let Some(ValueKind::Array(items)) = entry.entry.fields.get("entities").map(|v| &v.kind) else {
         return Vec::new();
@@ -229,6 +242,19 @@ fn placed_entities(entry: &Checked) -> Vec<Placed> {
                     .get("defines")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                components: item
+                    .get("components")
+                    .and_then(|t| defs.types().values(t).ok())
+                    .unwrap_or_default(),
+                items: {
+                    let mut rows: Vec<crate::items::Row> = item
+                        .get("defines")
+                        .and_then(Value::as_str)
+                        .map(|d| defs.items().rows_of(d).to_vec())
+                        .unwrap_or_default();
+                    rows.extend(crate::items::rows(item.get("items")));
+                    defs.items().stacks(&format!("{id}#{name}"), &rows)
+                },
             },
             depth(name),
         ));
@@ -270,6 +296,8 @@ pub struct Streaming {
     definitions: Arc<Definitions>,
     /// The defining entries of live entities spawned during play.
     pub(crate) spawned_entries: HashMap<u64, EntryRef>,
+    /// The starting items of the place entries read so far.
+    pub(crate) starting: HashMap<u64, Starting>,
 }
 
 /// What capture keeps between captures: the stored records, the destroyed record, and the
@@ -306,7 +334,75 @@ impl Streaming {
             cache: RefCell::default(),
             definitions: Arc::default(),
             spawned_entries: HashMap::new(),
+            starting: HashMap::new(),
         }
+    }
+
+    /// Records the starting items of placed entities just read.
+    fn note_starting(&mut self, placed: &[Placed]) {
+        for p in placed {
+            let mut flat = Vec::new();
+            for st in &p.items {
+                st.flatten(p.id, &mut flat);
+            }
+            for (carrier, st) in flat {
+                self.starting.insert(
+                    st.id,
+                    Starting {
+                        carrier,
+                        item: EntryRef {
+                            kind: crate::define::ITEM_KIND.to_owned(),
+                            id: st.item.clone(),
+                        },
+                        count: st.count,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Gives a new entity what content gives it beyond its transform: its definition's
+    /// components, its inline ones, and a starting item's count.
+    fn apply_content(&self, world: &mut World, id: u64, e: Entity) {
+        for (name, value) in self.content_values(id) {
+            if name == "transform" {
+                continue;
+            }
+            if let Err(err) = world.deserialize_component(e, &name, &value) {
+                log::warn!("{id:#x}: {err}");
+            }
+        }
+    }
+
+    /// Spawns a carrier's pristine starting items, carried by it, and what container items
+    /// among them hold (ENG-ENT, Starting items). One that has changed spawns from its
+    /// stored state with its carrier; one that left or was destroyed doesn't spawn.
+    fn spawn_starting(
+        &mut self,
+        world: &mut World,
+        carrier: u64,
+        carrier_entity: Entity,
+        stacks: &[crate::items::StartingStack],
+    ) {
+        for st in stacks {
+            if self.states.contains_key(&st.id) || self.extras.contains_key(&st.id) {
+                continue;
+            }
+            let e = world.spawn();
+            world.insert(e, Persistent(st.id));
+            world.insert(e, Transform::IDENTITY);
+            self.apply_content(world, st.id, e);
+            world.attach(e, carrier_entity);
+            self.states.insert(st.id, EntityState::Live(e));
+            self.entities.insert(st.id, e);
+            self.carried.insert(st.id, carrier);
+            self.spawn_starting(world, st.id, e, &st.contents);
+        }
+    }
+
+    /// The carrier content gives a starting item.
+    pub fn content_carrier(&self, id: u64) -> Option<u64> {
+        self.starting.get(&id).map(|s| s.carrier)
     }
 
     /// Sets the definitions that spawning reads.
@@ -319,32 +415,67 @@ impl Streaming {
         &self.definitions
     }
 
-    /// Gives a new entity the components of its definition.
-    fn apply_definition(world: &mut World, e: Entity, def: &Definition) {
-        for (name, value) in &def.components {
-            if let Err(err) = world.deserialize_component(e, name, value) {
-                log::warn!("`{}`: {err}", def.entry.id);
-            }
-        }
-    }
-
     /// Spawns an entity from a defining entry during play, as [`spawn_at`] does, with its
-    /// definition's components (ENG-ENT-001). `id` is a fresh spawned ID from the world
-    /// state's counter. `None` if no such entry is defined.
+    /// definition's components and its starting items (ENG-ENT-001, ENG-ENT, Starting
+    /// items). `ids` issues fresh spawned IDs from the world state's counter: the entity's
+    /// first, then one per starting stack. `None` if no such entry is defined.
     ///
     /// [`spawn_at`]: Self::spawn_at
     pub fn spawn_defined(
         &mut self,
         world: &mut World,
-        id: u64,
+        ids: &mut dyn FnMut() -> u64,
         entry: &EntryRef,
         transform: Transform,
-    ) -> Option<Entity> {
-        let def = self.definitions.get(entry)?.clone();
+    ) -> Option<(u64, Entity)> {
+        self.definitions.get(entry)?;
+        let id = ids();
         let e = self.spawn_at(world, id, transform);
-        Self::apply_definition(world, e, &def);
         self.spawned_entries.insert(id, entry.clone());
-        Some(e)
+        self.apply_content(world, id, e);
+        let rows = self.definitions.items().rows_of(&entry.id).to_vec();
+        let stacks = self.definitions.items().stacks("", &rows);
+        self.spawn_given(world, ids, id, e, &stacks);
+        Some((id, e))
+    }
+
+    /// Spawns the starting stacks of a carrier spawned during play, each with a spawned ID
+    /// and carried by it, so each has an area-record entry.
+    fn spawn_given(
+        &mut self,
+        world: &mut World,
+        ids: &mut dyn FnMut() -> u64,
+        carrier: u64,
+        carrier_entity: Entity,
+        stacks: &[crate::items::StartingStack],
+    ) {
+        use mudwright_core::serial::Serial;
+        for st in stacks {
+            let id = ids();
+            let e = world.spawn();
+            world.insert(e, Persistent(id));
+            world.insert(e, Transform::IDENTITY);
+            self.spawned_entries.insert(
+                id,
+                EntryRef {
+                    kind: crate::define::ITEM_KIND.to_owned(),
+                    id: st.item.clone(),
+                },
+            );
+            self.apply_content(world, id, e);
+            if let Err(err) = world.deserialize_component(
+                e,
+                "stack",
+                &crate::items::Stack { count: st.count }.to_value(),
+            ) {
+                log::warn!("{id:#x}: {err}");
+            }
+            world.attach(e, carrier_entity);
+            self.states.insert(id, EntityState::Live(e));
+            self.entities.insert(id, e);
+            self.carried.insert(id, carrier);
+            self.spawn_given(world, ids, id, e, &st.contents);
+        }
     }
 
     /// The defining entry of an entity: a placed entity's `defines`, or the entry a spawned
@@ -356,6 +487,9 @@ impl Streaming {
                 .as_deref()
                 .and_then(|d| self.definitions.named(d))
                 .map(|d| d.entry.clone());
+        }
+        if let Some(st) = self.starting.get(&id) {
+            return Some(st.item.clone());
         }
         self.spawned_entries
             .get(&id)
@@ -578,7 +712,8 @@ impl Streaming {
                 let arrived = self.entry_results.borrow_mut().remove(&id);
                 match arrived {
                     Some((generation, Ok(entry))) if generation == area.generation => {
-                        area.placed = placed_entities(&entry);
+                        area.placed = placed_entities(&entry, &self.definitions);
+                        self.note_starting(&area.placed);
                         self.placed_cache.insert(id.clone(), area.placed.clone());
                         area.read = true;
                     }
@@ -756,16 +891,11 @@ impl Streaming {
                 None => return,
             },
         };
-        let def = placed
-            .and_then(|p| p.defines.as_deref())
-            .and_then(|d| self.definitions.named(d))
-            .cloned();
+        let stacks = placed.map(|p| p.items.clone()).unwrap_or_default();
         let e = world.spawn();
         world.insert(e, Persistent(id));
         world.insert(e, transform);
-        if let Some(def) = def {
-            Self::apply_definition(world, e, &def);
-        }
+        self.apply_content(world, id, e);
         if let Some(parent) = placed.and_then(|p| p.parent)
             && let Some(&pe) = self.entities.get(&parent)
         {
@@ -778,6 +908,7 @@ impl Streaming {
         a.live.push(id);
         // Stored state beyond the transform comes back too, and what it carries.
         self.apply_extra(world, id, e);
+        self.spawn_starting(world, id, e, &stacks);
         log::trace!("spawned {id:#x} in `{area}`");
     }
 
@@ -825,9 +956,17 @@ impl Streaming {
             let Some(cid) = world.get::<Persistent>(child).map(|p| p.0) else {
                 continue;
             };
-            if self.carried.contains_key(&cid) {
-                world.detach(child);
-                continue;
+            match self.carried.get(&cid) {
+                // What it carries stores with it.
+                Some(&c) if c == id => {
+                    self.store_one(world, area, a, cid);
+                    continue;
+                }
+                Some(_) => {
+                    world.detach(child);
+                    continue;
+                }
+                None => {}
             }
             for other in self.areas.values_mut() {
                 other.live.retain(|l| *l != cid);
@@ -859,8 +998,25 @@ impl Streaming {
             .into_iter()
             .filter(|n| !present.contains(&n.as_str()))
             .collect();
-        let extra = StoredExtra { lost, ..extra };
+        let carrier = self.carried.remove(&id);
+        let extra = StoredExtra {
+            lost,
+            carrier,
+            ..extra
+        };
         world.despawn(e);
+        if let Some(c) = carrier {
+            // A carried entity has no stored state of its own; its extras name its carrier,
+            // and a starting item still with its carrier, unchanged, is pristine again.
+            self.states.remove(&id);
+            let pristine = extra.components.is_empty()
+                && extra.lost.is_empty()
+                && self.content_carrier(id) == Some(c);
+            if !pristine {
+                self.extras.insert(id, extra);
+            }
+            return;
+        }
         let placed = a.placed.iter().find(|p| p.id == id);
         let unchanged_extra = extra.components.is_empty()
             && extra.lost.is_empty()
@@ -986,7 +1142,8 @@ impl Streaming {
     ) -> Vec<String> {
         let id = entry.entry.id.clone();
         self.table.areas.insert(id.clone(), info);
-        let new = placed_entities(entry);
+        let new = placed_entities(entry, &self.definitions);
+        self.note_starting(&new);
         let mut warnings = Vec::new();
         let Some(mut area) = self.areas.remove(&id) else {
             // Not loaded: its stored entities follow the same rules, diffed against the
@@ -1097,12 +1254,32 @@ impl Streaming {
     /// entity's transform, and its defining entry's components.
     pub fn content_values(&self, id: u64) -> Vec<(String, mudwright_core::serial::Value)> {
         use mudwright_core::serial::Serial;
-        let mut out = Vec::new();
-        if let Some(p) = self.content_placed(id) {
+        let mut out: Vec<(String, mudwright_core::serial::Value)> = Vec::new();
+        let placed = self.content_placed(id);
+        let starting = self.starting.get(&id);
+        if let Some(p) = &placed {
             out.push(("transform".to_owned(), p.transform.to_value()));
+        } else if starting.is_some() {
+            out.push(("transform".to_owned(), Transform::IDENTITY.to_value()));
         }
         if let Some(def) = self.entry_of(id).and_then(|e| self.definitions.get(&e)) {
             out.extend(def.components.iter().cloned());
+        }
+        // A placed entity's inline components replace its definition's of the same name.
+        for (name, value) in placed.iter().flat_map(|p| p.components.iter()) {
+            out.retain(|(n, _)| n != name);
+            out.push((name.clone(), value.clone()));
+        }
+        // Every item is a stack: a starting item's count, otherwise one.
+        let count = match starting {
+            Some(st) => Some(st.count),
+            None => self
+                .entry_of(id)
+                .filter(|e| e.kind == crate::define::ITEM_KIND)
+                .map(|_| 1),
+        };
+        if let Some(count) = count {
+            out.push(("stack".to_owned(), crate::items::Stack { count }.to_value()));
         }
         out
     }
@@ -1117,7 +1294,9 @@ impl Streaming {
 
     /// The persistent parent content gives a placed entity.
     pub fn content_parent(&self, id: u64) -> Option<u64> {
-        self.content_placed(id).and_then(|p| p.parent)
+        self.content_placed(id)
+            .and_then(|p| p.parent)
+            .or_else(|| self.content_carrier(id))
     }
 
     /// A placed entity as content gives it: from its area's place entry while that is in
@@ -1130,11 +1309,28 @@ impl Streaming {
             .find(|p| p.id == id)
             .cloned()
             .or_else(|| {
-                self.table.named.get(&id).map(|n| Placed {
-                    id,
-                    transform: n.transform,
-                    parent: n.parent,
-                    defines: n.defines.clone(),
+                self.table.named.get(&id).map(|n| {
+                    let defs = &self.definitions;
+                    let mut rows: Vec<crate::items::Row> = n
+                        .defines
+                        .as_deref()
+                        .map(|d| defs.items().rows_of(d).to_vec())
+                        .unwrap_or_default();
+                    rows.extend(n.items.iter().cloned());
+                    Placed {
+                        id,
+                        transform: n.transform,
+                        parent: n.parent,
+                        defines: n.defines.clone(),
+                        components: n
+                            .components
+                            .as_ref()
+                            .and_then(|t| defs.types().values(t).ok())
+                            .unwrap_or_default(),
+                        items: defs
+                            .items()
+                            .stacks(&format!("{}#{}", n.place, n.name), &rows),
+                    }
                 })
             })
     }
@@ -1239,16 +1435,14 @@ impl Streaming {
     /// Applies a spawned entity's stored state beyond its transform: its components, the
     /// ones it lost, its parent, and then the entities it carries, which spawn with it.
     pub(crate) fn apply_extra(&mut self, world: &mut World, id: u64, e: Entity) {
+        // What content gives comes first; the stored components override it.
+        if let Some(entry) = self.extras.get(&id).and_then(|x| x.entry.clone())
+            && !crate::state::is_placed(id)
+        {
+            self.spawned_entries.insert(id, entry);
+        }
+        self.apply_content(world, id, e);
         if let Some(extra) = self.extras.remove(&id) {
-            // A spawned entity's definition comes first; its saved components override.
-            if let Some(entry) = &extra.entry
-                && !crate::state::is_placed(id)
-            {
-                if let Some(def) = self.definitions.get(entry).cloned() {
-                    Self::apply_definition(world, e, &def);
-                }
-                self.spawned_entries.insert(id, entry.clone());
-            }
             for (name, value) in &extra.components {
                 // A field the save lacks takes content's value, or the field's default
                 // where content gives none.

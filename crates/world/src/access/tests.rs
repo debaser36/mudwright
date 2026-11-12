@@ -64,10 +64,14 @@ fn logic() -> (LogicRegistry, LogicFns) {
 
 const CONTENT: &str = r#"[[character]]
 id = "gate"
+name = "gate"
+body = "bodies/x"
 components = { lock = { locked = true, code = 7 }, mark = { n = 3 } }
 
 [[character]]
 id = "smith"
+name = "smith"
+body = "bodies/x"
 unique = true
 components = { lock = { locked = false, code = 1 } }
 
@@ -300,7 +304,7 @@ fn the_named_entity_table_holds_what_content_names_and_nothing_else() {
         .collect();
     let game = format!(
         "{}\n[[condition]]\nid = \"a\"\nwhen = \"is_locked(town#e1) or is_locked(town#e2)\"\n\n[[item]]\nid = \"key\"\nname = \"Key\"\nmesh = \"items/key\"\nuse = {{ effects = ['unlock(town#e3)'] }}\n\n{}",
-        "[[character]]\nid = \"gate\"\ncomponents = { lock = { locked = true, code = 7 } }\n",
+        "[[character]]\nid = \"gate\"\nname = \"x\"\nbody = \"b\"\ncomponents = { lock = { locked = true, code = 7 } }\n",
         place("town", 0.0, "", &many.join(", "), "tex/other")
     );
     let f = Fixture::new_full(&game, register, &logic);

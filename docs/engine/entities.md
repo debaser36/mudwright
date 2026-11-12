@@ -50,7 +50,7 @@ So one kind covers the smith and ten bandits, at the cost of one more rule to le
 
 The `unique` field is available on every defining kind. A unique entry must be placed exactly once, so effects can't spawn it, and no table of unique entities is needed at run time. A character who arrives late is placed in a conditional area (ENG-WORLD, Conditional areas).
 
-The `character` kind's own fields are name, body (the bare appearance), `items`, and notes, a text for the editor's character view that the cooker leaves out. ENG-SIM adds the daily routine and `pace`. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
+The `character` kind's own fields are name and body (the bare appearance), both required, `items`, and notes, a text for the editor's character view that the cooker leaves out. ENG-SIM adds the daily routine and `pace`. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
 
 Defining kinds load at Boot (ENG-DATA, Cooked form).
 
@@ -91,7 +91,7 @@ An entity value from a query function, such as `nearby_npcs()`, names a live ent
 
 The `item` kind's own fields are name, description, icon, mesh, stack limit, tags, `accepts` and `items` (see Container items), slots (see Equipment), and use (see Item use). Everything else is a component. Name and mesh are required, so every item can lie in the world.
 
-An item is one persistent entity wherever it is (ADR-0012). A **stack** is one item entity with a count, so 50 arrows are one entity. Its count is a component, so a changed count is an ordinary delta in a save.
+An item is one persistent entity wherever it is (ADR-0012). A **stack** is one item entity with a count, so 50 arrows are one entity. Its count is a component, registered as `stack`, which every item entity has, so a changed count is an ordinary delta in a save.
 
 The stack limit defaults to 1, so an item stacks only if its entry says so. A stack count is at least 1.
 
@@ -150,7 +150,7 @@ A **starting item** is an item that content gives a carrier, through the `items`
 
 A starting item of a placed carrier has a placed ID, derived as in ENG-WORLD (Deriving placed IDs) from the string `<carrier>/<item entry ID>`, where `<carrier>` is the carrier's own `<entry ID>#<name>`, or a container item's own string if it is the carrier. The cooker enumerates these IDs into the placed-ID index. An entry ID can't contain `/`, so the string is unambiguous. It has no position in it, so reordering a list changes no ID, and an item entry appears at most once in a list, which is what `count` is for. A carrier spawned during play has a spawned ID, and so do its starting items, each with an area record entry.
 
-A row whose `count` exceeds the stack limit gives several stacks. The first has the ID above, and the others append `/2`, `/3`, and so on, so `{ item = "torch", count = 3 }` works with a stack limit of 1. A row that would give more than 1,024 stacks is invalid content.
+A row's `count` defaults to 1, and one below 1 is invalid content. A row whose `count` exceeds the stack limit gives several stacks. The first has the ID above, and the others append `/2`, `/3`, and so on, so `{ item = "torch", count = 3 }` works with a stack limit of 1. A row that would give more than 1,024 stacks is invalid content.
 
 Starting items come into being when their carrier first spawns, and spawn in the same slice (ENG-WORLD, Spawning).
 

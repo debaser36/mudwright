@@ -66,6 +66,8 @@ fn place_schema() -> Schema {
     entity.extend([
         Field::optional("parent", FieldType::Text),
         Field::optional("defines", FieldType::Text),
+        Field::optional("items", crate::define::rows()),
+        Field::optional("components", FieldType::Components),
         Field::optional(
             "transition",
             FieldType::Table(Schema::new(vec![

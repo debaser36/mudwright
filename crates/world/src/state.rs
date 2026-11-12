@@ -219,12 +219,18 @@ fn live_record(
         .collect();
     if components.is_empty()
         && lost.is_empty()
-        && carrier.is_none()
+        && carrier == streaming.content_carrier(id)
         && parent == content_parent
         && is_placed(id)
     {
+        // Held where content puts it: its own area, or, for a starting item, its carrier.
         let own = streaming.table().placed.get(&id);
-        if matches!(&held, Held::Area(a) if Some(a) == own) {
+        let home = match &held {
+            Held::Area(a) => Some(a) == own,
+            Held::Carrier(c) => streaming.content_carrier(id) == Some(*c),
+            _ => false,
+        };
+        if home {
             return None;
         }
     }

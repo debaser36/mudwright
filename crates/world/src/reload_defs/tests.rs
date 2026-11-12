@@ -15,8 +15,14 @@ serial_struct! {
     pub struct Edge { pub sharp: i32 }
 }
 
+serial_struct! {
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Mass { pub kg: i32 }
+}
+
 fn register(w: &mut World) {
     w.register_serial::<Edge>("edge");
+    w.register_serial::<Mass>("mass");
 }
 
 const KIT: &str = r#"[[slot]]
@@ -28,7 +34,7 @@ id = "sword"
 name = "Sword"
 mesh = "items/sword"
 slots = ["hand"]
-components = { edge = { sharp = 5 } }
+components = { edge = { sharp = 5 }, mass = { kg = 1 } }
 
 [[item]]
 id = "gold"
@@ -129,12 +135,13 @@ fn a_changed_definition_reaches_live_carried_and_stored_entities_and_rows() {
         .unwrap()
         .unwrap();
     let blade = placed_id("yard", "blade");
-    // The chest's area loads once, then unloads.
+    // The chest's area loads; its sword gets state of its own; the area unloads.
     f.update(600.0);
     f.settle();
+    let stored = derived_id("far#chest/sword");
+    f.world.get_mut::<Mass>(live(&f, stored)).unwrap().kg = 9;
     f.update(0.0);
     f.settle();
-    let stored = derived_id("far#chest/sword");
     assert_eq!(f.streaming.resolve(stored), Resolved::NotLoaded);
     // The sword's edge changes; the guard gains bread and its gold count changes.
     let edited = content(
@@ -149,6 +156,15 @@ fn a_changed_definition_reaches_live_carried_and_stored_entities_and_rows() {
     assert_eq!(sharp(&f, blade), Some(7), "live");
     assert_eq!(sharp(&f, carried), Some(7), "carried");
     assert_eq!(sharp(&f, stored), Some(7), "stored");
+    let mass = f
+        .streaming
+        .stored_component(stored, "mass")
+        .and_then(|v| v.field("kg").cloned());
+    assert_eq!(
+        mass,
+        Some(mudwright_core::serial::Value::I32(9)),
+        "its own state stays"
+    );
     assert_eq!(sharp(&f, looted), Some(2), "the looted one is unchanged");
     let guard = placed_id("yard", "g");
     let bread = derived_id("yard#g/bread");

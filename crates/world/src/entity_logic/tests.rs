@@ -74,6 +74,15 @@ when = "exists(hut#box)"
 id = "hermit_home"
 when = "exists(hermit)"
 
+[[condition]]
+id = "urn_here"
+when = "exists(grotto#urn)"
+
+[[place]]
+id = "grotto"
+region = "cave"
+entities = [{ id = "urn", position = [0, 0, 0], components = { carrier = {} } }]
+
 "#;
 
 fn content() -> String {
@@ -89,7 +98,7 @@ fn content() -> String {
         place(
             "hut",
             600.0,
-            "load_distance = 50\n",
+            "load_distance = 50\nvars = { open = false }\nwhen = \"open\"\n",
             "{ id = \"box\", position = [600, 0, 0], components = { carrier = {} }, items = [{ item = \"key\" }] }, { id = \"h\", position = [601, 0, 0], defines = \"hermit\" }",
             "tex/other",
         )
@@ -316,22 +325,38 @@ fn a_transfer_of_a_non_item_changes_nothing_and_warns() {
 #[test]
 fn a_placed_entity_in_an_inactive_area_behaves_as_pristine() {
     let mut w = W::new();
-    // The hut's area is inactive.
-    let active = w.f.tables["vale"]
-        .areas
-        .keys()
-        .filter(|a| *a != "hut")
-        .cloned()
-        .collect();
-    w.f.streaming.set_active(active);
+    let fns = w.fns.clone();
+    // The hut's condition is false, so its area isn't active.
+    {
+        let f = &mut w.f;
+        f.streaming
+            .check_conditions(&|c| crate::effects::condition_holds(&f.world, &fns, c));
+    }
+    assert!(!w.f.streaming.is_active("hut"));
     assert_eq!(w.query("exists(hut#box)"), RunValue::Bool(true));
     w.run("give_items(hut#box, sword, 2)");
     // The condition turns true and the refresh runs: the box loads with the swords.
-    let all = w.f.tables["vale"].areas.keys().cloned().collect();
-    w.f.streaming.set_active(all);
+    let mut vars = crate::effects::WorldVars::default();
+    vars.0
+        .insert("place.hut.open".to_owned(), RunValue::Bool(true));
+    w.f.world.insert_resource(vars);
     w.f.update(600.0);
+    {
+        let f = &mut w.f;
+        f.streaming.refresh(
+            &|c| crate::effects::condition_holds(&f.world, &fns, c),
+            &mut f.assets,
+            &mut f.pool,
+            &f.places,
+        );
+    }
+    assert!(w.f.streaming.is_active("hut"));
     w.f.settle();
     let bx = placed_id("hut", "box");
+    assert!(matches!(
+        w.f.streaming.resolve(bx),
+        crate::stream::Resolved::Live(_)
+    ));
     let items: Vec<String> =
         w.f.streaming
             .carried_items(bx)
@@ -343,6 +368,17 @@ fn a_placed_entity_in_an_inactive_area_behaves_as_pristine() {
         ["sword", "sword", "key"],
         "ascending IDs: spawned before placed"
     );
+    // A placed entity in a region that isn't loaded behaves as pristine too.
+    assert_eq!(w.query("exists(grotto#urn)"), RunValue::Bool(true));
+    w.run("give_items(grotto#urn, pebble, 1)");
+    let urn = placed_id("grotto", "urn");
+    let urn_items: Vec<String> =
+        w.f.streaming
+            .carried_items(urn)
+            .into_iter()
+            .filter_map(|id| w.f.streaming.item_entry(id))
+            .collect();
+    assert_eq!(urn_items, ["pebble"]);
 }
 
 // req: ENG-ENT-008
@@ -412,4 +448,105 @@ fn an_effect_spawning_a_unique_entry_or_a_row_naming_one_fails_the_cook() {
             .any(|e| e.contains("line") && e.contains("`crown` can't be a starting item")),
         "{errors:?}"
     );
+}
+
+// req: ENG-ENT-009
+#[test]
+fn each_query_gives_its_absent_result_on_a_destroyed_or_unknown_entity() {
+    let mut w = W::new();
+    let chest = placed_id("yard", "chest");
+    w.run("give_items(yard#chest, sword, 1)");
+    w.f.streaming.destroy(&mut w.f.world, chest);
+    let item = RunValue::Entry("item".to_owned(), "sword".to_owned());
+    let slot = RunValue::Entry("slot".to_owned(), "hand".to_owned());
+    w.f.streaming
+        .set_placed_index(w.f.tables["vale"].placed.keys().copied().collect());
+    let unknown = placed_id("yard", "nobody");
+    for (id, what) in [(chest, "destroyed"), (unknown, "unknown")] {
+        let e = RunValue::Entity(id);
+        logs::start();
+        assert_eq!(
+            w.call("exists", vec![e.clone()]),
+            RunValue::Bool(false),
+            "{what}"
+        );
+        assert_eq!(
+            w.call("carries", vec![e.clone(), item.clone()]),
+            RunValue::Bool(false)
+        );
+        assert_eq!(
+            w.call("carried_count", vec![e.clone(), item.clone()]),
+            RunValue::Int(0)
+        );
+        assert_eq!(
+            w.call("carried_items", vec![e.clone()]),
+            RunValue::Collection(Vec::new())
+        );
+        assert_eq!(
+            w.call("slot_filled", vec![e, slot.clone()]),
+            RunValue::Bool(false)
+        );
+        if id == unknown {
+            assert!(
+                logs::at(log::Level::Error)
+                    .iter()
+                    .any(|m| m.contains("content error") && m.contains(&format!("{unknown:#x}"))),
+                "{:?}",
+                logs::at(log::Level::Error)
+            );
+        }
+    }
+}
+
+impl W {
+    /// Applies a registered effect type with arguments, as content's call would.
+    fn effect(&mut self, name: &str, args: Vec<RunValue>) {
+        let index = (0..)
+            .find(|i| self.logic.effect_sig(*i).is_none_or(|e| e.name == name))
+            .unwrap();
+        assert!(self.logic.effect_sig(index).is_some(), "no effect `{name}`");
+        let fns = self.fns.clone();
+        lend(&mut self.f.world, &mut self.f.streaming, |world| {
+            apply_ui(
+                world,
+                crate::effects::Effect::new("t", "t", move |cx| (fns.effects[index])(&args, cx)),
+            );
+        });
+    }
+}
+
+// req: ENG-ENT-029
+#[test]
+fn equipping_in_an_unlisted_slot_or_inside_a_container_warns_and_changes_nothing() {
+    let mut w = W::new();
+    w.run("give_item(keyring)");
+    w.run("give_item(pebble)");
+    w.run("give_item(key)");
+    let (ring, pebble, key) = (w.mine("keyring")[0], w.mine("pebble")[0], w.mine("key")[0]);
+    let mut n = w.f.streaming.counter();
+    let mut ids = || {
+        n += 1;
+        n
+    };
+    w.f.streaming
+        .transfer(
+            &mut w.f.world,
+            &mut ids,
+            key,
+            crate::inventory::Dest::Carrier(ring),
+            1,
+        )
+        .unwrap();
+    w.f.streaming.set_counter(n + 1);
+    let hand = RunValue::Entry("slot".to_owned(), "hand".to_owned());
+    for (stack, what) in [
+        (pebble, "an unlisted slot"),
+        (key, "inside a container item"),
+    ] {
+        let before = w.state();
+        logs::start();
+        w.effect("equip", vec![RunValue::Entity(stack), hand.clone()]);
+        assert_eq!(w.state(), before, "{what}");
+        assert_eq!(logs::at(log::Level::Warn).len(), 1, "{what}");
+    }
 }

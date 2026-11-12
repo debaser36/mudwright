@@ -63,6 +63,13 @@ stack_limit = 10
 use = { effects = ['touch(item)', 'heal(user)'], consume = 1 }
 
 [[item]]
+id = "elixir"
+name = "Elixir"
+mesh = "items/elixir"
+stack_limit = 5
+use = { effects = ['heal(user)'], consume = 2 }
+
+[[item]]
 id = "charm"
 name = "Charm"
 mesh = "items/charm"
@@ -131,6 +138,8 @@ struct W {
     schedule: Schedule,
     logic: LogicRegistry,
     fns: Rc<LogicFns>,
+    /// The use events a test system read.
+    seen: Rc<std::cell::RefCell<Vec<ItemUsed>>>,
 }
 
 impl W {
@@ -158,6 +167,12 @@ impl W {
             },
             &logic,
         );
+        let seen: Rc<std::cell::RefCell<Vec<ItemUsed>>> = Rc::default();
+        let into = seen.clone();
+        b.add(Phase::Tick, "read_uses", move |world, cx| {
+            into.borrow_mut()
+                .extend(cx.read_events::<ItemUsed>(world).iter().cloned());
+        });
         let schedule = b.build(&mut f.world);
         f.update(0.0);
         f.settle();
@@ -174,6 +189,7 @@ impl W {
             schedule,
             logic,
             fns,
+            seen,
         }
     }
 
@@ -262,8 +278,15 @@ fn a_use_runs_its_effects_then_removes_what_it_consumes() {
     w.effect("give_items(player, potion, 3)");
     let stack = w.mine("potion")[0];
     w.ui(|world| use_stack(world, stack)).unwrap();
-    assert_eq!(w.f.world.queued_events::<ItemUsed>(), 1);
     w.tick();
+    assert_eq!(
+        *w.seen.borrow(),
+        [ItemUsed {
+            user: 1,
+            item: stack
+        }],
+        "one event, naming both"
+    );
     assert_eq!(w.hp(1), 10);
     assert_eq!(w.f.streaming.count_of(&w.f.world, stack), 2);
     // The last one: its effect still finds `item`, then the potion is gone.
@@ -309,7 +332,9 @@ fn an_unavailable_use_changes_nothing() {
     w.effect("give_items(player, pebble, 1)");
     w.effect("give_items(player, charm, 1)");
     w.effect("give_items(player, potion, 1)");
+    w.effect("give_items(player, elixir, 1)");
     let (pebble, charm) = (w.mine("pebble")[0], w.mine("charm")[0]);
+    let elixir = w.mine("elixir")[0];
     let guards_potion = derived_id("yard#g/potion");
     let before = w.state();
     assert!(
@@ -323,6 +348,10 @@ fn an_unavailable_use_changes_nothing() {
     assert!(
         w.ui(|world| use_stack(world, guards_potion)).is_err(),
         "not carried"
+    );
+    assert!(
+        w.ui(|world| use_stack(world, elixir)).is_err(),
+        "`consume` above the stack's count"
     );
     w.tick();
     assert_eq!(w.state(), before);
@@ -565,5 +594,37 @@ fn every_query_and_effect_works_on_a_live_and_a_stored_carrier() {
             Some("pebble"),
             "{what}"
         );
+    }
+}
+
+// req: ENG-ENT-049
+#[test]
+fn a_consume_past_the_stack_limit_or_a_stack_limit_of_zero_fails_the_cook() {
+    use mudwright_content::{KindRegistry, validate};
+    let (logic, _) = logic();
+    let mut world = World::new();
+    crate::stream::register_components(&mut world);
+    world.end_startup();
+    let mut kinds = KindRegistry::with_engine_kinds();
+    crate::place::register_world_kinds(&mut kinds, std::sync::Arc::new(crate::place::NoBounds));
+    crate::define::EntityKinds::new(crate::define::ComponentTypes::of(&world)).register(&mut kinds);
+    for (extra, why) in [
+        ("stack_limit = 2\nuse = { consume = 3 }", "`consume` is 3"),
+        ("stack_limit = 0", "stack limit is 0"),
+    ] {
+        let text = format!(
+            "[[item]]\nid = \"tonic\"\nname = \"Tonic\"\nmesh = \"items/tonic\"\n{extra}\n"
+        );
+        let files = vec![
+            (
+                "r.toml".to_owned(),
+                "[[region]]\nid = \"vale\"\n".to_owned(),
+            ),
+            ("c.toml".to_owned(), text),
+        ];
+        let v = validate(&files, &kinds, &logic);
+        let e: Vec<String> = v.errors.iter().map(|e| e.to_string()).collect();
+        assert_eq!(e.len(), 1, "{extra}: {e:?}");
+        assert!(e[0].contains(why) && e[0].contains("line"), "{e:?}");
     }
 }

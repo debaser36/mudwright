@@ -226,6 +226,7 @@ fn a_moved_stack_merges_into_the_carriers_stack_which_keeps_its_id() {
     assert_eq!(w.f.streaming.resolve(quiver), Resolved::Gone);
 }
 
+// req: ENG-ENT-040
 #[test]
 fn a_stack_with_a_changed_component_doesnt_merge() {
     let mut w = World2::new();
@@ -506,7 +507,7 @@ fn a_chest_moved_by_hot_reload_still_holds_its_item() {
     assert_eq!(w.f.world.parent(w.live(sword)), Some(c));
 }
 
-// req: ENG-ENT-034
+// req: ENG-ENT-034, ENG-ENT-057
 #[test]
 fn disabling_a_mod_removes_its_items_and_what_they_carry_and_nothing_else() {
     use crate::check::{Current, check_save};
@@ -524,7 +525,10 @@ fn disabling_a_mod_removes_its_items_and_what_they_carry_and_nothing_else() {
     let msword = give(&mut w, "msword", 1)[0];
     let mring = give(&mut w, "mring", 1)[0];
     let key = w.give(mring, "key", 1).unwrap()[0];
+    // Five game items, one of them equipped below.
     let mut kept = give(&mut w, "arrow", 3);
+    kept.extend(give(&mut w, "bolt", 2));
+    kept.extend(give(&mut w, "key", 1));
     kept.extend(give(&mut w, "sword", 1));
     let vest = give(&mut w, "vest", 1)[0];
     kept.push(vest);
@@ -592,6 +596,8 @@ fn disabling_a_mod_removes_its_items_and_what_they_carry_and_nothing_else() {
             .iter()
             .any(|w| w.contains(&format!("{key:#x}")))
     );
+    // One warning per resolve rule: entities whose entry is gone, and what they carried.
+    assert_eq!(checked.warnings().len(), 2, "{:?}", checked.warnings());
     let mut h = Fixture::new_with(&game_only, register);
     let table = h.tables["vale"].clone();
     let warnings = install(checked.state(), &mut h.world, &mut h.streaming, &table);

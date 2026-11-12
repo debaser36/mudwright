@@ -166,6 +166,24 @@ fn a_slot_holds_one_item_and_each_mark_change_sends_one_event() {
     w.f.settle();
     assert_eq!(w.events(), before);
     assert_eq!(w.slot(derived_id("yard#g/armor")).as_deref(), Some("torso"));
+    // Saving and loading send none either.
+    let schema = crate::state::schema_of(&w.f.world);
+    let state = w.state();
+    let decoded = crate::state::decode_body(
+        &crate::state::encode_body(&state, &schema).unwrap(),
+        &schema,
+    )
+    .unwrap();
+    let mut g = Fixture::new_with(&content(), register);
+    let table = g.tables["vale"].clone();
+    assert!(crate::state::install(&decoded, &mut g.world, &mut g.streaming, &table).is_empty());
+    g.update(0.0);
+    g.settle();
+    assert_eq!(g.world.queued_events::<EquipChanged>(), 0);
+    assert_eq!(
+        g.streaming.equipped_slot(&g.world, c).as_deref(),
+        Some("hand")
+    );
 }
 
 // req: ENG-ENT-029
@@ -191,8 +209,16 @@ fn equipping_changes_only_equipped_marks() {
     let mut w = W::new();
     let a = w.give(1, "sword", 1)[0];
     let b = w.give(1, "sword", 1)[0];
+    // Into an empty slot: that item's mark alone.
+    let empty = w.state();
     w.equip(a, "hand").unwrap();
     let before = w.state();
+    let changed: Vec<u64> = before
+        .entities()
+        .filter(|r| empty.entities().find(|o| o.id == r.id) != Some(*r))
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(changed, [a]);
     w.equip(b, "hand").unwrap();
     let after = w.state();
     let changed: Vec<u64> = after
@@ -246,7 +272,7 @@ fn a_starting_row_equips_at_spawn_and_a_transfer_takes_the_mark_off() {
     assert_eq!(w.f.streaming.in_slot(&w.f.world, 1, "torso"), None);
 }
 
-// req: ENG-ENT-015, ENG-ENT-040
+// req: ENG-ENT-015
 #[test]
 fn a_split_leaves_the_mark_on_the_rest_and_an_equipped_stack_doesnt_merge() {
     let mut w = W::new();

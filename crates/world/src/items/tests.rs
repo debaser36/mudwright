@@ -164,6 +164,7 @@ fn a_row_past_the_stack_limit_gives_several_stacks_each_with_its_own_id() {
     assert!(e[0].contains("1024 stacks"), "{e:?}");
 }
 
+// req: ENG-ENT-052
 #[test]
 fn items_carry_only_through_accepts_and_carriers_need_the_component() {
     let text = format!(

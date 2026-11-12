@@ -23,6 +23,9 @@ pub enum Type {
     Asset,
     /// A collection a query function returns.
     Collection(Box<Type>),
+    /// An entry of one of these kinds that isn't unique, such as what an effect spawns
+    /// (ENG-ENT, Entity definitions).
+    Template(Vec<String>),
 }
 
 impl Type {
@@ -36,6 +39,7 @@ impl Type {
             Self::Entity => "an entity".to_owned(),
             Self::Asset => "an asset path".to_owned(),
             Self::Collection(t) => format!("a collection of {}", t.describe()),
+            Self::Template(kinds) => format!("an entry of the kinds {}", kinds.join(", ")),
         }
     }
 }
@@ -335,6 +339,45 @@ impl Compiler<'_> {
                 }
                 _ => {}
             }
+        }
+        if let (Expr::Name { parts, sub: None }, Type::Template(kinds)) = (&node.expr, want)
+            && parts.len() == 1
+        {
+            let id = &parts[0];
+            let found: Vec<&String> = kinds
+                .iter()
+                .filter(|k| {
+                    self.names
+                        .entries
+                        .get(*k)
+                        .is_some_and(|ids| ids.contains(id))
+                })
+                .collect();
+            return match found.as_slice() {
+                [] => err(
+                    node.at,
+                    format!("`{id}` is no entry of the kinds {}", kinds.join(", ")),
+                ),
+                [kind] if self.names.unique.contains_key(id) => err(
+                    node.at,
+                    format!("the unique entry `{id}` can't be spawned; place it instead"),
+                ),
+                [kind] => Ok(Compiled::Entry {
+                    kind: (*kind).clone(),
+                    id: id.clone(),
+                }),
+                several => err(
+                    node.at,
+                    format!(
+                        "`{id}` names entries of several kinds: {}",
+                        several
+                            .iter()
+                            .map(|k| k.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ),
+            };
         }
         if let (Expr::Name { parts, sub }, Type::Entity) = (&node.expr, want)
             && parts.len() == 1

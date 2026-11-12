@@ -630,6 +630,90 @@ impl Streaming {
         Ok(made)
     }
 
+    /// A carrier's stacks of an item entry in the order removal and moves take them: the
+    /// top level before container items, unequipped stacks before equipped ones, then
+    /// ascending persistent ID (ENG-ENT-054).
+    pub fn stacks_in_order(&self, world: &World, carrier: u64, item: &str) -> Vec<u64> {
+        let of = |list: Vec<u64>| -> Vec<u64> {
+            let mine: Vec<u64> = list
+                .into_iter()
+                .filter(|id| self.item_entry(*id).as_deref() == Some(item))
+                .collect();
+            let (equipped, plain): (Vec<u64>, Vec<u64>) = mine
+                .into_iter()
+                .partition(|id| self.equipped_slot(world, *id).is_some());
+            plain.into_iter().chain(equipped).collect()
+        };
+        let top = self.carried_items(carrier);
+        let mut out = of(top.clone());
+        for container in top {
+            out.extend(of(self.carried_items(container)));
+        }
+        out
+    }
+
+    /// Removes up to `count` of an item entry from a carrier, at any level, in the fixed
+    /// order; fewer is not an error. Returns how many it removed, or an error, changing
+    /// nothing, for a count below 1.
+    pub fn take(
+        &mut self,
+        world: &mut World,
+        carrier: u64,
+        item: &str,
+        count: i64,
+    ) -> Result<u32, String> {
+        if count < 1 {
+            return Err(format!("taking {count} of `{item}` takes nothing"));
+        }
+        let mut left = u32::try_from(count).unwrap_or(u32::MAX);
+        let mut taken = 0;
+        for stack in self.stacks_in_order(world, carrier, item) {
+            if left == 0 {
+                break;
+            }
+            let have = self.count_of(world, stack);
+            let n = left.min(have);
+            if n == have {
+                self.destroy(world, stack);
+            } else {
+                self.set_count(world, stack, have - n);
+            }
+            left -= n;
+            taken += n;
+        }
+        Ok(taken)
+    }
+
+    /// Transfers up to `count` of an item entry from one carrier to another, in the fixed
+    /// order. Returns how many moved, or an error, changing nothing, for a count below 1 or
+    /// a target that can't take the item.
+    pub fn move_items(
+        &mut self,
+        world: &mut World,
+        ids: &mut dyn FnMut() -> u64,
+        from: u64,
+        to: u64,
+        item: &str,
+        count: i64,
+    ) -> Result<u32, String> {
+        if count < 1 {
+            return Err(format!("moving {count} of `{item}` moves nothing"));
+        }
+        self.takes(world, to, item)?;
+        let mut left = u32::try_from(count).unwrap_or(u32::MAX);
+        let mut moved = 0;
+        for stack in self.stacks_in_order(world, from, item) {
+            if left == 0 {
+                break;
+            }
+            let n = left.min(self.count_of(world, stack));
+            self.transfer(world, ids, stack, Dest::Carrier(to), n)?;
+            left -= n;
+            moved += n;
+        }
+        Ok(moved)
+    }
+
     /// Destroys a persistent entity, and what it carries, down the chain (ENG-ENT-025): each
     /// is despawned if live, and in the destroyed record for good.
     pub fn destroy(&mut self, world: &mut World, id: u64) {

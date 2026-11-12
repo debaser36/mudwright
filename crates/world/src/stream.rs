@@ -1599,6 +1599,11 @@ impl Streaming {
         self.counter = counter;
     }
 
+    /// The persistent-ID counter: the next spawned ID it issues.
+    pub fn counter(&self) -> u64 {
+        self.counter
+    }
+
     /// The live entities of an area.
     pub fn live_in(&self, area: &str) -> Vec<u64> {
         self.areas

@@ -109,6 +109,13 @@ impl Writer {
             }
             Type::Entity => self.u8(5),
             Type::Asset => self.u8(6),
+            Type::Template(kinds) => {
+                self.u8(8);
+                self.u32(kinds.len());
+                for k in kinds {
+                    self.str(k);
+                }
+            }
             Type::Collection(t) => {
                 self.u8(7);
                 self.ty(t);
@@ -385,6 +392,10 @@ impl Reader<'_> {
             5 => Type::Entity,
             6 => Type::Asset,
             7 => Type::Collection(Box::new(self.ty()?)),
+            8 => {
+                let n = self.count()?;
+                Type::Template((0..n).map(|_| self.str()).collect::<Decode<Vec<_>>>()?)
+            }
             t => return Err(format!("unknown type tag {t}")),
         };
         self.depth -= 1;

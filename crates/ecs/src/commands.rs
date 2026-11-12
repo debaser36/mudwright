@@ -146,6 +146,12 @@ impl<'c> Commands<'c> {
         self.change(move |world| world.teleport(entity, transform));
     }
 
+    /// Records a change that needs the whole world, applied at the flush in recording
+    /// order, such as a world-layer operation on persistent entities.
+    pub fn run(&mut self, apply: impl FnOnce(&mut World) + 'static) {
+        self.change(apply);
+    }
+
     /// Records setting a serializable component from its value, by registered name, as
     /// content and entity access do (ENG-ARCH-015). A name or value that doesn't fit is
     /// logged as a warning at the flush.

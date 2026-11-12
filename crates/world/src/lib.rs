@@ -9,6 +9,7 @@ pub mod bounds;
 pub mod check;
 pub mod define;
 pub mod effects;
+pub mod entity_logic;
 pub mod equipment;
 pub mod holder;
 pub mod ids;
@@ -48,6 +49,7 @@ pub use effects::{
     EffectTypes, REFRESH_EFFECT, RefreshRequested, SavedEffect, condition_holds,
     register_world_effects,
 };
+pub use entity_logic::{register_entity_logic, with_streaming};
 pub use equipment::{EquipChanged, Equipped, register_equipment};
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, derived_id, placed_id};

@@ -380,6 +380,9 @@ impl EntityKinds {
     /// the check of their components, and the checks across kinds.
     pub fn register(&self, kinds: &mut KindRegistry) {
         kinds.register(slot_kind());
+        // A use block names its user and its item (ENG-ENT, Item use).
+        let entity = || mudwright_content::Type::Entity;
+        let bound = vec![("user".to_owned(), entity()), ("item".to_owned(), entity())];
         for kind in &self.defining {
             let mut kind = kind.clone();
             kind.schema
@@ -399,7 +402,11 @@ impl EntityKinds {
                 }
                 out
             }));
+            let name = kind.name.clone();
             kinds.register(kind);
+            if name == ITEM_KIND {
+                kinds.bind_names(ITEM_KIND, bound.clone());
+            }
         }
         let defining: BTreeSet<String> = self.defining().into_iter().collect();
         let player = self.player.clone();
@@ -453,6 +460,31 @@ impl EntityKinds {
             }
             if e.kind == SLOT_KIND {
                 out.slots.insert(e.id.clone());
+            }
+            if e.kind == ITEM_KIND
+                && let Some(block) = e.fields.get("use")
+            {
+                let consume = match block.get("consume").map(|c| &c.kind) {
+                    Some(ValueKind::Int(n)) => u32::try_from(*n).unwrap_or(0),
+                    _ => 0,
+                };
+                out.uses.insert(
+                    e.id.clone(),
+                    Arc::new(ItemUse {
+                        when: c
+                            .conditions
+                            .iter()
+                            .find(|(p, _)| p == "use.when")
+                            .map(|(_, c)| c.tree.clone()),
+                        effects: c
+                            .effects
+                            .iter()
+                            .find(|(p, _)| p == "use.effects")
+                            .map(|(_, l)| l.clone())
+                            .unwrap_or_default(),
+                        consume,
+                    }),
+                );
             }
             if !defining.contains(&e.kind) {
                 continue;
@@ -523,6 +555,19 @@ pub struct Definitions {
     types: Arc<ComponentTypes>,
     /// The slot entries.
     slots: BTreeSet<String>,
+    /// Each item entry's use block.
+    uses: BTreeMap<String, Arc<ItemUse>>,
+}
+
+/// An item's use block, compiled (ENG-ENT, Item use).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemUse {
+    /// When it is available, with `user` and `item` bound.
+    pub when: Option<mudwright_content::Compiled>,
+    /// Its effects, in order.
+    pub effects: Vec<mudwright_content::CompiledEffect>,
+    /// How many of the stack it removes once its effects have run.
+    pub consume: u32,
 }
 
 impl Definitions {
@@ -563,6 +608,11 @@ impl Definitions {
                 .items
                 .item(item)
                 .is_some_and(|i| i.slots.iter().any(|s| s == slot))
+    }
+
+    /// An item entry's use block.
+    pub fn use_of(&self, item: &str) -> Option<&Arc<ItemUse>> {
+        self.uses.get(item)
     }
 
     /// The persistent ID of a placed unique entry's entity.

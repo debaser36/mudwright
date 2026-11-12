@@ -28,6 +28,7 @@ pub fn register_components(world: &mut World) {
     world.register_transient::<Persistent>("persistent");
     crate::items::register_item_components(world);
     crate::equipment::register_equipment(world);
+    world.register_event::<crate::item_use::ItemUsed>("item_used");
 }
 
 /// Reads a place entry, as the job of an area's first loading stage does, on a worker.
@@ -306,6 +307,8 @@ pub struct Streaming {
     /// The carried index: each carrier's carried entities, except starting items still
     /// with the carrier content gives them (ENG-ENT, Entities that aren't loaded).
     pub(crate) carried_index: HashMap<u64, BTreeSet<u64>>,
+    /// Counts that queued uses will remove from each stack (ENG-ENT, Item use).
+    pub(crate) pending_use: HashMap<u64, u32>,
 }
 
 /// What capture keeps between captures: the stored records, the destroyed record, and the
@@ -344,6 +347,7 @@ impl Streaming {
             spawned_entries: HashMap::new(),
             starting: HashMap::new(),
             carried_index: HashMap::new(),
+            pending_use: HashMap::new(),
         }
     }
 

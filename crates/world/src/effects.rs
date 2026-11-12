@@ -366,14 +366,30 @@ pub fn condition_holds(
 pub struct WorldEnv<'w> {
     world: &'w World,
     fns: &'w LogicFns,
+    bound: &'w [(String, RunValue)],
 }
 
 impl<'w> WorldEnv<'w> {
     /// The environment of a world and the logic implementations.
     pub fn new(world: &'w World, fns: &'w LogicFns) -> Self {
-        Self { world, fns }
+        Self {
+            world,
+            fns,
+            bound: &[],
+        }
+    }
+
+    /// The environment with the values of the names a kind binds, such as a use block's
+    /// `user` and `item` (ADR-0013).
+    pub fn bound(world: &'w World, fns: &'w LogicFns, bound: &'w [(String, RunValue)]) -> Self {
+        Self { world, fns, bound }
     }
 }
+
+/// The logic implementations, shared with effects that run other content logic, such as
+/// `use_item`.
+#[derive(Clone, Default)]
+pub struct SharedLogic(pub Rc<LogicFns>);
 
 impl Env for WorldEnv<'_> {
     fn query(&self, index: usize, args: &[RunValue]) -> RunValue {
@@ -388,8 +404,11 @@ impl Env for WorldEnv<'_> {
             .and_then(|v| v.0.get(full_name).cloned())
             .unwrap_or(RunValue::Bool(false))
     }
-    fn kind_name(&self, _: &str) -> RunValue {
-        RunValue::Bool(false)
+    fn kind_name(&self, name: &str) -> RunValue {
+        self.bound
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(RunValue::Bool(false), |(_, v)| v.clone())
     }
     fn named(&self, _: &str) -> Option<&Compiled> {
         None
@@ -402,8 +421,20 @@ impl Env for WorldEnv<'_> {
 /// The effects of a compiled effect list, in written order (ENG-DATA-027): an assignment
 /// sets a world-state variable, and a call runs its effect type's implementation.
 pub fn content_effects(entry: &str, list: &[CompiledEffect], fns: &Rc<LogicFns>) -> Vec<Effect> {
+    content_effects_bound(entry, list, fns, &[])
+}
+
+/// The effects of a compiled effect list whose kind binds names, with their values.
+pub fn content_effects_bound(
+    entry: &str,
+    list: &[CompiledEffect],
+    fns: &Rc<LogicFns>,
+    bound: &[(String, RunValue)],
+) -> Vec<Effect> {
+    let bound: Rc<[(String, RunValue)]> = bound.into();
     list.iter()
         .map(|effect| {
+            let bound = bound.clone();
             let fns = fns.clone();
             let effect = effect.clone();
             let name = match &effect {
@@ -415,7 +446,7 @@ pub fn content_effects(entry: &str, list: &[CompiledEffect], fns: &Rc<LogicFns>)
                 name.as_str(),
                 move |cx: &mut EffectCx<'_, '_>| match effect {
                     CompiledEffect::Assign { var, value } => {
-                        let v = eval(&value, &WorldEnv::new(cx.world, &fns));
+                        let v = eval(&value, &WorldEnv::bound(cx.world, &fns, &bound));
                         if let Some(mut vars) = cx.world.try_resource_mut::<WorldVars>() {
                             vars.0.insert(var, v);
                         }
@@ -423,7 +454,7 @@ pub fn content_effects(entry: &str, list: &[CompiledEffect], fns: &Rc<LogicFns>)
                     CompiledEffect::Call { effect, args } => {
                         let args: Vec<RunValue> = args
                             .iter()
-                            .map(|a| eval(a, &WorldEnv::new(cx.world, &fns)))
+                            .map(|a| eval(a, &WorldEnv::bound(cx.world, &fns, &bound)))
                             .collect();
                         if let Some(f) = fns.effects.get(effect) {
                             f(&args, cx);

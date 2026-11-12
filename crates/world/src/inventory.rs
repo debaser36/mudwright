@@ -107,7 +107,7 @@ impl Streaming {
             .map_or(1, |s| s.count)
     }
 
-    fn set_count(&mut self, world: &mut World, id: u64, count: u32) {
+    pub(crate) fn set_count(&mut self, world: &mut World, id: u64, count: u32) {
         let value = Stack { count }.to_value();
         match self.resolve(id) {
             Resolved::Live(e) => {

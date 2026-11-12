@@ -114,6 +114,11 @@ impl LogicRegistry {
     pub fn query_sig(&self, index: usize) -> Option<&QuerySig> {
         self.queries.get(index)
     }
+
+    /// An effect type's signature by its index.
+    pub fn effect_sig(&self, index: usize) -> Option<&EffectSig> {
+        self.effects.get(index)
+    }
 }
 
 /// The kind of place entries, whose entities content names as `<place entry>#<name>`

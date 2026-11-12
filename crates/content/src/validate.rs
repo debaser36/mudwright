@@ -470,7 +470,7 @@ pub fn validate_entries(
         let scope = Scope {
             kind: entry.kind.clone(),
             id: entry.id.clone(),
-            kind_names: Vec::new(),
+            kind_names: kinds.bound_names(&entry.kind),
         };
         let mut r = Refs::default();
         if let ValueKind::Table(t) = &entry.fields.kind {

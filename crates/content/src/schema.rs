@@ -168,6 +168,7 @@ pub struct KindRegistry {
     kinds: Vec<ContentKind>,
     checks_across: Vec<(String, CheckAllFn)>,
     checks_kinds: Vec<CheckKindsFn>,
+    bound: Vec<(String, Vec<(String, crate::logic::Type)>)>,
 }
 
 impl std::fmt::Debug for KindRegistry {
@@ -245,6 +246,21 @@ impl KindRegistry {
             "a check across entries of the unregistered kind `{kind}`"
         );
         self.checks_across.push((kind.to_owned(), check));
+    }
+
+    /// Binds names for a kind's logic, such as `user` and `item` for an item's use block
+    /// (ADR-0013).
+    pub fn bind_names(&mut self, kind: &str, names: Vec<(String, crate::logic::Type)>) {
+        self.bound.push((kind.to_owned(), names));
+    }
+
+    /// The names a kind binds for its logic.
+    pub fn bound_names(&self, kind: &str) -> Vec<(String, crate::logic::Type)> {
+        self.bound
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .flat_map(|(_, n)| n.iter().cloned())
+            .collect()
     }
 
     /// Adds a check across the entries of every kind.

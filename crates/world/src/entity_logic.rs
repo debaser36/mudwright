@@ -348,6 +348,26 @@ pub fn register_entity_logic(logic: &mut LogicRegistry, fns: &mut LogicFns, defi
         }),
     );
     effect(
+        "use_item",
+        vec![Type::Entity, Type::Entity],
+        Rc::new(|args, cx| {
+            let (Some(user), Some(stack)) =
+                (args.first().and_then(id_of), args.get(1).and_then(id_of))
+            else {
+                log::warn!("`use_item` did nothing: an argument is absent");
+                return;
+            };
+            match crate::item_use::use_item(cx.world, user, stack) {
+                Ok(effects) => {
+                    for e in effects {
+                        cx.queue(e);
+                    }
+                }
+                Err(e) => log::warn!("`use_item` did nothing: {e}"),
+            }
+        }),
+    );
+    effect(
         "unequip",
         vec![Type::Entity],
         Rc::new(|args, cx| {

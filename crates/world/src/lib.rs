@@ -14,6 +14,7 @@ pub mod equipment;
 pub mod holder;
 pub mod ids;
 pub mod inventory;
+pub mod item_use;
 pub mod items;
 pub mod place;
 pub mod regions;
@@ -24,6 +25,7 @@ pub mod stream;
 #[cfg(test)]
 mod testkit;
 pub mod tracked;
+pub mod ui_commands;
 pub use tracked::{Chunked, SharedChunks, Tracked};
 pub mod writer;
 
@@ -54,6 +56,7 @@ pub use equipment::{EquipChanged, Equipped, register_equipment};
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, derived_id, placed_id};
 pub use inventory::{DROP_DISTANCE, Dest};
+pub use item_use::{ItemUsed, use_item};
 pub use items::{
     Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
 };
@@ -75,6 +78,10 @@ pub use state::{
 pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, StoredExtra,
     Streaming, register_components,
+};
+pub use ui_commands::{
+    EquipCheck, TransferCheck, TransferRequest, drop_stack, equip_stack, move_stack, pickup,
+    unequip_stack, use_stack,
 };
 pub use writer::{
     Capture, DEFAULT_WARNING_SIZE, MAX_WAITING_MANUAL, SaveWriter, WriteHooks, WriteReport,

@@ -48,7 +48,9 @@ impl PlaceReader for BTreeMap<String, Checked> {
 /// The place entries, shared with the jobs that read them.
 pub type Places = Arc<dyn PlaceReader>;
 
-type EntryResults = Rc<RefCell<HashMap<String, (u64, Result<Checked, String>)>>>;
+/// Each area's place entry, read and turned into its entities by a job, with the load it
+/// belongs to.
+type EntryResults = Rc<RefCell<HashMap<String, (u64, Result<Vec<Placed>, String>)>>>;
 
 /// How much step-2 time spawning and unloading may take in one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,23 +258,36 @@ fn placed_entities(entry: &Checked, defs: &Definitions) -> Vec<Placed> {
                     .get("components")
                     .and_then(|t| defs.types().values(t).ok())
                     .unwrap_or_default(),
-                items: {
-                    let mut rows: Vec<crate::items::Row> = item
-                        .get("defines")
-                        .and_then(Value::as_str)
-                        .map(|d| defs.items().rows_of(d).to_vec())
-                        .unwrap_or_default();
-                    rows.extend(crate::items::rows(item.get("items")));
-                    defs.items().stacks(&format!("{id}#{name}"), &rows)
-                },
+                items: Vec::new(),
                 rows: crate::items::rows(item.get("items")),
-                key: format!("{id}#{name}"),
+                key: if item.get("defines").is_some() || item.get("items").is_some() {
+                    format!("{id}#{name}")
+                } else {
+                    String::new()
+                },
             },
             depth(name),
         ));
     }
     out.sort_by_key(|(_, d)| *d);
-    out.into_iter().map(|(p, _)| p).collect()
+    // Starting stacks, and the key they derive from, only for entities that can have them:
+    // a defining entry's rows, or rows of their own.
+    out.into_iter()
+        .map(|(mut p, _)| {
+            if !p.key.is_empty() {
+                let mut rows: Vec<crate::items::Row> = p
+                    .defines
+                    .as_deref()
+                    .map(|d| defs.items().rows_of(d).to_vec())
+                    .unwrap_or_default();
+                rows.extend(p.rows.iter().cloned());
+                if !rows.is_empty() {
+                    p.items = defs.items().stacks(&p.key, &rows);
+                }
+            }
+            p
+        })
+        .collect()
 }
 
 /// The streaming state of the active region.
@@ -731,9 +746,11 @@ impl Streaming {
         // Stage 1: a job reads the place entry; step 2 hands its result over.
         let (reader, id, slot) = (places.clone(), info.id.clone(), self.entry_results.clone());
         let key = id.clone();
+        let defs = self.definitions.clone();
         pool.submit(
             class,
-            move || reader.read(&id),
+            // The job parses the entities too, so the main thread only takes them over.
+            move || reader.read(&id).map(|entry| placed_entities(&entry, &defs)),
             move |result, _: &mut Assets| {
                 slot.borrow_mut().insert(key, (generation, result));
             },
@@ -802,8 +819,8 @@ impl Streaming {
             if area.stage == AreaStage::Loading && !area.read {
                 let arrived = self.entry_results.borrow_mut().remove(&id);
                 match arrived {
-                    Some((generation, Ok(entry))) if generation == area.generation => {
-                        area.placed = placed_entities(&entry, &self.definitions);
+                    Some((generation, Ok(placed))) if generation == area.generation => {
+                        area.placed = placed;
                         self.note_starting(&area.placed);
                         self.placed_cache.insert(id.clone(), area.placed.clone());
                         area.read = true;
@@ -946,15 +963,21 @@ impl Streaming {
             .filter_map(|p| p.parent.map(|q| (p.id, q)))
             .collect();
         let parent_of = |id: u64| {
-            self.extras
+            placed_parent
                 .get(&id)
-                .and_then(|x| x.parent)
-                .or_else(|| placed_parent.get(&id).copied())
+                .copied()
+                .or_else(|| self.extras.get(&id).and_then(|x| x.parent))
         };
         let listed: HashSet<u64> = out.iter().copied().collect();
         let mut done: HashSet<u64> = HashSet::with_capacity(out.len());
         let mut ordered = Vec::with_capacity(out.len());
         for id in out {
+            if !parent_of(id).is_some_and(|p| listed.contains(&p) && !done.contains(&p)) {
+                if done.insert(id) {
+                    ordered.push(id);
+                }
+                continue;
+            }
             let mut chain = vec![id];
             while let Some(p) = chain.last().and_then(|&c| parent_of(c))
                 && listed.contains(&p)

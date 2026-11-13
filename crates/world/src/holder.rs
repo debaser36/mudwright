@@ -90,6 +90,11 @@ impl Streaming {
     }
 
     /// The nearest area in the area table, loaded or not.
+    /// The nearest area of the area table that isn't always-loaded.
+    pub(crate) fn nearest_area(&self, p: Vec3) -> Option<String> {
+        self.nearest_in_table(p)
+    }
+
     fn nearest_in_table(&self, p: Vec3) -> Option<String> {
         self.table
             .areas

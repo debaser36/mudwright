@@ -126,6 +126,10 @@ fn the_margin_band_yields_to_the_radius_and_admits_no_one() {
     }
 }
 
+/// The positions the test query `x_below` read.
+#[derive(Default)]
+pub(crate) struct Probes(pub(crate) Vec<Vec3>);
+
 pub(crate) struct Sim {
     pub(crate) f: Fixture,
     schedule: Schedule,
@@ -140,6 +144,30 @@ impl Sim {
         register_clock_logic(&mut logic, &mut fns);
         register_npc_logic(&mut logic, &mut fns);
         crate::access::register_access_logic(&mut logic, &mut fns);
+        // A test query: whether an entity's x is below a bound; it logs what it read.
+        logic.query(
+            "x_below",
+            vec![
+                mudwright_content::Type::Entity,
+                mudwright_content::Type::Int,
+            ],
+            mudwright_content::Type::Bool,
+        );
+        fns.queries.push(Rc::new(|world, args| {
+            let at = args
+                .first()
+                .and_then(id_of)
+                .and_then(|id| crate::access::read_as::<Transform>(world, id, "transform"))
+                .map(|t| t.translation);
+            if let (Some(at), Some(mut log)) = (at, world.try_resource_mut::<Probes>()) {
+                log.0.push(at);
+            }
+            let bound = match args.get(1) {
+                Some(RunValue::Int(n)) => *n as f32,
+                _ => 0.0,
+            };
+            RunValue::Bool(at.is_some_and(|p| p.x < bound))
+        }));
         let fns = Rc::new(fns);
         let shared = SharedLogic(fns.clone());
         let mut b = ScheduleBuilder::new();
@@ -151,6 +179,7 @@ impl Sim {
                 install_effects(w, &mut b);
                 w.insert_resource(shared);
                 w.insert_resource(WorldVars::default());
+                w.insert_resource(Probes::default());
             },
             &logic,
         );
@@ -501,7 +530,7 @@ fn set_var(s: &mut Sim, name: &str, value: bool) {
 // req: ENG-SIM-006, ENG-SIM-010
 #[test]
 fn a_live_npcs_plan_is_rechecked_at_period_changes_and_refreshes_only() {
-    let mut s = at_home(&region(PLANS, PLAN_ROLES, ""), 7, 0);
+    let mut s = at_home(&region(PLANS, PLAN_ROLES, ""), 6, 0);
     s.player(Vec3::new(0.0, 0.0, 300.0));
     s.tick();
     assert!(on_plan(&mut s, "normal"));
@@ -722,4 +751,334 @@ fn reduced_simulation_of_200_npcs_fits_its_budget() {
     s.tick();
     let in_one = s.f.world.resource::<SimState>().reduced_updates - before;
     assert!((5..=30).contains(&in_one), "{in_one} updates in one tick");
+}
+
+mod unloaded {
+    use super::*;
+
+    fn sim_at(content: &str, hours: u64, minutes: u64) -> Sim {
+        let mut s = Sim::new(content);
+        s.set_time(hours, minutes);
+        s
+    }
+
+    fn visit(s: &mut Sim, x: f32) {
+        s.f.update(x);
+        s.f.settle();
+    }
+
+    fn is_live(s: &Sim, id: u64) -> bool {
+        matches!(s.f.streaming.resolve(id), Resolved::Live(_))
+    }
+
+    // req: ENG-SIM-022
+    #[test]
+    fn an_area_that_spawns_holds_the_npcs_whose_routine_places_them_there() {
+        let g = guard_id();
+        // At night the guard is at home, and never at work.
+        let mut s = sim_at(&region(GUARD, ROLES, ""), 3, 0);
+        visit(&mut s, 400.0);
+        assert!(!is_live(&s, g), "not at work at night");
+        visit(&mut s, 0.0);
+        assert_eq!(s.at(g), Vec3::ZERO, "in bed");
+        // At noon it is at work, and never at home.
+        let mut s = sim_at(&region(GUARD, ROLES, ""), 12, 0);
+        visit(&mut s, 0.0);
+        assert!(!is_live(&s, g), "not at home at noon");
+        visit(&mut s, 400.0);
+        assert_eq!(s.at(g), Vec3::new(400.0, 0.0, 0.0), "at its post");
+        assert_eq!(
+            s.f.streaming.holder(g),
+            Some(crate::holder::Holder::Area("work".to_owned()))
+        );
+    }
+
+    // req: ENG-SIM-023, ENG-SIM-040
+    #[test]
+    fn an_npc_on_its_way_spawns_at_the_point_its_pace_gives() {
+        // 60 s of real time into the walk: 30 clock minutes at the default rate.
+        let mut s = sim_at(&region(GUARD, ROLES, ""), 6, 30);
+        visit(&mut s, 0.0);
+        let g = guard_id();
+        let p = s.at(g);
+        assert!(p.distance(Vec3::new(84.0, 0.0, 0.0)) <= 2.0, "{p:?}");
+        // It is walking from its first tick.
+        s.tick();
+        let state = s.f.world.get::<RoutineState>(s.live(g)).unwrap().clone();
+        assert!(!state.at_rest && state.activity.is_none());
+        // One that spawns at its marker has its period's activity in its first tick.
+        let mut s = sim_at(&region(GUARD, ROLES, ""), 3, 0);
+        visit(&mut s, 0.0);
+        s.tick();
+        let state = s.f.world.get::<RoutineState>(s.live(g)).unwrap().clone();
+        assert!(state.at_rest);
+        assert_eq!(state.activity.as_deref(), Some("sleep"));
+        assert_eq!(s.at(g), Vec3::ZERO);
+    }
+
+    /// The region with `n` more guards whose beds are on the far farm and whose posts are
+    /// at work, so they are on the work area's visitor list.
+    fn crowded(n: usize) -> String {
+        let many: Vec<String> = (0..n)
+            .map(|i| {
+                format!(
+                    "{{ id = \"f{i}\", position = [3000, 0, {i}], defines = \"guard\", roles = {{ post = \"work#desk\", bed = \"barn\" }} }}"
+                )
+            })
+            .collect();
+        region(GUARD, ROLES, "").replace(
+            "{ id = \"barn\", position = [3000, 0, 0] }",
+            &format!(
+                "{{ id = \"barn\", position = [3000, 0, 0] }}, {}",
+                many.join(", ")
+            ),
+        )
+    }
+
+    // req: ENG-SIM-024, ENG-SIM-048
+    #[test]
+    fn a_listed_npc_arrives_when_its_route_reaches_the_arrival_distance() {
+        // The guard is 126 m along its way at 06:45; the arrival distance from the market
+        // at x = 400 is the view distance of 250 m plus 10 m, which it reaches at 140 m.
+        let mut s = sim_at(&crowded(299), 6, 45);
+        visit(&mut s, 400.0);
+        let g = guard_id();
+        assert_eq!(s.f.tables["vale"].areas["work"].visitors.len(), 300);
+        assert!(!is_live(&s, g));
+        let reaches = ((140.0 - 126.0) / 1.4 * 60.0) as usize;
+        let mut spawned_at = None;
+        let mut most = 0;
+        let mut spent = std::time::Duration::ZERO;
+        let ticks = reaches + 400;
+        for tick in 0..ticks {
+            let before = s.f.streaming.derivations();
+            let start = std::time::Instant::now();
+            s.tick();
+            spent += start.elapsed();
+            let ran = s.f.streaming.derivations() - before;
+            most = most.max(ran);
+            assert!(ran <= 5, "{ran} derivations in a tick");
+            if spawned_at.is_none() && is_live(&s, g) {
+                spawned_at = Some((tick, s.at(g)));
+            }
+        }
+        assert_eq!(most, 5);
+        // The whole tick, the rolling check included, stays under the check's 0.1 ms.
+        let per_tick = spent / ticks as u32;
+        eprintln!("a tick with 300 listed NPCs takes {per_tick:?}");
+        assert!(
+            per_tick <= std::time::Duration::from_micros(100),
+            "{per_tick:?}"
+        );
+        let (tick, at) = spawned_at.expect("it arrives");
+        // Within 2 s of its route reaching the arrival distance.
+        assert!(
+            tick + 2 >= reaches && tick <= reaches + 120,
+            "tick {tick}, reaches at {reaches}"
+        );
+        let from_player = at.distance(Vec3::new(400.0, 0.0, 0.0));
+        assert!(
+            (250.0..=260.0).contains(&from_player),
+            "{from_player} m from the player"
+        );
+        // It walks on to its marker; it didn't appear there.
+        let later = s.at(g);
+        assert!(later.x > at.x && later.x < 399.0, "{at:?} -> {later:?}");
+        let state = s.f.world.get::<RoutineState>(s.live(g)).unwrap().clone();
+        assert!(!state.at_rest);
+    }
+
+    // req: ENG-SIM-026
+    #[test]
+    fn derivation_changes_no_state_for_an_npc_it_hasnt_moved_into_a_loaded_area() {
+        // 100 NPCs on the farm, which the player never comes near, over a full day.
+        let mut s = sim_at(&crowded(100), 6, 0);
+        s.player(Vec3::new(400.0, 0.0, 0.0));
+        visit(&mut s, 400.0);
+        set_clock_rate_hook(&s.f.world, 2880);
+        s.ticks(1900);
+        assert!(s.f.streaming.derivations() > 1000);
+        let state = capture(&s.f.world, &s.f.streaming, "vale", 0);
+        let farm: Vec<u64> = (0..100)
+            .map(|i| placed_id("farm", &format!("f{i}")))
+            .collect();
+        // They walk to work and arrive there as the day goes on; the ones that never came
+        // within the arrival distance have no entry and no stored state.
+        let untouched: Vec<&u64> = farm.iter().filter(|id| !is_live(&s, **id)).collect();
+        for id in &untouched {
+            assert!(!state.area_record.contains_key(*id));
+            assert!(state.entities().all(|r| r.id != **id));
+        }
+        // A stored NPC held by A whose derived position lies in unloaded B: when A spawns,
+        // the area record is unchanged, and it doesn't spawn.
+        let mut s = sim_at(&region(GUARD, ROLES, ""), 3, 0);
+        let g = guard_id();
+        visit(&mut s, 0.0);
+        s.tick();
+        s.f.world.insert(s.live(g), crate::items::Carrier {});
+        visit(&mut s, 5000.0);
+        assert_eq!(s.f.streaming.resolve(g), Resolved::NotLoaded);
+        assert!(s.f.streaming.state_of(g).is_some() || s.f.streaming.extras.contains_key(&g));
+        s.set_time(12, 0);
+        let before = capture(&s.f.world, &s.f.streaming, "vale", 0);
+        visit(&mut s, 0.0);
+        assert!(!is_live(&s, g), "it belongs at work now");
+        assert_eq!(capture(&s.f.world, &s.f.streaming, "vale", 0), before);
+    }
+
+    // req: ENG-SIM-029, ENG-SIM-030
+    #[test]
+    fn a_suspended_stored_npc_stays_where_it_was_stored_until_released() {
+        let mut s = sim_at(&region(GUARD, ROLES, ""), 3, 0);
+        let g = guard_id();
+        visit(&mut s, 0.0);
+        s.tick();
+        // Suspended away from its bed, then left unloaded over a full in-game day.
+        s.f.world
+            .get_mut::<Transform>(s.live(g))
+            .unwrap()
+            .translation = Vec3::new(7.0, 0.0, 7.0);
+        s.effect("suspend_routine", vec![entity(g)]);
+        visit(&mut s, 5000.0);
+        set_clock_rate_hook(&s.f.world, 2880);
+        s.ticks(1900);
+        set_clock_rate_hook(&s.f.world, 30);
+        s.set_time(12, 0);
+        visit(&mut s, 0.0);
+        assert_eq!(s.at(g), Vec3::new(7.0, 0.0, 7.0), "where it was stored");
+        // Released while unloaded, it is at its derived position when its area next spawns.
+        visit(&mut s, 5000.0);
+        s.effect("release_routine", vec![entity(g)]);
+        assert_eq!(
+            s.query("routine_suspended", vec![entity(g)]),
+            RunValue::Bool(false)
+        );
+        visit(&mut s, 0.0);
+        assert!(!is_live(&s, g), "at noon it isn't at home");
+        visit(&mut s, 400.0);
+        assert_eq!(
+            s.at(g),
+            Vec3::new(400.0, 0.0, 0.0),
+            "at its post, with no walk"
+        );
+    }
+
+    // req: ENG-SIM-021
+    #[test]
+    fn nothing_runs_for_unloaded_npcs_on_no_loaded_areas_list() {
+        // 1,000 NPCs who live and work on the far farm; the player is at home.
+        let many: Vec<String> = (0..1000)
+            .map(|i| {
+                format!(
+                    "{{ id = \"f{i}\", position = [3000, 0, {i}], defines = \"guard\", roles = {{ post = \"barn\", bed = \"barn\" }} }}"
+                )
+            })
+            .collect();
+        let with = region(GUARD, ROLES, "").replace(
+            "{ id = \"barn\", position = [3000, 0, 0] }",
+            &format!(
+                "{{ id = \"barn\", position = [3000, 0, 0] }}, {}",
+                many.join(", ")
+            ),
+        );
+        let per_tick = |content: &str| {
+            let mut s = sim_at(content, 3, 0);
+            s.player(Vec3::ZERO);
+            visit(&mut s, 0.0);
+            s.ticks(60);
+            let before = s.f.streaming.derivations();
+            let start = std::time::Instant::now();
+            s.ticks(2000);
+            (start.elapsed() / 2000, s.f.streaming.derivations() - before)
+        };
+        let (base, _) = per_tick(&region(GUARD, ROLES, ""));
+        let (crowded, derivations) = per_tick(&with);
+        eprintln!("a tick takes {base:?} without and {crowded:?} with 1,000 unlisted NPCs");
+        assert_eq!(derivations, 0, "none of them is derived");
+        assert!(
+            crowded <= base + std::time::Duration::from_micros(50),
+            "{base:?} -> {crowded:?}"
+        );
+    }
+
+    // req: ENG-SIM-047
+    #[test]
+    fn derivation_at_an_areas_spawn_runs_in_the_slices_of_spawning() {
+        // 300 visitors listed at work, all asleep on the farm, so each is derived and none
+        // spawns here.
+        let mut s = sim_at(&crowded(300), 3, 0);
+        s.f.update(400.0);
+        for _ in 0..1000 {
+            mudwright_assets::step2(&mut s.f.pool, &mut s.f.assets);
+            if s.f.pool.pending() == 0 {
+                break;
+            }
+            s.f.pool.wait_for_results(1);
+        }
+        mudwright_assets::step2(&mut s.f.pool, &mut s.f.assets);
+        let mut frames = 0;
+        while s.f.stage("work") != Some(crate::stream::AreaStage::Loaded) {
+            let start = std::time::Instant::now();
+            s.f.streaming.step(
+                &mut s.f.world,
+                &s.f.assets,
+                crate::stream::Slice::Budget(std::time::Duration::from_micros(100)),
+            );
+            let took = start.elapsed();
+            assert!(
+                took < std::time::Duration::from_millis(16),
+                "frame {frames} took {took:?}"
+            );
+            frames += 1;
+            assert!(frames < 10_000);
+        }
+        assert!(
+            frames > 1,
+            "the derivations are spread over the spawn's slices"
+        );
+        assert!(s.f.streaming.derivations() >= 300);
+    }
+
+    // req: ENG-SIM-025
+    #[test]
+    fn an_unloaded_npcs_position_reads_as_its_derived_one() {
+        // Live, 30 clock minutes into its walk.
+        let mut s = at_home(&region(GUARD, ROLES, ""), 6, 0);
+        s.player(Vec3::new(0.0, 0.0, 300.0));
+        s.ticks(3600);
+        let g = guard_id();
+        let read = |s: &mut Sim| {
+            lend(&mut s.f.world, &mut s.f.streaming, |world| {
+                crate::access::read_as::<Transform>(world, g, "transform").map(|t| t.translation)
+            })
+            .unwrap()
+        };
+        let live = read(&mut s);
+        // Unloaded, at the same clock time.
+        let mut u = sim_at(&region(GUARD, ROLES, ""), 6, 30);
+        assert_eq!(u.f.streaming.resolve(g), Resolved::NotLoaded);
+        let unloaded = read(&mut u);
+        assert!(live.distance(unloaded) <= 2.0, "{live:?} vs {unloaded:?}");
+        assert!((unloaded.x - 84.0).abs() < 0.1);
+        // A plan's condition that reads its own NPC's position terminates, and reads the
+        // stored position, where content places it, not the derived one.
+        let own = GUARD.replace(
+            "[[character.plans]]\nid = \"normal\"",
+            "[[character.plans]]\nid = \"near\"\nwhen = \"x_below(home#g, 50)\"\nperiods = [{ at = \"00:00\", role = \"bed\", activity = \"sleep\" }]\n\n[[character.plans]]\nid = \"normal\"",
+        );
+        let mut u = sim_at(&region(&own, ROLES, ""), 6, 30);
+        let on_near = u.query(
+            "on_plan",
+            vec![
+                entity(g),
+                RunValue::SubEntry(
+                    "character".to_owned(),
+                    "guard".to_owned(),
+                    "near".to_owned(),
+                ),
+            ],
+        );
+        assert_eq!(on_near, RunValue::Bool(true));
+        assert_eq!(u.f.world.resource::<Probes>().0, [Vec3::new(0.0, 0.0, 1.0)]);
+    }
 }

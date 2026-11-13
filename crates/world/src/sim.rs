@@ -143,6 +143,12 @@ pub struct RoutineEntry {
     pub region: String,
     /// Its role bindings.
     pub roles: BTreeMap<String, Marker>,
+    /// The transform its place entry gives it.
+    pub transform: mudwright_ecs::Transform,
+    /// Its inline `components` table, as content wrote it.
+    pub components: Option<Content>,
+    /// Its own `items` rows.
+    pub items: Vec<crate::items::Row>,
 }
 
 /// The cooked tables of plausible simulation, shared by every region's area table.
@@ -374,6 +380,9 @@ pub fn add_routines(
                     character: character.to_owned(),
                     region: region.clone(),
                     roles,
+                    transform: crate::place::transform(item).unwrap_or_default(),
+                    components: item.get("components").cloned(),
+                    items: crate::items::rows(item.get("items")),
                 },
             );
         }

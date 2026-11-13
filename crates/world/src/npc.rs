@@ -519,6 +519,9 @@ pub fn register_simulation(
     schedule.add(Phase::Tick, "routine_walk", |world, _| {
         routine_system(world);
     });
+    schedule.add(Phase::Tick, "rolling_check", |world, _| {
+        crate::entity_logic::with_streaming(world, |world, s| s.rolling_check(world));
+    });
 }
 
 /// The plan a routine NPC is on: a live one's current plan, and for an unloaded one the

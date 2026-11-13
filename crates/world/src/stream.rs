@@ -336,7 +336,17 @@ pub struct Streaming {
     /// Set while a plan's condition is evaluated, so position reads inside it give stored
     /// positions (ENG-SIM, Unloaded NPCs).
     pub(crate) in_plan: std::cell::Cell<bool>,
+    /// The last NPC the rolling check derived.
+    rolling_cursor: u64,
+    /// Whether the next rolling check derives every listed NPC.
+    settle_all: bool,
+    derivations: u64,
 }
+
+/// Most derivations the rolling check runs per tick.
+pub const ROLLING_PER_TICK: usize = 5;
+/// How far past the view distance an unloaded NPC arrives, in meters.
+pub const ARRIVAL_MARGIN: f32 = 10.0;
 
 /// What capture keeps between captures: the stored records, the destroyed record, and the
 /// placed-ID index, so a capture visits only what changed.
@@ -377,6 +387,9 @@ impl Streaming {
             carried_index: HashMap::new(),
             pending_use: HashMap::new(),
             in_plan: std::cell::Cell::new(false),
+            rolling_cursor: 0,
+            settle_all: false,
+            derivations: 0,
         }
     }
 
@@ -394,7 +407,13 @@ impl Streaming {
     /// Records the starting items of the named-entity table's entities, so they are known
     /// before their place entries are read.
     fn note_named(&mut self) {
-        let named: Vec<u64> = self.table.named.keys().copied().collect();
+        let named: Vec<u64> = self
+            .table
+            .named
+            .keys()
+            .chain(self.table.sim.npcs.keys())
+            .copied()
+            .collect();
         let placed: Vec<Placed> = named
             .into_iter()
             .filter_map(|id| self.content_placed(id))
@@ -990,6 +1009,18 @@ impl Streaming {
             .collect();
         moved.sort_unstable();
         out.extend(moved);
+        // The area's visitors that aren't live: derivation decides at their turn whether
+        // they belong here (ENG-SIM, Unloaded NPCs).
+        if let Some(info) = self.table.areas.get(area) {
+            let listed: HashSet<u64> = out.iter().copied().collect();
+            out.extend(info.visitors.iter().copied().filter(|id| {
+                !listed.contains(id)
+                    && !matches!(
+                        self.states.get(id),
+                        Some(EntityState::Live(_) | EntityState::Destroyed)
+                    )
+            }));
+        }
         // A parent spawns before the children stored with it (ENG-SAVE-057).
         let placed_parent: HashMap<u64, u64> = a
             .placed
@@ -1030,6 +1061,39 @@ impl Streaming {
     }
 
     pub(crate) fn spawn_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
+        // A routine NPC spawns where its routine places it, if that is here; one that
+        // belongs elsewhere doesn't spawn, and its holder and state stay unchanged.
+        if self.table.sim.npcs.contains_key(&id)
+            && !matches!(
+                self.states.get(&id),
+                Some(EntityState::Live(_) | EntityState::Destroyed)
+            )
+        {
+            match self.derive_for(world, id) {
+                Some((transform, belongs)) => {
+                    if belongs != area {
+                        return;
+                    }
+                    self.states.insert(
+                        id,
+                        EntityState::Stored {
+                            transform,
+                            holder: area.to_owned(),
+                        },
+                    );
+                }
+                // Suspended or inert: it stays where it was stored, or where content puts it.
+                None => {
+                    let here = match self.states.get(&id) {
+                        Some(EntityState::Stored { holder, .. }) => holder == area,
+                        _ => a.placed.iter().any(|p| p.id == id),
+                    };
+                    if !here {
+                        return;
+                    }
+                }
+            }
+        }
         let placed = a.placed.iter().find(|p| p.id == id);
         let transform = match self.states.get(&id) {
             Some(EntityState::Stored { transform, .. }) => *transform,
@@ -1458,6 +1522,7 @@ impl Streaming {
             .get(&id)
             .and_then(|(area, i)| self.placed_cache.get(area)?.get(*i))
             .cloned()
+            .or_else(|| self.routine_placed(id))
             .or_else(|| {
                 self.table.named.get(&id).map(|n| {
                     let defs = &self.definitions;
@@ -1485,6 +1550,29 @@ impl Streaming {
                     }
                 })
             })
+    }
+
+    /// A placed routine NPC as content gives it, from the routine table, which is in
+    /// memory whichever place entries are (ENG-SIM, Unloaded NPCs).
+    fn routine_placed(&self, id: u64) -> Option<Placed> {
+        let n = self.table.sim.npcs.get(&id)?;
+        let defs = &self.definitions;
+        let mut rows: Vec<crate::items::Row> = defs.items().rows_of(&n.character).to_vec();
+        rows.extend(n.items.iter().cloned());
+        Some(Placed {
+            id,
+            transform: n.transform,
+            parent: None,
+            defines: Some(n.character.clone()),
+            components: n
+                .components
+                .as_ref()
+                .and_then(|t| defs.types().values(t).ok())
+                .unwrap_or_default(),
+            items: defs.items().stacks(&n.name, &rows),
+            rows: n.items.clone(),
+            key: n.name.clone(),
+        })
     }
 
     /// Whether content's definition of an entity is in memory: a placed entity's from its
@@ -1718,6 +1806,100 @@ impl Streaming {
     /// resolves to "unknown".
     pub fn set_placed_index(&mut self, index: BTreeSet<u64>) {
         self.known_placed = Some(index);
+    }
+
+    /// The derived transform of an unloaded routine NPC and the area that holds it there:
+    /// at rest, the area of its marker; on the way, the nearest area in the area table.
+    /// `None` if it is suspended, inert, live, or in another region than its markers. The
+    /// streaming state is lent to the world while its plans' conditions are evaluated.
+    pub(crate) fn derive_for(&mut self, world: &mut World, id: u64) -> Option<(Transform, String)> {
+        self.derivations += 1;
+        let d = crate::access::lend(world, self, |world| {
+            let s = world.try_resource::<Streaming>()?;
+            crate::npc::derived_now(world, &s, id)
+        })?;
+        let area = if d.at_rest {
+            d.marker_area.clone()
+        } else {
+            self.nearest_area(d.position)
+                .unwrap_or_else(|| d.marker_area.clone())
+        };
+        let mut t = Transform::from_translation(d.position);
+        if d.heading.length_squared() > 0.0 {
+            t.rotation = Quat::from_rotation_y(f32::atan2(-d.heading.x, -d.heading.z));
+        }
+        Some((t, area))
+    }
+
+    /// The rolling check (ENG-SIM, Unloaded NPCs): derives up to 5 of the unloaded NPCs in
+    /// loaded areas' visitor lists per tick. One whose derived position has come within
+    /// the arrival distance of the focus, the view distance plus 10 m, spawns there and
+    /// walks on. Returns how many it derived.
+    pub fn rolling_check(&mut self, world: &mut World) -> usize {
+        let limit = if self.settle_all {
+            usize::MAX
+        } else {
+            ROLLING_PER_TICK
+        };
+        self.settle_all = false;
+        let mut listed: Vec<u64> = self
+            .areas
+            .iter()
+            .filter(|(_, a)| a.stage == AreaStage::Loaded)
+            .filter_map(|(id, _)| self.table.areas.get(id))
+            .flat_map(|info| info.visitors.iter().copied())
+            .filter(|id| {
+                !matches!(
+                    self.states.get(id),
+                    Some(EntityState::Live(_) | EntityState::Destroyed)
+                )
+            })
+            .collect();
+        listed.sort_unstable();
+        listed.dedup();
+        if listed.is_empty() {
+            return 0;
+        }
+        let start = listed.partition_point(|id| *id <= self.rolling_cursor);
+        let arrival = self.table.view_distance + ARRIVAL_MARGIN;
+        let mut done = 0;
+        for i in 0..listed.len().min(limit) {
+            let id = listed[(start + i) % listed.len()];
+            self.rolling_cursor = id;
+            done += 1;
+            if let Some((transform, _)) = self.derive_for(world, id)
+                && transform.translation.distance(self.focus) <= arrival
+            {
+                self.arrive(world, id, transform);
+            }
+        }
+        done
+    }
+
+    /// Makes the next rolling check derive every listed NPC at once, as a time skip does.
+    pub fn settle_listed(&mut self) {
+        self.settle_all = true;
+    }
+
+    /// Spawns an unloaded NPC at a transform, live at once, with its stored state and
+    /// what it carries; its holder follows the rules for a moving live entity.
+    fn arrive(&mut self, world: &mut World, id: u64, transform: Transform) {
+        let stacks = self.content_placed(id).map(|p| p.items).unwrap_or_default();
+        let e = world.spawn();
+        world.insert(e, Persistent(id));
+        world.insert(e, transform);
+        world.teleport(e, transform);
+        self.states.insert(id, EntityState::Live(e));
+        self.entities.insert(id, e);
+        self.region_live.push(id);
+        self.apply_extra(world, id, e);
+        self.spawn_starting(world, id, e, &stacks);
+        self.recheck(world, id, None);
+    }
+
+    /// Derivations run so far, for tests and timers.
+    pub fn derivations(&self) -> u64 {
+        self.derivations
     }
 
     /// Sets the persistent-ID counter: spawned IDs below it were issued.

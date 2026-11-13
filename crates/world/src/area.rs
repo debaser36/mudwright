@@ -120,6 +120,8 @@ pub struct AreaTable {
     /// The routine table and the cooked routes, shared by all tables (ENG-SIM, Unloaded
     /// NPCs).
     pub sim: std::sync::Arc<crate::sim::SimTable>,
+    /// The region's view distance (ENG-WORLD, Beyond the loaded areas).
+    pub view_distance: f32,
 }
 
 /// A placed entity that a condition or effect names, as the named-entity table holds it:
@@ -316,6 +318,12 @@ fn area_tables_plain<'a>(
                 placed: BTreeMap::new(),
                 named: named.clone(),
                 sim: std::sync::Arc::default(),
+                view_distance: all
+                    .iter()
+                    .find(|c| c.entry.kind == crate::place::REGION_KIND && c.entry.id == region)
+                    .map_or(crate::place::DEFAULT_VIEW_DISTANCE, |c| {
+                        crate::place::view_distance(&c.entry)
+                    }),
             });
         for (name, item) in entity_items(c) {
             let carrier = crate::ids::placed_id(&e.id, name);

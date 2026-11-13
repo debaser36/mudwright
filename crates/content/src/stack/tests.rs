@@ -328,3 +328,41 @@ fn a_mod_that_breaks_a_use_by_game_content_is_disabled_naming_it() {
     // The game's own content is unchanged.
     assert!(report.content.get("quest", "talk").is_some());
 }
+
+#[test]
+fn a_patch_needs_none_of_the_kinds_required_fields() {
+    let mut kinds = KindRegistry::with_engine_kinds();
+    kinds.register(ContentKind {
+        name: "tool".to_owned(),
+        schema: Schema::new(vec![
+            Field::required("name", FieldType::Text),
+            Field::optional("weight", FieldType::Int),
+        ]),
+        cook_version: 1,
+        check: None,
+    });
+    let layers = [
+        Layer {
+            mod_id: None,
+            files: vec![(
+                "g.toml".to_owned(),
+                "[[tool]]\nid = \"saw\"\nname = \"Saw\"\nweight = 2\n".to_owned(),
+            )],
+        },
+        Layer {
+            mod_id: Some("m".to_owned()),
+            files: vec![(
+                "m.toml".to_owned(),
+                "[[tool]]\nid = \"saw\"\npatch = true\nweight = 3\n".to_owned(),
+            )],
+        },
+    ];
+    let report = validate_stack(&layers, &kinds, &LogicRegistry::new());
+    assert!(report.mods[0].active, "{:?}", report.mods);
+    let saw = &report.content.get("tool", "saw").unwrap().entry;
+    assert_eq!(saw.fields.get("name").and_then(Value::as_str), Some("Saw"));
+    assert!(matches!(
+        saw.fields.get("weight").unwrap().kind,
+        ValueKind::Int(3)
+    ));
+}

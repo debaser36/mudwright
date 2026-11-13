@@ -22,6 +22,7 @@ pub mod regions;
 pub mod reload_defs;
 pub mod routine;
 pub mod savefile;
+pub mod sim;
 pub mod slots;
 pub mod state;
 pub mod stream;
@@ -77,6 +78,10 @@ pub use routine::{ACTIVITY_KIND, DEFAULT_PACE, Period, Plan, Routine, activity_k
 pub use savefile::{
     BuildInfo, CONTAINER_VERSION, Header, Listing, MAGIC, SaveError, SaveFile, SaveKind, SavedMod,
     SchemaCategory, SchemaEntry, Thumbnail, decode_save, encode_save, read_listing,
+};
+pub use sim::{
+    Derived, Marker, Route, RouteSource, RoutineEntry, SimCook, SimTable, StraightRoutes, derive,
+    derive_on_plan,
 };
 pub use slots::{DEFAULT_AUTOSAVES, Playthrough, SaveEntry, SaveStore, Slot, new_playthrough};
 pub use state::{

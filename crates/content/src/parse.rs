@@ -105,6 +105,9 @@ struct Ctx<'a> {
     text: &'a str,
     lines: LineIndex,
     errors: Vec<ContentError>,
+    /// Whether the entry being checked is a patch, which lists only the fields it changes
+    /// (ADR-0031), so no field of it is required.
+    patch: bool,
 }
 
 impl Ctx<'_> {
@@ -170,6 +173,7 @@ pub fn parse_file(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
         text,
         lines: LineIndex::new(text),
         errors: Vec::new(),
+        patch: false,
     };
     let table = match DeTable::parse(text) {
         Ok(t) => t,
@@ -286,7 +290,9 @@ fn check_entry(cx: &mut Ctx<'_>, kind: &str, schema: &Schema, value: Value) -> O
     let replace = marker("replace", cx);
     let patch = marker("patch", cx);
     let mut sub_entries = Vec::new();
+    cx.patch = patch;
     check_table(cx, &id, schema, fields, &value.span, true, &mut sub_entries);
+    cx.patch = false;
     (cx.errors.len() == before).then(|| Entry {
         kind: kind.to_owned(),
         id: id.clone(),
@@ -323,7 +329,7 @@ fn check_table(
         }
     }
     for f in &schema.fields {
-        if f.required && !fields.iter().any(|(k, _, _)| *k == f.name) {
+        if !cx.patch && f.required && !fields.iter().any(|(k, _, _)| *k == f.name) {
             cx.error(
                 span.start,
                 entry,

@@ -28,8 +28,11 @@ pub struct AreaInfo {
     pub load_distance: Option<f32>,
     /// Its condition, if it has one.
     pub condition: Option<CompiledCondition>,
-    /// The assets its place entry names, by logical path, sorted.
+    /// The assets its place entry names, and its visitors' assets, by logical path, sorted.
     pub assets: Vec<String>,
+    /// Its visitor list: the routine NPCs that can stand in it, or whose routes pass within
+    /// its load distance (ENG-SIM, Unloaded NPCs).
+    pub visitors: Vec<u64>,
 }
 
 /// How an area relates to the focus (ENG-WORLD, Surroundings the player needs).
@@ -114,6 +117,9 @@ pub struct AreaTable {
     /// The named-entity table of every region, shared by all tables (ENG-ENT, Entities
     /// that aren't loaded).
     pub named: std::sync::Arc<BTreeMap<u64, NamedEntity>>,
+    /// The routine table and the cooked routes, shared by all tables (ENG-SIM, Unloaded
+    /// NPCs).
+    pub sim: std::sync::Arc<crate::sim::SimTable>,
 }
 
 /// A placed entity that a condition or effect names, as the named-entity table holds it:
@@ -213,8 +219,33 @@ fn collect_assets(v: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
-/// The area tables of every region, from validated place entries.
+/// The area tables of every region, from validated place entries, with the default clock
+/// and straight routes for the routines.
 pub fn area_tables<'a>(
+    entries: impl IntoIterator<Item = &'a Checked>,
+    source: &dyn BoundsSource,
+) -> BTreeMap<String, AreaTable> {
+    let cook = crate::sim::SimCook {
+        clock: crate::clock::ClockSettings::default(),
+        routes: &crate::sim::StraightRoutes,
+    };
+    area_tables_sim(entries, source, &cook).0
+}
+
+/// The area tables of every region, with the routine table, routes, and visitor lists
+/// built for the game's clock and route graph; and the cooker's warnings about routines.
+pub fn area_tables_sim<'a>(
+    entries: impl IntoIterator<Item = &'a Checked>,
+    source: &dyn BoundsSource,
+    cook: &crate::sim::SimCook<'_>,
+) -> (BTreeMap<String, AreaTable>, Vec<String>) {
+    let all: Vec<&Checked> = entries.into_iter().collect();
+    let mut tables = area_tables_plain(all.iter().copied(), source);
+    let warnings = crate::sim::add_routines(&mut tables, &all, cook);
+    (tables, warnings)
+}
+
+fn area_tables_plain<'a>(
     entries: impl IntoIterator<Item = &'a Checked>,
     source: &dyn BoundsSource,
 ) -> BTreeMap<String, AreaTable> {
@@ -284,6 +315,7 @@ pub fn area_tables<'a>(
                 transitions: Vec::new(),
                 placed: BTreeMap::new(),
                 named: named.clone(),
+                sim: std::sync::Arc::default(),
             });
         for (name, item) in entity_items(c) {
             let carrier = crate::ids::placed_id(&e.id, name);
@@ -312,6 +344,7 @@ pub fn area_tables<'a>(
                 load_distance: if always { None } else { load },
                 condition,
                 assets: assets.into_iter().collect(),
+                visitors: Vec::new(),
             },
         );
     }

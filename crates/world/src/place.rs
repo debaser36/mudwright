@@ -67,6 +67,7 @@ fn place_schema() -> Schema {
         Field::optional("parent", FieldType::Text),
         Field::optional("defines", FieldType::Text),
         Field::optional("items", crate::define::rows()),
+        Field::optional("roles", FieldType::Map(Box::new(FieldType::Text))),
         Field::optional("components", FieldType::Components),
         Field::optional(
             "transition",

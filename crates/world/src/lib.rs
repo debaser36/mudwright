@@ -20,6 +20,7 @@ pub mod items;
 pub mod place;
 pub mod regions;
 pub mod reload_defs;
+pub mod routine;
 pub mod savefile;
 pub mod slots;
 pub mod state;
@@ -72,6 +73,7 @@ pub use place::{
     register_world_kinds_with, view_distance,
 };
 pub use regions::Regions;
+pub use routine::{ACTIVITY_KIND, DEFAULT_PACE, Period, Plan, Routine, activity_kind};
 pub use savefile::{
     BuildInfo, CONTAINER_VERSION, Header, Listing, MAGIC, SaveError, SaveFile, SaveKind, SavedMod,
     SchemaCategory, SchemaEntry, Thumbnail, decode_save, encode_save, read_listing,

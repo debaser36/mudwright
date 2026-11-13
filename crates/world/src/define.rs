@@ -256,12 +256,17 @@ pub(crate) fn rows() -> ContentType {
 pub fn character_kind() -> ContentKind {
     ContentKind {
         name: CHARACTER_KIND.to_owned(),
-        schema: Schema::new(vec![
-            Field::required("name", ContentType::PlayerText),
-            Field::required("body", ContentType::AssetPath),
-            Field::optional("items", rows()),
-            Field::optional("notes", ContentType::Text),
-        ]),
+        schema: Schema::new(
+            vec![
+                Field::required("name", ContentType::PlayerText),
+                Field::required("body", ContentType::AssetPath),
+                Field::optional("items", rows()),
+                Field::optional("notes", ContentType::Text),
+            ]
+            .into_iter()
+            .chain(crate::routine::routine_fields())
+            .collect(),
+        ),
         cook_version: 1,
         check: None,
     }
@@ -339,6 +344,8 @@ pub struct EntityKinds {
     types: Arc<ComponentTypes>,
     defining: Vec<ContentKind>,
     player: Option<String>,
+    /// The clock hours of the game's day, which bound a period's start time.
+    day_hours: u32,
 }
 
 impl EntityKinds {
@@ -348,6 +355,7 @@ impl EntityKinds {
             types: Arc::new(types),
             defining: vec![character_kind(), item_kind()],
             player: None,
+            day_hours: 24,
         }
     }
 
@@ -359,6 +367,11 @@ impl EntityKinds {
     /// Sets the game's player entry, a unique character entry that isn't placed.
     pub fn set_player(&mut self, id: &str) {
         self.player = Some(id.to_owned());
+    }
+
+    /// Sets the clock hours of the game's day, as the clock's settings have them.
+    pub fn set_day_hours(&mut self, hours: u32) {
+        self.day_hours = hours;
     }
 
     /// The player entry, if the game set one.
@@ -380,6 +393,8 @@ impl EntityKinds {
     /// the check of their components, and the checks across kinds.
     pub fn register(&self, kinds: &mut KindRegistry) {
         kinds.register(slot_kind());
+        kinds.register(crate::routine::activity_kind());
+        kinds.register_check_kinds(Arc::new(crate::routine::check_roles));
         kinds.leave_uncooked(CHARACTER_KIND, "notes");
         // A use block names its user and its item (ENG-ENT, Item use).
         let entity = || mudwright_content::Type::Entity;
@@ -394,8 +409,12 @@ impl EntityKinds {
                 .push(Field::optional("components", ContentType::Components));
             let own = kind.check.take();
             let types = self.types.clone();
+            let day_hours = self.day_hours;
             kind.check = Some(Arc::new(move |entry: &Entry| {
                 let mut out = own.as_ref().map(|c| c(entry)).unwrap_or_default();
+                if entry.kind == CHARACTER_KIND {
+                    out.extend(crate::routine::check_routine(entry, day_hours));
+                }
                 if let Some(table) = entry.fields.get("components")
                     && let Err(e) = types.values(table)
                 {
@@ -461,6 +480,11 @@ impl EntityKinds {
             }
             if e.kind == SLOT_KIND {
                 out.slots.insert(e.id.clone());
+            }
+            if e.kind == CHARACTER_KIND
+                && let Some(routine) = crate::routine::Routine::of(c, self.day_hours)
+            {
+                out.routines.insert(e.id.clone(), Arc::new(routine));
             }
             if e.kind == ITEM_KIND
                 && let Some(block) = e.fields.get("use")
@@ -576,6 +600,8 @@ pub struct Definitions {
     uses: BTreeMap<String, Arc<ItemUse>>,
     /// Each defining entry's own asset paths.
     assets: BTreeMap<(String, String), Vec<String>>,
+    /// Each character entry's routine.
+    routines: BTreeMap<String, Arc<crate::routine::Routine>>,
 }
 
 /// An item's use block, compiled (ENG-ENT, Item use).
@@ -634,6 +660,11 @@ impl Definitions {
         self.assets
             .get(&(entry.kind.clone(), entry.id.clone()))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// A character entry's routine.
+    pub fn routine(&self, character: &str) -> Option<&Arc<crate::routine::Routine>> {
+        self.routines.get(character)
     }
 
     /// An item entry's use block.

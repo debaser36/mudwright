@@ -222,7 +222,11 @@ fn a_large_area_spawns_in_slices_or_in_one_pass_in_hold() {
             &f.assets,
             Slice::Budget(Duration::from_millis(1)),
         );
-        assert!(start.elapsed() < Duration::from_millis(16), "a hitch");
+        let took = start.elapsed();
+        assert!(
+            took < Duration::from_millis(16),
+            "a hitch: frame {frames} took {took:?}"
+        );
         frames += 1;
         assert!(frames < 10_000);
     }

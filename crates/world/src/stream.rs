@@ -312,6 +312,8 @@ pub struct Streaming {
     generation: u64,
     /// Each area's entities as last read, for a reload while it isn't loaded.
     placed_cache: HashMap<String, Vec<Placed>>,
+    /// Where each cached placed entity is: its area and its index there.
+    placed_at: HashMap<u64, (String, usize)>,
     /// The state of stored entities besides their transforms.
     pub(crate) extras: crate::tracked::Tracked<StoredExtra>,
     known_placed: Option<BTreeSet<u64>>,
@@ -360,6 +362,7 @@ impl Streaming {
             entry_results: Rc::default(),
             generation: 0,
             placed_cache: HashMap::new(),
+            placed_at: HashMap::new(),
             extras: crate::tracked::Tracked::default(),
             known_placed: None,
             counter: u64::MAX,
@@ -392,6 +395,20 @@ impl Streaming {
             .filter_map(|id| self.content_placed(id))
             .collect();
         self.note_starting(&placed);
+    }
+
+    /// Keeps an area's placed entities as last read, indexed by persistent ID, so content's
+    /// view of a placed entity is one lookup. Returns the list it replaces.
+    pub(crate) fn cache_placed(&mut self, area: &str, list: Vec<Placed>) -> Option<Vec<Placed>> {
+        let old = self.placed_cache.remove(area);
+        for p in old.iter().flatten() {
+            self.placed_at.remove(&p.id);
+        }
+        for (i, p) in list.iter().enumerate() {
+            self.placed_at.insert(p.id, (area.to_owned(), i));
+        }
+        self.placed_cache.insert(area.to_owned(), list);
+        old
     }
 
     /// Records the starting items of placed entities just read.
@@ -822,7 +839,7 @@ impl Streaming {
                     Some((generation, Ok(placed))) if generation == area.generation => {
                         area.placed = placed;
                         self.note_starting(&area.placed);
-                        self.placed_cache.insert(id.clone(), area.placed.clone());
+                        self.cache_placed(&id, area.placed.clone());
                         area.read = true;
                     }
                     Some((generation, Err(e))) if generation == area.generation => {
@@ -1263,10 +1280,7 @@ impl Streaming {
         let Some(mut area) = self.areas.remove(&id) else {
             // Not loaded: its stored entities follow the same rules, diffed against the
             // entry as last read.
-            let old = self
-                .placed_cache
-                .insert(id.clone(), new.clone())
-                .unwrap_or_default();
+            let old = self.cache_placed(&id, new.clone()).unwrap_or_default();
             for o in &old {
                 match (
                     new.iter().find(|n| n.id == o.id),
@@ -1298,7 +1312,7 @@ impl Streaming {
             }
             return warnings;
         };
-        self.placed_cache.insert(id.clone(), new.clone());
+        self.cache_placed(&id, new.clone());
         let old = std::mem::replace(&mut area.placed, new.clone());
         for o in &old {
             let Some(n) = new.iter().find(|n| n.id == o.id) else {
@@ -1423,11 +1437,9 @@ impl Streaming {
     /// A placed entity as content gives it: from its area's place entry while that is in
     /// memory, otherwise from the named-entity table.
     fn content_placed(&self, id: u64) -> Option<Placed> {
-        self.areas
-            .values()
-            .flat_map(|a| a.placed.iter())
-            .chain(self.placed_cache.values().flatten())
-            .find(|p| p.id == id)
+        self.placed_at
+            .get(&id)
+            .and_then(|(area, i)| self.placed_cache.get(area)?.get(*i))
             .cloned()
             .or_else(|| {
                 self.table.named.get(&id).map(|n| {

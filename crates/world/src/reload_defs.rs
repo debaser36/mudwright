@@ -105,6 +105,7 @@ impl Streaming {
                 p.items = stacks;
             }
             let placed = a.placed.clone();
+            self.cache_placed(&area, placed.clone());
             self.note_starting(&placed);
             for p in &placed {
                 if let Some(&ce) = self.entities.get(&p.id) {

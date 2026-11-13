@@ -240,6 +240,8 @@ impl Session {
         // A new game starts a new playthrough (ENG-SAVE-051).
         self.playthrough = new_playthrough();
         self.counter = PLAYER_ID + 1;
+        // A new game's clock starts where the game set it (ENG-SIM, In-game clock).
+        mudwright_world::reset_clock(&self.world);
         let (region, start) = self.source.start.clone();
         let mut regions = Regions::new(self.source.tables.clone(), &region);
         regions

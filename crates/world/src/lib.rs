@@ -7,6 +7,7 @@ pub mod area;
 pub mod bound;
 pub mod bounds;
 pub mod check;
+pub mod clock;
 pub mod define;
 pub mod effects;
 pub mod entity_logic;
@@ -39,6 +40,10 @@ pub use bound::{BoundCheck, OutOfBoundsHook};
 pub use bounds::{Aabb, BOUND};
 pub use check::{
     CheckedSave, Current, Declared, Migrating, Migration, ModChanges, check_save, resolve,
+};
+pub use clock::{
+    Clock, ClockSettings, MS_PER_HOUR, MS_PER_MINUTE, register_clock, register_clock_logic,
+    reset_clock, set_clock_rate_hook,
 };
 pub use define::{
     BOUND_NAMES, CHARACTER_KIND, ComponentTypes, Definition, Definitions, EntityKinds, ITEM_KIND,

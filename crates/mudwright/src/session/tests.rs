@@ -100,6 +100,8 @@ struct Harness {
     reads: Arc<std::sync::atomic::AtomicUsize>,
     /// The error Main menu was last entered with.
     shown: Rc<RefCell<Option<String>>>,
+    /// The tick's systems: the in-game clock.
+    schedule: Rc<RefCell<mudwright_ecs::Schedule>>,
 }
 
 struct Steps<'a> {
@@ -190,7 +192,14 @@ impl Harness {
         let mut world = World::new();
         register_components(&mut world);
         world.register_serial::<Blob>("blob");
+        let mut systems = mudwright_ecs::ScheduleBuilder::new();
+        mudwright_world::register_clock(
+            &mut world,
+            &mut systems,
+            mudwright_world::ClockSettings::default(),
+        );
         world.end_startup();
+        let schedule = Rc::new(RefCell::new(systems.build(&mut world)));
         let mut kinds = KindRegistry::with_engine_kinds();
         register_world_kinds(&mut kinds, Arc::new(NoBounds));
         // The test game's player entry is `hero`, where the content defines one.
@@ -252,6 +261,7 @@ impl Harness {
             session,
             reads,
             shown,
+            schedule,
         };
         h.frame();
         h
@@ -299,6 +309,29 @@ impl Harness {
 
     fn frame(&mut self) -> FrameReport {
         self.frame_with(&mut |_, _| {})
+    }
+
+    /// A frame whose ticks run the tick's systems, so the in-game clock advances.
+    fn frame_ticking(&mut self) -> FrameReport {
+        let schedule = self.schedule.clone();
+        self.frame_with(&mut |s, _| {
+            let mut schedule = schedule.borrow_mut();
+            for phase in [
+                mudwright_ecs::Phase::PreTick,
+                mudwright_ecs::Phase::Tick,
+                mudwright_ecs::Phase::PostTick,
+            ] {
+                schedule.run_phase(&mut s.world, phase);
+            }
+        })
+    }
+
+    fn clock(&self) -> mudwright_world::Clock {
+        *self
+            .session
+            .borrow()
+            .world
+            .resource::<mudwright_world::Clock>()
     }
 
     /// Frames until the state is `to`, at most `max`.
@@ -1990,5 +2023,114 @@ mod player_entry {
             .filter(|id| streaming.entry_of(*id).is_some_and(|e| e.id == "hero"))
             .count();
         assert_eq!(heroes, 1);
+    }
+}
+
+mod clock {
+    use super::*;
+
+    // req: ENG-SIM-001
+    #[test]
+    fn the_clock_runs_in_play_and_stands_still_in_paused_and_hold() {
+        let content = [
+            place("home", 0.0, "", "tex/a", ""),
+            place("far", 2000.0, "", "tex/b", ""),
+        ]
+        .concat();
+        let mut h = Harness::new(&content, 0.0, &[], &[]);
+        h.new_game();
+        let start = h.clock();
+        assert_eq!((start.day, start.hour(), start.minute()), (1, 8, 0));
+        let ticks = h.runner.tick_count();
+        for _ in 0..120 {
+            h.frame_ticking();
+        }
+        let ran = h.runner.tick_count() - ticks;
+        assert!(ran > 0);
+        let played = h.clock();
+        // The default rate: 500 clock milliseconds per tick.
+        assert_eq!(played.ms - start.ms, ran * 500);
+        // 600 frames in Paused.
+        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        h.frame_ticking();
+        let paused = h.clock();
+        for _ in 0..600 {
+            h.frame_ticking();
+        }
+        assert_eq!(h.state(), StateId::PAUSED);
+        assert_eq!(h.clock(), paused);
+        h.runner.request(Request::resume("test").0);
+        h.frame_ticking();
+        // Hold: the surroundings are missing after a teleport, and the reads are slow.
+        h.session
+            .borrow_mut()
+            .assets
+            .set_read_delay(Duration::from_secs(2));
+        h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
+        h.frame_ticking();
+        h.frame_ticking();
+        assert_eq!(h.state(), StateId::HOLD);
+        let held = h.clock();
+        for frame in 0..600 {
+            h.frame_ticking();
+            assert_eq!(h.state(), StateId::HOLD, "frame {frame}");
+            assert_eq!(h.clock(), held, "frame {frame} in Hold");
+        }
+    }
+
+    // req: ENG-WORLD-002
+    #[test]
+    fn a_region_crossing_leaves_the_clock_and_the_variables_unchanged() {
+        let content = format!(
+            "{}[[place]]\nid = \"hall\"\nregion = \"cave\"\nscenery = [{{ position = [1000, 0, 0], asset = \"tex/b\" }}]\nentities = [{{ id = \"entry\", position = [1000, 0, 0] }}]\n",
+            place(
+                "home",
+                0.0,
+                "",
+                "tex/a",
+                "{ id = \"gate\", position = [500, 0, 0], transition = { region = \"cave\", target = \"hall#entry\" } }",
+            )
+        );
+        let mut h = Harness::new(&content, 0.0, &[], &[]);
+        h.new_game();
+        let mut vars = mudwright_world::WorldVars::default();
+        vars.0.insert(
+            "quest.q.step".to_owned(),
+            mudwright_content::RunValue::Int(4),
+        );
+        h.session.borrow_mut().world.insert_resource(vars);
+        for _ in 0..30 {
+            h.frame_ticking();
+        }
+        h.session
+            .borrow_mut()
+            .assets
+            .set_read_delay(Duration::from_millis(20));
+        let hold = h.session.borrow_mut().cross("home#gate").expect("Hold");
+        h.runner.request(hold);
+        h.frame_ticking();
+        assert_eq!(h.state(), StateId::HOLD);
+        let before = h.clock();
+        let mut held = 0;
+        while h.state() == StateId::HOLD && held < 1000 {
+            h.frame_ticking();
+            if h.session.borrow().pool.pending() > 0 {
+                h.session.borrow_mut().pool.wait_for_results(1);
+            }
+            if h.state() == StateId::HOLD {
+                held += 1;
+            }
+        }
+        assert_eq!(h.state(), StateId::PLAY);
+        assert!(held > 0, "frames passed in Hold");
+        let s = h.session.borrow();
+        assert_eq!(s.regions().unwrap().region(), "cave");
+        // The frame that left Hold may have run its tick; nothing ran before it.
+        let after = *s.world.resource::<mudwright_world::Clock>();
+        assert!(after.ms - before.ms <= 500 * 4, "{before:?} -> {after:?}");
+        assert_eq!(
+            s.world.resource::<mudwright_world::WorldVars>().0["quest.q.step"],
+            mudwright_content::RunValue::Int(4)
+        );
     }
 }

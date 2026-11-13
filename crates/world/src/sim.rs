@@ -65,6 +65,26 @@ impl Route {
         a + (b - a) * ((distance - self.at[i - 1]) / span)
     }
 
+    /// The distance along the route of its point nearest to `p`.
+    pub fn nearest(&self, p: Vec3) -> f32 {
+        let mut best = (f32::INFINITY, 0.0);
+        for i in 1..self.points.len() {
+            let (a, b) = (self.points[i - 1], self.points[i]);
+            let ab = b - a;
+            let len2 = ab.length_squared();
+            let t = if len2 > 0.0 {
+                ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let d = (a + ab * t).distance_squared(p);
+            if d < best.0 {
+                best = (d, self.at[i - 1] + (self.at[i] - self.at[i - 1]) * t);
+            }
+        }
+        best.1
+    }
+
     /// The direction of travel at a distance along it, flat on the ground; zero for a
     /// route of no length.
     pub fn heading_at(&self, distance: f32) -> Vec3 {
@@ -461,4 +481,4 @@ pub fn derive_on_plan(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

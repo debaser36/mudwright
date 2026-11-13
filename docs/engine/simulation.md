@@ -181,7 +181,7 @@ The cost is that a forgotten release leaves an NPC stuck, so development builds 
 
 A suspended NPC stays eligible for full simulation, so a companion keeps its AI. At reduced simulation it stands still, since it has no route to follow.
 
-Suspension is a persistent component, so it is saved. Suspending twice is the same as once, and releasing an NPC that isn't suspended does nothing. The warning comes after one in-game day.
+Suspension is a persistent component, registered as `suspended`, so it is saved. Suspending twice is the same as once, and releasing an NPC that isn't suspended does nothing. The warning comes after one in-game day.
 
 ### Inert NPCs
 
@@ -189,7 +189,7 @@ The engine has no health or death (ENG-ENT, Engine and game), and a dead charact
 
 Inertness is a separate state from suspension because a suspended NPC still needs simulation, and an inert one needs none.
 
-Inertness is a persistent component, so it is saved. It wins over suspension, and marking an NPC inert also removes `Engaged` with all its reasons.
+Inertness is a persistent component, registered as `inert`, so it is saved. It wins over suspension, and marking an NPC inert also removes `Engaged` with all its reasons.
 
 ### Time skip
 

@@ -28,6 +28,7 @@ pub fn register_components(world: &mut World) {
     world.register_transient::<Persistent>("persistent");
     crate::items::register_item_components(world);
     crate::equipment::register_equipment(world);
+    crate::npc::register_npc_components(world);
     world.register_event::<crate::item_use::ItemUsed>("item_used");
 }
 
@@ -332,6 +333,9 @@ pub struct Streaming {
     pub(crate) carried_index: HashMap<u64, BTreeSet<u64>>,
     /// Counts that queued uses will remove from each stack (ENG-ENT, Item use).
     pub(crate) pending_use: HashMap<u64, u32>,
+    /// Set while a plan's condition is evaluated, so position reads inside it give stored
+    /// positions (ENG-SIM, Unloaded NPCs).
+    pub(crate) in_plan: std::cell::Cell<bool>,
 }
 
 /// What capture keeps between captures: the stored records, the destroyed record, and the
@@ -372,6 +376,7 @@ impl Streaming {
             starting: HashMap::new(),
             carried_index: HashMap::new(),
             pending_use: HashMap::new(),
+            in_plan: std::cell::Cell::new(false),
         }
     }
 
@@ -445,6 +450,18 @@ impl Streaming {
             }
             if let Err(err) = world.deserialize_component(e, &name, &value) {
                 log::warn!("{id:#x}: {err}");
+            }
+        }
+        // An entity from a character entry, other than the player, is an NPC; a placed one
+        // with a routine follows it.
+        if self.player != Some(id)
+            && self
+                .entry_of(id)
+                .is_some_and(|e| e.kind == crate::define::CHARACTER_KIND)
+        {
+            world.insert(e, crate::npc::Npc);
+            if self.table.sim.npcs.contains_key(&id) {
+                world.insert(e, crate::npc::RoutineState::default());
             }
         }
     }
@@ -1502,6 +1519,32 @@ impl Streaming {
             .into_iter()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v)
+    }
+
+    /// Removes a component of an entity that isn't live, by registered name; one content
+    /// gives it is recorded as lost.
+    pub fn remove_stored_component(&mut self, id: u64, name: &str) {
+        let content = self.content_values(id).iter().any(|(n, _)| n == name);
+        if !self.extras.contains_key(&id) {
+            if !content {
+                return;
+            }
+            let (parent, carrier) = (self.content_parent(id), self.content_carrier(id));
+            self.extras.insert(
+                id,
+                StoredExtra {
+                    parent,
+                    carrier,
+                    ..StoredExtra::default()
+                },
+            );
+        }
+        if let Some(x) = self.extras.get_mut(&id) {
+            x.components.retain(|(n, _)| n != name);
+            if content && !x.lost.iter().any(|n| n == name) {
+                x.lost.push(name.to_owned());
+            }
+        }
     }
 
     /// Sets a component of an entity that isn't live, by registered name: a pristine

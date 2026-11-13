@@ -84,6 +84,10 @@ pub fn read(world: &World, id: u64, name: &str) -> Option<Value> {
             .into_iter()
             .find(|(n, _)| *n == name)
             .map(|(_, v)| v),
+        // An unloaded routine NPC's position is its derived one (ENG-SIM-025).
+        Resolved::NotLoaded if name == "transform" => crate::npc::derived_transform(world, &s, id)
+            .map(|t| mudwright_core::serial::Serial::to_value(&t))
+            .or_else(|| s.stored_component(id, name)),
         Resolved::NotLoaded => s.stored_component(id, name),
         Resolved::Gone => None,
         Resolved::Unknown => {
@@ -127,6 +131,35 @@ pub fn write(cx: &mut EffectCx<'_, '_>, id: u64, name: &str, value: Value) -> bo
         Resolved::Unknown => {
             report_unknown(id);
             log::warn!("`{name}` wasn't changed: the entity {id:#x} is unknown");
+            false
+        }
+    }
+}
+
+/// Removes a component of any persistent entity, by registered name, from an effect:
+/// through the phase's commands if it is live, otherwise in its stored state. On an absent
+/// entity it does nothing and logs a warning.
+pub fn remove(cx: &mut EffectCx<'_, '_>, id: u64, name: &str) -> bool {
+    let Some(mut s) = cx.world.try_resource_mut::<Streaming>() else {
+        return false;
+    };
+    match s.resolve(id) {
+        Resolved::Live(e) => {
+            drop(s);
+            cx.commands.remove_named(e, name);
+            true
+        }
+        Resolved::NotLoaded => {
+            s.remove_stored_component(id, name);
+            true
+        }
+        Resolved::Gone => {
+            log::warn!("`{name}` wasn't removed: the entity {id:#x} is gone");
+            false
+        }
+        Resolved::Unknown => {
+            report_unknown(id);
+            log::warn!("`{name}` wasn't removed: the entity {id:#x} is unknown");
             false
         }
     }

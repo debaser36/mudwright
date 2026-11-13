@@ -17,6 +17,7 @@ pub mod ids;
 pub mod inventory;
 pub mod item_use;
 pub mod items;
+pub mod npc;
 pub mod place;
 pub mod regions;
 pub mod reload_defs;
@@ -67,6 +68,11 @@ pub use inventory::{DROP_DISTANCE, Dest};
 pub use item_use::{ItemUsed, use_item};
 pub use items::{
     Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
+};
+pub use npc::{
+    Candidate, Engaged, FullySimulated, Inert, Npc, RoutineState, SimSettings, SimState, Suspended,
+    derived_now, disengage, engage, register_npc_components, register_npc_logic,
+    register_simulation, select, select_engaged,
 };
 pub use place::{
     BoundsSource, DEFAULT_LOAD_DISTANCE, DEFAULT_VIEW_DISTANCE, IdFn, NoBounds, PLACE_KIND,

@@ -268,6 +268,18 @@ impl Sim {
         });
     }
 
+    /// Applies edited content as hot reload does: its definitions, then the rebuilt
+    /// routine table, routes, and visitor lists.
+    pub(crate) fn reload(&mut self, content: &str) {
+        let (definitions, table) = crate::testkit::rebuilt(&self.f.world, content, &self.logic);
+        let warnings = self
+            .f
+            .streaming
+            .reload_definitions(&mut self.f.world, definitions);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        self.f.streaming.reload_routines(&mut self.f.world, &table);
+    }
+
     pub(crate) fn query(&mut self, name: &str, args: Vec<RunValue>) -> RunValue {
         let index = self.index(false, name);
         let fns = self.fns.clone();

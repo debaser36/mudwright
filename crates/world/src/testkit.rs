@@ -132,24 +132,10 @@ impl Fixture {
         register_components(&mut world);
         register(&mut world);
         world.end_startup();
-        let mut kinds = KindRegistry::with_engine_kinds();
-        register_world_kinds(&mut kinds, Arc::new(NoBounds));
-        let entity_kinds =
-            crate::define::EntityKinds::new(crate::define::ComponentTypes::of(&world));
-        entity_kinds.register(&mut kinds);
-        let files = vec![
-            (
-                "r.toml".to_owned(),
-                "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
-            ),
-            ("p.toml".to_owned(), places.to_owned()),
-        ];
-        let v = validate(&files, &kinds, logic);
-        assert!(v.errors.is_empty(), "{:?}", v.errors);
+        let (v, definitions) = validated(&world, places, logic);
         let tables = area_tables(v.entries.values(), &NoBounds);
         let table = tables.get("vale").cloned().unwrap_or_default();
         let active = table.areas.keys().cloned().collect();
-        let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
         let all = v.entries.clone();
         let entries: BTreeMap<String, Checked> = v
             .entries
@@ -206,6 +192,46 @@ impl Fixture {
     pub(crate) fn stage(&self, area: &str) -> Option<AreaStage> {
         self.streaming.stage(area)
     }
+}
+
+/// Validates test content in the regions `vale` and `cave`, with its definitions.
+fn validated(
+    world: &World,
+    places: &str,
+    logic: &LogicRegistry,
+) -> (
+    mudwright_content::Validated,
+    Arc<crate::define::Definitions>,
+) {
+    let mut kinds = KindRegistry::with_engine_kinds();
+    register_world_kinds(&mut kinds, Arc::new(NoBounds));
+    let entity_kinds = crate::define::EntityKinds::new(crate::define::ComponentTypes::of(world));
+    entity_kinds.register(&mut kinds);
+    let files = vec![
+        (
+            "r.toml".to_owned(),
+            "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
+        ),
+        ("p.toml".to_owned(), places.to_owned()),
+    ];
+    let v = validate(&files, &kinds, logic);
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
+    let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
+    (v, definitions)
+}
+
+/// Validates edited test content as a reload job does: its definitions, and the area table
+/// of `vale` with the routine table, routes, and visitor lists rebuilt.
+pub(crate) fn rebuilt(
+    world: &World,
+    places: &str,
+    logic: &LogicRegistry,
+) -> (Arc<crate::define::Definitions>, AreaTable) {
+    let (v, definitions) = validated(world, places, logic);
+    let table = area_tables(v.entries.values(), &NoBounds)
+        .remove("vale")
+        .unwrap_or_default();
+    (definitions, table)
 }
 
 pub(crate) fn place(id: &str, x: f32, extra: &str, entities: &str, asset: &str) -> String {

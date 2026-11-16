@@ -21,6 +21,7 @@ pub mod npc;
 pub mod place;
 pub mod regions;
 pub mod reload_defs;
+pub mod reload_sim;
 pub mod routine;
 pub mod savefile;
 pub mod sim;

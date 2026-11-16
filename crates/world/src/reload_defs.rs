@@ -9,6 +9,8 @@ use mudwright_core::serial::{Serial, Value};
 use mudwright_ecs::World;
 
 use crate::define::Definitions;
+use crate::npc::RoutineState;
+use crate::routine::Routine;
 use crate::stream::{EntityState, Streaming};
 
 impl Streaming {
@@ -40,7 +42,26 @@ impl Streaming {
             })
             .map(|(id, _)| *id)
             .collect();
+        // Each live routine NPC's routine before the swap: one whose routine changed
+        // rechecks its plan (ENG-SIM, Saves and hot reload).
+        type Was = (mudwright_ecs::Entity, String, Option<Arc<Routine>>);
+        let routines: Vec<Was> = live
+            .iter()
+            .filter(|(_, e)| world.has::<RoutineState>(*e))
+            .filter_map(|(id, e)| {
+                let character = self.table.sim.npcs.get(id)?.character.clone();
+                let was = self.definitions().routine(&character).cloned();
+                Some((*e, character, was))
+            })
+            .collect();
         self.set_definitions(new);
+        for (e, character, was) in routines {
+            if self.definitions().routine(&character) != was.as_ref()
+                && let Some(mut state) = world.get_mut::<RoutineState>(e)
+            {
+                state.recheck = true;
+            }
+        }
         // Components, per component.
         for (id, e) in &live {
             let new_content = self.content_values(*id);

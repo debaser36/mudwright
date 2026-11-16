@@ -454,6 +454,15 @@ pub fn validate_entries(
                 .or_default()
                 .push(sub.id.clone());
         }
+        for marks in kinds.sub_marks(&entry.kind) {
+            for (sub, mark) in marks(entry) {
+                names
+                    .marks
+                    .entry((entry.kind.clone(), entry.id.clone(), sub))
+                    .or_default()
+                    .push(mark);
+            }
+        }
         if entry.kind == CONDITION_KIND {
             names.named.push(entry.id.clone());
         }

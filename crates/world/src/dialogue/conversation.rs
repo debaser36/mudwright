@@ -1,0 +1,911 @@
+//! Conversations (ENG-DLG, Topics; Told topics; Starting a conversation; Participants;
+//! Running a conversation; Ending a conversation): the compiled dialogue table, the told
+//! set, the conversation as a world-state resource, and the runtime that steps it.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use mudwright_content::{
+    Checked, CompiledCondition, CompiledEffect, EntityName, RunValue, Value, ValueKind, eval,
+};
+use mudwright_core::serial_struct;
+use mudwright_ecs::{Transform, World};
+
+use super::DIALOGUE_KIND;
+use crate::effects::{Effect, LogicFns, SharedLogic, WorldEnv, content_effects_bound};
+use crate::npc::{Inert, disengage, engage};
+use crate::stream::{Resolved, Streaming};
+
+/// A structural change the runtime asks for, such as engaging a participant, applied
+/// where the caller can change the world.
+pub type Change = Box<dyn FnOnce(&mut World)>;
+
+/// The engagement reason of a conversation's participants (ADR-0025).
+pub const CONVERSATION_REASON: &str = "conversation";
+
+/// What an element of a body is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A line: a label and text.
+    Line,
+    /// A player choice; consecutive ones at one depth form a group.
+    Choice,
+    /// A branch.
+    If,
+    /// The branch taken when the `if` before it doesn't hold.
+    Else,
+    /// An effect.
+    Do,
+    /// A jump to a node, or the conversation's end.
+    Jump,
+}
+
+/// One element of a topic's or node's body, compiled.
+#[derive(Debug, Clone)]
+pub struct Element {
+    /// What it is.
+    pub kind: Kind,
+    /// Its depth below the body's top.
+    pub depth: u32,
+    /// A line's label.
+    pub label: String,
+    /// A line's or choice's text.
+    pub text: String,
+    /// Its line tag, if it has one.
+    pub tag: Option<String>,
+    /// A choice's or `if`'s condition.
+    pub when: Option<CompiledCondition>,
+    /// Whether a choice whose condition doesn't hold shows as disabled.
+    pub shown: bool,
+    /// A `do`'s effect.
+    pub effects: Vec<CompiledEffect>,
+    /// A jump's node, or `end`.
+    pub target: String,
+}
+
+/// A topic, compiled.
+#[derive(Debug, Clone)]
+pub struct Topic {
+    /// Its entry.
+    pub entry: String,
+    /// Its ID.
+    pub id: String,
+    /// The character entry it is offered for.
+    pub character: String,
+    /// Its condition.
+    pub when: Option<CompiledCondition>,
+    /// Its menu text and tag.
+    pub menu: (String, Option<String>),
+    /// Whether it runs when a conversation starts.
+    pub opening: bool,
+    /// Whether it is offered again once told.
+    pub repeatable: bool,
+    /// Whether it is told per NPC.
+    pub per_entity: bool,
+    /// Its menu order.
+    pub order: i64,
+    /// Its extra speakers: each speaker reference and label.
+    pub with: Vec<(String, String)>,
+    /// Its body.
+    pub body: Vec<Element>,
+}
+
+/// The current dialogue entries, compiled: topics by character, and every body.
+#[derive(Debug, Clone, Default)]
+pub struct DialogueTable {
+    topics: BTreeMap<(String, String), Topic>,
+    nodes: BTreeMap<(String, String), Vec<Element>>,
+    /// Each character entry's topics in menu order.
+    menus: BTreeMap<String, Vec<(String, String)>>,
+}
+
+fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    match v.get(key).map(|l| &l.kind) {
+        Some(ValueKind::Array(items)) => items,
+        _ => &[],
+    }
+}
+
+fn text(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn flag(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn body(c: &Checked, path: &str, v: &Value) -> Vec<Element> {
+    let condition = |p: String| {
+        c.conditions
+            .iter()
+            .find(|(q, _)| *q == p)
+            .map(|(_, x)| x.clone())
+    };
+    list(v, "body")
+        .iter()
+        .enumerate()
+        .map(|(i, e)| Element {
+            kind: match e.get("kind").and_then(Value::as_str) {
+                Some("choice") => Kind::Choice,
+                Some("if") => Kind::If,
+                Some("else") => Kind::Else,
+                Some("do") => Kind::Do,
+                Some("jump") => Kind::Jump,
+                _ => Kind::Line,
+            },
+            depth: match e.get("depth").map(|d| &d.kind) {
+                Some(ValueKind::Int(d)) => u32::try_from(*d).unwrap_or(0),
+                _ => 0,
+            },
+            label: text(e, "label"),
+            text: text(e, "text"),
+            tag: e.get("tag").and_then(Value::as_str).map(str::to_owned),
+            when: condition(format!("{path}.body[{i}].when")),
+            shown: flag(e, "shown"),
+            effects: c
+                .effects
+                .iter()
+                .find(|(q, _)| *q == format!("{path}.body[{i}].effect"))
+                .map(|(_, x)| x.clone())
+                .unwrap_or_default(),
+            target: text(e, "target"),
+        })
+        .collect()
+}
+
+impl DialogueTable {
+    /// The table of the dialogue entries among validated entries.
+    pub fn of<'a>(entries: impl IntoIterator<Item = &'a Checked>) -> Self {
+        let mut table = Self::default();
+        for c in entries
+            .into_iter()
+            .filter(|c| c.entry.kind == DIALOGUE_KIND)
+        {
+            let entry = &c.entry.id;
+            for t in list(&c.entry.fields, "topics") {
+                let id = text(t, "id");
+                let path = format!("topics#{id}");
+                let menu = t.get("menu");
+                let topic = Topic {
+                    entry: entry.clone(),
+                    character: text(t, "for"),
+                    when: c
+                        .conditions
+                        .iter()
+                        .find(|(q, _)| *q == format!("{path}.when"))
+                        .map(|(_, x)| x.clone()),
+                    menu: (
+                        menu.map(|m| text(m, "text")).unwrap_or_default(),
+                        menu.and_then(|m| m.get("tag"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    ),
+                    opening: flag(t, "opening"),
+                    repeatable: flag(t, "repeatable"),
+                    per_entity: flag(t, "per_entity"),
+                    order: match t.get("order").map(|o| &o.kind) {
+                        Some(ValueKind::Int(o)) => *o,
+                        _ => 0,
+                    },
+                    with: list(t, "with")
+                        .iter()
+                        .map(|w| (text(w, "speaker"), text(w, "label")))
+                        .collect(),
+                    body: body(c, &path, t),
+                    id: id.clone(),
+                };
+                table.topics.insert((entry.clone(), id), topic);
+            }
+            for n in list(&c.entry.fields, "nodes") {
+                let id = text(n, "id");
+                let nodes = body(c, &format!("nodes#{id}"), n);
+                table.nodes.insert((entry.clone(), id), nodes);
+            }
+        }
+        let mut menus: BTreeMap<String, Vec<&Topic>> = BTreeMap::new();
+        for t in table.topics.values() {
+            menus.entry(t.character.clone()).or_default().push(t);
+        }
+        table.menus = menus
+            .into_iter()
+            .map(|(character, mut topics)| {
+                // `order`, then entry ID, then topic ID (ENG-DLG-002).
+                topics.sort_by(|a, b| (a.order, &a.entry, &a.id).cmp(&(b.order, &b.entry, &b.id)));
+                let keys = topics
+                    .iter()
+                    .map(|t| (t.entry.clone(), t.id.clone()))
+                    .collect();
+                (character, keys)
+            })
+            .collect();
+        table
+    }
+
+    /// A topic by entry and ID.
+    pub fn topic(&self, entry: &str, id: &str) -> Option<&Topic> {
+        self.topics.get(&(entry.to_owned(), id.to_owned()))
+    }
+
+    fn node(&self, entry: &str, id: &str) -> Option<&Vec<Element>> {
+        self.nodes.get(&(entry.to_owned(), id.to_owned()))
+    }
+}
+
+/// The world resource holding the current dialogue table.
+#[derive(Clone, Default)]
+pub struct Dialogues(pub Arc<DialogueTable>);
+
+/// Whether a line waits for the player after its time, or advances on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineAdvance {
+    /// It waits for the advance command.
+    #[default]
+    Wait,
+    /// It advances on its own.
+    Auto,
+}
+
+/// The game settings of dialogue (ENG-DLG, Game settings).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DialogueSettings {
+    /// Whether conversations detain their participants.
+    pub detention: bool,
+    /// How near the player a participant must be, in meters.
+    pub distance: f32,
+    /// Whether a line waits for the player.
+    pub advance: LineAdvance,
+    /// A line's reading time: this base, in seconds…
+    pub reading_base: f32,
+    /// …plus this per Unicode scalar value of its text.
+    pub reading_per_char: f32,
+    /// The text key of the leave choice; a game must set it.
+    pub leave_text: Option<String>,
+}
+
+impl Default for DialogueSettings {
+    fn default() -> Self {
+        Self {
+            detention: false,
+            distance: 5.0,
+            advance: LineAdvance::Wait,
+            reading_base: 1.0,
+            reading_per_char: 0.05,
+            leave_text: None,
+        }
+    }
+}
+
+serial_struct! {
+    /// The shared topics told, as `<entry>#<topic>`, saved under the name `told`.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct ToldTopics { pub topics: Vec<String> }
+}
+
+serial_struct! {
+    /// An NPC's per-entity topics told, as `<entry>#<topic>`; a persistent component.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct TopicsTold { pub topics: Vec<String> }
+}
+
+serial_struct! {
+    /// The running conversation, saved under the name `conversation`. With `entry` empty it
+    /// is at the topic menu; otherwise at element `at` of topic or node `sub`. `waiting`
+    /// tells whether it waits at that element, or runs from it at the next step.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct Conversation {
+        pub active: bool,
+        pub owner: u64,
+        pub speakers: Vec<u64>,
+        pub entry: String,
+        pub sub: String,
+        pub node: bool,
+        pub topic: String,
+        pub at: u64,
+        pub waiting: bool,
+    }
+}
+
+/// What the player's screen shows of the conversation.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Shown {
+    /// Nothing waits for the player.
+    #[default]
+    Nothing,
+    /// A line: its label, the persistent ID of whoever speaks it, its text, and its tag.
+    Line {
+        /// Its label.
+        label: String,
+        /// Who speaks it; `None` for a label no participant has.
+        by: Option<u64>,
+        /// Its text.
+        text: String,
+        /// Its tag.
+        tag: Option<String>,
+    },
+    /// A choice group: each choice's text, tag, and whether it can be picked.
+    Choices(Vec<(String, Option<String>, bool)>),
+    /// The topic menu: each topic's menu text and tag, then the leave text.
+    Menu(Vec<(String, Option<String>)>, String),
+}
+
+/// The UI commands waiting for the runtime's next step, and what the screen shows.
+#[derive(Debug, Clone, Default)]
+pub struct ConversationUi {
+    pick: Option<usize>,
+    advance: bool,
+    end: bool,
+    /// What the screen shows.
+    pub shown: Shown,
+    /// What each shown choice or menu topic leads to, by index.
+    picks: Vec<Pick>,
+}
+
+#[derive(Debug, Clone)]
+enum Pick {
+    Element(usize),
+    Disabled,
+    Topic(String, String),
+    Leave,
+}
+
+/// The UI command that picks a shown choice or menu entry, by index; one that can't be
+/// picked is ignored.
+pub fn pick_choice(world: &World, index: usize) {
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        ui.pick = Some(index);
+    }
+}
+
+/// The UI command that advances the shown line.
+pub fn advance_line(world: &World) {
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        ui.advance = true;
+    }
+}
+
+/// What the player's screen shows of the conversation.
+pub fn shown(world: &World) -> Shown {
+    world
+        .try_resource::<ConversationUi>()
+        .map(|u| u.shown.clone())
+        .unwrap_or_default()
+}
+
+/// The persistent ID's live entity, if it is live.
+fn live(world: &World, id: u64) -> Option<mudwright_ecs::Entity> {
+    match world.try_resource::<Streaming>()?.resolve(id) {
+        Resolved::Live(e) => Some(e),
+        _ => None,
+    }
+}
+
+/// How far a live participant stands from the player; `None` if either isn't live.
+fn distance(world: &World, id: u64) -> Option<f32> {
+    let e = live(world, id)?;
+    let player = world.try_resource::<Streaming>()?.player_entity()?;
+    let at = world.get::<Transform>(e)?.translation;
+    let p = world.get::<Transform>(player)?.translation;
+    Some(at.distance(p))
+}
+
+fn settings(world: &World) -> DialogueSettings {
+    world
+        .try_resource::<DialogueSettings>()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+/// Whether an NPC is present: live, not inert, and within the conversation distance.
+fn present(world: &World, id: u64) -> bool {
+    live(world, id).is_some_and(|e| !world.has::<Inert>(e))
+        && distance(world, id).is_some_and(|d| d <= settings(world).distance)
+}
+
+/// An extra speaker's persistent ID: a placed entity `<place>#<name>`, or a unique entry.
+fn speaker_id(world: &World, speaker: &str) -> Option<u64> {
+    let name = match speaker.split_once('#') {
+        Some((place, name)) => EntityName::Placed {
+            place: place.to_owned(),
+            name: name.to_owned(),
+        },
+        None => EntityName::Unique {
+            kind: crate::define::CHARACTER_KIND.to_owned(),
+            id: speaker.to_owned(),
+        },
+    };
+    crate::access::entity_of(world, &name)
+}
+
+fn key(entry: &str, topic: &str) -> String {
+    format!("{entry}#{topic}")
+}
+
+/// Whether a topic is told: a shared one in the told set, a per-entity one by this NPC.
+fn is_told(world: &World, topic: &Topic, npc: u64) -> bool {
+    let k = key(&topic.entry, &topic.id);
+    if topic.per_entity {
+        crate::access::read_as::<TopicsTold>(world, npc, "topics_told")
+            .is_some_and(|t| t.topics.contains(&k))
+    } else {
+        world
+            .try_resource::<ToldTopics>()
+            .is_some_and(|t| t.topics.contains(&k))
+    }
+}
+
+/// Marks a topic told by an NPC; a mark on an NPC that has none yet is a structural change.
+fn tell(world: &World, topic: &Topic, npc: u64, apply: &mut dyn FnMut(Change)) {
+    let k = key(&topic.entry, &topic.id);
+    if topic.per_entity {
+        let Some(e) = live(world, npc) else {
+            return;
+        };
+        match world.get_mut::<TopicsTold>(e) {
+            Some(mut marks) => {
+                if !marks.topics.contains(&k) {
+                    marks.topics.push(k);
+                }
+            }
+            None => apply(Box::new(move |world| {
+                world.insert(e, TopicsTold { topics: vec![k] });
+            })),
+        }
+    } else if let Some(mut told) = world.try_resource_mut::<ToldTopics>()
+        && !told.topics.contains(&k)
+    {
+        told.topics.push(k);
+    }
+}
+
+fn fns(world: &World) -> Option<Rc<LogicFns>> {
+    world.try_resource::<SharedLogic>().map(|l| l.0.clone())
+}
+
+fn holds(world: &World, c: Option<&CompiledCondition>, owner: u64) -> bool {
+    let Some(c) = c else {
+        return true;
+    };
+    let Some(fns) = fns(world) else {
+        return false;
+    };
+    let bound = [("speaker".to_owned(), RunValue::Entity(owner))];
+    eval(&c.tree, &WorldEnv::bound(world, &fns, &bound)) == RunValue::Bool(true)
+}
+
+/// Whether a topic would be offered for the owner now: its extra speakers are present, its
+/// condition holds, and it isn't told unless repeatable.
+fn offered(world: &World, topic: &Topic, owner: u64) -> bool {
+    topic
+        .with
+        .iter()
+        .all(|(s, _)| speaker_id(world, s).is_some_and(|id| present(world, id)))
+        && (topic.repeatable || !is_told(world, topic, owner))
+        && holds(world, topic.when.as_ref(), owner)
+}
+
+/// The topics the owner's menu offers now, in menu order.
+pub fn menu(world: &World, owner: u64) -> Vec<(String, String)> {
+    let Some(table) = world.try_resource::<Dialogues>().map(|d| d.0.clone()) else {
+        return Vec::new();
+    };
+    let Some(character) = world
+        .try_resource::<Streaming>()
+        .and_then(|s| s.entry_of(owner))
+        .filter(|e| e.kind == crate::define::CHARACTER_KIND)
+        .map(|e| e.id)
+    else {
+        return Vec::new();
+    };
+    table
+        .menus
+        .get(&character)
+        .into_iter()
+        .flatten()
+        .filter(|(e, t)| table.topic(e, t).is_some_and(|t| offered(world, t, owner)))
+        .cloned()
+        .collect()
+}
+
+/// Starts a conversation owned by an NPC, as `start_conversation` does (ENG-DLG, Starting a
+/// conversation). Returns whether it started. Engaging the owner is a structural change,
+/// applied by `apply`.
+pub fn start_conversation(world: &World, npc: u64, apply: &mut dyn FnMut(Change)) -> bool {
+    let running = world
+        .try_resource::<Conversation>()
+        .is_some_and(|c| c.active);
+    let absent = world
+        .try_resource::<Streaming>()
+        .is_none_or(|s| matches!(s.resolve(npc), Resolved::Gone | Resolved::Unknown));
+    if absent {
+        log::warn!("`start_conversation` did nothing: the entity {npc:#x} is absent");
+        return false;
+    }
+    let why = if running {
+        Some("a conversation runs")
+    } else if live(world, npc).is_none() {
+        Some("the NPC isn't live")
+    } else if live(world, npc).is_some_and(|e| world.has::<Inert>(e)) {
+        Some("the NPC is inert")
+    } else if !distance(world, npc).is_some_and(|d| d <= settings(world).distance) {
+        Some("the NPC is beyond the conversation distance")
+    } else {
+        None
+    };
+    if let Some(why) = why {
+        log::debug!("`start_conversation({npc:#x})` did nothing: {why}");
+        return false;
+    }
+    // The first opening topic in menu order that would be offered runs at once.
+    let opening = world.try_resource::<Dialogues>().and_then(|d| {
+        menu(world, npc)
+            .into_iter()
+            .find(|(e, t)| d.0.topic(e, t).is_some_and(|t| t.opening))
+    });
+    if let Some(mut c) = world.try_resource_mut::<Conversation>() {
+        *c = Conversation {
+            active: true,
+            owner: npc,
+            ..Conversation::default()
+        };
+        if let Some((entry, topic)) = opening {
+            c.entry = entry;
+            c.sub = topic.clone();
+            c.topic = topic;
+        }
+    }
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        *ui = ConversationUi::default();
+    }
+    if let Some(e) = live(world, npc) {
+        apply(Box::new(move |world| engage(world, e, CONVERSATION_REASON)));
+    }
+    true
+}
+
+/// Ends the running conversation, as the leave choice, `-> end`, and `end_conversation`
+/// do: no further element runs, and its participants are no longer engaged.
+pub fn end_conversation(world: &World, apply: &mut dyn FnMut(Change)) {
+    let Some(mut c) = world.try_resource_mut::<Conversation>() else {
+        return;
+    };
+    if !c.active {
+        return;
+    }
+    let participants: Vec<u64> = std::iter::once(c.owner)
+        .chain(c.speakers.iter().copied())
+        .collect();
+    *c = Conversation::default();
+    drop(c);
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        *ui = ConversationUi::default();
+    }
+    for id in participants {
+        if let Some(e) = live(world, id) {
+            apply(Box::new(move |world| {
+                disengage(world, e, CONVERSATION_REASON)
+            }));
+        }
+    }
+}
+
+/// Ends the conversation from game code.
+pub fn end_conversation_now(world: &mut World) {
+    let mut changes = Vec::new();
+    end_conversation(world, &mut |f| changes.push(f));
+    for f in changes {
+        f(world);
+    }
+}
+
+/// The index after element `i`'s subtree is done: past the rest of a choice group, or an
+/// `else` after an `if`; once a body ends, past the construct that holds it. `None` at the
+/// end of the topic or node.
+fn after(body: &[Element], i: usize) -> Option<usize> {
+    let d = body[i].depth;
+    let skip = |j: usize| (j + 1..body.len()).find(|&k| body[k].depth <= body[j].depth);
+    let mut k = skip(i);
+    match body[i].kind {
+        Kind::Choice => {
+            while let Some(n) = k.filter(|&n| body[n].depth == d && body[n].kind == Kind::Choice) {
+                k = skip(n);
+            }
+        }
+        Kind::If => {
+            if let Some(n) = k.filter(|&n| body[n].depth == d && body[n].kind == Kind::Else) {
+                k = skip(n);
+            }
+        }
+        _ => {}
+    }
+    match k {
+        Some(n) if body[n].depth == d => Some(n),
+        _ if d == 0 => None,
+        _ => {
+            let parent = (0..i).rev().find(|&p| body[p].depth + 1 == d)?;
+            after(body, parent)
+        }
+    }
+}
+
+/// Where a construct's body starts; `None` for an empty body.
+fn inside(body: &[Element], i: usize) -> Option<usize> {
+    body.get(i + 1)
+        .filter(|e| e.depth > body[i].depth)
+        .map(|_| i + 1)
+}
+
+/// The choices of the group that starts at `i`.
+fn group(body: &[Element], i: usize) -> Vec<usize> {
+    let d = body[i].depth;
+    let mut out = vec![i];
+    let mut j = i;
+    while let Some(n) = (j + 1..body.len()).find(|&k| body[k].depth <= d)
+        && body[n].depth == d
+        && body[n].kind == Kind::Choice
+    {
+        out.push(n);
+        j = n;
+    }
+    out
+}
+
+/// The most elements one step runs, against a loop of jumps that never waits.
+const MOST_ELEMENTS: usize = 10_000;
+
+/// One step of the runtime (ENG-DLG, Running a conversation): runs elements until a wait
+/// point and returns the effects of the `do` run it stopped at, for the caller to apply.
+pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Effect> {
+    let (Some(table), Some(fns)) = (
+        world.try_resource::<Dialogues>().map(|d| d.0.clone()),
+        fns(world),
+    ) else {
+        return Vec::new();
+    };
+    let Some(mut c) = world.try_resource::<Conversation>().map(|c| c.clone()) else {
+        return Vec::new();
+    };
+    if !c.active {
+        return Vec::new();
+    }
+    let (pick, advance, end, picks) = match world.try_resource_mut::<ConversationUi>() {
+        Some(mut ui) => (
+            ui.pick.take(),
+            std::mem::take(&mut ui.advance),
+            std::mem::take(&mut ui.end),
+            ui.picks.clone(),
+        ),
+        None => return Vec::new(),
+    };
+    if end {
+        end_conversation(world, apply);
+        return Vec::new();
+    }
+    let owner = c.owner;
+    let bound = [("speaker".to_owned(), RunValue::Entity(owner))];
+    let mut shown = None;
+    let mut effects = Vec::new();
+    let mut ended = false;
+    let topic_of = |c: &Conversation| table.topic(&c.entry, &c.topic).cloned();
+    for _ in 0..MOST_ELEMENTS {
+        // At the topic menu.
+        if c.entry.is_empty() {
+            if !c.waiting {
+                let offered = menu(world, owner);
+                let items = offered
+                    .iter()
+                    .filter_map(|(e, t)| table.topic(e, t))
+                    .map(|t| t.menu.clone())
+                    .collect();
+                let leave = settings(world).leave_text.unwrap_or_default();
+                let mut picks: Vec<Pick> = offered
+                    .into_iter()
+                    .map(|(e, t)| Pick::Topic(e, t))
+                    .collect();
+                picks.push(Pick::Leave);
+                shown = Some((Shown::Menu(items, leave), picks));
+                c.waiting = true;
+                break;
+            }
+            match pick.and_then(|n| picks.get(n)) {
+                Some(Pick::Leave) => {
+                    ended = true;
+                    break;
+                }
+                Some(Pick::Topic(entry, topic)) => {
+                    c.entry.clone_from(entry);
+                    c.sub.clone_from(topic);
+                    c.topic.clone_from(topic);
+                    c.node = false;
+                    c.at = 0;
+                    c.waiting = false;
+                    // Extra speakers take part from the first topic that names them.
+                    if let Some(t) = table.topic(entry, topic) {
+                        for (s, _) in &t.with {
+                            if let Some(id) = speaker_id(world, s)
+                                && id != owner
+                                && !c.speakers.contains(&id)
+                                && let Some(e) = live(world, id)
+                            {
+                                c.speakers.push(id);
+                                apply(Box::new(move |world| engage(world, e, CONVERSATION_REASON)));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ => break,
+            }
+        }
+        let body = if c.node {
+            table.node(&c.entry, &c.sub).cloned()
+        } else {
+            table.topic(&c.entry, &c.sub).map(|t| t.body.clone())
+        };
+        let Some(body) = body else {
+            // Its topic or node is gone: back to the menu.
+            c.entry.clear();
+            c.waiting = false;
+            continue;
+        };
+        let i = usize::try_from(c.at).unwrap_or(usize::MAX);
+        let Some(element) = body.get(i) else {
+            // The end of a topic or node: the topic is told, and the menu returns.
+            if let Some(t) = topic_of(&c) {
+                tell(world, &t, owner, apply);
+            }
+            c.entry.clear();
+            c.sub.clear();
+            c.topic.clear();
+            c.waiting = false;
+            continue;
+        };
+        let go = |c: &mut Conversation, next: Option<usize>| {
+            c.at = next.map_or(u64::MAX, |n| n as u64);
+            c.waiting = false;
+        };
+        match element.kind {
+            Kind::Line if !c.waiting => {
+                let by = match element.label.as_str() {
+                    "speaker" => Some(owner),
+                    "player" => world
+                        .try_resource::<Streaming>()
+                        .and_then(|s| s.player_id()),
+                    label => topic_of(&c)
+                        .and_then(|t| t.with.iter().find(|(_, l)| l == label).cloned())
+                        .and_then(|(s, _)| speaker_id(world, &s)),
+                };
+                shown = Some((
+                    Shown::Line {
+                        label: element.label.clone(),
+                        by,
+                        text: element.text.clone(),
+                        tag: element.tag.clone(),
+                    },
+                    Vec::new(),
+                ));
+                c.waiting = true;
+                break;
+            }
+            Kind::Line => {
+                if !advance {
+                    break;
+                }
+                go(&mut c, after(&body, i));
+            }
+            Kind::Choice if !c.waiting => {
+                let mut items = Vec::new();
+                let mut targets = Vec::new();
+                for g in group(&body, i) {
+                    let ok = element_holds(world, &fns, &body[g], &bound);
+                    if ok || body[g].shown {
+                        items.push((body[g].text.clone(), body[g].tag.clone(), ok));
+                        targets.push(if ok { Pick::Element(g) } else { Pick::Disabled });
+                    }
+                }
+                if !items.iter().any(|(_, _, ok)| *ok) {
+                    // No choice can be picked: the group is skipped.
+                    go(&mut c, after(&body, i));
+                    continue;
+                }
+                shown = Some((Shown::Choices(items), targets));
+                c.waiting = true;
+                break;
+            }
+            Kind::Choice => match pick.and_then(|n| picks.get(n)) {
+                Some(Pick::Element(g)) => {
+                    let g = *g;
+                    go(&mut c, inside(&body, g).or_else(|| after(&body, g)));
+                }
+                // A disabled choice, or none, is ignored.
+                _ => break,
+            },
+            Kind::If => {
+                if element_holds(world, &fns, element, &bound) {
+                    go(&mut c, inside(&body, i).or_else(|| after(&body, i)));
+                } else {
+                    let otherwise = (i + 1..body.len())
+                        .find(|&k| body[k].depth <= element.depth)
+                        .filter(|&k| body[k].depth == element.depth && body[k].kind == Kind::Else);
+                    match otherwise {
+                        Some(e) => go(&mut c, inside(&body, e).or_else(|| after(&body, e))),
+                        None => go(&mut c, after(&body, i)),
+                    }
+                }
+            }
+            Kind::Else => go(&mut c, after(&body, i)),
+            Kind::Do => {
+                // The run of consecutive `do` elements is queued, and the step stops.
+                let mut j = i;
+                while body
+                    .get(j)
+                    .is_some_and(|e| e.kind == Kind::Do && e.depth == element.depth)
+                {
+                    effects.extend(content_effects_bound(
+                        &format!("dialogue:{}", c.entry),
+                        &body[j].effects,
+                        &fns,
+                        &bound,
+                    ));
+                    j += 1;
+                }
+                if let Some(t) = topic_of(&c) {
+                    tell(world, &t, owner, apply);
+                }
+                go(&mut c, after(&body, j - 1));
+                break;
+            }
+            Kind::Jump => {
+                if element.target == "end" {
+                    if let Some(t) = topic_of(&c) {
+                        tell(world, &t, owner, apply);
+                    }
+                    ended = true;
+                    break;
+                }
+                c.sub.clone_from(&element.target);
+                c.node = true;
+                c.at = 0;
+                c.waiting = false;
+            }
+        }
+    }
+    if ended {
+        end_conversation(world, apply);
+        return effects;
+    }
+    if let Some(mut stored) = world.try_resource_mut::<Conversation>() {
+        *stored = c;
+    }
+    if let (Some((s, p)), Some(mut ui)) = (shown, world.try_resource_mut::<ConversationUi>()) {
+        ui.shown = s;
+        ui.picks = p;
+    }
+    effects
+}
+
+fn element_holds(
+    world: &World,
+    fns: &LogicFns,
+    element: &Element,
+    bound: &[(String, RunValue)],
+) -> bool {
+    element
+        .when
+        .as_ref()
+        .is_none_or(|c| eval(&c.tree, &WorldEnv::bound(world, fns, bound)) == RunValue::Bool(true))
+}
+
+/// Asks the runtime to end the conversation at its next step, as game code may from a
+/// system.
+pub fn request_end(world: &World) {
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        ui.end = true;
+    }
+}
+
+#[cfg(test)]
+mod tests;

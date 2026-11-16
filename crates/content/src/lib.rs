@@ -31,9 +31,9 @@ pub use cooked::{
 pub use index::{RootReport, check_root};
 pub use lines::LineIndex;
 pub use logic::{
-    Compiled, CompiledCondition, CompiledEffect, EffectSig, EntityName, Env, LogicError,
-    LogicRegistry, Names, PLACE_ENTITY_KIND, PLAYER_ENTITY, QuerySig, RunValue, Scope, Type,
-    compile_condition, compile_effect, eval, report_non_finite,
+    ArgCheckFn, Compiled, CompiledCondition, CompiledEffect, EffectSig, EntityName, Env,
+    LogicError, LogicRegistry, Names, PLACE_ENTITY_KIND, PLAYER_ENTITY, QuerySig, RunValue, Scope,
+    Type, compile_condition, compile_effect, eval, report_non_finite,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
 pub use parse::{
@@ -45,7 +45,7 @@ pub use reload::{
 };
 pub use schema::{
     CONDITION_KIND, CheckAllFn, CheckFn, CheckKindsFn, ContentKind, Field, FieldType, FormatFn,
-    KindError, KindRegistry, RESERVED_KEYS, Schema, VARS_KIND,
+    KindError, KindRegistry, MarkFn, RESERVED_KEYS, Schema, VARS_KIND,
 };
 pub use stack::{Layer, ModStatus, StackReport, validate_mods_over, validate_stack};
 pub use validate::{Checked, Validated, Variable, validate, validate_entries};

@@ -153,6 +153,7 @@ impl Sim {
         register_npc_logic(&mut logic, &mut fns);
         crate::timeskip::register_time_skip_logic(&mut logic, &mut fns);
         crate::quest::register_quest_logic(&mut logic, &mut fns);
+        crate::dialogue::register_dialogue_logic(&mut logic, &mut fns);
         crate::access::register_access_logic(&mut logic, &mut fns);
         // A test query: whether an entity's x is below a bound; it logs what it read.
         logic.query(
@@ -188,6 +189,14 @@ impl Sim {
                 register_simulation(w, &mut b, SimSettings::default());
                 crate::timeskip::register_time_skip(w, &mut b);
                 crate::quest::register_quests(w, &mut b);
+                crate::dialogue::register_conversations(
+                    w,
+                    &mut b,
+                    crate::dialogue::DialogueSettings {
+                        leave_text: Some("Goodbye.".to_owned()),
+                        ..Default::default()
+                    },
+                );
                 install_effects(w, &mut b);
                 w.insert_resource(shared);
                 w.insert_resource(WorldVars::default());
@@ -200,6 +209,10 @@ impl Sim {
         crate::quest::set_quests(
             &f.world,
             std::sync::Arc::new(crate::quest::QuestTable::of(f.all.values())),
+        );
+        crate::dialogue::set_dialogues(
+            &f.world,
+            std::sync::Arc::new(crate::dialogue::DialogueTable::of(f.all.values())),
         );
         Self {
             f,

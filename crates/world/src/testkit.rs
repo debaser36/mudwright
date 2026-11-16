@@ -194,8 +194,9 @@ impl Fixture {
     }
 }
 
-/// Validates test content in the regions `vale` and `cave`, with its definitions.
-fn validated(
+/// Validates test content in the regions `vale` and `cave`, with its definitions. Text after
+/// a line `#!dlg`, a TOML comment, is a dialogue file of its own.
+pub(crate) fn validate_content(
     world: &World,
     places: &str,
     logic: &LogicRegistry,
@@ -207,16 +208,33 @@ fn validated(
     register_world_kinds(&mut kinds, Arc::new(NoBounds));
     let entity_kinds = crate::define::EntityKinds::new(crate::define::ComponentTypes::of(world));
     entity_kinds.register(&mut kinds);
-    let files = vec![
-        (
-            "r.toml".to_owned(),
-            "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
-        ),
-        ("p.toml".to_owned(), places.to_owned()),
-    ];
+    let mut files = vec![(
+        "r.toml".to_owned(),
+        "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
+    )];
+    match places.split_once("\n#!dlg\n") {
+        Some((toml, dlg)) => {
+            files.push(("p.toml".to_owned(), toml.to_owned()));
+            files.push(("d.dlg".to_owned(), dlg.to_owned()));
+        }
+        None => files.push(("p.toml".to_owned(), places.to_owned())),
+    }
     let v = validate(&files, &kinds, logic);
-    assert!(v.errors.is_empty(), "{:?}", v.errors);
     let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
+    (v, definitions)
+}
+
+/// As [`validate_content`], for content that must be valid.
+fn validated(
+    world: &World,
+    places: &str,
+    logic: &LogicRegistry,
+) -> (
+    mudwright_content::Validated,
+    Arc<crate::define::Definitions>,
+) {
+    let (v, definitions) = validate_content(world, places, logic);
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
     (v, definitions)
 }
 

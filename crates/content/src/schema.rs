@@ -170,12 +170,18 @@ pub type CheckKindsFn =
 pub type FormatFn =
     std::sync::Arc<dyn Fn(&str, &str, &KindRegistry) -> crate::parse::ParsedFile + Send + Sync>;
 
+/// The marks a kind gives its entry's sub-entries, as (sub-entry ID, mark), for argument
+/// checks (see [`crate::LogicRegistry::check_arg`]).
+pub type MarkFn =
+    std::sync::Arc<dyn Fn(&crate::parse::Entry) -> Vec<(String, String)> + Send + Sync>;
+
 /// The content kind registry, complete after startup.
 #[derive(Default)]
 pub struct KindRegistry {
     kinds: Vec<ContentKind>,
     formats: Vec<(String, FormatFn)>,
     checks_root: Vec<(String, CheckAllFn)>,
+    sub_marks: Vec<(String, MarkFn)>,
     checks_across: Vec<(String, CheckAllFn)>,
     checks_kinds: Vec<CheckKindsFn>,
     bound: Vec<(String, Vec<(String, crate::logic::Type)>)>,
@@ -290,6 +296,19 @@ impl KindRegistry {
     }
 
     /// Adds a check across the entries of every kind.
+    /// Registers the marks a kind gives sub-entries, collected with the index (stage 3).
+    pub fn register_sub_marks(&mut self, kind: &str, marks: MarkFn) {
+        self.sub_marks.push((kind.to_owned(), marks));
+    }
+
+    /// The mark functions of a kind.
+    pub fn sub_marks(&self, kind: &str) -> impl Iterator<Item = &MarkFn> {
+        self.sub_marks
+            .iter()
+            .filter(move |(k, _)| k == kind)
+            .map(|(_, f)| f)
+    }
+
     /// Registers a check across one content root's entries of a kind, for a rule that holds
     /// within a root, such as unique line tags (ENG-DLG, Line tags). It runs with stage 3,
     /// once per root, and an entry it reports is invalid.

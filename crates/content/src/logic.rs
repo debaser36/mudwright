@@ -68,11 +68,31 @@ pub struct EffectSig {
     pub params: Vec<Type>,
 }
 
+/// A check of a literal sub-entry argument of a query function or effect type, beyond its
+/// type, such as `told` naming a shared topic: given the argument's kind, entry, and
+/// sub-entry, and the index, the error message if it doesn't fit.
+pub type ArgCheckFn =
+    std::sync::Arc<dyn Fn(&str, &str, &str, &Names) -> Option<String> + Send + Sync>;
+
+#[derive(Clone)]
+struct ArgCheck {
+    function: String,
+    param: usize,
+    check: ArgCheckFn,
+}
+
+impl std::fmt::Debug for ArgCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ArgCheck({}, {})", self.function, self.param)
+    }
+}
+
 /// The query functions and effect types the engine and the game register (ENG-ARCH-009).
 #[derive(Debug, Clone, Default)]
 pub struct LogicRegistry {
     queries: Vec<QuerySig>,
     effects: Vec<EffectSig>,
+    arg_checks: Vec<ArgCheck>,
 }
 
 impl LogicRegistry {
@@ -112,6 +132,17 @@ impl LogicRegistry {
 
     fn effect_index(&self, name: &str) -> Option<usize> {
         self.effects.iter().position(|e| e.name == name)
+    }
+
+    /// Registers a check of a query function's or effect type's sub-entry parameter, run
+    /// wherever a call passes a literal sub-entry there, in any kind; its error points at
+    /// the argument.
+    pub fn check_arg(&mut self, function: &str, param: usize, check: ArgCheckFn) {
+        self.arg_checks.push(ArgCheck {
+            function: function.to_owned(),
+            param,
+            check,
+        });
     }
 
     /// A query function's signature by index.
@@ -221,6 +252,18 @@ pub struct Names {
     pub named: Vec<String>,
     /// Unique entries by entry ID, with their kinds.
     pub unique: BTreeMap<String, String>,
+    /// Marks that their kinds give sub-entries, such as a topic's `per_entity`, by kind,
+    /// entry, and sub-entry.
+    pub marks: BTreeMap<(String, String, String), Vec<String>>,
+}
+
+impl Names {
+    /// Whether a sub-entry carries a mark.
+    pub fn marked(&self, kind: &str, entry: &str, sub: &str, mark: &str) -> bool {
+        self.marks
+            .get(&(kind.to_owned(), entry.to_owned(), sub.to_owned()))
+            .is_some_and(|m| m.iter().any(|x| x == mark))
+    }
 }
 
 /// The entry a condition belongs to.
@@ -469,6 +512,30 @@ impl Compiler<'_> {
         }
     }
 
+    /// An argument, with the checks registered for its parameter.
+    fn checked_arg(
+        &mut self,
+        function: &str,
+        param: usize,
+        node: &Node,
+        want: &Type,
+    ) -> Result<Compiled, LogicError> {
+        let c = self.arg(node, want)?;
+        if let Compiled::SubEntry { kind, entry, sub } = &c {
+            for check in self
+                .logic
+                .arg_checks
+                .iter()
+                .filter(|k| k.function == function && k.param == param)
+            {
+                if let Some(message) = (check.check)(kind, entry, sub, self.names) {
+                    return err(node.at, message);
+                }
+            }
+        }
+        Ok(c)
+    }
+
     fn call(
         &mut self,
         name: &str,
@@ -490,8 +557,8 @@ impl Compiler<'_> {
             );
         }
         let mut out = Vec::new();
-        for (a, p) in args.iter().zip(&sig.params) {
-            out.push(self.arg(a, p)?);
+        for (i, (a, p)) in args.iter().zip(&sig.params).enumerate() {
+            out.push(self.checked_arg(name, i, a, p)?);
         }
         Ok((
             Compiled::Call {
@@ -758,8 +825,8 @@ pub fn compile_effect(
                 );
             }
             let mut out = Vec::new();
-            for (a, p) in args.iter().zip(&sig.params) {
-                out.push(c.arg(a, p)?);
+            for (i, (a, p)) in args.iter().zip(&sig.params).enumerate() {
+                out.push(c.checked_arg(name, i, a, p)?);
             }
             Ok(CompiledEffect::Call {
                 effect: index,

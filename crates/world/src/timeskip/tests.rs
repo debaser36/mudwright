@@ -319,3 +319,20 @@ fn a_skip_derives_every_listed_npc_in_its_slices() {
     assert_eq!(live(&s), 30);
     assert_eq!(s.at(farm[0]), Vec3::new(400.0, 0.0, 5.0));
 }
+
+#[test]
+fn a_computed_amount_below_0_skips_nothing_and_a_huge_one_saturates() {
+    let mut s = Sim::new(&region(GUARD, ROLES, ""));
+    crate::testkit::logs::start();
+    skip(&mut s, -5, 0);
+    assert!(!settling(&mut s));
+    let warned = crate::testkit::logs::at(log::Level::Warn);
+    assert!(
+        warned.iter().any(|w| w.contains("negative amount -5")),
+        "{warned:?}"
+    );
+    let day = s.f.world.resource::<Clock>().day;
+    skip(&mut s, i64::MAX, i64::MAX);
+    s.tick();
+    assert!(s.f.world.resource::<Clock>().day > day + 1_000_000);
+}

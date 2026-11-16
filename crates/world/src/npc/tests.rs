@@ -320,6 +320,52 @@ impl Sim {
     }
 }
 
+/// Moves a test NPC to a distance along x from the player at z = 500.
+fn put(s: &mut Sim, e: Entity, x: f32) {
+    s.f.world.get_mut::<Transform>(e).unwrap().translation = Vec3::new(x, 0.0, 500.0);
+}
+
+// req: ENG-SIM-013, ENG-SIM-016
+#[test]
+fn the_selection_system_holds_levels_against_oscillation_over_60_s() {
+    use std::f32::consts::TAU;
+    let mut s = Sim::new(&region(GUARD, ROLES, ""));
+    s.player(Vec3::new(0.0, 0.0, 500.0));
+    // 49 NPCs well inside the radius, and two around 50th place, oscillating ±1 m at 1 Hz
+    // out of phase, every tick for 60 s.
+    let at = |i: u64| if i < 49 { (i + 1) as f32 * 0.5 } else { 30.0 };
+    let crowd = s.crowd(51, at);
+    for (i, (_, e)) in crowd.iter().enumerate() {
+        put(&mut s, *e, at(i as u64));
+    }
+    s.tick();
+    let first = s.full();
+    assert_eq!(first.len(), 50);
+    for tick in 1..=3600 {
+        let phase = (tick as f32 / 60.0 * TAU).sin();
+        put(&mut s, crowd[49].1, 30.0 + phase);
+        put(&mut s, crowd[50].1, 30.0 - phase);
+        s.tick();
+        assert_eq!(s.full(), first, "tick {tick}");
+    }
+    // With room in the budget, one NPC oscillating ±1 m around the radius stays fully
+    // simulated, and drops to reduced 6 m past it.
+    let mut s = Sim::new(&region(GUARD, ROLES, ""));
+    s.player(Vec3::new(0.0, 0.0, 500.0));
+    let (id, e) = s.crowd(1, |_| 39.0)[0];
+    put(&mut s, e, 39.0);
+    s.tick();
+    assert!(s.full().contains(&id));
+    for tick in 1..=3600 {
+        put(&mut s, e, 40.0 + (tick as f32 / 60.0 * TAU).sin());
+        s.tick();
+        assert!(s.full().contains(&id), "tick {tick}");
+    }
+    put(&mut s, e, 46.0);
+    s.ticks(15);
+    assert!(!s.full().contains(&id), "6 m past the radius");
+}
+
 // req: ENG-SIM-015
 #[test]
 fn an_engaged_npc_is_fully_simulated_by_the_next_tick() {
@@ -561,6 +607,8 @@ fn a_live_npcs_plan_is_rechecked_at_period_changes_and_refreshes_only() {
     set_var(&mut s, "festival", true);
     s.ticks(120);
     assert!(on_plan(&mut s, "normal"));
+    let rechecks = |s: &Sim| s.f.world.resource::<SimState>().rechecks;
+    assert_eq!(rechecks(&s), 1, "only its first update");
     s.effect("refresh_routine", vec![entity(guard_id())]);
     s.tick();
     assert!(on_plan(&mut s, "festival"));
@@ -584,8 +632,8 @@ fn a_live_npcs_plan_is_rechecked_at_period_changes_and_refreshes_only() {
         on_plan(&mut s, "festival"),
         "rechecked at the period change"
     );
-    let rechecks = s.f.world.resource::<SimState>().rechecks;
-    assert!(rechecks <= 8, "{rechecks} rechecks: at no other time");
+    // Its first update, three refreshes, and the period change: at no other time.
+    assert_eq!(rechecks(&s), 5);
     // An unloaded NPC shows the new plan at once.
     s.f.update(5000.0);
     s.f.settle();
@@ -914,8 +962,20 @@ mod unloaded {
     // req: ENG-SIM-026
     #[test]
     fn derivation_changes_no_state_for_an_npc_it_hasnt_moved_into_a_loaded_area() {
-        // 100 NPCs on the farm, which the player never comes near, over a full day.
-        let mut s = sim_at(&crowded(100), 6, 0);
+        // 100 NPCs between the farm and a camp far west, which the player never comes near,
+        // over a full day. Their route crosses work, so they are on its visitor list and
+        // derived all day.
+        let content = crowded(100).replace(
+            "post = \"work#desk\", bed = \"barn\"",
+            "post = \"west#camp\", bed = \"barn\"",
+        ) + &place(
+            "west",
+            -2000.0,
+            "load_distance = 50\n",
+            "{ id = \"camp\", position = [-2000, 0, 0] }",
+            "tex/other",
+        );
+        let mut s = sim_at(&content, 6, 0);
         s.player(Vec3::new(400.0, 0.0, 0.0));
         visit(&mut s, 400.0);
         set_clock_rate_hook(&s.f.world, 2880);
@@ -925,9 +985,10 @@ mod unloaded {
         let farm: Vec<u64> = (0..100)
             .map(|i| placed_id("farm", &format!("f{i}")))
             .collect();
-        // They walk to work and arrive there as the day goes on; the ones that never came
-        // within the arrival distance have no entry and no stored state.
+        // At this rate each period's walk covers about 44 m from its first marker, so none
+        // comes within the arrival distance: none has an entry or stored state.
         let untouched: Vec<&u64> = farm.iter().filter(|id| !is_live(&s, **id)).collect();
+        assert_eq!(untouched.len(), 100);
         for id in &untouched {
             assert!(!state.area_record.contains_key(*id));
             assert!(state.entities().all(|r| r.id != **id));

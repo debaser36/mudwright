@@ -97,8 +97,8 @@ impl Clock {
 
     /// Moves the clock forward by clock milliseconds, into the following days.
     pub fn add_ms(&mut self, ms: u64, settings: &ClockSettings) {
-        let total = self.ms + ms;
-        self.day += total / settings.day_ms();
+        let total = self.ms.saturating_add(ms);
+        self.day = self.day.saturating_add(total / settings.day_ms());
         self.ms = total % settings.day_ms();
     }
 

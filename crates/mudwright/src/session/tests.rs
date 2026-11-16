@@ -2119,15 +2119,16 @@ mod clock {
             }
             if h.state() == StateId::HOLD {
                 held += 1;
+                assert_eq!(h.clock(), before, "frame {held} in Hold");
             }
         }
         assert_eq!(h.state(), StateId::PLAY);
         assert!(held > 0, "frames passed in Hold");
         let s = h.session.borrow();
         assert_eq!(s.regions().unwrap().region(), "cave");
-        // The frame that left Hold may have run its tick; nothing ran before it.
+        // Only the frame that left Hold may have run its one tick, of 500 clock ms.
         let after = *s.world.resource::<mudwright_world::Clock>();
-        assert!(after.ms - before.ms <= 500 * 4, "{before:?} -> {after:?}");
+        assert!(after.ms - before.ms <= 500, "{before:?} -> {after:?}");
         assert_eq!(
             s.world.resource::<mudwright_world::WorldVars>().0["quest.q.step"],
             mudwright_content::RunValue::Int(4)

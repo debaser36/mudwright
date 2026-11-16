@@ -209,11 +209,18 @@ pub fn register_time_skip_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
     }));
     logic.effect("advance_clock", vec![Type::Amount, Type::Amount]);
     fns.effects.push(Rc::new(|args, cx| {
+        // A computed amount below 0 skips nothing, with a warning; a huge one saturates.
         let part = |i: usize| match args.get(i) {
-            Some(RunValue::Int(n)) => u64::try_from(*n).unwrap_or(0),
+            Some(RunValue::Int(n)) => u64::try_from(*n).unwrap_or_else(|_| {
+                log::warn!("`advance_clock` got the negative amount {n}; it counts as 0");
+                0
+            }),
             _ => 0,
         };
-        skip_time(cx.world, part(0) * MS_PER_HOUR + part(1) * MS_PER_MINUTE);
+        let ms = part(0)
+            .saturating_mul(MS_PER_HOUR)
+            .saturating_add(part(1).saturating_mul(MS_PER_MINUTE));
+        skip_time(cx.world, ms);
     }));
 }
 

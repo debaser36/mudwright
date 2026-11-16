@@ -338,12 +338,14 @@ fn check_ids(entries: &[&Entry], derive: &IdFn) -> Vec<KindError> {
                         at: Some(at),
                         message: message(&this, &that),
                         also: Vec::new(),
+                        file: None,
                     });
                     out.push(KindError {
                         id: other_entry.clone(),
                         at: Some(*other_at),
                         message: message(&that, &this),
                         also: Vec::new(),
+                        file: None,
                     });
                 }
                 None => {
@@ -383,6 +385,7 @@ fn check_transitions(entries: &[&Entry]) -> Vec<KindError> {
                         "the transition targets `{target}`, which is no placed entity of a place in the region `{region}`"
                     ),
                     also: Vec::new(),
+                    file: None,
                 });
             }
         }

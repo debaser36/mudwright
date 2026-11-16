@@ -84,6 +84,28 @@ impl Pipeline<'_> {
         message
     }
 
+    /// As [`Self::fail`], with the offset in another file than the entry's own, if given.
+    fn fail_in(
+        &mut self,
+        entry: &Entry,
+        file: Option<&str>,
+        offset: Option<usize>,
+        message: String,
+    ) {
+        let Some(file) = file.filter(|f| *f != entry.file && self.texts.contains_key(f)) else {
+            self.fail(entry, offset, message);
+            return;
+        };
+        let position = self.position(file, offset.unwrap_or(0));
+        self.errors
+            .entry((entry.kind.clone(), entry.id.clone()))
+            .or_default()
+            .push(ContentError {
+                location: ContentLocation::new(file, position, &entry.id),
+                message,
+            });
+    }
+
     fn fail(&mut self, entry: &Entry, offset: Option<usize>, message: String) {
         // An entry read from a package has no source text: its key path stands in.
         let position = match offset {
@@ -542,7 +564,7 @@ pub fn validate_entries(
         for (kind, e) in found {
             if let Some(c) = checked.get(&(kind, e.id.clone())) {
                 let message = p.also(&e);
-                p.fail(&c.entry, e.at, message);
+                p.fail_in(&c.entry, e.file.as_deref(), e.at, message);
             }
         }
     }
@@ -555,7 +577,7 @@ pub fn validate_entries(
         for e in check(&entries) {
             if let Some(c) = checked.get(&(kind.to_owned(), e.id.clone())) {
                 let message = p.also(&e);
-                p.fail(&c.entry, e.at, message);
+                p.fail_in(&c.entry, e.file.as_deref(), e.at, message);
             }
         }
     }

@@ -338,6 +338,7 @@ pub fn check_items(
                     at: Some(at),
                     message,
                     also: Vec::new(),
+                    file: None,
                 },
             ));
         };
@@ -391,6 +392,7 @@ pub fn check_items(
                         .map(|v| v.span.start),
                     message,
                     also: Vec::new(),
+                    file: None,
                 },
             ));
         }
@@ -419,6 +421,7 @@ pub fn check_items(
                         at: Some(at),
                         message,
                         also: Vec::new(),
+                        file: None,
                     },
                 ));
             };

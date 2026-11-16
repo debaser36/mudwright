@@ -71,6 +71,8 @@ pub struct Topic {
     pub entry: String,
     /// Its ID.
     pub id: String,
+    /// `<entry>#<topic>`, as told marks name it.
+    pub key: String,
     /// The character entry it is offered for.
     pub character: String,
     /// Its condition.
@@ -94,10 +96,10 @@ pub struct Topic {
 /// The current dialogue entries, compiled: topics by character, and every body.
 #[derive(Debug, Clone, Default)]
 pub struct DialogueTable {
-    topics: BTreeMap<(String, String), Topic>,
+    topics: BTreeMap<(String, String), Arc<Topic>>,
     nodes: BTreeMap<(String, String), Vec<Element>>,
     /// Each character entry's topics in menu order.
-    menus: BTreeMap<String, Vec<(String, String)>>,
+    menus: BTreeMap<String, Vec<Arc<Topic>>>,
 }
 
 fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -196,9 +198,10 @@ impl DialogueTable {
                         .map(|w| (text(w, "speaker"), text(w, "label")))
                         .collect(),
                     body: body(c, &path, t),
+                    key: key(entry, &id),
                     id: id.clone(),
                 };
-                table.topics.insert((entry.clone(), id), topic);
+                table.topics.insert((entry.clone(), id), Arc::new(topic));
             }
             for n in list(&c.entry.fields, "nodes") {
                 let id = text(n, "id");
@@ -206,31 +209,29 @@ impl DialogueTable {
                 table.nodes.insert((entry.clone(), id), nodes);
             }
         }
-        let mut menus: BTreeMap<String, Vec<&Topic>> = BTreeMap::new();
+        let mut menus: BTreeMap<String, Vec<Arc<Topic>>> = BTreeMap::new();
         for t in table.topics.values() {
-            menus.entry(t.character.clone()).or_default().push(t);
+            menus
+                .entry(t.character.clone())
+                .or_default()
+                .push(t.clone());
         }
-        table.menus = menus
-            .into_iter()
-            .map(|(character, mut topics)| {
-                // `order`, then entry ID, then topic ID (ENG-DLG-002).
-                topics.sort_by(|a, b| (a.order, &a.entry, &a.id).cmp(&(b.order, &b.entry, &b.id)));
-                let keys = topics
-                    .iter()
-                    .map(|t| (t.entry.clone(), t.id.clone()))
-                    .collect();
-                (character, keys)
-            })
-            .collect();
+        for topics in menus.values_mut() {
+            // `order`, then entry ID, then topic ID (ENG-DLG-002).
+            topics.sort_by(|a, b| (a.order, &a.entry, &a.id).cmp(&(b.order, &b.entry, &b.id)));
+        }
+        table.menus = menus;
         table
     }
 
     /// A topic by entry and ID.
     pub fn topic(&self, entry: &str, id: &str) -> Option<&Topic> {
-        self.topics.get(&(entry.to_owned(), id.to_owned()))
+        self.topics
+            .get(&(entry.to_owned(), id.to_owned()))
+            .map(|t| &**t)
     }
 
-    fn node(&self, entry: &str, id: &str) -> Option<&Vec<Element>> {
+    pub(super) fn node(&self, entry: &str, id: &str) -> Option<&Vec<Element>> {
         self.nodes.get(&(entry.to_owned(), id.to_owned()))
     }
 }
@@ -349,10 +350,10 @@ pub struct ConversationUi {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LineTime {
-    elapsed: std::time::Duration,
-    clip: Option<std::time::Duration>,
-    reading: std::time::Duration,
+pub(super) struct LineTime {
+    pub(super) elapsed: std::time::Duration,
+    pub(super) clip: Option<std::time::Duration>,
+    pub(super) reading: std::time::Duration,
 }
 
 /// The voice clip of a line, for the audio layer: sent when a line with a clip starts, and
@@ -388,6 +389,7 @@ pub fn pass_line_time(world: &World, dt: std::time::Duration) {
     {
         line.elapsed += dt;
     }
+    super::bark::pass_bark_time(world, dt);
 }
 
 #[derive(Debug, Clone)]
@@ -422,7 +424,7 @@ pub fn shown(world: &World) -> Shown {
 }
 
 /// The persistent ID's live entity, if it is live.
-fn live(world: &World, id: u64) -> Option<mudwright_ecs::Entity> {
+pub(super) fn live(world: &World, id: u64) -> Option<mudwright_ecs::Entity> {
     match world.try_resource::<Streaming>()?.resolve(id) {
         Resolved::Live(e) if world.is_alive(e) => Some(e),
         _ => None,
@@ -438,7 +440,7 @@ fn distance(world: &World, id: u64) -> Option<f32> {
     Some(at.distance(p))
 }
 
-fn settings(world: &World) -> DialogueSettings {
+pub(super) fn settings(world: &World) -> DialogueSettings {
     world
         .try_resource::<DialogueSettings>()
         .map(|s| s.clone())
@@ -470,22 +472,9 @@ fn key(entry: &str, topic: &str) -> String {
     format!("{entry}#{topic}")
 }
 
-/// Whether a topic is told: a shared one in the told set, a per-entity one by this NPC.
-fn is_told(world: &World, topic: &Topic, npc: u64) -> bool {
-    let k = key(&topic.entry, &topic.id);
-    if topic.per_entity {
-        crate::access::read_as::<TopicsTold>(world, npc, "topics_told")
-            .is_some_and(|t| t.topics.contains(&k))
-    } else {
-        world
-            .try_resource::<ToldTopics>()
-            .is_some_and(|t| t.topics.contains(&k))
-    }
-}
-
 /// Marks a topic told by an NPC; a mark on an NPC that has none yet is a structural change.
 fn tell(world: &World, topic: &Topic, npc: u64, apply: &mut dyn FnMut(Change)) {
-    let k = key(&topic.entry, &topic.id);
+    let k = topic.key.clone();
     if topic.per_entity {
         let Some(e) = live(world, npc) else {
             return;
@@ -507,35 +496,38 @@ fn tell(world: &World, topic: &Topic, npc: u64, apply: &mut dyn FnMut(Change)) {
     }
 }
 
-fn fns(world: &World) -> Option<Rc<LogicFns>> {
+pub(super) fn fns(world: &World) -> Option<Rc<LogicFns>> {
     world.try_resource::<SharedLogic>().map(|l| l.0.clone())
 }
 
-fn holds(world: &World, c: Option<&CompiledCondition>, owner: u64) -> bool {
-    let Some(c) = c else {
-        return true;
-    };
-    let Some(fns) = fns(world) else {
-        return false;
-    };
-    let bound = [("speaker".to_owned(), RunValue::Entity(owner))];
-    eval(&c.tree, &WorldEnv::bound(world, &fns, &bound)) == RunValue::Bool(true)
-}
-
 /// Whether a topic would be offered for the owner now: its extra speakers are present, its
-/// condition holds, and it isn't told unless repeatable.
-fn offered(world: &World, topic: &Topic, owner: u64) -> bool {
-    topic
-        .with
-        .iter()
-        .all(|(s, _)| speaker_id(world, s).is_some_and(|id| present(world, id)))
-        && (topic.repeatable || !is_told(world, topic, owner))
-        && holds(world, topic.when.as_ref(), owner)
+/// condition holds, and it isn't told unless repeatable. `marks` are the owner's per-entity
+/// marks, read once per menu.
+fn offered(world: &World, topic: &Topic, env: &WorldEnv<'_>, marks: Option<&TopicsTold>) -> bool {
+    let told = if topic.per_entity {
+        marks.is_some_and(|m| m.topics.contains(&topic.key))
+    } else {
+        world
+            .try_resource::<ToldTopics>()
+            .is_some_and(|t| t.topics.contains(&topic.key))
+    };
+    (topic.repeatable || !told)
+        && topic
+            .with
+            .iter()
+            .all(|(s, _)| speaker_id(world, s).is_some_and(|id| present(world, id)))
+        && topic
+            .when
+            .as_ref()
+            .is_none_or(|c| eval(&c.tree, env) == RunValue::Bool(true))
 }
 
 /// The topics the owner's menu offers now, in menu order.
-pub fn menu(world: &World, owner: u64) -> Vec<(String, String)> {
-    let Some(table) = world.try_resource::<Dialogues>().map(|d| d.0.clone()) else {
+pub(super) fn offered_topics(world: &World, owner: u64) -> Vec<Arc<Topic>> {
+    let (Some(table), Some(fns)) = (
+        world.try_resource::<Dialogues>().map(|d| d.0.clone()),
+        fns(world),
+    ) else {
         return Vec::new();
     };
     let Some(character) = world
@@ -546,13 +538,24 @@ pub fn menu(world: &World, owner: u64) -> Vec<(String, String)> {
     else {
         return Vec::new();
     };
+    let bound = [("speaker".to_owned(), RunValue::Entity(owner))];
+    let env = WorldEnv::bound(world, &fns, &bound);
+    let marks = crate::access::read_as::<TopicsTold>(world, owner, "topics_told");
     table
         .menus
         .get(&character)
         .into_iter()
         .flatten()
-        .filter(|(e, t)| table.topic(e, t).is_some_and(|t| offered(world, t, owner)))
+        .filter(|t| offered(world, t, &env, marks.as_ref()))
         .cloned()
+        .collect()
+}
+
+/// The topics the owner's menu offers now, in menu order, as (entry, topic).
+pub fn menu(world: &World, owner: u64) -> Vec<(String, String)> {
+    offered_topics(world, owner)
+        .iter()
+        .map(|t| (t.entry.clone(), t.id.clone()))
         .collect()
 }
 
@@ -607,6 +610,8 @@ pub fn start_conversation(world: &World, npc: u64, apply: &mut dyn FnMut(Change)
         *ui = ConversationUi::default();
     }
     if let Some(e) = live(world, npc) {
+        // A bark the owner was speaking is cut off.
+        super::bark::cut(world, e, apply);
         take_part(e, settings(world).detention, apply);
     }
     true
@@ -661,7 +666,7 @@ pub fn end_conversation_now(world: &mut World) {
 /// The index after element `i`'s subtree is done: past the rest of a choice group, or an
 /// `else` after an `if`; once a body ends, past the construct that holds it. `None` at the
 /// end of the topic or node.
-fn after(body: &[Element], i: usize) -> Option<usize> {
+pub(super) fn after(body: &[Element], i: usize) -> Option<usize> {
     let d = body[i].depth;
     let skip = |j: usize| (j + 1..body.len()).find(|&k| body[k].depth <= body[j].depth);
     let mut k = skip(i);
@@ -689,7 +694,7 @@ fn after(body: &[Element], i: usize) -> Option<usize> {
 }
 
 /// Where a construct's body starts; `None` for an empty body.
-fn inside(body: &[Element], i: usize) -> Option<usize> {
+pub(super) fn inside(body: &[Element], i: usize) -> Option<usize> {
     body.get(i + 1)
         .filter(|e| e.depth > body[i].depth)
         .map(|_| i + 1)
@@ -767,16 +772,12 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
         // At the topic menu.
         if c.entry.is_empty() {
             if !c.waiting {
-                let offered = menu(world, owner);
-                let items = offered
-                    .iter()
-                    .filter_map(|(e, t)| table.topic(e, t))
-                    .map(|t| t.menu.clone())
-                    .collect();
+                let offered = offered_topics(world, owner);
+                let items = offered.iter().map(|t| t.menu.clone()).collect();
                 let leave = settings.leave_text.clone().unwrap_or_default();
                 let mut picks: Vec<Pick> = offered
-                    .into_iter()
-                    .map(|(e, t)| Pick::Topic(e, t))
+                    .iter()
+                    .map(|t| Pick::Topic(t.entry.clone(), t.id.clone()))
                     .collect();
                 picks.push(Pick::Leave);
                 shown = Some((Shown::Menu(items, leave), picks));

@@ -454,6 +454,7 @@ impl EntityKinds {
                                 at: Some(at),
                                 message,
                                 also: Vec::new(),
+                                file: None,
                             },
                         ));
                     }
@@ -725,6 +726,7 @@ fn check_kinds(
                         at: Some(d.span.start),
                         message,
                         also: Vec::new(),
+                        file: None,
                     },
                 )
             };
@@ -754,6 +756,7 @@ fn check_kinds(
                 at: id_at(e),
                 message,
                 also: Vec::new(),
+                file: None,
             },
         )
     };

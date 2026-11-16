@@ -893,3 +893,204 @@ fn the_skip_command_ends_the_line_at_once_and_stops_its_clip() {
         })
     );
 }
+
+const BARKS: &str = r#"dialogue bk
+node call
+  speaker: Twenty characters ok
+  if true
+    speaker: And twenty more, yes
+node choice_node
+  speaker: Hi.
+  choice "x"
+    speaker: y
+node jump_node
+  -> call
+node do_node
+  do vars.world.asked = true
+node label_node
+  player: Hi.
+topic hi for smith
+  menu "Hi"
+  speaker: Hello.
+"#;
+
+fn barking(s: &Sim, id: u64) -> bool {
+    s.f.world.has::<crate::dialogue::Barking>(s.live(id))
+}
+
+fn bark(s: &mut Sim, id: u64) {
+    s.effect(
+        "say",
+        vec![
+            RunValue::Entity(id),
+            RunValue::SubEntry("dialogue".into(), "bk".into(), "call".into()),
+        ],
+    );
+}
+
+// req: ENG-DLG-032, ENG-DLG-047
+#[test]
+fn say_plays_a_node_as_a_bark_on_its_own_without_engaging_or_detaining() {
+    let mut s = talk(BARKS);
+    s.f.world.resource_mut::<DialogueSettings>().detention = true;
+    assert_eq!(
+        s.f.world.resource::<DialogueSettings>().advance,
+        LineAdvance::Wait
+    );
+    bark(&mut s, smith());
+    let e = s.live(smith());
+    let mut lines: Vec<String> = Vec::new();
+    let mut frames = 0;
+    while barking(&s, smith()) && frames < 1000 {
+        frame(&mut s);
+        frames += 1;
+        for (npc, text, _) in crate::dialogue::barks(&s.f.world) {
+            assert_eq!(npc, smith());
+            if lines.last() != Some(&text) {
+                lines.push(text);
+            }
+        }
+        assert!(!s.f.world.has::<Engaged>(e));
+        assert!(!s.f.world.has::<crate::npc::Detained>(e));
+    }
+    assert_eq!(lines, ["Twenty characters ok", "And twenty more, yes"]);
+    // Two lines of 20 characters, 2 s each, with no input.
+    assert!((239..=242).contains(&frames), "{frames} frames");
+}
+
+// req: ENG-DLG-033
+#[test]
+fn a_say_naming_a_node_that_cant_be_a_bark_is_invalid_at_the_offending_element() {
+    let s = talk(BARKS);
+    let mut quests = String::new();
+    for (i, node) in ["choice_node", "jump_node", "do_node", "label_node"]
+        .iter()
+        .enumerate()
+    {
+        quests.push_str(&format!(
+            "[[quest]]\nid = \"q{i}\"\ntitle = \"Q\"\n\n[[quest.steps]]\nid = \"e\"\nend = true\neffects = ['say(home#s, bk#{node})']\n\n"
+        ));
+    }
+    let (v, _) = crate::testkit::validate_content(
+        &s.f.world,
+        &format!("{CHARACTERS}{}{quests}\n#!dlg\n{BARKS}", people()),
+        s.logic_registry(),
+    );
+    let mut at: Vec<(u32, String)> = v
+        .errors
+        .iter()
+        .map(|e| {
+            assert_eq!(e.location.file(), "d.dlg", "{e}");
+            match e.location.position() {
+                mudwright_core::Position::LineColumn { line, .. } => {
+                    (*line, e.location.entry().to_owned())
+                }
+                other => panic!("{other:?}"),
+            }
+        })
+        .collect();
+    at.sort();
+    // The choice, the jump, the `do`, and the `player` line.
+    assert_eq!(
+        at,
+        [
+            (8, "q0".to_owned()),
+            (11, "q1".to_owned()),
+            (13, "q2".to_owned()),
+            (15, "q3".to_owned())
+        ],
+        "{:?}",
+        v.errors
+    );
+    assert!(
+        v.errors
+            .iter()
+            .all(|e| e.message.contains("can't be a bark"))
+    );
+}
+
+// req: ENG-DLG-048
+#[test]
+fn starting_a_conversation_with_a_barking_npc_cuts_the_bark_off() {
+    let mut s = talk(BARKS);
+    bark(&mut s, smith());
+    for _ in 0..60 {
+        frame(&mut s);
+    }
+    assert!(barking(&s, smith()));
+    start(&mut s, smith());
+    for _ in 0..300 {
+        frame(&mut s);
+        assert!(
+            crate::dialogue::barks(&s.f.world).is_empty(),
+            "the second line never shows"
+        );
+    }
+    assert!(!barking(&s, smith()));
+    assert!(active(&s));
+}
+
+// req: ENG-DLG-049
+#[test]
+fn say_does_nothing_for_an_npc_barking_talking_not_live_or_inert() {
+    let debug_after = |s: &mut Sim, id: u64| -> usize {
+        logs::start();
+        bark(s, id);
+        logs::at(log::Level::Debug)
+            .into_iter()
+            .filter(|l| l.contains("`say("))
+            .count()
+    };
+    let mut s = talk(BARKS);
+    let (g1, g2) = (placed_id("home", "g1"), placed_id("home", "g2"));
+    // Barking.
+    bark(&mut s, smith());
+    s.tick();
+    assert_eq!(debug_after(&mut s, smith()), 1);
+    // In a conversation.
+    start(&mut s, g1);
+    s.tick();
+    assert_eq!(debug_after(&mut s, g1), 1);
+    assert!(!barking(&s, g1));
+    // Inert.
+    s.effect("set_inert", vec![RunValue::Entity(g2)]);
+    assert_eq!(debug_after(&mut s, g2), 1);
+    s.tick();
+    assert!(!barking(&s, g2));
+    // Not live: stored once its area unloads.
+    let mut s = talk(BARKS);
+    s.f.update(5000.0);
+    s.f.settle();
+    assert_eq!(debug_after(&mut s, g1), 1);
+}
+
+// req: ENG-DLG-034
+#[test]
+fn building_the_menu_of_200_topics_fits_its_budget() {
+    let mut dialogue = String::new();
+    for d in 0..20 {
+        dialogue.push_str(&format!("dialogue d{d}\nvar asked = false\n"));
+        for t in 0..10 {
+            dialogue.push_str(&format!(
+                "topic t{t} for smith\n  when not asked\n  menu \"Topic {d}.{t}\"\n  speaker: Hi.\n"
+            ));
+        }
+    }
+    let mut s = talk(&dialogue);
+    let runs = 200;
+    let (count, spent) = crate::access::lend(&mut s.f.world, &mut s.f.streaming, |w| {
+        let count = menu(w, smith()).len();
+        let start = std::time::Instant::now();
+        for _ in 0..runs {
+            std::hint::black_box(menu(w, smith()));
+        }
+        (count, start.elapsed())
+    });
+    assert_eq!(count, 200);
+    let per_menu = spent / runs;
+    eprintln!("a menu of 200 topics takes {per_menu:?}");
+    assert!(
+        per_menu <= std::time::Duration::from_micros(100),
+        "{per_menu:?}"
+    );
+}

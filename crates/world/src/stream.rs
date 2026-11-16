@@ -31,6 +31,7 @@ pub fn register_components(world: &mut World) {
     crate::npc::register_npc_components(world);
     crate::timeskip::register_time_skip_event(world);
     world.register_serial::<crate::dialogue::TopicsTold>("topics_told");
+    world.register_transient::<crate::dialogue::Barking>("barking");
     world.register_event::<crate::item_use::ItemUsed>("item_used");
 }
 

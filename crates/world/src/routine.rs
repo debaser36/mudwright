@@ -213,6 +213,7 @@ pub fn check_roles(entries: &[&Entry]) -> Vec<(String, KindError)> {
                         at: Some(at),
                         message,
                         also: Vec::new(),
+                        file: None,
                     },
                 ));
             };

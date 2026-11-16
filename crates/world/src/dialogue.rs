@@ -18,11 +18,13 @@ use crate::access::id_of;
 use crate::define::CHARACTER_KIND;
 use crate::effects::{LogicFns, apply_ui, queue_effect};
 
+mod bark;
 mod check;
 mod conversation;
 mod syntax;
 mod tags;
 
+pub use bark::{Barking, barks, say};
 pub use conversation::{
     CONVERSATION_REASON, Change, Conversation, DialogueSettings, DialogueTable, Dialogues, Element,
     Kind, LineAdvance, LineVoice, Shown, ToldTopics, Topic, TopicsTold, VoiceClips, advance_line,
@@ -118,6 +120,7 @@ pub fn register_dialogue_kind(kinds: &mut KindRegistry) {
     kinds.register(dialogue_kind());
     kinds.bind_names(DIALOGUE_KIND, vec![("speaker".to_owned(), Type::Entity)]);
     kinds.register_sub_marks(DIALOGUE_KIND, Arc::new(marks));
+    kinds.register_check_kinds(Arc::new(bark::check_says));
     kinds.register_format(DIALOGUE_EXTENSION, Arc::new(syntax::parse_dialogue));
     kinds.register_check_root(DIALOGUE_KIND, Arc::new(tags::check_tags));
 }
@@ -147,6 +150,7 @@ pub fn register_conversations(
     schedule.add(Phase::PreTick, "conversation", |world, cx| {
         let mut changes = Vec::new();
         let effects = conversation::step_conversation(world, &mut |f| changes.push(f));
+        bark::step_barks(world, &mut |f| changes.push(f));
         for effect in effects {
             queue_effect(world, cx, effect);
         }
@@ -238,6 +242,25 @@ pub fn register_dialogue_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
         if let Some(id) = args.first().and_then(id_of) {
             let commands = &mut *cx.commands;
             start_conversation(cx.world, id, &mut |f| commands.run(f));
+        }
+    }));
+    logic.effect(
+        "say",
+        vec![Type::Entity, Type::SubEntry(DIALOGUE_KIND.to_owned())],
+    );
+    logic.check_arg(
+        "say",
+        1,
+        Arc::new(|kind, entry, sub, names| {
+            (!names.marked(kind, entry, sub, "node")).then(|| format!("`{entry}#{sub}` is no node"))
+        }),
+    );
+    fns.effects.push(Rc::new(|args, cx| {
+        if let (Some(id), Some(RunValue::SubEntry(_, entry, node))) =
+            (args.first().and_then(id_of), args.get(1))
+        {
+            let commands = &mut *cx.commands;
+            say(cx.world, id, entry, node, &mut |f| commands.run(f));
         }
     }));
     logic.effect("end_conversation", Vec::new());

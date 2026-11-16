@@ -62,6 +62,7 @@ pub(super) fn check_tags(entries: &[&Entry]) -> Vec<KindError> {
                     .filter(|(j, _)| *j != i)
                     .map(|(_, (o, o_at))| (o.file.clone(), *o_at))
                     .collect(),
+                file: None,
             });
         }
     }

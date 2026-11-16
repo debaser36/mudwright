@@ -152,6 +152,9 @@ pub struct KindError {
     /// Other places the error concerns, as (file, byte offset), which its message names by
     /// line and column, such as the other use of a duplicate.
     pub also: Vec<(String, usize)>,
+    /// The file `at` is in, when it isn't the entry's own, such as the dialogue file of a
+    /// node that a `say` elsewhere names.
+    pub file: Option<String>,
 }
 
 /// A check across all active entries of one kind, for rules no single entry can decide,

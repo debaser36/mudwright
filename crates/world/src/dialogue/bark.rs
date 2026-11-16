@@ -1,0 +1,308 @@
+//! Barks (ENG-DLG, Barks): a node's lines spoken outside a conversation, advancing on their
+//! own, with no menu, engagement, or detention. Transient: a save drops them.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use mudwright_content::{Entry, Expr, KindError, Value, ValueKind, eval, parse_effect};
+use mudwright_ecs::{Entity, World};
+
+use super::DIALOGUE_KIND;
+use super::conversation::{
+    Change, Conversation, Dialogues, Element, Kind, LineTime, LineVoice, VoiceClips, after, fns,
+    inside, live, settings,
+};
+use crate::effects::WorldEnv;
+use crate::npc::Inert;
+use crate::stream::{Resolved, Streaming};
+
+/// An NPC's bark: its node, the element it is at, and the shown line with its time.
+#[derive(Debug, Clone)]
+pub struct Barking {
+    entry: String,
+    node: String,
+    at: Option<usize>,
+    line: Option<(LineTime, String, Option<String>)>,
+}
+
+/// Why an element can't be in a bark, if it can't: a node that a `say` names has only
+/// `speaker` lines and `if` blocks.
+fn not_in_bark(element: &Value) -> Option<String> {
+    match element.get("kind").and_then(Value::as_str) {
+        Some("line") => {
+            let label = element.get("label").and_then(Value::as_str).unwrap_or("");
+            (label != "speaker").then(|| format!("a line labeled `{label}`"))
+        }
+        Some("if" | "else") => None,
+        Some("choice") => Some("a choice".to_owned()),
+        Some("jump") => Some("a jump".to_owned()),
+        Some("do") => Some("a `do`".to_owned()),
+        other => Some(format!("{other:?}")),
+    }
+}
+
+/// Every string value of a field tree, with its span start.
+fn strings<'a>(v: &'a Value, out: &mut Vec<(&'a str, usize)>) {
+    match &v.kind {
+        ValueKind::String(s) => out.push((s, v.span.start)),
+        ValueKind::Array(items) => items.iter().for_each(|i| strings(i, out)),
+        ValueKind::Table(fields) => fields.iter().for_each(|(_, _, f)| strings(f, out)),
+        _ => {}
+    }
+}
+
+/// The check across entries of every kind for `say`: wherever an effect calls it, its node
+/// must be a valid bark; otherwise the entry with the call is invalid, with an error at the
+/// node's offending element, naming the call (ENG-DLG-033).
+pub(super) fn check_says(entries: &[&Entry]) -> Vec<(String, KindError)> {
+    let nodes: BTreeMap<(&str, &str), (&Entry, &Value)> = entries
+        .iter()
+        .filter(|e| e.kind == DIALOGUE_KIND)
+        .flat_map(|e| {
+            let list = match e.fields.get("nodes").map(|n| &n.kind) {
+                Some(ValueKind::Array(items)) => items.as_slice(),
+                _ => &[],
+            };
+            list.iter()
+                .filter_map(move |n| Some(((e.id.as_str(), n.get("id")?.as_str()?), (*e, n))))
+        })
+        .collect();
+    let mut out = Vec::new();
+    for e in entries {
+        let mut texts = Vec::new();
+        strings(&e.fields, &mut texts);
+        for (text, at) in texts {
+            let Ok(mudwright_content::Effect::Call(call)) = parse_effect(text) else {
+                continue;
+            };
+            let Expr::Call { name, args } = &call.expr else {
+                continue;
+            };
+            let Some(Expr::Name {
+                parts,
+                sub: Some(node),
+            }) = args.get(1).map(|a| &a.expr)
+            else {
+                continue;
+            };
+            if name != "say" || parts.len() != 1 {
+                continue;
+            }
+            let Some((dialogue, n)) = nodes.get(&(parts[0].as_str(), node.as_str())) else {
+                continue;
+            };
+            let body = match n.get("body").map(|b| &b.kind) {
+                Some(ValueKind::Array(items)) => items.as_slice(),
+                _ => &[],
+            };
+            if let Some((element, why)) = body
+                .iter()
+                .find_map(|el| not_in_bark(el).map(|why| (el, why)))
+            {
+                out.push((
+                    e.kind.clone(),
+                    KindError {
+                        id: e.id.clone(),
+                        at: Some(element.span.start),
+                        message: format!(
+                            "`say` names the node `{}#{node}`, which can't be a bark: it has {why}",
+                            parts[0]
+                        ),
+                        also: vec![(e.file.clone(), at)],
+                        file: Some(dialogue.file.clone()),
+                    },
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Starts a bark, as `say` does; one that can't start does nothing, with a debug entry, or
+/// a warning for an absent NPC. Returns whether it started.
+pub fn say(
+    world: &World,
+    npc: u64,
+    entry: &str,
+    node: &str,
+    apply: &mut dyn FnMut(Change),
+) -> bool {
+    let absent = world
+        .try_resource::<Streaming>()
+        .is_none_or(|s| matches!(s.resolve(npc), Resolved::Gone | Resolved::Unknown));
+    if absent {
+        log::warn!("`say` did nothing: the entity {npc:#x} is absent");
+        return false;
+    }
+    let talking = world
+        .try_resource::<Conversation>()
+        .is_some_and(|c| c.active && (c.owner == npc || c.speakers.contains(&npc)));
+    let why = match live(world, npc) {
+        None => Some("the NPC isn't live"),
+        Some(e) if world.has::<Inert>(e) => Some("the NPC is inert"),
+        Some(e) if world.has::<Barking>(e) => Some("the NPC is barking"),
+        Some(_) if talking => Some("the NPC is in a conversation"),
+        Some(_) => None,
+    };
+    if let Some(why) = why {
+        log::debug!("`say({npc:#x}, {entry}#{node})` did nothing: {why}");
+        return false;
+    }
+    let Some(e) = live(world, npc) else {
+        return false;
+    };
+    let bark = Barking {
+        entry: entry.to_owned(),
+        node: node.to_owned(),
+        at: Some(0),
+        line: None,
+    };
+    apply(Box::new(move |world| {
+        world.insert(e, bark);
+    }));
+    true
+}
+
+/// Cuts off an NPC's bark, as starting a conversation with it does; its clip stops.
+pub(super) fn cut(world: &World, e: Entity, apply: &mut dyn FnMut(Change)) {
+    let Some(bark) = world.get::<Barking>(e).map(|b| b.clone()) else {
+        return;
+    };
+    if let Some((time, _, Some(tag))) = &bark.line
+        && time.clip.is_some_and(|c| time.elapsed < c)
+    {
+        world.send_event(LineVoice {
+            tag: tag.clone(),
+            play: false,
+        });
+    }
+    apply(Box::new(move |world| {
+        world.remove::<Barking>(e);
+    }));
+}
+
+/// Passes real time to every shown bark line.
+pub(super) fn pass_bark_time(world: &World, dt: Duration) {
+    let barking: Vec<Entity> = world
+        .query::<(Entity, &Barking)>()
+        .map(|(e, _)| e)
+        .collect();
+    for e in barking {
+        if let Some(mut b) = world.get_mut::<Barking>(e)
+            && let Some((time, _, _)) = b.line.as_mut()
+        {
+            time.elapsed += dt;
+        }
+    }
+}
+
+/// Steps every bark: a line whose clip or reading time is over gives way to the next, and
+/// a bark at its node's end stops.
+pub(super) fn step_barks(world: &World, apply: &mut dyn FnMut(Change)) {
+    let (Some(table), Some(fns)) = (
+        world.try_resource::<Dialogues>().map(|d| d.0.clone()),
+        fns(world),
+    ) else {
+        return;
+    };
+    let settings = settings(world);
+    let barking: Vec<(Entity, u64)> = world
+        .query::<(Entity, &Barking, &crate::stream::Persistent)>()
+        .map(|(e, _, p)| (e, p.0))
+        .collect();
+    for (e, npc) in barking {
+        let Some(mut bark) = world.get::<Barking>(e).map(|b| b.clone()) else {
+            continue;
+        };
+        let Some(body) = table.node(&bark.entry, &bark.node).cloned() else {
+            apply(Box::new(move |world| {
+                world.remove::<Barking>(e);
+            }));
+            continue;
+        };
+        let bound = [(
+            "speaker".to_owned(),
+            mudwright_content::RunValue::Entity(npc),
+        )];
+        // A bark always advances on its own.
+        if let Some((time, _, _)) = &bark.line {
+            if time.elapsed < time.clip.unwrap_or(time.reading) {
+                continue;
+            }
+            bark.line = None;
+            bark.at = bark.at.and_then(|i| after(&body, i));
+        }
+        while let Some(i) = bark.at {
+            let element: &Element = &body[i];
+            match element.kind {
+                Kind::Line => {
+                    let clip = element
+                        .tag
+                        .as_deref()
+                        .and_then(|t| world.try_resource::<VoiceClips>().and_then(|v| (v.0)(t)));
+                    if let (Some(tag), Some(_)) = (&element.tag, clip) {
+                        world.send_event(LineVoice {
+                            tag: tag.clone(),
+                            play: true,
+                        });
+                    }
+                    let reading = Duration::from_secs_f32(
+                        settings.reading_base
+                            + settings.reading_per_char * element.text.chars().count() as f32,
+                    );
+                    bark.line = Some((
+                        LineTime {
+                            elapsed: Duration::ZERO,
+                            clip,
+                            reading,
+                        },
+                        element.text.clone(),
+                        element.tag.clone(),
+                    ));
+                    break;
+                }
+                Kind::If => {
+                    let holds = element.when.as_ref().is_none_or(|c| {
+                        eval(&c.tree, &WorldEnv::bound(world, &fns, &bound))
+                            == mudwright_content::RunValue::Bool(true)
+                    });
+                    bark.at = if holds {
+                        inside(&body, i).or_else(|| after(&body, i))
+                    } else {
+                        let otherwise = (i + 1..body.len())
+                            .find(|&k| body[k].depth <= element.depth)
+                            .filter(|&k| {
+                                body[k].depth == element.depth && body[k].kind == Kind::Else
+                            });
+                        match otherwise {
+                            Some(x) => inside(&body, x).or_else(|| after(&body, x)),
+                            None => after(&body, i),
+                        }
+                    };
+                }
+                // A valid bark has nothing else; anything else ends it.
+                _ => bark.at = None,
+            }
+        }
+        if bark.at.is_none() {
+            apply(Box::new(move |world| {
+                world.remove::<Barking>(e);
+            }));
+        } else if let Some(mut stored) = world.get_mut::<Barking>(e) {
+            *stored = bark;
+        }
+    }
+}
+
+/// The barks being shown: each NPC's persistent ID, its line's text, and its tag, for
+/// subtitles.
+pub fn barks(world: &World) -> Vec<(u64, String, Option<String>)> {
+    world
+        .query::<(&Barking, &crate::stream::Persistent)>()
+        .filter_map(|(b, p)| {
+            b.line
+                .as_ref()
+                .map(|(_, text, tag)| (p.0, text.clone(), tag.clone()))
+        })
+        .collect()
+}

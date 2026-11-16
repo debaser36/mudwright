@@ -1488,3 +1488,64 @@ fn an_effect_list_compiles_the_same_in_both_source_formats() {
     assert_eq!(toml.len(), 2);
     assert_eq!(toml, dlg);
 }
+
+// req: ENG-DLG-003
+#[test]
+fn a_mod_adds_a_topic_to_a_game_character_without_replacing_an_entry() {
+    use mudwright_content::{Layer, validate_stack};
+    let s = talk(MENU);
+    let game = format!("{CHARACTERS}{}", people());
+    let mut kinds = mudwright_content::KindRegistry::with_engine_kinds();
+    crate::place::register_world_kinds(&mut kinds, std::sync::Arc::new(crate::place::NoBounds));
+    crate::define::EntityKinds::new(crate::define::ComponentTypes::of(&s.f.world))
+        .register(&mut kinds);
+    let layers = [
+        Layer {
+            mod_id: None,
+            files: vec![
+                (
+                    "r.toml".to_owned(),
+                    "[[region]]\nid = \"vale\"\n".to_owned(),
+                ),
+                ("p.toml".to_owned(), game),
+                ("d.dlg".to_owned(), MENU.to_owned()),
+            ],
+        },
+        Layer {
+            mod_id: Some("gossip".to_owned()),
+            files: vec![(
+                "gossip/smith.dlg".to_owned(),
+                "dialogue gossip\ntopic rumours for smith\n  menu \"Rumours?\" #line:gggg01\n  speaker: They say... #line:gggg02\n".to_owned(),
+            )],
+        },
+    ];
+    let report = validate_stack(&layers, &kinds, s.logic_registry());
+    assert!(report.mods[0].active, "{:?}", report.mods[0].errors);
+    let mut s = s;
+    crate::dialogue::set_dialogues(
+        &s.f.world,
+        std::sync::Arc::new(DialogueTable::of(report.content.entries.values())),
+    );
+    start(&mut s, smith());
+    s.tick();
+    assert!(
+        menu_texts(&s).contains(&"Rumours?".to_owned()),
+        "{:?}",
+        menu_texts(&s)
+    );
+    assert!(
+        menu_texts(&s).contains(&"New?".to_owned()),
+        "the game's topics stay"
+    );
+}
+
+// req: ENG-DLG-009
+#[test]
+fn an_untagged_line_plays_in_a_development_build() {
+    // MENU's lines carry no tags.
+    let mut s = talk(MENU);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "New?");
+    assert_eq!(line(&s), "Hello.");
+}

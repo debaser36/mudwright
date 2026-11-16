@@ -319,7 +319,7 @@ fn the_tagging_command_appends_a_space_and_a_tag_and_changes_nothing_else() {
 const UNTAGGED: &str =
     "dialogue quiet\ntopic t for smith\n  menu \"Psst.\" #line:uuuuu1\n  speaker: No tag here.\n";
 
-// ENG-DLG-009 gets its tag once the untagged line also plays in a conversation.
+// req: ENG-DLG-009
 #[test]
 fn an_untagged_element_is_a_warning_in_development_and_rejected_by_cook_and_mod_cook() {
     // A development load accepts it and warns once, naming its position.

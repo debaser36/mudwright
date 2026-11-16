@@ -337,11 +337,57 @@ pub enum Shown {
 pub struct ConversationUi {
     pick: Option<usize>,
     advance: bool,
+    skip: bool,
     end: bool,
+    /// The shown line's time: how long it has shown, its clip's length if it has one, and
+    /// its reading time.
+    line: Option<LineTime>,
     /// What the screen shows.
     pub shown: Shown,
     /// What each shown choice or menu topic leads to, by index.
     picks: Vec<Pick>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LineTime {
+    elapsed: std::time::Duration,
+    clip: Option<std::time::Duration>,
+    reading: std::time::Duration,
+}
+
+/// The voice clip of a line, for the audio layer: sent when a line with a clip starts, and
+/// when a skip stops it early (ENG-DLG, Running a conversation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineVoice {
+    /// The line's tag.
+    pub tag: String,
+    /// Whether the clip starts; `false` when it stops.
+    pub play: bool,
+}
+
+/// A voice clip's length in the current language, by line tag, if the line has one.
+pub type ClipLength = Box<dyn Fn(&str) -> Option<std::time::Duration>>;
+
+/// The lengths of voice clips in the current language, by line tag: the audio layer's
+/// answer, or none.
+pub struct VoiceClips(pub ClipLength);
+
+/// The UI command that skips the shown line: it ends at once, and its clip stops.
+pub fn skip_line(world: &World) {
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        ui.skip = true;
+    }
+}
+
+/// Real time that counts for the shown line, measured by the platform's monotonic clock:
+/// the caller passes it in frames that run ticks, and in other frames outside Hold while
+/// the dialogue screen is the top screen.
+pub fn pass_line_time(world: &World, dt: std::time::Duration) {
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>()
+        && let Some(line) = ui.line.as_mut()
+    {
+        line.elapsed += dt;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -378,7 +424,7 @@ pub fn shown(world: &World) -> Shown {
 /// The persistent ID's live entity, if it is live.
 fn live(world: &World, id: u64) -> Option<mudwright_ecs::Entity> {
     match world.try_resource::<Streaming>()?.resolve(id) {
-        Resolved::Live(e) => Some(e),
+        Resolved::Live(e) if world.is_alive(e) => Some(e),
         _ => None,
     }
 }
@@ -561,9 +607,19 @@ pub fn start_conversation(world: &World, npc: u64, apply: &mut dyn FnMut(Change)
         *ui = ConversationUi::default();
     }
     if let Some(e) = live(world, npc) {
-        apply(Box::new(move |world| engage(world, e, CONVERSATION_REASON)));
+        take_part(e, settings(world).detention, apply);
     }
     true
+}
+
+/// A participant starts taking part: it is engaged, and detained with the setting on.
+fn take_part(e: mudwright_ecs::Entity, detain: bool, apply: &mut dyn FnMut(Change)) {
+    apply(Box::new(move |world| {
+        engage(world, e, CONVERSATION_REASON);
+        if detain {
+            world.insert(e, crate::npc::Detained);
+        }
+    }));
 }
 
 /// Ends the running conversation, as the leave choice, `-> end`, and `end_conversation`
@@ -586,7 +642,8 @@ pub fn end_conversation(world: &World, apply: &mut dyn FnMut(Change)) {
     for id in participants {
         if let Some(e) = live(world, id) {
             apply(Box::new(move |world| {
-                disengage(world, e, CONVERSATION_REASON)
+                disengage(world, e, CONVERSATION_REASON);
+                world.remove::<crate::npc::Detained>(e);
             }));
         }
     }
@@ -671,16 +728,30 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     if !c.active {
         return Vec::new();
     }
-    let (pick, advance, end, picks) = match world.try_resource_mut::<ConversationUi>() {
+    let (pick, advance, skip, end, picks, line) = match world.try_resource_mut::<ConversationUi>() {
         Some(mut ui) => (
             ui.pick.take(),
             std::mem::take(&mut ui.advance),
+            std::mem::take(&mut ui.skip),
             std::mem::take(&mut ui.end),
             ui.picks.clone(),
+            ui.line,
         ),
         None => return Vec::new(),
     };
-    if end {
+    let settings = settings(world);
+    // A participant that stopped being live, became inert, or stands beyond the
+    // conversation distance plus 1 m ends it.
+    let gone = std::iter::once(c.owner)
+        .chain(c.speakers.iter().copied())
+        .any(|id| match live(world, id) {
+            None => true,
+            Some(e) => {
+                world.has::<Inert>(e)
+                    || distance(world, id).is_some_and(|d| d > settings.distance + 1.0)
+            }
+        });
+    if end || gone {
         end_conversation(world, apply);
         return Vec::new();
     }
@@ -689,6 +760,8 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     let mut shown = None;
     let mut effects = Vec::new();
     let mut ended = false;
+    let mut new_line: Option<LineTime> = None;
+    let mut line_ended = false;
     let topic_of = |c: &Conversation| table.topic(&c.entry, &c.topic).cloned();
     for _ in 0..MOST_ELEMENTS {
         // At the topic menu.
@@ -700,7 +773,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     .filter_map(|(e, t)| table.topic(e, t))
                     .map(|t| t.menu.clone())
                     .collect();
-                let leave = settings(world).leave_text.unwrap_or_default();
+                let leave = settings.leave_text.clone().unwrap_or_default();
                 let mut picks: Vec<Pick> = offered
                     .into_iter()
                     .map(|(e, t)| Pick::Topic(e, t))
@@ -731,7 +804,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                                 && let Some(e) = live(world, id)
                             {
                                 c.speakers.push(id);
-                                apply(Box::new(move |world| engage(world, e, CONVERSATION_REASON)));
+                                take_part(e, settings.detention, apply);
                             }
                         }
                     }
@@ -787,13 +860,50 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     },
                     Vec::new(),
                 ));
+                let clip = element
+                    .tag
+                    .as_deref()
+                    .and_then(|tag| world.try_resource::<VoiceClips>().and_then(|v| (v.0)(tag)));
+                if let (Some(tag), Some(_)) = (&element.tag, clip) {
+                    world.send_event(LineVoice {
+                        tag: tag.clone(),
+                        play: true,
+                    });
+                }
+                new_line = Some(LineTime {
+                    elapsed: std::time::Duration::ZERO,
+                    clip,
+                    reading: std::time::Duration::from_secs_f32(
+                        settings.reading_base
+                            + settings.reading_per_char * element.text.chars().count() as f32,
+                    ),
+                });
                 c.waiting = true;
                 break;
             }
             Kind::Line => {
-                if !advance {
+                // A clip plays to its end unless skipped; then the line waits for the
+                // player, or advances on its own after its clip or reading time.
+                let time = line.unwrap_or(LineTime {
+                    elapsed: std::time::Duration::ZERO,
+                    clip: None,
+                    reading: std::time::Duration::ZERO,
+                });
+                let clip_done = time.clip.is_none_or(|c| time.elapsed >= c);
+                let auto = settings.advance == LineAdvance::Auto
+                    && time.elapsed >= time.clip.unwrap_or(time.reading);
+                if skip {
+                    if !clip_done && let Some(tag) = &element.tag {
+                        world.send_event(LineVoice {
+                            tag: tag.clone(),
+                            play: false,
+                        });
+                    }
+                } else if !(advance && clip_done || auto) {
                     break;
                 }
+                new_line = None;
+                line_ended = true;
                 go(&mut c, after(&body, i));
             }
             Kind::Choice if !c.waiting => {
@@ -880,9 +990,14 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     if let Some(mut stored) = world.try_resource_mut::<Conversation>() {
         *stored = c;
     }
-    if let (Some((s, p)), Some(mut ui)) = (shown, world.try_resource_mut::<ConversationUi>()) {
-        ui.shown = s;
-        ui.picks = p;
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        if new_line.is_some() || line_ended {
+            ui.line = new_line;
+        }
+        if let Some((s, p)) = shown {
+            ui.shown = s;
+            ui.picks = p;
+        }
     }
     effects
 }

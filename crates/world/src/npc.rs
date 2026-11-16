@@ -35,6 +35,11 @@ serial_struct! {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Npc;
 
+/// Marks an NPC detained by a conversation (ENG-DLG, Detaining NPCs): its routine doesn't
+/// move it while it takes part. Transient, and separate from suspension.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Detained;
+
 /// Marks an NPC at full simulation; every other live NPC is at reduced simulation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FullySimulated;
@@ -121,6 +126,7 @@ pub fn register_npc_components(world: &mut World) {
     world.register_transient::<Npc>("npc");
     world.register_transient::<FullySimulated>("fully_simulated");
     world.register_transient::<Engaged>("engaged");
+    world.register_transient::<Detained>("detained");
     world.register_transient::<RoutineState>("routine_state");
 }
 
@@ -419,6 +425,11 @@ fn routine_system(world: &mut World) {
                     "the routine of the NPC {id:#x} has been suspended for longer than one in-game day"
                 );
             }
+            state.recheck = true;
+            continue;
+        }
+        // A detained NPC stays; when detention ends, it walks on as on release.
+        if world.has::<Detained>(e) {
             state.recheck = true;
             continue;
         }

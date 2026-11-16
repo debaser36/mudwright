@@ -269,7 +269,7 @@ fn a_choice_that_doesnt_hold_is_hidden_or_shown_disabled_and_a_group_none_can_pi
     assert_eq!(line(&s), "Nothing to pick.");
 }
 
-// req: ENG-DLG-018
+// req: ENG-DLG-018, ENG-DLG-017
 #[test]
 fn a_condition_after_a_do_sees_its_effect_in_play_and_in_paused() {
     // In Play: the runtime steps in pre-tick, and the effect applies at its end.
@@ -604,4 +604,292 @@ fn the_settings_default_as_the_spec_says_and_the_leave_text_is_required() {
         .or_else(|| message.downcast_ref::<&str>().map(|s| (*s).to_owned()))
         .unwrap_or_default();
     assert!(message.contains("leave text"), "{message}");
+}
+
+const SPEAKERS: &str = r#"dialogue w
+topic with_guard for smith
+  with home#g1
+  menu "With the guard"
+  speaker: Ask him.
+  g1: Yes?
+topic alone for smith
+  menu "Alone"
+  speaker: Just us.
+"#;
+
+fn put(s: &mut Sim, id: u64, at: Vec3) {
+    let e = s.live(id);
+    s.f.world.get_mut::<Transform>(e).unwrap().translation = at;
+}
+
+// req: ENG-DLG-014
+#[test]
+fn a_topic_whose_extra_speakers_arent_present_is_not_offered() {
+    let mut s = talk(SPEAKERS);
+    let g1 = placed_id("home", "g1");
+    put(&mut s, g1, Vec3::new(3.0, 0.0, 0.0));
+    start(&mut s, smith());
+    s.tick();
+    assert_eq!(menu_texts(&s), ["Alone", "With the guard", "Goodbye."]);
+    end_conversation_now(&mut s.f.world);
+    put(&mut s, g1, Vec3::new(20.0, 0.0, 0.0));
+    start(&mut s, smith());
+    s.tick();
+    assert_eq!(menu_texts(&s), ["Alone", "Goodbye."]);
+}
+
+/// A conversation in the topic with the guard, who now takes part.
+fn with_guard() -> (Sim, u64) {
+    let mut s = talk(SPEAKERS);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "With the guard");
+    let g1 = placed_id("home", "g1");
+    assert!(s.f.world.resource::<Conversation>().speakers.contains(&g1));
+    advance(&mut s);
+    match shown(&s.f.world) {
+        Shown::Line { by, .. } => assert_eq!(by, Some(g1), "the extra speaker's line"),
+        other => panic!("{other:?}"),
+    }
+    (s, g1)
+}
+
+// req: ENG-DLG-020
+#[test]
+fn a_participant_beyond_the_distance_plus_1_m_ends_the_conversation() {
+    let mut s = talk(SPEAKERS);
+    start(&mut s, smith());
+    s.tick();
+    put(&mut s, smith(), Vec3::new(5.9, 0.0, 0.0));
+    s.tick();
+    assert!(active(&s), "at 5.9 m");
+    put(&mut s, smith(), Vec3::new(6.1, 0.0, 0.0));
+    s.tick();
+    assert!(!active(&s), "at 6.1 m");
+    // So does an extra speaker.
+    let (mut s, g1) = with_guard();
+    put(&mut s, g1, Vec3::new(0.0, 0.0, 6.1));
+    s.tick();
+    assert!(!active(&s));
+}
+
+// req: ENG-DLG-041
+#[test]
+fn a_participant_that_stops_being_live_or_becomes_inert_ends_the_conversation() {
+    let (mut s, g1) = with_guard();
+    s.f.streaming.destroy(&mut s.f.world, g1);
+    s.tick();
+    assert!(!active(&s), "the extra speaker despawned");
+    let mut s = talk(SPEAKERS);
+    start(&mut s, smith());
+    s.tick();
+    s.effect("set_inert", vec![RunValue::Entity(smith())]);
+    s.tick();
+    assert!(!active(&s), "the owner became inert");
+}
+
+const GUARD_TALK: &str = r#"dialogue gt
+topic hello for guard
+  repeatable
+  menu "Hello"
+  speaker: Hm.
+"#;
+
+/// The routine guard asleep at home just before its period changes at 06:00, with the
+/// player beside it.
+fn at_dawn(detention: bool) -> (Sim, u64) {
+    let content = format!(
+        "{}\n#!dlg\n{GUARD_TALK}",
+        crate::sim::tests::region(crate::sim::tests::GUARD, crate::sim::tests::ROLES, "")
+    );
+    let mut s = Sim::new(&content);
+    s.f.world.resource_mut::<DialogueSettings>().detention = detention;
+    s.set_time(5, 59);
+    s.f.update(0.0);
+    s.f.settle();
+    s.player(Vec3::new(0.0, 0.0, 2.0));
+    let g = placed_id("home", "g");
+    s.ticks(2);
+    assert_eq!(s.at(g), Vec3::ZERO);
+    (s, g)
+}
+
+// req: ENG-DLG-015
+#[test]
+fn a_detained_participants_routine_doesnt_move_it_while_it_takes_part() {
+    let (mut s, g) = at_dawn(true);
+    start(&mut s, g);
+    s.tick();
+    // 06:00 passes 30 clock seconds later, at 2 ticks a clock second.
+    s.ticks(200);
+    assert_eq!(s.at(g), Vec3::ZERO, "it stays");
+    let leave = menu_texts(&s).len() - 1;
+    pick_choice(&s.f.world, leave);
+    s.ticks(60);
+    assert!(s.at(g).x > 0.1, "it walks to its post: {:?}", s.at(g));
+    // With the setting off, it walks at the period change, conversation or not.
+    let (mut s, g) = at_dawn(false);
+    start(&mut s, g);
+    s.tick();
+    s.ticks(200);
+    assert!(s.at(g).x > 0.1, "{:?}", s.at(g));
+}
+
+// req: ENG-DLG-016
+#[test]
+fn ending_detention_leaves_a_suspension_in_place() {
+    let (mut s, g) = at_dawn(true);
+    s.effect("suspend_routine", vec![RunValue::Entity(g)]);
+    start(&mut s, g);
+    s.tick();
+    let leave = menu_texts(&s).len() - 1;
+    pick_choice(&s.f.world, leave);
+    s.ticks(300);
+    assert_eq!(
+        s.query("routine_suspended", vec![RunValue::Entity(g)]),
+        RunValue::Bool(true)
+    );
+    assert_eq!(s.at(g), Vec3::ZERO, "it doesn't walk");
+}
+
+const VOICED: &str = r#"dialogue v
+topic speak for smith
+  menu "Speak"
+  speaker: Twenty characters ok #line:rrrrr1
+  speaker: A voiced line. #line:vvvvv1
+  speaker: After it. #line:vvvvv2
+"#;
+
+/// The voice events sent, as a test system read them.
+#[derive(Default)]
+struct Voices(Vec<LineVoice>);
+
+/// The people with voiced lines, the 4 s clip of `vvvvv1`, and a log of voice events.
+fn voiced(advance: LineAdvance) -> Sim {
+    let mut s = Sim::with(
+        &format!("{CHARACTERS}{}\n#!dlg\n{VOICED}", people()),
+        |w, b| {
+            w.insert_resource(Voices::default());
+            b.add(mudwright_ecs::Phase::PostTick, "voices", |world, cx| {
+                let got: Vec<LineVoice> =
+                    cx.read_events::<LineVoice>(world).iter().cloned().collect();
+                world.resource_mut::<Voices>().0.extend(got);
+            });
+        },
+    );
+    s.f.update(0.0);
+    s.f.settle();
+    s.player(Vec3::ZERO);
+    s.f.world.resource_mut::<DialogueSettings>().advance = advance;
+    s.f.world.insert_resource(VoiceClips(Box::new(|tag| {
+        (tag == "vvvvv1").then(|| std::time::Duration::from_secs(4))
+    })));
+    s
+}
+
+fn voices(s: &Sim) -> Vec<LineVoice> {
+    s.f.world.resource::<Voices>().0.clone()
+}
+
+/// One frame of 1/60 s: its time passes for the line, then a tick runs.
+fn frame(s: &mut Sim) {
+    pass_line_time(&s.f.world, std::time::Duration::from_secs_f64(1.0 / 60.0));
+    s.tick();
+}
+
+/// Frames until the shown line changes, at most `limit`.
+fn frames_until_next(s: &mut Sim, limit: usize) -> Option<usize> {
+    let before = shown(&s.f.world);
+    (1..=limit).find(|_| {
+        frame(s);
+        shown(&s.f.world) != before
+    })
+}
+
+// req: ENG-DLG-019
+#[test]
+fn a_line_that_advances_on_its_own_lasts_its_reading_time_in_real_time() {
+    for rate in [30, 60] {
+        let mut s = voiced(LineAdvance::Auto);
+        crate::clock::set_clock_rate_hook(&s.f.world, rate);
+        start(&mut s, smith());
+        s.tick();
+        pick(&mut s, "Speak");
+        assert_eq!(line(&s).chars().count(), 20);
+        // 1 s plus 20 times 0.05 s: 2 s, 120 frames.
+        let frames = frames_until_next(&mut s, 400).unwrap();
+        assert!(
+            (119..=121).contains(&frames),
+            "{frames} frames at rate {rate}"
+        );
+    }
+}
+
+// req: ENG-DLG-045
+#[test]
+fn a_voiced_line_lasts_its_clip_then_waits_or_advances() {
+    for advance in [LineAdvance::Wait, LineAdvance::Auto] {
+        let mut s = voiced(advance);
+        start(&mut s, smith());
+        s.tick();
+        pick(&mut s, "Speak");
+        if advance == LineAdvance::Wait {
+            advance_line(&s.f.world);
+        }
+        frames_until_next(&mut s, 400).unwrap();
+        assert_eq!(line(&s), "A voiced line.");
+        assert_eq!(
+            voices(&s),
+            [LineVoice {
+                tag: "vvvvv1".into(),
+                play: true
+            }]
+        );
+        match advance {
+            LineAdvance::Wait => {
+                // The advance command is ignored while the clip plays.
+                for _ in 0..120 {
+                    advance_line(&s.f.world);
+                    frame(&mut s);
+                }
+                assert_eq!(line(&s), "A voiced line.");
+                // After the clip, it waits 60 s more without input.
+                for _ in 0..(120 + 3600) {
+                    frame(&mut s);
+                }
+                assert_eq!(line(&s), "A voiced line.");
+                advance_line(&s.f.world);
+                frame(&mut s);
+                assert_eq!(line(&s), "After it.");
+            }
+            LineAdvance::Auto => {
+                let frames = frames_until_next(&mut s, 400).unwrap();
+                assert!((240..=241).contains(&frames), "{frames}");
+            }
+        }
+    }
+}
+
+// req: ENG-DLG-046
+#[test]
+fn the_skip_command_ends_the_line_at_once_and_stops_its_clip() {
+    let mut s = voiced(LineAdvance::Wait);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Speak");
+    advance(&mut s);
+    assert_eq!(line(&s), "A voiced line.");
+    for _ in 0..60 {
+        frame(&mut s);
+    }
+    skip_line(&s.f.world);
+    s.tick();
+    assert_eq!(line(&s), "After it.");
+    assert_eq!(
+        voices(&s).last(),
+        Some(&LineVoice {
+            tag: "vvvvv1".into(),
+            play: false
+        })
+    );
 }

@@ -24,9 +24,10 @@ mod syntax;
 mod tags;
 
 pub use conversation::{
-    CONVERSATION_REASON, Conversation, DialogueSettings, DialogueTable, Dialogues, Element, Kind,
-    LineAdvance, Shown, ToldTopics, Topic, TopicsTold, advance_line, end_conversation_now, menu,
-    pick_choice, request_end, shown, start_conversation,
+    CONVERSATION_REASON, Change, Conversation, DialogueSettings, DialogueTable, Dialogues, Element,
+    Kind, LineAdvance, LineVoice, Shown, ToldTopics, Topic, TopicsTold, VoiceClips, advance_line,
+    end_conversation_now, menu, pass_line_time, pick_choice, request_end, shown, skip_line,
+    start_conversation,
 };
 pub use tags::{Tagged, tag_lines, tag_source};
 
@@ -141,6 +142,7 @@ pub fn register_conversations(
     world.register_serial_resource("conversation", Conversation::default());
     world.register_serial_resource("told", ToldTopics::default());
     world.insert_resource(conversation::ConversationUi::default());
+    world.register_event::<LineVoice>("line_voice");
     world.insert_resource(Dialogues::default());
     schedule.add(Phase::PreTick, "conversation", |world, cx| {
         let mut changes = Vec::new();

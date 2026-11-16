@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::logic::{LogicRegistry, Type};
-use crate::parse::{ContentError, Entry, parse_file};
+use crate::parse::{ContentError, Entry, parse_source};
 use crate::schema::KindRegistry;
 use crate::validate::{Checked, Variable, validate, validate_entries};
 use crate::value::{Value, ValueKind};
@@ -72,7 +72,10 @@ fn scan(root: &Path) -> BTreeMap<String, Stamp> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "toml") {
+            } else if path
+                .extension()
+                .is_some_and(|e| crate::parse::SOURCE_EXTENSIONS.iter().any(|x| e == *x))
+            {
                 let name = path
                     .strip_prefix(root)
                     .unwrap_or(&path)
@@ -235,7 +238,7 @@ impl ContentStore {
             }
         };
         for name in to_parse.iter().filter(|n| files.contains_key(*n)) {
-            let parsed = parse_file(name, &files[name], kinds);
+            let parsed = parse_source(name, &files[name], kinds);
             if parsed.errors.iter().any(is_syntax_error) {
                 // A syntax error keeps every entry of the file as it was (ENG-DATA-035).
                 keep_old_of(name, &mut candidate);

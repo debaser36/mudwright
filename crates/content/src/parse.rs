@@ -233,6 +233,58 @@ pub fn parse_file(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
     }
 }
 
+/// The extensions of source files: the general format's, and the dialogue syntax's, which
+/// ENG-DLG sets (ENG-DATA, Source formats).
+pub const SOURCE_EXTENSIONS: [&str; 2] = ["toml", "dlg"];
+
+/// Parses one content file in the source format its extension selects: a format registered
+/// for it, otherwise the general format.
+pub fn parse_source(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
+    match kinds.format_for(file) {
+        Some(parse) => parse(file, text, kinds),
+        None => parse_file(file, text, kinds),
+    }
+}
+
+/// Stage 2 for one entry that another source format produced as a field tree, with spans
+/// into `text`, checked as an entry of the general format is; the entry or its errors go
+/// into `out`. Its kind must be registered.
+pub fn check_parsed(
+    file: &str,
+    text: &str,
+    kinds: &KindRegistry,
+    kind: &str,
+    value: Value,
+    out: &mut ParsedFile,
+) {
+    let mut cx = Ctx {
+        file,
+        text,
+        lines: LineIndex::new(text),
+        errors: Vec::new(),
+        patch: false,
+    };
+    let Some(schema) = kinds.get(kind).map(|k| k.schema.clone()) else {
+        cx.error(
+            value.span.start,
+            "",
+            format!("unknown content kind `{kind}`"),
+        );
+        out.errors.extend(cx.errors);
+        return;
+    };
+    match check_entry(&mut cx, kind, &schema, value) {
+        Some(entry) => out.entries.push(entry),
+        None => {
+            let id = cx.errors.last().map(|e| e.location.entry().to_owned());
+            if let Some(id) = id.filter(|id| !id.is_empty()) {
+                out.failed.push((kind.to_owned(), id));
+            }
+        }
+    }
+    out.errors.extend(cx.errors);
+}
+
 /// Stage 2 for one entry: its ID, its reserved keys, and its fields. Returns the entry if
 /// it has none of those errors.
 fn check_entry(cx: &mut Ctx<'_>, kind: &str, schema: &Schema, value: Value) -> Option<Entry> {

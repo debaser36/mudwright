@@ -82,7 +82,7 @@ node grumble
 | Topic header | Lines directly under `topic`: `when <condition>`, `menu "<text>"` (required), and the optional `opening`, `repeatable`, `per_entity`, `order <n>` (default 0), and `with <speakers>`. |
 | `node <id>` | A jump target within the entry. |
 | `<label>: <text>` | A line. The label is `speaker`, `player`, or an extra speaker's label. |
-| `choice "<text>"` | A player choice, with its own indented body. An optional `when <condition>` hides it while the condition doesn't hold; adding `shown` shows it disabled instead. |
+| `choice "<text>"` | A player choice, with its own indented body. Lines directly under it, before its body, may give `when <condition>`, which hides it while the condition doesn't hold, and `shown`, which shows it disabled instead. |
 | `if <condition>`, `else` | A branch without a choice. |
 | `do <effect>` | Queues an effect (ENG-DATA, Effects in content). |
 | `-> <node>`, `-> end` | Jumps to a node, or ends the conversation. |

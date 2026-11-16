@@ -10,6 +10,10 @@ pub fn decode_map(source: &str, span: Range<usize>) -> Vec<usize> {
     let Some(raw) = source.get(span.clone()) else {
         return vec![span.start];
     };
+    // An unquoted span, as the dialogue syntax gives a condition, maps directly.
+    if !raw.starts_with(['"', '\'']) {
+        return (span.start..=span.end).collect();
+    }
     let (quote, multi) = if raw.starts_with("'''") {
         ('\'', true)
     } else if raw.starts_with("\"\"\"") {

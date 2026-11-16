@@ -641,7 +641,10 @@ pub fn read_root(root: &Path) -> Result<Vec<(String, String)>, String> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "toml") {
+            } else if path
+                .extension()
+                .is_some_and(|e| crate::parse::SOURCE_EXTENSIONS.iter().any(|x| e == *x))
+            {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("can't read {}: {e}", path.display()))?;
                 let name = path

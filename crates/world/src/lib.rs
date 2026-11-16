@@ -9,6 +9,7 @@ pub mod bounds;
 pub mod check;
 pub mod clock;
 pub mod define;
+pub mod dialogue;
 pub mod effects;
 pub mod entity_logic;
 pub mod equipment;

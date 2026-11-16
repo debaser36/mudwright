@@ -36,13 +36,16 @@ pub use logic::{
     compile_condition, compile_effect, eval, report_non_finite,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
-pub use parse::{ContentError, Entry, KEYWORDS, ParsedFile, SubEntry, is_valid_id, parse_file};
+pub use parse::{
+    ContentError, Entry, KEYWORDS, ParsedFile, SOURCE_EXTENSIONS, SubEntry, check_parsed,
+    is_valid_id, parse_file, parse_source,
+};
 pub use reload::{
     BatchWindow, ContentStore, LONGEST, QUIET, ReloadReport, SourceWatcher, initial_value,
 };
 pub use schema::{
-    CONDITION_KIND, CheckAllFn, CheckFn, CheckKindsFn, ContentKind, Field, FieldType, KindError,
-    KindRegistry, RESERVED_KEYS, Schema, VARS_KIND,
+    CONDITION_KIND, CheckAllFn, CheckFn, CheckKindsFn, ContentKind, Field, FieldType, FormatFn,
+    KindError, KindRegistry, RESERVED_KEYS, Schema, VARS_KIND,
 };
 pub use stack::{Layer, ModStatus, StackReport, validate_mods_over, validate_stack};
 pub use validate::{Checked, Validated, Variable, validate, validate_entries};

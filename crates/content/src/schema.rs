@@ -162,10 +162,16 @@ pub type CheckAllFn =
 pub type CheckKindsFn =
     std::sync::Arc<dyn Fn(&[&crate::parse::Entry]) -> Vec<(String, KindError)> + Send + Sync>;
 
+/// A source format's parser: a file's name and text to its entries, each checked by stage 2
+/// through [`crate::parse::check_parsed`].
+pub type FormatFn =
+    std::sync::Arc<dyn Fn(&str, &str, &KindRegistry) -> crate::parse::ParsedFile + Send + Sync>;
+
 /// The content kind registry, complete after startup.
 #[derive(Default)]
 pub struct KindRegistry {
     kinds: Vec<ContentKind>,
+    formats: Vec<(String, FormatFn)>,
     checks_across: Vec<(String, CheckAllFn)>,
     checks_kinds: Vec<CheckKindsFn>,
     bound: Vec<(String, Vec<(String, crate::logic::Type)>)>,
@@ -280,6 +286,29 @@ impl KindRegistry {
     }
 
     /// Adds a check across the entries of every kind.
+    /// Registers the parser of a source format other than the general one, for files with
+    /// that extension (ENG-DATA, Source formats).
+    ///
+    /// # Panics
+    ///
+    /// For an extension already registered, or the general format's.
+    pub fn register_format(&mut self, extension: &str, parse: FormatFn) {
+        assert!(
+            extension != "toml" && !self.formats.iter().any(|(e, _)| e == extension),
+            "the source format `.{extension}` is registered twice"
+        );
+        self.formats.push((extension.to_owned(), parse));
+    }
+
+    /// The parser for a file, by its extension; `None` for the general format.
+    pub fn format_for(&self, file: &str) -> Option<&FormatFn> {
+        let (_, extension) = file.rsplit_once('.')?;
+        self.formats
+            .iter()
+            .find(|(e, _)| e == extension)
+            .map(|(_, f)| f)
+    }
+
     pub fn register_check_kinds(&mut self, check: CheckKindsFn) {
         self.checks_kinds.push(check);
     }

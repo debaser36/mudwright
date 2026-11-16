@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::parse::{ContentError, Entry, parse_file};
+use crate::parse::{ContentError, Entry, parse_source};
 use crate::schema::KindRegistry;
 
 /// The checked content of one root.
@@ -22,7 +22,7 @@ pub fn check_root(files: &[(String, String)], kinds: &KindRegistry) -> RootRepor
     let mut report = RootReport::default();
     let mut all: Vec<Entry> = Vec::new();
     for (name, text) in files {
-        let parsed = parse_file(name, text, kinds);
+        let parsed = parse_source(name, text, kinds);
         report.errors.extend(parsed.errors);
         all.extend(parsed.entries);
     }

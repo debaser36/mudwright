@@ -401,6 +401,7 @@ pub fn register_world_kinds_with(
         Arc::new(move |entries| check_ids(entries, &derive)),
     );
     kinds.register_check_across(PLACE_KIND, Arc::new(check_transitions));
+    crate::dialogue::register_dialogue_kind(kinds);
 }
 
 /// Registers the world layer's content kinds.

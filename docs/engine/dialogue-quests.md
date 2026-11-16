@@ -391,7 +391,7 @@ Game code reaches the same operations, and the journal query, through the world 
 - **ENG-DLG-025** (MUST): Each tick, every started quest takes the first step transition of its current step whose condition holds, and at most one step transition.
   - Accept: A test quest with three steps whose step transitions all hold advances one step per tick; with two step transitions on one step both holding, it takes the first.
 - **ENG-DLG-026** (SHOULD): Checking step transitions takes at most 0.1 ms per tick on the reference machine with 200 started quests of three step transitions each.
-  - Accept: A benchmark with 200 test quests, each with three step transitions of the form `count > 5` on an integer variable of the quest, all false, measures at most 0.1 ms per tick for the check.
+  - Accept: A benchmark with 200 test quests, each with three step transitions of the form `kills > 5` on an integer variable of the quest, all false, measures at most 0.1 ms per tick for the check.
 - **ENG-DLG-027** (MUST): Entering a step with journal text adds a journal entry with the quest, step, and in-game time, and the journal shows the step's current text.
   - Accept: Entering a test step adds one entry with the clock's time; after editing the step's journal text in a development build, the journal query returns the new text for that entry.
 - **ENG-DLG-028** (MUST): Setting a step of a finished quest that isn't repeatable does nothing.

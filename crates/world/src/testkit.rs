@@ -220,6 +220,15 @@ fn validated(
     (v, definitions)
 }
 
+/// Validates test content again, as a reload job does, giving every valid entry.
+pub(crate) fn checked(world: &World, places: &str, logic: &LogicRegistry) -> Vec<Checked> {
+    validated(world, places, logic)
+        .0
+        .entries
+        .into_values()
+        .collect()
+}
+
 /// Validates edited test content as a reload job does: its definitions, and the area table
 /// of `vale` with the routine table, routes, and visitor lists rebuilt.
 pub(crate) fn rebuilt(

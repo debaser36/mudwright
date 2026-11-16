@@ -420,6 +420,13 @@ impl World {
         Events::read(queue, cursor)
     }
 
+    /// The current tick: the one an event sent, or an effect applied, now belongs to. The
+    /// post-tick upkeep advances it, so from the start of a tick's pre-tick phase to the end
+    /// of its post-tick phase it stays the same, and outside a tick it is the next one.
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+
     /// The number of events of `E` in its queue.
     ///
     /// # Panics

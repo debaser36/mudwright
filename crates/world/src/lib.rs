@@ -20,6 +20,7 @@ pub mod item_use;
 pub mod items;
 pub mod npc;
 pub mod place;
+pub mod quest;
 pub mod regions;
 pub mod reload_defs;
 pub mod reload_sim;

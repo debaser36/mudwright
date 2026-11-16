@@ -152,6 +152,7 @@ impl Sim {
         register_clock_logic(&mut logic, &mut fns);
         register_npc_logic(&mut logic, &mut fns);
         crate::timeskip::register_time_skip_logic(&mut logic, &mut fns);
+        crate::quest::register_quest_logic(&mut logic, &mut fns);
         crate::access::register_access_logic(&mut logic, &mut fns);
         // A test query: whether an entity's x is below a bound; it logs what it read.
         logic.query(
@@ -186,6 +187,7 @@ impl Sim {
                 register_clock(w, &mut b, ClockSettings::default());
                 register_simulation(w, &mut b, SimSettings::default());
                 crate::timeskip::register_time_skip(w, &mut b);
+                crate::quest::register_quests(w, &mut b);
                 install_effects(w, &mut b);
                 w.insert_resource(shared);
                 w.insert_resource(WorldVars::default());
@@ -195,6 +197,10 @@ impl Sim {
             &logic,
         );
         let schedule = b.build(&mut f.world);
+        crate::quest::set_quests(
+            &f.world,
+            std::sync::Arc::new(crate::quest::QuestTable::of(f.all.values())),
+        );
         Self {
             f,
             schedule,
@@ -278,6 +284,39 @@ impl Sim {
             .reload_definitions(&mut self.f.world, definitions);
         assert!(warnings.is_empty(), "{warnings:?}");
         self.f.streaming.reload_routines(&mut self.f.world, &table);
+    }
+
+    /// The logic functions content calls.
+    pub(crate) fn fns(&self) -> Rc<LogicFns> {
+        self.fns.clone()
+    }
+
+    /// The index of an effect type.
+    pub(crate) fn effect_index(&self, name: &str) -> usize {
+        self.index(true, name)
+    }
+
+    /// The registry content compiles against.
+    pub(crate) fn logic_registry(&self) -> &LogicRegistry {
+        &self.logic
+    }
+
+    /// The time the systems of a budget row took since this was last asked.
+    pub(crate) fn row_time(&mut self, row: mudwright_core::BudgetRow) -> std::time::Duration {
+        self.schedule
+            .take_row_times()
+            .filter(|(r, _)| *r == row)
+            .map(|(_, t)| t)
+            .sum()
+    }
+
+    /// Applies edited content's quests as hot reload does, returning the warnings.
+    pub(crate) fn reload_quests(&mut self, content: &str) -> Vec<String> {
+        let entries = crate::testkit::checked(&self.f.world, content, &self.logic);
+        crate::quest::reload_quests(
+            &self.f.world,
+            std::sync::Arc::new(crate::quest::QuestTable::of(&entries)),
+        )
     }
 
     pub(crate) fn query(&mut self, name: &str, args: Vec<RunValue>) -> RunValue {

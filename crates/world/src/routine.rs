@@ -212,6 +212,7 @@ pub fn check_roles(entries: &[&Entry]) -> Vec<(String, KindError)> {
                         id: place.id.clone(),
                         at: Some(at),
                         message,
+                        also: Vec::new(),
                     },
                 ));
             };

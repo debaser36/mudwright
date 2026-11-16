@@ -670,8 +670,11 @@ pub fn cook_content_mode(
 ) -> Result<usize, CookFailure> {
     let files = read_root(root).map_err(CookFailure::Io)?;
     let validated = validate(&files, kinds, logic);
-    if !validated.errors.is_empty() {
-        return Err(CookFailure::Invalid(validated.errors));
+    // Cook mode rejects what a development build only warns about.
+    if !validated.errors.is_empty() || !validated.warnings.is_empty() {
+        let mut errors = validated.errors;
+        errors.extend(validated.warnings);
+        return Err(CookFailure::Invalid(errors));
     }
     let assets = cook_entries(&validated, kinds);
     write_package(package, &assets)

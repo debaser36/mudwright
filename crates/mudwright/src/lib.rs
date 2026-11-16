@@ -10,7 +10,8 @@ pub mod states;
 pub mod timing;
 
 pub use app::{
-    COOK_CONTENT, Game, RAM_BUDGET, Simulation, TEST_HOOKS, TestHooks, fatal, run, run_with_args,
+    COOK_CONTENT, Game, RAM_BUDGET, Simulation, TAG_LINES, TEST_HOOKS, TestHooks, fatal, run,
+    run_with_args,
 };
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};

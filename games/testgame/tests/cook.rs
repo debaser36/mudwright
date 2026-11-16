@@ -103,3 +103,41 @@ fn cook_mode_lists_each_region_with_its_areas_and_worst_case() {
         "{stdout}"
     );
 }
+
+// req: ENG-DLG-008
+#[test]
+fn the_tagging_command_tags_a_root_once() {
+    let root = Dir::new();
+    let file = root.0.join("talk.dlg");
+    let original = "dialogue d\ntopic t for smith\n  menu \"Hi?\"\n  speaker: Hello.\n  player: Bye. #line:abc123\n";
+    std::fs::write(&file, original).unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_testgame"))
+            .arg(mudwright::TAG_LINES)
+            .arg(&root.0)
+            .output()
+            .unwrap()
+    };
+    let out = run();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("2 tags added, 1 files changed"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    for line in [lines[2], lines[3]] {
+        let (_, tag) = line.rsplit_once(" #line:").expect(line);
+        assert!(
+            tag.len() == 6
+                && tag
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        );
+    }
+    assert_eq!(lines[4], "  player: Bye. #line:abc123");
+    let out = run();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("0 tags added, 0 files changed"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}

@@ -187,6 +187,55 @@ fn cook_mode(game: &Game, args: &[OsString]) -> i32 {
     }
 }
 
+/// The command line of the tagging command: `--tag-lines <content root>` (ENG-DLG, Line
+/// tags and voice).
+pub const TAG_LINES: &str = "--tag-lines";
+
+/// The tagging command: gives every untagged line, choice, and menu of the root's dialogue
+/// files a tag, and writes each changed file atomically.
+fn tag_mode(args: &[OsString]) -> i32 {
+    let [root] = args else {
+        eprintln!("usage: {TAG_LINES} <content root>");
+        return 2;
+    };
+    let root = std::path::Path::new(root);
+    let files = match mudwright_content::read_root(root) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64)
+        ^ u64::from(std::process::id());
+    let mut draw = mudwright_world::dialogue::tag_source(seed);
+    match mudwright_world::dialogue::tag_lines(&files, &mut draw) {
+        Ok(tagged) => {
+            for (name, text) in &tagged.files {
+                let target = root.join(name);
+                if let Err(e) =
+                    mudwright_platform::replace_file(&target, text.as_bytes(), &mut |_| {}, None)
+                {
+                    eprintln!("can't write {}: {e}", target.display());
+                    return 1;
+                }
+            }
+            println!(
+                "{} tags added, {} files changed",
+                tagged.added,
+                tagged.files.len()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 /// The process RAM budget the region reports check the worst case against (ENG-GOAL,
 /// Budgets).
 pub const RAM_BUDGET: u64 = 6 << 30;
@@ -221,6 +270,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     );
     if args.first().is_some_and(|a| a == COOK_CONTENT) {
         return cook_mode(&game, &args[1..]);
+    }
+    if args.first().is_some_and(|a| a == TAG_LINES) {
+        return tag_mode(&args[1..]);
     }
     // Startup order (ENG-PLAT, File system paths): options, directories, lock, log.
     let (options, rest) = match Options::parse(args) {

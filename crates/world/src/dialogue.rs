@@ -11,7 +11,11 @@ use mudwright_content::{ContentKind, Field, FieldType, KindRegistry, Schema};
 
 use crate::define::CHARACTER_KIND;
 
+mod check;
 mod syntax;
+mod tags;
+
+pub use tags::{Tagged, tag_lines, tag_source};
 
 /// The dialogue kind's name.
 pub const DIALOGUE_KIND: &str = "dialogue";
@@ -70,7 +74,7 @@ pub fn dialogue_kind() -> ContentKind {
             Field::optional("nodes", FieldType::SubEntries(node)),
         ]),
         cook_version: 1,
-        check: None,
+        check: Some(Arc::new(check::check_dialogue)),
     }
 }
 
@@ -78,6 +82,7 @@ pub fn dialogue_kind() -> ContentKind {
 pub fn register_dialogue_kind(kinds: &mut KindRegistry) {
     kinds.register(dialogue_kind());
     kinds.register_format(DIALOGUE_EXTENSION, Arc::new(syntax::parse_dialogue));
+    kinds.register_check_root(DIALOGUE_KIND, Arc::new(tags::check_tags));
 }
 
 #[cfg(test)]

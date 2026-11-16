@@ -163,6 +163,7 @@ fn stack(
                 .map(|c| ((c.entry.kind.clone(), c.entry.id.clone()), c.entry.clone()))
                 .collect(),
             errors: Vec::new(),
+            warnings: Vec::new(),
         };
         (None, root, Vec::new())
     });
@@ -181,6 +182,11 @@ fn stack(
     let mut disabled_entries: BTreeMap<(String, String), String> = BTreeMap::new();
     for (mod_id, root, layer_files) in prepared {
         let mut errors = root.errors;
+        // What the game's sources only warn about in a development build disables a mod,
+        // as the mod cook rejects it.
+        if mod_id.is_some() {
+            errors.extend(root.warnings.iter().cloned());
+        }
         let mut candidate = active.clone();
         for (key, entry) in &root.entries {
             let earlier = active.get(key);
@@ -235,6 +241,7 @@ fn stack(
                     .collect();
                 files = with;
                 report.content = validated;
+                report.content.warnings = root.warnings;
             }
             Some(mod_id) => {
                 // Errors the game's content had already don't count against the mod.

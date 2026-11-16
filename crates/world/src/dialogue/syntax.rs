@@ -606,12 +606,46 @@ fn entries(text: &str) -> Parse<Vec<Value>> {
     Ok(out)
 }
 
-/// Parses a `.dlg` file into `dialogue` entries, each checked by stage 2.
+/// Whether a line's text, without its indentation and trailing blanks, is a taggable
+/// element: `Some(true)` for a tagged one, `Some(false)` for an untagged one, and `None`
+/// for any other line. A malformed tag counts as a tag.
+pub(super) fn tag_state(content: &str) -> Option<bool> {
+    let line = Line {
+        width: 0,
+        text: content,
+        at: 0,
+    };
+    let taggable = line.after("menu").is_some()
+        || line.after("choice").is_some()
+        || content
+            .split_once(':')
+            .is_some_and(|(label, _)| is_name(label));
+    taggable.then(|| !matches!(split_tag(content, 0), Ok((_, None))))
+}
+
+/// Parses a `.dlg` file into `dialogue` entries, each checked by stage 2. An untagged line,
+/// choice, or menu is a warning, which cook mode and the mod cook reject.
 pub(super) fn parse_dialogue(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
     let mut out = ParsedFile::default();
     match entries(text) {
         Ok(list) => {
+            let lines = LineIndex::new(text);
             for v in list {
+                let id = v
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                for (what, at, tag) in super::tags::taggables(&v) {
+                    if tag.is_none() {
+                        out.warnings.push(ContentError {
+                            location: ContentLocation::new(file, lines.position(text, at), &id),
+                            message: format!(
+                                "the {what} has no line tag, so it can't be translated or voiced; the tagging command gives it one"
+                            ),
+                        });
+                    }
+                }
                 check_parsed(file, text, kinds, DIALOGUE_KIND, v, &mut out);
             }
         }

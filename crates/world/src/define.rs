@@ -453,6 +453,7 @@ impl EntityKinds {
                                 id: place.id.clone(),
                                 at: Some(at),
                                 message,
+                                also: Vec::new(),
                             },
                         ));
                     }
@@ -723,6 +724,7 @@ fn check_kinds(
                         id: place.id.clone(),
                         at: Some(d.span.start),
                         message,
+                        also: Vec::new(),
                     },
                 )
             };
@@ -751,6 +753,7 @@ fn check_kinds(
                 id: e.id.clone(),
                 at: id_at(e),
                 message,
+                also: Vec::new(),
             },
         )
     };

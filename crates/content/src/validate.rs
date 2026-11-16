@@ -49,6 +49,9 @@ pub struct Validated {
     pub entries: BTreeMap<(String, String), Checked>,
     /// Every error, one per invalid entry or file problem.
     pub errors: Vec<ContentError>,
+    /// What a development build only warns about, and cook mode and the mod cook reject
+    /// (see [`crate::ParsedFile::warnings`]).
+    pub warnings: Vec<ContentError>,
 }
 
 impl Validated {
@@ -70,6 +73,15 @@ impl Pipeline<'_> {
             Some((text, lines)) => lines.position(text, offset),
             None => Position::LineColumn { line: 1, column: 1 },
         }
+    }
+
+    /// A check's message, naming the other places it concerns by file, line, and column.
+    fn also(&self, e: &crate::schema::KindError) -> String {
+        let mut message = e.message.clone();
+        for (file, at) in &e.also {
+            message.push_str(&format!(" (also at {file}, {})", self.position(file, *at)));
+        }
+        message
     }
 
     fn fail(&mut self, entry: &Entry, offset: Option<usize>, message: String) {
@@ -390,7 +402,9 @@ pub fn validate(
     logic: &LogicRegistry,
 ) -> Validated {
     let root = check_root(files, kinds);
-    validate_entries(&root.entries, root.errors, files, kinds, logic)
+    let mut validated = validate_entries(&root.entries, root.errors, files, kinds, logic);
+    validated.warnings = root.warnings;
+    validated
 }
 
 /// Stages 3 to 6 over entries already through stages 1 and 2, with the errors those
@@ -405,6 +419,7 @@ pub fn validate_entries(
     let root = crate::index::RootReport {
         entries: entries.clone(),
         errors: early,
+        warnings: Vec::new(),
     };
     let mut p = Pipeline {
         texts: files
@@ -517,7 +532,8 @@ pub fn validate_entries(
         }
         for (kind, e) in found {
             if let Some(c) = checked.get(&(kind, e.id.clone())) {
-                p.fail(&c.entry, e.at, e.message);
+                let message = p.also(&e);
+                p.fail(&c.entry, e.at, message);
             }
         }
     }
@@ -529,7 +545,8 @@ pub fn validate_entries(
             .collect();
         for e in check(&entries) {
             if let Some(c) = checked.get(&(kind.to_owned(), e.id.clone())) {
-                p.fail(&c.entry, e.at, e.message);
+                let message = p.also(&e);
+                p.fail(&c.entry, e.at, message);
             }
         }
     }
@@ -618,6 +635,7 @@ pub fn validate_entries(
     Validated {
         entries: checked,
         errors,
+        warnings: Vec::new(),
     }
 }
 

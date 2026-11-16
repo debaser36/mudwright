@@ -337,6 +337,7 @@ pub fn check_items(
                     id: e.id.clone(),
                     at: Some(at),
                     message,
+                    also: Vec::new(),
                 },
             ));
         };
@@ -389,6 +390,7 @@ pub fn check_items(
                         .or(later.fields.get("tags"))
                         .map(|v| v.span.start),
                     message,
+                    also: Vec::new(),
                 },
             ));
         }
@@ -416,6 +418,7 @@ pub fn check_items(
                         id: place.id.clone(),
                         at: Some(at),
                         message,
+                        also: Vec::new(),
                     },
                 ));
             };

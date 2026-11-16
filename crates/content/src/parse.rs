@@ -95,6 +95,9 @@ pub struct ParsedFile {
     pub errors: Vec<ContentError>,
     /// The entries that failed stage 2, by kind and ID, where the ID could be read.
     pub failed: Vec<(String, String)>,
+    /// Problems a development build accepts with a warning, and cook mode and the mod cook
+    /// reject as invalid content, such as an untagged dialogue line (ENG-DLG, Line tags).
+    pub warnings: Vec<ContentError>,
 }
 
 /// A table's keys with their spans and values.
@@ -184,6 +187,7 @@ pub fn parse_file(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
                 entries: Vec::new(),
                 errors: cx.errors,
                 failed: Vec::new(),
+                warnings: Vec::new(),
             };
         }
     };
@@ -230,6 +234,7 @@ pub fn parse_file(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
         entries,
         errors: cx.errors,
         failed,
+        warnings: Vec::new(),
     }
 }
 

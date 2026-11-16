@@ -3,6 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use mudwright_core::{ContentLocation, Position};
+
+use crate::lines::LineIndex;
 use crate::parse::{ContentError, Entry, parse_source};
 use crate::schema::KindRegistry;
 
@@ -13,6 +16,8 @@ pub struct RootReport {
     pub entries: BTreeMap<(String, String), Entry>,
     /// Every error found, in one run (ENG-DATA-006).
     pub errors: Vec<ContentError>,
+    /// What a development build only warns about (see [`crate::ParsedFile::warnings`]).
+    pub warnings: Vec<ContentError>,
 }
 
 /// Parses and checks every file of a root, given as (file name, text) pairs, and indexes
@@ -24,6 +29,7 @@ pub fn check_root(files: &[(String, String)], kinds: &KindRegistry) -> RootRepor
     for (name, text) in files {
         let parsed = parse_source(name, text, kinds);
         report.errors.extend(parsed.errors);
+        report.warnings.extend(parsed.warnings);
         all.extend(parsed.entries);
     }
     let mut by_key: BTreeMap<(String, String), Vec<Entry>> = BTreeMap::new();
@@ -56,5 +62,42 @@ pub fn check_root(files: &[(String, String)], kinds: &KindRegistry) -> RootRepor
             });
         }
     }
+    check_within_root(&mut report, files, kinds);
     report
+}
+
+/// The checks across this root's entries: each problem is an error at its place, naming
+/// the other places it concerns, and its entry is dropped.
+fn check_within_root(report: &mut RootReport, files: &[(String, String)], kinds: &KindRegistry) {
+    let lines: BTreeMap<&str, (&str, LineIndex)> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), (t.as_str(), LineIndex::new(t))))
+        .collect();
+    let position = |file: &str, at: usize| match lines.get(file) {
+        Some((text, index)) => index.position(text, at),
+        None => Position::LineColumn { line: 1, column: 1 },
+    };
+    let mut invalid = Vec::new();
+    for (kind, check) in kinds.checks_root() {
+        let entries: Vec<&Entry> = report.entries.values().filter(|e| e.kind == kind).collect();
+        for e in check(&entries) {
+            let Some(entry) = entries.iter().find(|x| x.id == e.id) else {
+                continue;
+            };
+            let mut message = e.message.clone();
+            for (file, at) in &e.also {
+                message.push_str(&format!(" (also at {file}, {})", position(file, *at)));
+            }
+            let at =
+                e.at.map_or(entry.position.clone(), |at| position(&entry.file, at));
+            report.errors.push(ContentError {
+                location: ContentLocation::new(&entry.file, at, &entry.id),
+                message,
+            });
+            invalid.push((kind.to_owned(), entry.id.clone()));
+        }
+    }
+    for key in invalid {
+        report.entries.remove(&key);
+    }
 }

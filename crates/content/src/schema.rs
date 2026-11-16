@@ -149,6 +149,9 @@ pub struct KindError {
     pub at: Option<usize>,
     /// What is wrong.
     pub message: String,
+    /// Other places the error concerns, as (file, byte offset), which its message names by
+    /// line and column, such as the other use of a duplicate.
+    pub also: Vec<(String, usize)>,
 }
 
 /// A check across all active entries of one kind, for rules no single entry can decide,
@@ -172,6 +175,7 @@ pub type FormatFn =
 pub struct KindRegistry {
     kinds: Vec<ContentKind>,
     formats: Vec<(String, FormatFn)>,
+    checks_root: Vec<(String, CheckAllFn)>,
     checks_across: Vec<(String, CheckAllFn)>,
     checks_kinds: Vec<CheckKindsFn>,
     bound: Vec<(String, Vec<(String, crate::logic::Type)>)>,
@@ -286,6 +290,18 @@ impl KindRegistry {
     }
 
     /// Adds a check across the entries of every kind.
+    /// Registers a check across one content root's entries of a kind, for a rule that holds
+    /// within a root, such as unique line tags (ENG-DLG, Line tags). It runs with stage 3,
+    /// once per root, and an entry it reports is invalid.
+    pub fn register_check_root(&mut self, kind: &str, check: CheckAllFn) {
+        self.checks_root.push((kind.to_owned(), check));
+    }
+
+    /// The checks across one content root, with their kinds.
+    pub fn checks_root(&self) -> impl Iterator<Item = (&str, &CheckAllFn)> {
+        self.checks_root.iter().map(|(k, c)| (k.as_str(), c))
+    }
+
     /// Registers the parser of a source format other than the general one, for files with
     /// that extension (ENG-DATA, Source formats).
     ///

@@ -170,6 +170,10 @@ impl ContentStore {
         logic: &LogicRegistry,
     ) -> (Self, Vec<ContentError>) {
         let validated = validate(&files, kinds, logic);
+        // A development build accepts these and warns about each.
+        for w in &validated.warnings {
+            log::warn!("{w}");
+        }
         let failed = validated
             .errors
             .iter()
@@ -239,6 +243,9 @@ impl ContentStore {
         };
         for name in to_parse.iter().filter(|n| files.contains_key(*n)) {
             let parsed = parse_source(name, &files[name], kinds);
+            for w in &parsed.warnings {
+                log::warn!("{w}");
+            }
             if parsed.errors.iter().any(is_syntax_error) {
                 // A syntax error keeps every entry of the file as it was (ENG-DATA-035).
                 keep_old_of(name, &mut candidate);

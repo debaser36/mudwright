@@ -91,7 +91,7 @@ fn shape(body: &Value) -> Vec<(String, i64)> {
         .collect()
 }
 
-// req: ENG-DLG-001
+// req: ENG-DLG-001, ENG-DATA-001
 #[test]
 fn dialogue_entries_cook_and_load_and_their_topics_and_nodes_read_by_id() {
     let v = check(&[("chars.toml", CHARACTERS), ("smith.dlg", TALK)]);
@@ -261,4 +261,247 @@ fn syntax_details() {
     ]);
     assert_eq!(v.errors.len(), 1, "{:?}", v.errors);
     assert_eq!(line_column(&v.errors[0]).0, 3);
+}
+
+fn pairs(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .map(|(n, t)| ((*n).to_owned(), (*t).to_owned()))
+        .collect()
+}
+
+/// A tag source that gives these tags in order.
+fn draws(list: &[&str]) -> impl FnMut() -> String {
+    let mut list: Vec<String> = list.iter().rev().map(|s| (*s).to_owned()).collect();
+    move || list.pop().expect("a tag to draw")
+}
+
+// req: ENG-DLG-008
+#[test]
+fn the_tagging_command_appends_a_space_and_a_tag_and_changes_nothing_else() {
+    let original = "dialogue d\r\ntopic t for smith\r\n  menu \"Hello?\"\r\n\r\n  speaker: Hi.   \r\n  choice \"Bye.\"\r\n    player: Bye. #line:aaaaa1\r\n  speaker: Done. #line:aaaaa2\r\n// speaker: a comment\r\n";
+    let files = pairs(&[("d.dlg", original), ("other.toml", "x = 1\n")]);
+    // The first draw is a tag the file uses already: it is drawn again.
+    let mut draw = draws(&["aaaaa1", "bbbbb1", "bbbbb2", "bbbbb3"]);
+    let tagged = tag_lines(&files, &mut draw).unwrap();
+    assert_eq!(tagged.added, 3);
+    assert_eq!(tagged.files.len(), 1, "only the dialogue file");
+    let new = &tagged.files[0].1;
+    for tag in ["bbbbb1", "bbbbb2", "bbbbb3"] {
+        assert_eq!(new.matches(&format!(" #line:{tag}")).count(), 1, "{new}");
+    }
+    assert!(new.contains("  menu \"Hello?\" #line:bbbbb1\r\n"), "{new}");
+    assert!(new.contains("  speaker: Hi.    #line:bbbbb2\r\n"), "{new}");
+    // Removing each added space and tag restores the original bytes.
+    let mut restored = new.clone();
+    for tag in ["bbbbb1", "bbbbb2", "bbbbb3"] {
+        restored = restored.replace(&format!(" #line:{tag}"), "");
+    }
+    assert_eq!(restored, original);
+    // A second run changes no file.
+    let again = tag_lines(&pairs(&[("d.dlg", new)]), &mut draws(&[])).unwrap();
+    assert_eq!(again, Tagged::default());
+    // The tagged file loads with no warning.
+    let v = check(&[("chars.toml", CHARACTERS), ("d.dlg", new)]);
+    assert!(v.errors.is_empty() && v.warnings.is_empty(), "{v:?}");
+    // The generator gives six lower-case letters and digits.
+    let mut source = tag_source(7);
+    let tag = source();
+    assert!(
+        tag.len() == 6
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    );
+    assert_ne!(source(), tag);
+}
+
+const UNTAGGED: &str =
+    "dialogue quiet\ntopic t for smith\n  menu \"Psst.\" #line:uuuuu1\n  speaker: No tag here.\n";
+
+// ENG-DLG-009 gets its tag once the untagged line also plays in a conversation.
+#[test]
+fn an_untagged_element_is_a_warning_in_development_and_rejected_by_cook_and_mod_cook() {
+    // A development load accepts it and warns once, naming its position.
+    let v = check(&[("chars.toml", CHARACTERS), ("q.dlg", UNTAGGED)]);
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
+    assert!(v.get(DIALOGUE_KIND, "quiet").is_some());
+    assert_eq!(v.warnings.len(), 1, "{:?}", v.warnings);
+    assert_eq!(line_column(&v.warnings[0]), (4, 3));
+    crate::testkit::logs::start();
+    let files = pairs(&[("chars.toml", CHARACTERS), ("q.dlg", UNTAGGED)]);
+    let (_store, errors) =
+        mudwright_content::ContentStore::load(files, &kinds(), &LogicRegistry::new());
+    assert!(errors.is_empty());
+    let warned = crate::testkit::logs::at(log::Level::Warn);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].contains("q.dlg") && warned[0].contains("line tag"),
+        "{warned:?}"
+    );
+    // Cook mode fails with an error at that position.
+    let root = Dir::new();
+    std::fs::write(root.0.join("chars.toml"), CHARACTERS).unwrap();
+    std::fs::write(root.0.join("q.dlg"), UNTAGGED).unwrap();
+    let package = root.0.join("out.mwpk");
+    match mudwright_content::cook_content_mode(&root.0, &kinds(), &LogicRegistry::new(), &package) {
+        Err(mudwright_content::CookFailure::Invalid(errors)) => {
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(line_column(&errors[0]), (4, 3));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!package.exists());
+    // A mod holding the file is disabled with that error.
+    let report = stack(UNTAGGED);
+    assert!(!report.mods[0].active);
+    assert_eq!(
+        report.mods[0].errors.len(),
+        1,
+        "{:?}",
+        report.mods[0].errors
+    );
+    assert_eq!(line_column(&report.mods[0].errors[0]), (4, 3));
+}
+
+// req: ENG-DLG-010
+#[test]
+fn two_elements_with_one_tag_in_a_root_are_invalid_naming_both_positions() {
+    let copy = "dialogue copy\ntopic t for smith\n  menu \"Again?\" #line:ccccc1\n\n  speaker: Watch out for the foreman.            #line:t2n8wd\n";
+    let v = check(&[
+        ("chars.toml", CHARACTERS),
+        ("smith.dlg", TALK),
+        ("copy.dlg", copy),
+    ]);
+    assert_eq!(v.errors.len(), 2, "{:?}", v.errors);
+    let copied = v
+        .errors
+        .iter()
+        .find(|e| e.location.file() == "copy.dlg")
+        .unwrap();
+    assert_eq!(line_column(copied), (5, 56), "at the tag");
+    assert!(copied.message.contains("t2n8wd"), "{}", copied.message);
+    assert!(
+        copied.message.contains("smith.dlg, line 15"),
+        "{}",
+        copied.message
+    );
+    let original = v
+        .errors
+        .iter()
+        .find(|e| e.location.file() == "smith.dlg")
+        .unwrap();
+    assert_eq!(line_column(original).0, 15);
+    assert!(
+        original.message.contains("copy.dlg, line 5"),
+        "{}",
+        original.message
+    );
+    assert!(v.get(DIALOGUE_KIND, "copy").is_none() && v.get(DIALOGUE_KIND, "smith_talk").is_none());
+    // A mod may use a tag of the game's root: tags are unique within a root.
+    let report = stack(copy);
+    assert!(report.mods[0].active, "{:?}", report.mods[0].errors);
+}
+
+// req: ENG-DLG-039
+#[test]
+fn extra_speakers_with_one_label_or_a_reserved_label_are_invalid() {
+    for (with, word) in [
+        ("old_mine#foreman, quarry#foreman", "two extra speakers"),
+        ("smith as player", "`player`"),
+        ("smith as speaker", "`speaker`"),
+    ] {
+        let text = format!(
+            "dialogue d\ntopic t for smith\n  menu \"M\" #line:wwwww1\n  with {with}\n  speaker: Hi. #line:wwwww2\n"
+        );
+        let v = check(&[("chars.toml", CHARACTERS), ("d.dlg", &text)]);
+        assert_eq!(v.errors.len(), 1, "{with}: {:?}", v.errors);
+        assert_eq!(line_column(&v.errors[0]).0, 4, "at the `with` line");
+        assert!(
+            v.errors[0].message.contains(word),
+            "{}",
+            v.errors[0].message
+        );
+    }
+    // Distinct labels are fine, and a line may use them.
+    let text = "dialogue d\ntopic t for smith\n  menu \"M\" #line:wwwww1\n  with old_mine#foreman, quarry#foreman as boss\n  boss: Hm. #line:wwwww2\n  foreman: Yes. #line:wwwww3\n";
+    let v = check(&[("chars.toml", CHARACTERS), ("d.dlg", text)]);
+    // The speakers name place entries that don't exist here; only that is wrong.
+    assert!(
+        v.errors.iter().all(|e| !e.message.contains("label")),
+        "{:?}",
+        v.errors
+    );
+}
+
+// req: ENG-DLG-060
+#[test]
+fn line_text_runs_to_its_end_less_its_tag_and_only_a_leading_slash_pair_comments() {
+    let text = "dialogue d\ntopic t for smith\n  menu \"M\" #line:sssss1\n  // A comment.\n  speaker: see http://example.org // later\n  choice \"Say \\\"hi\\\" \\\\o/\" #line:sssss2\n";
+    let v = check(&[("chars.toml", CHARACTERS), ("d.dlg", text)]);
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
+    let d = v.get(DIALOGUE_KIND, "d").unwrap();
+    let topic = match &d.entry.fields.get("topics").unwrap().kind {
+        mudwright_content::ValueKind::Array(a) => a[0].clone(),
+        _ => panic!(),
+    };
+    let body = match &topic.get("body").unwrap().kind {
+        mudwright_content::ValueKind::Array(a) => a.clone(),
+        _ => panic!(),
+    };
+    assert_eq!(body.len(), 2, "the comment is no element");
+    assert_eq!(
+        body[0].get("text").and_then(Value::as_str),
+        Some("see http://example.org // later")
+    );
+    assert_eq!(
+        body[1].get("text").and_then(Value::as_str),
+        Some("Say \"hi\" \\o/")
+    );
+    let tagged = tag_lines(&pairs(&[("d.dlg", text)]), &mut draws(&["ttttt1"])).unwrap();
+    assert!(
+        tagged.files[0]
+            .1
+            .contains("speaker: see http://example.org // later #line:ttttt1\n"),
+        "{}",
+        tagged.files[0].1
+    );
+}
+
+#[test]
+fn the_kind_check_finds_unknown_labels_and_jumps_and_a_shared_id() {
+    let bad = |body: &str| -> Vec<String> {
+        let text = format!("dialogue d\ntopic t for smith\n  menu \"M\" #line:kkkkk1\n{body}");
+        let v = check(&[("chars.toml", CHARACTERS), ("d.dlg", &text)]);
+        v.errors.iter().map(|e| e.message.clone()).collect()
+    };
+    assert!(bad("  wife: Hi. #line:kkkkk2\n")[0].contains("`wife`"));
+    assert!(bad("  -> nowhere\n")[0].contains("no node"));
+    assert!(bad("  -> end\nnode t\n  speaker: x #line:kkkkk2\n")[0].contains("one ID space"));
+    assert!(bad("  -> n\nnode n\n  player: x #line:kkkkk2\n").is_empty());
+}
+
+// req: ENG-DATA-007
+#[test]
+fn an_unknown_name_in_the_dialogue_syntax_reports_its_line_and_column() {
+    let at = |text: &str| -> ((u32, u32), String) {
+        let v = check(&[("chars.toml", CHARACTERS), ("d.dlg", text)]);
+        assert_eq!(v.errors.len(), 1, "{text}: {:?}", v.errors);
+        (line_column(&v.errors[0]), v.errors[0].message.clone())
+    };
+    let head = "dialogue d\r\nvar asked = false\r\ntopic t for smith\r\n";
+    let (pos, message) = at(&format!(
+        "{head}  when asked and nobody_knows\r\n  menu \"M\"\r\n"
+    ));
+    assert_eq!(pos, (4, 18));
+    assert!(message.contains("nobody_knows"), "{message}");
+    // In a body's `if`, after non-ASCII line text, and in a `do`.
+    let (pos, _) = at(&format!(
+        "{head}  menu \"M\"\r\n  speaker: Grüße, Fremder.\r\n  if asked or nobody_knows\r\n"
+    ));
+    assert_eq!(pos, (6, 15));
+    let (pos, _) = at(&format!(
+        "{head}  menu \"M\"\r\n  do nobody_knows = true\r\n"
+    ));
+    assert_eq!(pos, (5, 6));
 }

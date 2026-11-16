@@ -555,6 +555,18 @@ fn plan_of(world: &World, id: u64) -> Option<(String, String)> {
     Some((entry.character.clone(), routine.plans.get(plan)?.id.clone()))
 }
 
+/// Whether an effect's entity is absent: destroyed, gone, or unknown. The effect does
+/// nothing, and this logs the warning (ENG-ENT, Entities that aren't loaded).
+fn absent(world: &World, id: u64, effect: &str) -> bool {
+    let absent = world
+        .try_resource::<Streaming>()
+        .is_none_or(|s| !matches!(s.resolve(id), Resolved::Live(_) | Resolved::NotLoaded));
+    if absent {
+        log::warn!("`{effect}` did nothing: the entity {id:#x} is absent");
+    }
+    absent
+}
+
 /// Registers the query functions and effect types of routines' state: suspension,
 /// inertness, the current plan, and the routine refresh (ENG-SIM, Content interface).
 pub fn register_npc_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
@@ -615,6 +627,7 @@ pub fn register_npc_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
         "release_routine",
         Rc::new(|args, cx| {
             if let Some(id) = args.first().and_then(id_of)
+                && !absent(cx.world, id, "release_routine")
                 && read(cx.world, id, "suspended").is_some()
             {
                 crate::access::remove(cx, id, "suspended");
@@ -649,6 +662,7 @@ pub fn register_npc_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
         "clear_inert",
         Rc::new(|args, cx| {
             if let Some(id) = args.first().and_then(id_of)
+                && !absent(cx.world, id, "clear_inert")
                 && read(cx.world, id, "inert").is_some()
             {
                 crate::access::remove(cx, id, "inert");
@@ -661,6 +675,9 @@ pub fn register_npc_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
             let Some(id) = args.first().and_then(id_of) else {
                 return;
             };
+            if absent(cx.world, id, "refresh_routine") {
+                return;
+            }
             let e = cx
                 .world
                 .try_resource::<Streaming>()

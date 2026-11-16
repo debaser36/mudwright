@@ -1105,3 +1105,6 @@ mod unloaded {
         assert_eq!(u.f.world.resource::<Probes>().0, [Vec3::new(0.0, 0.0, 1.0)]);
     }
 }
+
+mod interface;
+mod unobserved;

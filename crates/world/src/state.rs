@@ -995,6 +995,7 @@ pub fn install(
     // Quest states and the journal resolve against current content (ENG-DLG, Saves and hot
     // reload).
     warnings.extend(crate::quest::resolve_quests(world));
+    warnings.extend(crate::dialogue::resolve_dialogue(world));
     // The deferred effects, rebuilt from their registered types.
     let types = world
         .try_resource::<EffectTypes>()

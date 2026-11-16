@@ -10,7 +10,7 @@ use mudwright_content::{
     Checked, CompiledCondition, CompiledEffect, EntityName, RunValue, Value, ValueKind, eval,
 };
 use mudwright_core::serial_struct;
-use mudwright_ecs::{Transform, World};
+use mudwright_ecs::{Entity, Transform, World};
 
 use super::DIALOGUE_KIND;
 use crate::effects::{Effect, LogicFns, SharedLogic, WorldEnv, content_effects_bound};
@@ -307,6 +307,8 @@ serial_struct! {
         pub topic: String,
         pub at: u64,
         pub waiting: bool,
+        pub fingerprint: u64,
+        pub tag: String,
     }
 }
 
@@ -715,6 +717,113 @@ fn group(body: &[Element], i: usize) -> Vec<usize> {
     out
 }
 
+/// A fingerprint of a topic's or node's cooked form, so a save or a reload can tell whether
+/// it changed: FNV-1a over the elements' debug form, the same on every run.
+pub(super) fn fingerprint(body: &[Element]) -> u64 {
+    format!("{body:?}")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+/// Resolves the told marks and the running conversation against the current dialogue
+/// table, as loading a save and hot reload do (ENG-DLG, Saves and hot reload). Returns a
+/// warning for each mark dropped and for a conversation moved to the menu or ended.
+pub fn resolve_dialogue(world: &mut World) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let Some(table) = world.try_resource::<Dialogues>().map(|d| d.0.clone()) else {
+        return warnings;
+    };
+    let kinds: BTreeMap<&str, bool> = table
+        .topics
+        .values()
+        .map(|t| (t.key.as_str(), t.per_entity))
+        .collect();
+    let why = |k: &str, per_entity: bool| match kinds.get(k) {
+        None => Some("that topic no longer exists"),
+        Some(p) if *p != per_entity => Some("that topic changed between shared and per-entity"),
+        Some(_) => None,
+    };
+    if let Some(mut told) = world.try_resource_mut::<ToldTopics>() {
+        told.topics.retain(|k| match why(k, false) {
+            Some(why) => {
+                warnings.push(format!("the told mark of `{k}` is dropped: {why}"));
+                false
+            }
+            None => true,
+        });
+    }
+    let marked: Vec<Entity> = world
+        .query::<(Entity, &TopicsTold)>()
+        .map(|(e, _)| e)
+        .collect();
+    let mut dropped = std::collections::BTreeSet::new();
+    for e in marked {
+        if let Some(mut marks) = world.get_mut::<TopicsTold>(e) {
+            marks.topics.retain(|k| match why(k, true) {
+                Some(why) => {
+                    if dropped.insert(k.clone()) {
+                        warnings.push(format!("the told marks of `{k}` are dropped: {why}"));
+                    }
+                    false
+                }
+                None => true,
+            });
+        }
+    }
+    let Some(mut c) = world.try_resource::<Conversation>().map(|c| c.clone()) else {
+        return warnings;
+    };
+    if !c.active {
+        return warnings;
+    }
+    if !c.entry.is_empty() {
+        let body = if c.node {
+            table.node(&c.entry, &c.sub).cloned()
+        } else {
+            table.topic(&c.entry, &c.sub).map(|t| t.body.clone())
+        };
+        let Some(body) = body else {
+            warnings.push(format!(
+                "the conversation was at `{}#{}`, which no longer exists; it ends",
+                c.entry, c.sub
+            ));
+            end_conversation_now(world);
+            return warnings;
+        };
+        if fingerprint(&body) != c.fingerprint {
+            let found = body
+                .iter()
+                .position(|e| !c.tag.is_empty() && e.tag.as_deref() == Some(c.tag.as_str()));
+            match found {
+                Some(i) => {
+                    c.at = i as u64;
+                    c.fingerprint = fingerprint(&body);
+                }
+                None => {
+                    warnings.push(format!(
+                        "the conversation's place in `{}#{}` no longer exists; it returns to the topic menu",
+                        c.entry, c.sub
+                    ));
+                    c.entry.clear();
+                    c.sub.clear();
+                    c.topic.clear();
+                }
+            }
+        }
+    }
+    // It shows its wait point again from the start: the line, the group, or the menu.
+    c.waiting = false;
+    if let Some(mut stored) = world.try_resource_mut::<Conversation>() {
+        *stored = c;
+    }
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        *ui = ConversationUi::default();
+    }
+    warnings
+}
+
 /// The most elements one step runs, against a loop of jumps that never waits.
 const MOST_ELEMENTS: usize = 10_000;
 
@@ -759,6 +868,19 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     if end || gone {
         end_conversation(world, apply);
         return Vec::new();
+    }
+    // Every live participant is engaged, and detained with the setting on, as loading a
+    // save needs, since both are transient (ENG-DLG-042).
+    for id in std::iter::once(c.owner).chain(c.speakers.iter().copied()) {
+        if let Some(e) = live(world, id) {
+            let engaged = world
+                .get::<crate::npc::Engaged>(e)
+                .is_some_and(|g| g.reasons.contains(CONVERSATION_REASON));
+            let detained = world.has::<crate::npc::Detained>(e);
+            if !engaged || (settings.detention && !detained) {
+                take_part(e, settings.detention, apply);
+            }
+        }
     }
     let owner = c.owner;
     let bound = [("speaker".to_owned(), RunValue::Entity(owner))];
@@ -879,6 +1001,8 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                             + settings.reading_per_char * element.text.chars().count() as f32,
                     ),
                 });
+                c.tag = element.tag.clone().unwrap_or_default();
+                c.fingerprint = fingerprint(&body);
                 c.waiting = true;
                 break;
             }
@@ -923,6 +1047,8 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     continue;
                 }
                 shown = Some((Shown::Choices(items), targets));
+                c.tag = element.tag.clone().unwrap_or_default();
+                c.fingerprint = fingerprint(&body);
                 c.waiting = true;
                 break;
             }
@@ -967,6 +1093,15 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     tell(world, &t, owner, apply);
                 }
                 go(&mut c, after(&body, j - 1));
+                // Saved here, it resumes after the effects; its next element's tag finds
+                // its place if the body changes.
+                c.tag =
+                    c.at.try_into()
+                        .ok()
+                        .and_then(|n: usize| body.get(n))
+                        .and_then(|e| e.tag.clone())
+                        .unwrap_or_default();
+                c.fingerprint = fingerprint(&body);
                 break;
             }
             Kind::Jump => {

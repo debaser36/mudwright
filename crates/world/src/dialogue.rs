@@ -28,8 +28,8 @@ pub use bark::{Barking, barks, say};
 pub use conversation::{
     CONVERSATION_REASON, Change, Conversation, DialogueSettings, DialogueTable, Dialogues, Element,
     Kind, LineAdvance, LineVoice, Shown, ToldTopics, Topic, TopicsTold, VoiceClips, advance_line,
-    end_conversation_now, menu, pass_line_time, pick_choice, request_end, shown, skip_line,
-    start_conversation,
+    end_conversation_now, menu, pass_line_time, pick_choice, request_end, resolve_dialogue, shown,
+    skip_line, start_conversation,
 };
 pub use tags::{Tagged, tag_lines, tag_source};
 
@@ -178,6 +178,13 @@ pub fn set_dialogues(world: &World, table: Arc<DialogueTable>) {
     if let Some(mut d) = world.try_resource_mut::<Dialogues>() {
         d.0 = table;
     }
+}
+
+/// Applies a changed dialogue table, as hot reload does, and resolves the told marks and
+/// the running conversation against it. Returns the warnings.
+pub fn reload_dialogues(world: &mut World, table: Arc<DialogueTable>) -> Vec<String> {
+    set_dialogues(world, table);
+    resolve_dialogue(world)
 }
 
 /// Registers `told`, `told_by`, `in_conversation`, `start_conversation`, and

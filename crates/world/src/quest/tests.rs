@@ -477,3 +477,58 @@ fn checking_200_quests_of_three_false_transitions_fits_its_budget() {
     assert!(check <= std::time::Duration::from_micros(100), "{check:?}");
     assert!(yes(&mut s, "quest_started", quest("b0")));
 }
+
+const ASK: &str = r#"[[quest]]
+id = "smith"
+title = "Smith"
+
+[[quest.steps]]
+id = "ask_around"
+journal = "Ask around."
+
+[[quest.steps]]
+id = "after"
+
+[[quest.steps]]
+id = "done"
+end = true
+"#;
+
+// req: ENG-DATA-013
+#[test]
+fn a_quest_at_a_step_that_still_exists_continues_under_the_new_definition() {
+    let mut s = Sim::new(ASK);
+    set(&mut s, "smith", "ask_around");
+    let edited = ASK
+        .replace("Ask around.", "Ask around the village.")
+        .replace(
+            "[[quest.steps]]\nid = \"ask_around\"",
+            "[[quest.steps]]\nid = \"before\"\n\n[[quest.steps]]\nid = \"ask_around\"",
+        )
+        .replace("[[quest.steps]]\nid = \"after\"\n\n", "");
+    let warnings = s.reload_quests(&edited);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(yes(&mut s, "quest_at", step("smith", "ask_around")));
+    assert_eq!(journal(&s.f.world)[0].text, "Ask around the village.");
+}
+
+// req: ENG-DATA-014
+#[test]
+fn a_quest_at_a_step_that_is_gone_ends_its_running_state_with_one_warning() {
+    let mut s = Sim::new(ASK);
+    set(&mut s, "smith", "ask_around");
+    let edited = ASK.replace(
+        "[[quest.steps]]\nid = \"ask_around\"\njournal = \"Ask around.\"\n\n",
+        "",
+    );
+    let warnings = s.reload_quests(&edited);
+    let about: Vec<&String> = warnings
+        .iter()
+        .filter(|w| {
+            w.contains("`smith`") && w.contains("`ask_around`") && w.contains("not started")
+        })
+        .collect();
+    assert_eq!(about.len(), 1, "{warnings:?}");
+    assert!(!yes(&mut s, "quest_started", quest("smith")));
+    s.ticks(3);
+}

@@ -1094,3 +1094,397 @@ fn building_the_menu_of_200_topics_fits_its_budget() {
         "{per_menu:?}"
     );
 }
+
+/// Saves the world and loads it into a simulation of other content, with its areas spawned
+/// and the player beside the smith again.
+fn save_and_load(s: &Sim, dialogue: &str) -> (Sim, Vec<String>) {
+    use crate::state::{capture, decode_body, encode_body, install, schema_of};
+    let schema = schema_of(&s.f.world);
+    let state = capture(&s.f.world, &s.f.streaming, "vale", 0);
+    let decoded = decode_body(&encode_body(&state, &schema).unwrap(), &schema).unwrap();
+    let mut loaded = Sim::new(&format!("{CHARACTERS}{}\n#!dlg\n{dialogue}", people()));
+    let table = loaded.f.tables.get("vale").cloned().unwrap_or_default();
+    let warnings = install(
+        &decoded,
+        &mut loaded.f.world,
+        &mut loaded.f.streaming,
+        &table,
+    );
+    loaded.f.update(0.0);
+    loaded.f.settle();
+    if loaded.f.streaming.player_entity().is_none() {
+        loaded.player(Vec3::ZERO);
+    }
+    (loaded, warnings)
+}
+
+/// Applies edited dialogue as hot reload does, returning the warnings.
+fn reload(s: &mut Sim, dialogue: &str) -> Vec<String> {
+    let entries = crate::testkit::checked(
+        &s.f.world,
+        &format!("{CHARACTERS}{}\n#!dlg\n{dialogue}", people()),
+        s.logic_registry(),
+    );
+    let table = std::sync::Arc::new(DialogueTable::of(&entries));
+    crate::access::lend(&mut s.f.world, &mut s.f.streaming, |w| {
+        super::super::reload_dialogues(w, table)
+    })
+}
+
+const SAVED: &str = r#"dialogue sv
+topic talk for smith
+  menu "Talk" #line:sssss0
+  speaker: First line. #line:sssss1
+  speaker: Second line. #line:sssss2
+  choice "Yes" #line:sssss3
+    speaker: Yes then. #line:sssss4
+  choice "No" #line:sssss5
+    speaker: No then. #line:sssss6
+topic tally for smith
+  menu "Count" #line:sssss7
+  do vars.world.rewards = vars.world.rewards + 1
+  speaker: Counted. #line:sssss8
+  -> deep
+node deep
+  speaker: Deep one. #line:dddd01
+  speaker: Deep two. #line:dddd02
+"#;
+
+// req: ENG-DLG-022
+#[test]
+fn loading_a_save_taken_in_a_conversation_resumes_at_its_wait_point() {
+    let mut s = talk(SAVED);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Talk");
+    advance(&mut s);
+    assert_eq!(line(&s), "Second line.");
+    let (mut loaded, warnings) = save_and_load(&s, SAVED);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    loaded.tick();
+    assert_eq!(line(&loaded), "Second line.", "the line from its start");
+    // At a choice group, the group.
+    advance(&mut s);
+    assert!(matches!(shown(&s.f.world), Shown::Choices(_)));
+    let (mut loaded, _) = save_and_load(&s, SAVED);
+    loaded.tick();
+    match shown(&loaded.f.world) {
+        Shown::Choices(items) => assert_eq!(items.len(), 2),
+        other => panic!("{other:?}"),
+    }
+    pick(&mut loaded, "No");
+    assert_eq!(line(&loaded), "No then.");
+}
+
+/// A conversation at the node's second line.
+fn in_the_node() -> Sim {
+    let mut s = talk(SAVED);
+    reset_vars(&s);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Count");
+    s.tick();
+    assert_eq!(line(&s), "Counted.");
+    advance(&mut s);
+    advance(&mut s);
+    assert_eq!(line(&s), "Deep two.");
+    s
+}
+
+// req: ENG-DLG-023
+#[test]
+fn hot_reload_keeps_the_position_while_it_resolves_and_otherwise_falls_back() {
+    // Editing the line's text shows the new text.
+    let mut s = in_the_node();
+    let warnings = reload(&mut s, &SAVED.replace("Deep two.", "Deep two, edited."));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    s.tick();
+    assert_eq!(line(&s), "Deep two, edited.");
+    // Inserting a line before it keeps the conversation at the same line.
+    let mut s = in_the_node();
+    let inserted = SAVED.replace(
+        "  speaker: Deep one. #line:dddd01\n",
+        "  speaker: Deep one. #line:dddd01\n  speaker: New. #line:dddd09\n",
+    );
+    assert!(reload(&mut s, &inserted).is_empty());
+    s.tick();
+    assert_eq!(line(&s), "Deep two.");
+    // Removing the line returns it to the topic menu, with one warning.
+    let mut s = in_the_node();
+    let warnings = reload(
+        &mut s,
+        &SAVED.replace("  speaker: Deep two. #line:dddd02\n", ""),
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    s.tick();
+    assert!(menu_texts(&s).contains(&"Talk".to_owned()));
+    // Removing the node ends it, with one warning naming the entry and node.
+    let mut s = in_the_node();
+    let gone = SAVED.replace("  -> deep\n", "").replace(
+        "node deep\n  speaker: Deep one. #line:dddd01\n  speaker: Deep two. #line:dddd02\n",
+        "",
+    );
+    let warnings = reload(&mut s, &gone);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("sv#deep"), "{warnings:?}");
+    assert!(!active(&s));
+    s.ticks(3);
+}
+
+// req: ENG-DLG-043
+#[test]
+fn a_save_after_a_do_applies_its_effect_exactly_once() {
+    let mut s = talk(SAVED);
+    reset_vars(&s);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Count");
+    // The save point after the `do`'s tick.
+    assert_eq!(var(&s, "rewards"), RunValue::Int(1));
+    let (mut loaded, _) = save_and_load(&s, SAVED);
+    loaded.ticks(3);
+    assert_eq!(line(&loaded), "Counted.");
+    assert_eq!(
+        var(&loaded, "rewards"),
+        RunValue::Int(1),
+        "one higher than before the topic"
+    );
+}
+
+// req: ENG-DLG-042
+#[test]
+fn loading_engages_and_detains_the_participants_again() {
+    let mut s = talk(SAVED);
+    s.f.world.resource_mut::<DialogueSettings>().detention = true;
+    start(&mut s, smith());
+    s.tick();
+    let (mut loaded, _) = save_and_load(&s, SAVED);
+    loaded.f.world.resource_mut::<DialogueSettings>().detention = true;
+    loaded.tick();
+    let e = loaded.live(smith());
+    assert!(
+        loaded
+            .f
+            .world
+            .get::<Engaged>(e)
+            .is_some_and(|g| g.reasons.contains(CONVERSATION_REASON))
+    );
+    assert!(loaded.f.world.has::<crate::npc::Detained>(e));
+}
+
+// req: ENG-DLG-030
+#[test]
+fn the_told_set_and_per_entity_marks_survive_a_save_and_load() {
+    let mut s = talk(SHARED);
+    let g1 = placed_id("home", "g1");
+    for topic in ["News", "Small talk"] {
+        start(&mut s, g1);
+        s.tick();
+        pick(&mut s, topic);
+        advance(&mut s);
+        end_conversation_now(&mut s.f.world);
+    }
+    let topic = |t: &str| RunValue::SubEntry("dialogue".into(), "n".into(), t.into());
+    let answers = |s: &mut Sim| {
+        [
+            s.query("told", vec![topic("news")]),
+            s.query("told_by", vec![topic("small"), RunValue::Entity(g1)]),
+            s.query(
+                "told_by",
+                vec![topic("small"), RunValue::Entity(placed_id("home", "g2"))],
+            ),
+        ]
+    };
+    let before = answers(&mut s);
+    assert_eq!(before, [true, true, false].map(RunValue::Bool));
+    let (mut loaded, _) = save_and_load(&s, SHARED);
+    assert_eq!(answers(&mut loaded), before);
+}
+
+// req: ENG-DLG-031
+#[test]
+fn marks_of_content_that_no_longer_exists_are_dropped_with_a_warning_each() {
+    // A save after telling `news` and entering a quest step with journal text.
+    let quest = "[[quest]]\nid = \"q\"\ntitle = \"Q\"\n\n[[quest.steps]]\nid = \"a\"\njournal = \"A.\"\n\n[[quest.steps]]\nid = \"b\"\n\n[[quest.steps]]\nid = \"e\"\nend = true\n";
+    let content =
+        |dialogue: &str, quest: &str| format!("{CHARACTERS}{}{quest}\n#!dlg\n{dialogue}", people());
+    let mut s = Sim::new(&content(SHARED, quest));
+    s.f.update(0.0);
+    s.f.settle();
+    s.player(Vec3::ZERO);
+    let g1 = placed_id("home", "g1");
+    start(&mut s, g1);
+    s.tick();
+    pick(&mut s, "News");
+    advance(&mut s);
+    end_conversation_now(&mut s.f.world);
+    for step in ["a", "b"] {
+        s.effect(
+            "set_step",
+            vec![RunValue::SubEntry("quest".into(), "q".into(), step.into())],
+        );
+    }
+    let schema = crate::state::schema_of(&s.f.world);
+    let state = crate::state::capture(&s.f.world, &s.f.streaming, "vale", 0);
+    let decoded = crate::state::decode_body(
+        &crate::state::encode_body(&state, &schema).unwrap(),
+        &schema,
+    )
+    .unwrap();
+    // Loaded with the topic and the step gone.
+    let no_news = SHARED.replace(
+        "topic news for guard\n  menu \"News\"\n  speaker: News.\n",
+        "",
+    );
+    let no_step = quest.replace("[[quest.steps]]\nid = \"a\"\njournal = \"A.\"\n\n", "");
+    let mut loaded = Sim::new(&content(&no_news, &no_step));
+    let table = loaded.f.tables.get("vale").cloned().unwrap_or_default();
+    let warnings = crate::state::install(
+        &decoded,
+        &mut loaded.f.world,
+        &mut loaded.f.streaming,
+        &table,
+    );
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("n#news")));
+    assert!(warnings.iter().any(|w| w.contains("journal entry")));
+    assert!(loaded.f.world.resource::<ToldTopics>().topics.is_empty());
+    assert!(crate::quest::journal(&loaded.f.world).is_empty());
+    // By hot reload: removing a told topic drops its mark.
+    let mut s = talk(SHARED);
+    start(&mut s, g1);
+    s.tick();
+    pick(&mut s, "News");
+    advance(&mut s);
+    end_conversation_now(&mut s.f.world);
+    let warnings = reload(&mut s, &no_news);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    // Changing a told shared topic to per-entity offers it again to every NPC.
+    let mut s = talk(SHARED);
+    start(&mut s, g1);
+    s.tick();
+    pick(&mut s, "News");
+    advance(&mut s);
+    end_conversation_now(&mut s.f.world);
+    let warnings = reload(
+        &mut s,
+        &SHARED.replace(
+            "topic news for guard\n",
+            "topic news for guard\n  per_entity\n",
+        ),
+    );
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    for g in [g1, placed_id("home", "g2")] {
+        start(&mut s, g);
+        s.tick();
+        assert!(menu_texts(&s).contains(&"News".to_owned()), "{g:#x}");
+        end_conversation_now(&mut s.f.world);
+    }
+}
+
+const QUEST_VARS: &str = "[[quest]]\nid = \"q\"\ntitle = \"Q\"\nvars = { tries = 0 }\n\n[[quest.steps]]\nid = \"a\"\neffects = ['vars.world.rewards = vars.world.rewards + 1', 'vars.world.asked = not vars.world.asked']\nnext = [{ when = \"tries > 0\", to = \"b\" }]\n\n[[quest.steps]]\nid = \"b\"\n\n[[quest.steps]]\nid = \"e\"\nend = true\n";
+
+const READS_QUEST: &str = r#"dialogue rq
+topic try for smith
+  menu "Try"
+  if quest.q.tries == 0
+    do quest.q.tries = quest.q.tries + 1
+  speaker: Tried.
+topic same for smith
+  menu "Same"
+  do vars.world.rewards = vars.world.rewards + 1
+  do vars.world.asked = not vars.world.asked
+  speaker: Done.
+"#;
+
+fn quest_talk() -> Sim {
+    let mut s = Sim::new(&format!(
+        "{CHARACTERS}{}{QUEST_VARS}\n#!dlg\n{READS_QUEST}",
+        people()
+    ));
+    s.f.update(0.0);
+    s.f.settle();
+    s.player(Vec3::ZERO);
+    reset_vars(&s);
+    s.f.world
+        .resource_mut::<WorldVars>()
+        .0
+        .insert("quest.q.tries".into(), RunValue::Int(0));
+    s
+}
+
+// req: ENG-DATA-019
+#[test]
+fn a_dialogue_reads_and_changes_a_quests_variable_by_its_full_name() {
+    let mut s = quest_talk();
+    s.effect(
+        "set_step",
+        vec![RunValue::SubEntry("quest".into(), "q".into(), "a".into())],
+    );
+    s.ticks(3);
+    let at = |s: &mut Sim, step: &str| {
+        s.query(
+            "quest_at",
+            vec![RunValue::SubEntry("quest".into(), "q".into(), step.into())],
+        ) == RunValue::Bool(true)
+    };
+    assert!(at(&mut s, "a"), "nothing advances it yet");
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Try");
+    assert_eq!(
+        s.f.world.resource::<WorldVars>().0["quest.q.tries"],
+        RunValue::Int(1)
+    );
+    // The quest's condition sees it in the next tick.
+    s.tick();
+    assert_eq!(
+        s.query(
+            "quest_at",
+            vec![RunValue::SubEntry("quest".into(), "q".into(), "b".into())]
+        ),
+        RunValue::Bool(true)
+    );
+}
+
+// req: ENG-DATA-026
+#[test]
+fn an_effect_list_compiles_the_same_in_both_source_formats() {
+    use mudwright_assets::{Package, write_package};
+    let s = quest_talk();
+    let entries = crate::testkit::checked(
+        &s.f.world,
+        &format!("{CHARACTERS}{}{QUEST_VARS}\n#!dlg\n{READS_QUEST}", people()),
+        s.logic_registry(),
+    );
+    // Through the cooked form.
+    let dir = crate::testkit::Dir::new();
+    let path = dir.0.join("c.mwpk");
+    let validated = mudwright_content::Validated {
+        entries: entries
+            .iter()
+            .map(|c| ((c.entry.kind.clone(), c.entry.id.clone()), c.clone()))
+            .collect(),
+        ..Default::default()
+    };
+    let mut kinds = mudwright_content::KindRegistry::with_engine_kinds();
+    crate::place::register_world_kinds(&mut kinds, std::sync::Arc::new(crate::place::NoBounds));
+    write_package(&path, &mudwright_content::cook_entries(&validated, &kinds)).unwrap();
+    let package = Package::open(&path).unwrap();
+    let quest = mudwright_content::read_entry(&package, "quest", "q").unwrap();
+    let dialogue = mudwright_content::read_entry(&package, "dialogue", "rq").unwrap();
+    let toml: Vec<_> = quest
+        .effects
+        .iter()
+        .find(|(p, _)| p == "steps#a.effects")
+        .map(|(_, e)| e.clone())
+        .unwrap();
+    let dlg: Vec<_> = dialogue
+        .effects
+        .iter()
+        .filter(|(p, _)| p.starts_with("topics#same."))
+        .flat_map(|(_, e)| e.clone())
+        .collect();
+    assert_eq!(toml.len(), 2);
+    assert_eq!(toml, dlg);
+}

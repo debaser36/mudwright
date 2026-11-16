@@ -62,3 +62,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `defer` ENG-SIM-035, ENG-SIM-019: `ref-machine`: route point reads (about 35 ns) and a tick of 201 reduced NPCs (about 60 µs) are measured against their bounds on the dev server; the reference machine confirms them.
 - `spec` ENG-SIM: suspension and inertness are the components `suspended` and `inert`; a fully simulated NPC walks its cooked route until pathfinding exists (M12).
 - `defer` ENG-SIM-048: `ref-machine`: the rolling check's 5 derivations per tick and its time are measured on the dev server (a whole tick with 300 listed NPCs stays under 0.1 ms); the reference machine confirms the 20 µs per derivation.
+- `spec` ENG-SIM: a time skip's slices run per tick, up to 25 NPCs after the tick's systems, live ones first, instead of in step 2's per-frame time slice, so a skip stays deterministic; `advance_clock` takes amounts, a type whose negative literal is invalid content.

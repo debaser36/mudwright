@@ -206,7 +206,7 @@ Unloaded NPCs elsewhere need nothing, because the next derivation uses the new t
 
 A skip changes what the player sees all at once, and the engine adds no fade of its own. As with the refresh effect that only removes an area (ENG-WORLD, Conditional areas), a game covers it with its own fade.
 
-Steps 2 and 3 are time-sliced like spawning (ENG-ARCH, Frame sequence), and the game keeps its fade up until the event's slices are done, which a query function reports.
+Steps 2 and 3 are time-sliced: after each tick's systems, one slice moves or derives up to 25 NPCs, live ones first, so a skip stays deterministic. The game keeps its fade up until the event's slices are done, which a query function reports.
 
 ### Routes
 

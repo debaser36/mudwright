@@ -139,10 +139,19 @@ pub(crate) struct Sim {
 
 impl Sim {
     pub(crate) fn new(content: &str) -> Self {
+        Self::with(content, |_, _| {})
+    }
+
+    /// A simulation with the time skip, and with more systems that a test adds.
+    pub(crate) fn with(
+        content: &str,
+        systems: impl FnOnce(&mut mudwright_ecs::World, &mut ScheduleBuilder),
+    ) -> Self {
         let mut logic = LogicRegistry::new();
         let mut fns = LogicFns::default();
         register_clock_logic(&mut logic, &mut fns);
         register_npc_logic(&mut logic, &mut fns);
+        crate::timeskip::register_time_skip_logic(&mut logic, &mut fns);
         crate::access::register_access_logic(&mut logic, &mut fns);
         // A test query: whether an entity's x is below a bound; it logs what it read.
         logic.query(
@@ -176,10 +185,12 @@ impl Sim {
             |w| {
                 register_clock(w, &mut b, ClockSettings::default());
                 register_simulation(w, &mut b, SimSettings::default());
+                crate::timeskip::register_time_skip(w, &mut b);
                 install_effects(w, &mut b);
                 w.insert_resource(shared);
                 w.insert_resource(WorldVars::default());
                 w.insert_resource(Probes::default());
+                systems(w, &mut b);
             },
             &logic,
         );

@@ -29,8 +29,13 @@ pub mod state;
 pub mod stream;
 #[cfg(test)]
 mod testkit;
+pub mod timeskip;
 pub mod tracked;
 pub mod ui_commands;
+pub use timeskip::{
+    TimeSkipped, TimeSkips, register_time_skip, register_time_skip_event, register_time_skip_logic,
+    skip_time,
+};
 pub use tracked::{Chunked, SharedChunks, Tracked};
 pub mod writer;
 

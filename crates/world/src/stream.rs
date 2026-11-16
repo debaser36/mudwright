@@ -29,6 +29,7 @@ pub fn register_components(world: &mut World) {
     crate::items::register_item_components(world);
     crate::equipment::register_equipment(world);
     crate::npc::register_npc_components(world);
+    crate::timeskip::register_time_skip_event(world);
     world.register_event::<crate::item_use::ItemUsed>("item_used");
 }
 
@@ -338,13 +339,13 @@ pub struct Streaming {
     pub(crate) in_plan: std::cell::Cell<bool>,
     /// The last NPC the rolling check derived.
     rolling_cursor: u64,
-    /// Whether the next rolling check derives every listed NPC.
-    settle_all: bool,
     derivations: u64,
 }
 
 /// Most derivations the rolling check runs per tick.
 pub const ROLLING_PER_TICK: usize = 5;
+/// Most NPCs a time skip's slice moves or derives per tick (ENG-SIM, Time skip).
+pub const SETTLE_PER_TICK: usize = 25;
 /// How far past the view distance an unloaded NPC arrives, in meters.
 pub const ARRIVAL_MARGIN: f32 = 10.0;
 
@@ -388,7 +389,6 @@ impl Streaming {
             pending_use: HashMap::new(),
             in_plan: std::cell::Cell::new(false),
             rolling_cursor: 0,
-            settle_all: false,
             derivations: 0,
         }
     }
@@ -1836,12 +1836,23 @@ impl Streaming {
     /// the arrival distance of the focus, the view distance plus 10 m, spawns there and
     /// walks on. Returns how many it derived.
     pub fn rolling_check(&mut self, world: &mut World) -> usize {
-        let limit = if self.settle_all {
-            usize::MAX
-        } else {
-            ROLLING_PER_TICK
-        };
-        self.settle_all = false;
+        let listed = self.listed();
+        if listed.is_empty() {
+            return 0;
+        }
+        let start = listed.partition_point(|id| *id <= self.rolling_cursor);
+        let mut done = 0;
+        for i in 0..listed.len().min(ROLLING_PER_TICK) {
+            let id = listed[(start + i) % listed.len()];
+            self.rolling_cursor = id;
+            done += 1;
+            self.arrive_if_near(world, id);
+        }
+        done
+    }
+
+    /// The listed NPCs: the unloaded ones on loaded areas' visitor lists, in ID order.
+    pub(crate) fn listed(&self) -> Vec<u64> {
         let mut listed: Vec<u64> = self
             .areas
             .iter()
@@ -1857,28 +1868,68 @@ impl Streaming {
             .collect();
         listed.sort_unstable();
         listed.dedup();
-        if listed.is_empty() {
-            return 0;
-        }
-        let start = listed.partition_point(|id| *id <= self.rolling_cursor);
-        let arrival = self.table.view_distance + ARRIVAL_MARGIN;
-        let mut done = 0;
-        for i in 0..listed.len().min(limit) {
-            let id = listed[(start + i) % listed.len()];
-            self.rolling_cursor = id;
-            done += 1;
-            if let Some((transform, _)) = self.derive_for(world, id)
-                && transform.translation.distance(self.focus) <= arrival
-            {
-                self.arrive(world, id, transform);
-            }
-        }
-        done
+        listed
     }
 
-    /// Makes the next rolling check derive every listed NPC at once, as a time skip does.
-    pub fn settle_listed(&mut self) {
-        self.settle_all = true;
+    /// Derives one unloaded NPC; if its derived position is within the arrival distance of
+    /// the focus, the view distance plus 10 m, it spawns there.
+    pub(crate) fn arrive_if_near(&mut self, world: &mut World, id: u64) {
+        if !matches!(self.resolve(id), Resolved::NotLoaded) {
+            return;
+        }
+        let arrival = self.table.view_distance + ARRIVAL_MARGIN;
+        if let Some((transform, _)) = self.derive_for(world, id)
+            && transform.translation.distance(self.focus) <= arrival
+        {
+            self.arrive(world, id, transform);
+        }
+    }
+
+    /// Whether an area is loaded: all of it is present.
+    pub fn is_loaded(&self, area: &str) -> bool {
+        self.stage(area) == Some(AreaStage::Loaded)
+    }
+
+    /// Stores a live entity at a transform, held by `area`, which isn't loaded, as a time
+    /// skip does for an NPC whose derived position lies there. Its state besides the
+    /// transform is kept, and its persistent children store with it.
+    pub(crate) fn store_at(
+        &mut self,
+        world: &mut World,
+        id: u64,
+        area: &str,
+        transform: Transform,
+    ) {
+        let Some(&e) = self.entities.get(&id) else {
+            return;
+        };
+        if let Some(mut t) = world.get_mut::<Transform>(e) {
+            *t = transform;
+        }
+        for a in self.areas.values_mut() {
+            a.live.retain(|l| *l != id);
+        }
+        self.region_live.retain(|l| *l != id);
+        let present = self.areas.remove(area);
+        let had = present.is_some();
+        let mut a = present.unwrap_or_else(|| Area {
+            stage: AreaStage::Loading,
+            group: None,
+            placed: Vec::new(),
+            queue: Vec::new(),
+            live: Vec::new(),
+            again: false,
+            retry: false,
+            arrivals: Vec::new(),
+            rechecked: false,
+            error: None,
+            generation: 0,
+            read: false,
+        });
+        self.store_one(world, area, &mut a, id);
+        if had {
+            self.areas.insert(area.to_owned(), a);
+        }
     }
 
     /// Spawns an unloaded NPC at a transform, live at once, with its stored state and

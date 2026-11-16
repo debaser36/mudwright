@@ -26,6 +26,9 @@ pub enum Type {
     /// An entry of one of these kinds that isn't unique, such as what an effect spawns
     /// (ENG-ENT, Entity definitions).
     Template(Vec<String>),
+    /// An integer that isn't negative, such as an amount of time to skip: a negative
+    /// literal is invalid content.
+    Amount,
 }
 
 impl Type {
@@ -40,6 +43,7 @@ impl Type {
             Self::Asset => "an asset path".to_owned(),
             Self::Collection(t) => format!("a collection of {}", t.describe()),
             Self::Template(kinds) => format!("an entry of the kinds {}", kinds.join(", ")),
+            Self::Amount => "an integer of 0 or more".to_owned(),
         }
     }
 }
@@ -424,6 +428,18 @@ impl Compiler<'_> {
                     }
                 }
             }
+        }
+        if *want == Type::Amount {
+            let negative = match &node.expr {
+                Expr::Int(i) => *i < 0,
+                Expr::Neg(inner) => matches!(inner.expr, Expr::Int(i) if i > 0),
+                _ => false,
+            };
+            if negative {
+                return err(node.at, "a negative amount; it must be 0 or more");
+            }
+            let (c, t) = self.expr(node)?;
+            return self.coerce(c, &t, &Type::Int, node.at);
         }
         if let (Expr::Asset(path), Type::Asset) = (&node.expr, want) {
             return Ok(Compiled::Asset(path.clone()));

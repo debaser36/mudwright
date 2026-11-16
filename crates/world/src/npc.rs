@@ -332,15 +332,22 @@ fn holds<'a>(
 /// The derived position of an unloaded routine NPC at the current clock and world state;
 /// `None` if it has no routine, is suspended or inert, or isn't unloaded.
 pub fn derived_now(world: &World, streaming: &Streaming, id: u64) -> Option<Derived> {
-    if !matches!(streaming.resolve(id), Resolved::NotLoaded) {
-        return None;
-    }
-    let sim = &streaming.table().sim;
-    let entry = sim.npcs.get(&id)?;
-    if entry.region != streaming.table().region
+    if !matches!(streaming.resolve(id), Resolved::NotLoaded)
         || streaming.stored_component(id, "suspended").is_some()
         || streaming.stored_component(id, "inert").is_some()
     {
+        return None;
+    }
+    derive_any(world, streaming, id)
+}
+
+/// The derived position of a routine NPC, live or not, at the current clock, on the plan
+/// current world state gives, as a time skip moves live NPCs; `None` if it has no routine
+/// or is in another region than its markers.
+pub(crate) fn derive_any(world: &World, streaming: &Streaming, id: u64) -> Option<Derived> {
+    let sim = &streaming.table().sim;
+    let entry = sim.npcs.get(&id)?;
+    if entry.region != streaming.table().region {
         return None;
     }
     let routine = streaming.definitions().routine(&entry.character)?.clone();
@@ -360,7 +367,8 @@ pub fn derived_now(world: &World, streaming: &Streaming, id: u64) -> Option<Deri
     }
 }
 
-fn facing(heading: Vec3) -> Option<Quat> {
+/// The rotation that faces a heading; `None` for no heading.
+pub(crate) fn facing(heading: Vec3) -> Option<Quat> {
     (heading.length_squared() > 0.0)
         .then(|| Quat::from_rotation_y(f32::atan2(-heading.x, -heading.z)))
 }
@@ -699,4 +707,4 @@ pub fn derived_on(world: &World, streaming: &Streaming, id: u64, plan: usize) ->
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

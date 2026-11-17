@@ -136,14 +136,14 @@ pub(crate) struct Slots<K, T> {
 }
 
 impl<K, T> Slots<K, T> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             alloc: HandleAllocator::new(),
             items: Vec::new(),
         }
     }
 
-    fn insert(&mut self, item: T) -> Handle<K> {
+    pub(crate) fn insert(&mut self, item: T) -> Handle<K> {
         let h = self.alloc.allocate();
         let i = h.index() as usize;
         if self.items.len() <= i {

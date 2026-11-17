@@ -7,6 +7,7 @@ use mudwright_core::math::{Affine3A, Quat, Vec3};
 use mudwright_core::{Handle, HandleAllocator};
 
 use crate::frame::FrameInputs;
+use crate::sky::{SkyParams, TimeOfDay, Weather};
 use crate::view::{Camera, Sphere};
 use crate::warn::Latch;
 
@@ -230,6 +231,12 @@ pub struct Scene {
     pub camera: Camera,
     /// The region's view distance in meters (ENG-WORLD, Beyond the loaded areas).
     pub view_distance: f32,
+    /// The region's sky parameters.
+    pub sky: SkyParams,
+    /// The in-game time the sky follows.
+    pub time: TimeOfDay,
+    /// The weather parameters.
+    pub weather: Weather,
     pub(crate) frame: FrameInputs,
     pub(crate) latches: Latches,
     /// Areas already warned about for too many lights in view (ENG-REN-044).
@@ -254,6 +261,9 @@ impl Scene {
             next_spawn: 0,
             camera: Camera::default(),
             view_distance: f32::INFINITY,
+            sky: SkyParams::default(),
+            time: TimeOfDay::default(),
+            weather: Weather::default(),
             frame: FrameInputs::default(),
             latches: Latches::default(),
             light_areas_warned: Vec::new(),

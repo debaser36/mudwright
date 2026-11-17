@@ -9,6 +9,7 @@ use mudwright_core::math::{Affine3A, Vec3};
 use crate::frame::{ParticleBatch, PreviewView, RibbonBatch};
 use crate::lod;
 use crate::scene::{DecalHandle, InstanceHandle, LightHandle, Scene, VolumeHandle, box_sphere};
+use crate::sky::{SkyState, Weather};
 use crate::view::{Frustum, Sphere};
 use crate::warn::warn;
 
@@ -104,6 +105,10 @@ pub struct Prepared {
     pub ribbons: Vec<RibbonBatch>,
     /// Preview views, in request order.
     pub previews: Vec<PreviewView>,
+    /// The sky and directional light at the scene's time.
+    pub sky: SkyState,
+    /// The weather parameters.
+    pub weather: Weather,
     /// The frame's statistics.
     pub stats: DrawStats,
     /// The warnings this frame logged, in development builds.
@@ -139,6 +144,8 @@ impl Scene {
             ribbons: frame.ribbons,
             previews: frame.previews,
             warnings: frame.warnings,
+            sky: self.sky.state(self.time),
+            weather: self.weather,
             ..Prepared::default()
         };
         out.stats.particle_batches_dropped = frame.particles_dropped;

@@ -1,12 +1,14 @@
 //! The render crate (ENG-REN): the retained scene that render-extract feeds, the per-frame
 //! inputs, and the CPU side of each frame: culling, maximum draw distances, levels of detail,
-//! the per-frame limits of ENG-REN's Render API, and the texture residency policy.
+//! the per-frame limits of ENG-REN's Render API, the texture residency policy, and the sun's
+//! and moon's paths.
 
 pub mod frame;
 pub mod lod;
 pub mod prepare;
 pub mod residency;
 pub mod scene;
+pub mod sky;
 pub mod view;
 mod warn;
 
@@ -27,5 +29,9 @@ pub use residency::{
 pub use scene::{
     Decal, DecalHandle, InstanceHandle, InteriorVolume, LightHandle, LightShape, LocalLight,
     MeshHandle, MeshInfo, MeshInstance, Scene, VolumeHandle,
+};
+pub use sky::{
+    Body, ColorGrading, DirectionalLight, LIGHT_FADE, SkyParams, SkyState, SunSide, TimeOfDay,
+    Weather,
 };
 pub use view::{Camera, Frustum, Sphere};

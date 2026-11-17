@@ -19,19 +19,24 @@ id = "guard"
 name = "Guard"
 body = "bodies/guard"
 
+[[item]]
+id = "letter"
+name = "Letter"
+mesh = "items/letter"
+
 [[vars]]
 id = "world"
 vars = { asked = false, rewards = 0 }
 
 "#;
 
-/// The smith and two guards near the player at the origin, and a guard 8 m away.
+/// The smith and two guards near the player at the origin, and a guard 6 m away.
 fn people() -> String {
     place(
         "home",
         0.0,
         "",
-        "{ id = \"s\", position = [1, 0, 0], defines = \"smith\" }, { id = \"g1\", position = [2, 0, 0], defines = \"guard\" }, { id = \"g2\", position = [-2, 0, 0], defines = \"guard\" }, { id = \"far\", position = [0, 0, 8], defines = \"guard\" }",
+        "{ id = \"s\", position = [1, 0, 0], defines = \"smith\" }, { id = \"g1\", position = [2, 0, 0], defines = \"guard\" }, { id = \"g2\", position = [-2, 0, 0], defines = \"guard\" }, { id = \"far\", position = [0, 0, 6], defines = \"guard\" }",
         "tex/other",
     )
 }
@@ -160,8 +165,11 @@ topic chat for smith
     speaker: Went left.
   choice "Right"
     speaker: Went right.
-    -> aside
   speaker: After the group.
+topic wander for smith
+  menu "Wander"
+  speaker: Off we go.
+  -> aside
 topic hidden for smith
   menu "Hidden"
   choice "A"
@@ -198,7 +206,7 @@ topic reward for smith
   do vars.world.rewards = vars.world.rewards + 10
 topic leave for smith
   menu "Leave"
-  do vars.world.rewards = vars.world.rewards + 1
+  do give_item(letter)
   -> end
 
 node aside
@@ -219,18 +227,24 @@ fn flow_rejoins_after_a_group_and_a_topics_or_nodes_end_returns_to_the_menu() {
         pick(&mut s, choice);
         assert_eq!(line(&s), middle);
         advance(&mut s);
-        if choice == "Left" {
-            // The body ended: flow continues after the group, to the topic's last line.
-            assert_eq!(line(&s), "After the group.");
-        } else {
-            // A jump doesn't return: the node ends the topic.
-            assert_eq!(line(&s), "An aside.");
-        }
+        // The body ended: flow continues after the group, to the topic's last line.
+        assert_eq!(line(&s), "After the group.");
         advance(&mut s);
         // Back at the menu, the told topic gone.
         assert!(!menu_texts(&s).contains(&"Chat".to_owned()));
         assert!(told(&s, "f#chat"));
     }
+    // A node reached by a jump doesn't return to the topic: its end shows the menu.
+    let mut s = talk(FLOW);
+    reset_vars(&s);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Wander");
+    advance(&mut s);
+    assert_eq!(line(&s), "An aside.");
+    advance(&mut s);
+    assert!(!menu_texts(&s).contains(&"Wander".to_owned()));
+    assert!(menu_texts(&s).contains(&"Chat".to_owned()));
 }
 
 fn told(s: &Sim, key: &str) -> bool {
@@ -351,12 +365,22 @@ fn a_topic_cut_off_before_its_first_effect_is_not_told() {
 fn effects_queued_before_the_end_are_applied() {
     let mut s = talk(FLOW);
     reset_vars(&s);
+    let player = s.live(1);
+    s.f.world.insert(player, crate::items::Carrier {});
+    s.f.streaming.set_counter(1000);
     start(&mut s, smith());
     s.tick();
     pick(&mut s, "Leave");
     s.tick();
     assert!(!active(&s), "`-> end` ends it");
-    assert_eq!(var(&s, "rewards"), RunValue::Int(1));
+    s.tick();
+    let carried: Vec<String> =
+        s.f.streaming
+            .carried_items(1)
+            .into_iter()
+            .filter_map(|id| s.f.streaming.entry_of(id).map(|e| e.id))
+            .collect();
+    assert_eq!(carried, ["letter"]);
 }
 
 const OPENING: &str = r#"dialogue o
@@ -406,7 +430,7 @@ fn start_conversation_does_nothing_while_one_runs_or_for_an_npc_that_cant_talk()
     assert_eq!(*s.f.world.resource::<Conversation>(), before);
     assert!(!s.f.world.has::<Engaged>(s.live(g1)));
     end_conversation_now(&mut s.f.world);
-    // A stored NPC, an inert one, and one 8 m away with a 5 m distance: one debug entry
+    // An inert NPC, and one 6 m away with a 5 m distance: one debug entry
     // each.
     let g2 = placed_id("home", "g2");
     s.effect("set_inert", vec![RunValue::Entity(g2)]);
@@ -421,6 +445,18 @@ fn start_conversation_does_nothing_while_one_runs_or_for_an_npc_that_cant_talk()
             .collect();
         assert_eq!(debug.len(), 1, "{debug:?}");
     }
+    // At 5.5 m a conversation can't start, but one already running doesn't end there.
+    put(&mut s, far, Vec3::new(0.0, 0.0, 5.5));
+    start(&mut s, far);
+    assert!(!active(&s), "start uses the distance, not the end rule");
+    put(&mut s, far, Vec3::new(0.0, 0.0, 4.5));
+    start(&mut s, far);
+    s.tick();
+    assert!(active(&s));
+    put(&mut s, far, Vec3::new(0.0, 0.0, 5.5));
+    s.tick();
+    assert!(active(&s), "running at 5.5 m");
+    end_conversation_now(&mut s.f.world);
     // A stored NPC: the guard is stored once its area unloads.
     let mut s = talk(MENU);
     s.f.update(5000.0);
@@ -847,14 +883,14 @@ fn a_voiced_line_lasts_its_clip_then_waits_or_advances() {
         );
         match advance {
             LineAdvance::Wait => {
-                // The advance command is ignored while the clip plays.
-                for _ in 0..120 {
+                // The advance command is ignored while the clip plays, up to 3.9 s.
+                for _ in 0..234 {
                     advance_line(&s.f.world);
                     frame(&mut s);
                 }
                 assert_eq!(line(&s), "A voiced line.");
                 // After the clip, it waits 60 s more without input.
-                for _ in 0..(120 + 3600) {
+                for _ in 0..(6 + 3600) {
                     frame(&mut s);
                 }
                 assert_eq!(line(&s), "A voiced line.");
@@ -885,6 +921,24 @@ fn the_skip_command_ends_the_line_at_once_and_stops_its_clip() {
     skip_line(&s.f.world);
     s.tick();
     assert_eq!(line(&s), "After it.");
+    assert_eq!(
+        voices(&s).last(),
+        Some(&LineVoice {
+            tag: "vvvvv1".into(),
+            play: false
+        })
+    );
+
+    // A conversation that ends while the clip plays stops it too.
+    let mut s = voiced(LineAdvance::Wait);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Speak");
+    advance(&mut s);
+    assert_eq!(line(&s), "A voiced line.");
+    frame(&mut s);
+    end_conversation_now(&mut s.f.world);
+    s.tick();
     assert_eq!(
         voices(&s).last(),
         Some(&LineVoice {

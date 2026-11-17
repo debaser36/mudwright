@@ -154,7 +154,12 @@ impl Sim {
         crate::timeskip::register_time_skip_logic(&mut logic, &mut fns);
         crate::quest::register_quest_logic(&mut logic, &mut fns);
         crate::dialogue::register_dialogue_logic(&mut logic, &mut fns);
-        crate::access::register_access_logic(&mut logic, &mut fns);
+        // The entity logic, which includes the access logic's queries.
+        crate::entity_logic::register_entity_logic(
+            &mut logic,
+            &mut fns,
+            &["character".to_owned(), "item".to_owned()],
+        );
         // A test query: whether an entity's x is below a bound; it logs what it read.
         logic.query(
             "x_below",

@@ -359,7 +359,7 @@ pub(super) struct LineTime {
 }
 
 /// The voice clip of a line, for the audio layer: sent when a line with a clip starts, and
-/// when a skip stops it early (ENG-DLG, Running a conversation).
+/// when a skip or the conversation's end stops it early (ENG-DLG, Running a conversation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineVoice {
     /// The line's tag.
@@ -641,10 +641,19 @@ pub fn end_conversation(world: &World, apply: &mut dyn FnMut(Change)) {
     let participants: Vec<u64> = std::iter::once(c.owner)
         .chain(c.speakers.iter().copied())
         .collect();
+    let tag = std::mem::take(&mut c.tag);
     *c = Conversation::default();
     drop(c);
     if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        // A clip still playing stops with the conversation.
+        let playing = ui
+            .line
+            .is_some_and(|t| t.clip.is_some_and(|clip| t.elapsed < clip));
         *ui = ConversationUi::default();
+        drop(ui);
+        if playing && !tag.is_empty() {
+            world.send_event(LineVoice { tag, play: false });
+        }
     }
     for id in participants {
         if let Some(e) = live(world, id) {

@@ -141,3 +141,34 @@ fn the_tagging_command_tags_a_root_once() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("0 tags added, 0 files changed"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
+
+// req: ENG-DLG-008
+#[test]
+fn a_seeded_tag_source_drawing_an_existing_tag_writes_an_unused_one() {
+    const SEED: u64 = 42;
+    let taken = mudwright_world::dialogue::tag_source(SEED)();
+    let root = Dir::new();
+    // The drawn tag is already used in another file of the root.
+    std::fs::write(
+        root.0.join("other.dlg"),
+        format!("dialogue o\nnode n\n  speaker: Taken. #line:{taken}\n"),
+    )
+    .unwrap();
+    let file = root.0.join("talk.dlg");
+    std::fs::write(&file, "dialogue d\nnode n\n  speaker: New.\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_testgame"))
+        .arg(mudwright::TAG_LINES)
+        .arg(&root.0)
+        .args([mudwright::TEST_HOOKS, "--test-tag-seed", &SEED.to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    let (_, tag) = text.lines().nth(2).unwrap().rsplit_once(" #line:").unwrap();
+    assert_ne!(tag, taken);
+    assert_eq!(tag.len(), 6);
+}

@@ -122,6 +122,8 @@ pub struct TestHooks {
     pub require_packages: Vec<String>,
     /// Another data content source root, to hot reload a copy (ENG-PLAT-017).
     pub content_root: Option<String>,
+    /// The seed of the tagging command's tag source, so it draws known tags (ENG-DLG-008).
+    pub tag_seed: Option<u64>,
     /// The hook options given without [`TEST_HOOKS`], ignored.
     pub ignored: Vec<String>,
 }
@@ -148,6 +150,7 @@ impl TestHooks {
                 "--test-fail-gamepads" => hooks.fail_gamepads = true,
                 "--test-quit-at-frame" => hooks.quit_at_frame = number(),
                 "--test-panic-at-frame" => hooks.panic_at_frame = number(),
+                "--test-tag-seed" => hooks.tag_seed = number(),
                 "--test-require-package" => {
                     if let Some(name) = args.next().and_then(|v| v.into_string().ok()) {
                         hooks.require_packages.push(name);
@@ -223,7 +226,8 @@ pub const TAG_LINES: &str = "--tag-lines";
 /// The tagging command: gives every untagged line, choice, and menu of the root's dialogue
 /// files a tag, and writes each changed file atomically.
 fn tag_mode(args: &[OsString]) -> i32 {
-    let [root] = args else {
+    let (hooks, args) = TestHooks::parse(args.to_vec());
+    let [root] = args.as_slice() else {
         eprintln!("usage: {TAG_LINES} <content root>");
         return 2;
     };
@@ -235,10 +239,12 @@ fn tag_mode(args: &[OsString]) -> i32 {
             return 1;
         }
     };
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64)
-        ^ u64::from(std::process::id());
+    let seed = hooks.tag_seed.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64)
+            ^ u64::from(std::process::id())
+    });
     let mut draw = mudwright_world::dialogue::tag_source(seed);
     match mudwright_world::dialogue::tag_lines(&files, &mut draw) {
         Ok(tagged) => {

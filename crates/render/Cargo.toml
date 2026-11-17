@@ -12,6 +12,7 @@ layer = 2
 [dependencies]
 mudwright-core.workspace = true
 log.workspace = true
+wgpu.workspace = true
 
 [lints]
 workspace = true

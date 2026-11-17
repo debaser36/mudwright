@@ -1,9 +1,11 @@
 //! The render crate (ENG-REN): the retained scene that render-extract feeds, the per-frame
 //! inputs, and the CPU side of each frame: culling, maximum draw distances, levels of detail,
 //! the per-frame limits of ENG-REN's Render API, the texture residency policy, the sun's and
-//! moon's paths, the graphics settings, and the present thread.
+//! moon's paths, the graphics settings, the present thread, and the GPU device with its memory
+//! count and frames in flight.
 
 pub mod frame;
+pub mod gpu;
 pub mod lod;
 pub mod prepare;
 pub mod present;
@@ -19,6 +21,7 @@ pub use frame::{
     Particle, ParticleBatch, PreviewInstance, PreviewLight, PreviewRefused, PreviewView,
     RibbonBatch, RibbonPoint,
 };
+pub use gpu::{FRAMES_IN_FLIGHT, Gpu, GpuError, GpuFailure, GpuMemory, GpuOptions};
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
 pub use prepare::{
     DEFAULT_DRAW_RADII, Draw, DrawStats, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_SKINNED,

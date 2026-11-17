@@ -100,6 +100,15 @@ trace *args:
 ci-wait commit="HEAD":
     @tools/ci-wait.sh {{ commit }}
 
-# Run up to N work units headless, each in a fresh Claude session (tools/auto.sh)
-auto n="1" budget="10" mode="auto":
-    tools/auto.sh {{ n }} {{ budget }} {{ mode }}
+# Run up to N work units headless, each in a fresh Claude session (tools/auto.sh);
+# jobs > 1 runs that many at once, each in its own worktree
+auto n="1" budget="10" mode="auto" jobs="1":
+    tools/auto.sh {{ n }} {{ budget }} {{ mode }} {{ jobs }}
+
+# In a slot of a parallel batch: claim a unit's requirements, so units in other slots pick others
+claim +ids:
+    @python3 tools/trace.py claim {{ ids }}
+
+# In a slot of a parallel batch: put the slot's commits on top of main, gate them, move main (tools/land.sh)
+land *args:
+    @tools/land.sh {{ args }}

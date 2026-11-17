@@ -20,7 +20,7 @@ Requires Nix with flakes enabled. With nix-direnv, run `direnv allow` once; othe
 | `just gate` | Everything that must pass before a commit |
 | `just trace [next \| milestone M<n> \| <spec ID> \| deferred [reason]]` | Requirement coverage per milestone or spec, or what is deferred and why |
 | `just ci-wait [commit]` | Wait for GitHub CI on a commit and show failed steps |
-| `just auto [N] [budget] [mode]` | Let Claude implement N work units on its own (see below) |
+| `just auto [N] [budget] [mode] [jobs]` | Let Claude implement N work units on its own, `jobs` of them at once (see below) |
 
 ## Where things run
 
@@ -46,7 +46,7 @@ Claude may push only `main` and milestone tags (`m<n>`); a hook blocks every oth
 | --- | --- |
 | `/status` | See what's done, what's blocked, and what's next |
 | `/implement next` | Have Claude implement one work unit: tests, code, gate, commit |
-| `/implement-batch [N]` | Run `/implement next` five times (or N), each unit in a fresh session, like `just auto` |
+| `/implement-batch [N] [budget] [jobs]` | Run `/implement next` five times (or N), each unit in a fresh session, `jobs` of them at once, like `just auto` |
 | `/milestone-close M<n>` | Review and tag a finished milestone (`/implement` runs it on its own) |
 | `/interview <topic>` | Write or extend a doc through questions and answers |
 | `/decide <question>` | Settle a design choice and record it as an ADR |
@@ -54,5 +54,7 @@ Claude may push only `main` and milestone tags (`m<n>`); a hook blocks every oth
 | `/review-batch <doc IDs> \| all` | Review several docs in parallel; Claude fixes the findings on its own |
 
 **Unattended runs**: `just auto 5` runs `/implement next` five times, each in a fresh headless session (`claude -p`) with a spending cap per run, 10 USD by default. It stops early when a run commits nothing, fails, or leaves changes behind, or when `impl/STOP` exists; create that file to stop after the current run. Each run's result and cost go to `impl/runs/`. Permission mode `auto` needs auto mode on your account; otherwise pass `acceptEdits`, which allows only the commands in `.claude/settings.json`.
+
+**Parallel runs**: `just auto 6 10 auto 3` (or `/implement-batch 6 10 3`) runs up to three units at once. Each runs in a slot: a git worktree in `../mudwright-slots/<k>` on branch `slot/<k>`, kept between batches with its own `target/` (the first use copies the main checkout's compiled dependencies, about 6 GB a slot). A unit claims its requirements with `just claim`, so the others pick different ones, and when it's done, `just land` puts its commits on top of `main`, runs the gate on the result, and moves `main` in this checkout, one unit at a time. A unit resolves its own conflicts; one that can't is left on its branch, and the batch stops. A milestone close waits until no unit runs. Leave this checkout alone while a parallel batch runs: a landing needs it clean.
 
 Claude commits each finished work unit to `main` on its own and tags each closed milestone `m<n>`. Other changes are committed only when you ask. Hooks lint every doc and format every Rust file Claude edits, and a hook runs `just gate` before every commit Claude makes, blocking it if anything fails.

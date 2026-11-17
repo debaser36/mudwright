@@ -5,7 +5,12 @@ Usage:
   trace.py                 One line per milestone, plus totals.
   trace.py next            What /implement works on next: open requirements of the first unfinished
                            milestone (at most 80), or `CLOSE M<n>` for a finished milestone that has
-                           no git tag m<n> yet, or `nothing left`.
+                           no git tag m<n> yet, or `nothing left`. During a parallel batch it leaves
+                           out what units in other slots claimed, and prints `WAIT M<n>` when they
+                           claimed every open requirement.
+  trace.py claim <IDs>     In a slot of a parallel batch (tools/auto.sh): claim the unit's
+                           requirements, so units in other slots pick others; exit 1 if another
+                           unit holds one of them. A new claim replaces the slot's earlier one.
   trace.py milestone M<n>  Status of one milestone, with its open requirements.
   trace.py <doc ID>        Status of one spec: open, partly covered, and deferred requirements.
   trace.py deferred [R]    Partial and deferred requirements, grouped by reason, or only reason R
@@ -22,6 +27,7 @@ Status of a requirement (retired ones are ignored):
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -124,6 +130,50 @@ def git_tags() -> set[str]:
     return set(out.stdout.split())
 
 
+def claims_dir() -> Path | None:
+    """Where units of a parallel batch claim requirements, shared by every worktree of the repository."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return Path(out.stdout.strip()) / "mudwright" / "claims"
+
+
+def batch_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def load_claims(skip: str | None) -> dict[str, str]:
+    """Requirement ID -> slot, for the claims of other slots whose batch still runs.
+
+    A claim file is named after its slot and holds `batch <PID of tools/auto.sh>`, then the IDs."""
+    d = claims_dir()
+    out: dict[str, str] = {}
+    if d is None or not d.is_dir():
+        return out
+    for f in sorted(d.iterdir()):
+        if f.name == skip:
+            continue
+        words = f.read_text(encoding="utf-8").split()
+        if len(words) < 2 or words[0] != "batch" or not words[1].isdigit() or not batch_alive(int(words[1])):
+            continue
+        for rid in words[2:]:
+            out[rid] = f.name
+    return out
+
+
 class Trace:
     def __init__(self) -> None:
         self.docs = docs_by_id()
@@ -220,20 +270,61 @@ def cmd_summary(t: Trace) -> None:
 
 def cmd_next(t: Trace) -> None:
     tags = git_tags()
+    slot = os.environ.get("MUDWRIGHT_SLOT")
+    claims = load_claims(skip=slot)
+    if slot:
+        print(f"slot {slot} of a parallel batch")
     for m in t.plan:
         rids = t.in_milestone(m.id)
         open_ = [r for r in rids if t.status(r) == "open"]
         if open_:
-            print(f"{m.id} {m.title}: {len(open_)} open")
-            for r in open_[:NEXT_LIMIT]:
+            claimed = [r for r in open_ if r in claims]
+            free = [r for r in open_ if r not in claims]
+            if not free:
+                print(f"WAIT {m.id} {m.title}: units in other slots claimed all {len(open_)} open requirements")
+                return
+            if claimed:
+                print(f"{m.id} {m.title}: {len(free)} open, {len(claimed)} more claimed by units in other slots")
+                print(f"Claimed (being built in other slots, not on main yet): {', '.join(claimed)}")
+            else:
+                print(f"{m.id} {m.title}: {len(open_)} open")
+            for r in free[:NEXT_LIMIT]:
                 print(t.line(r))
-            if len(open_) > NEXT_LIMIT:
-                print(f"… {len(open_) - NEXT_LIMIT} more; `just trace milestone {m.id}` lists all")
+            if len(free) > NEXT_LIMIT:
+                print(f"… {len(free) - NEXT_LIMIT} more; `just trace milestone {m.id}` lists all")
             return
         if rids and m.id.lower() not in tags:
             print(f"CLOSE {m.id} {m.title}")
             return
     print("nothing left")
+
+
+def cmd_claim(t: Trace, ids: list[str]) -> int:
+    slot, batch = os.environ.get("MUDWRIGHT_SLOT"), os.environ.get("MUDWRIGHT_BATCH")
+    if not slot or not batch:
+        print("claim: only units in a slot of a parallel batch claim requirements (MUDWRIGHT_SLOT is unset)")
+        return 1
+    unknown = [r for r in ids if r not in t.reqs]
+    if unknown:
+        print(f"claim: unknown or retired requirement {', '.join(unknown)}")
+        return 1
+    d = claims_dir()
+    if d is None:
+        print("claim: not in a git repository")
+        return 1
+    d.mkdir(parents=True, exist_ok=True)
+    import fcntl  # Unix only, like the batches; imported here so the other commands run anywhere
+
+    with open(d.parent / "claims.lock", "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        taken = load_claims(skip=slot)
+        clash = [f"{r} (slot {taken[r]})" for r in ids if r in taken]
+        if clash:
+            print(f"claim: units in other slots hold {', '.join(clash)}; pick requirements without them")
+            return 1
+        (d / slot).write_text(f"batch {batch}\n" + "\n".join(ids) + "\n", encoding="utf-8")
+    print(f"claim: slot {slot} holds {', '.join(ids)}")
+    return 0
 
 
 def cmd_milestone(t: Trace, mid: str) -> None:
@@ -324,6 +415,8 @@ def main() -> int:
         cmd_summary(t)
     elif args == ["next"]:
         cmd_next(t)
+    elif len(args) >= 2 and args[0] == "claim":
+        return cmd_claim(t, [x for a in args[1:] for x in a.replace(",", " ").split()])
     elif args and args[0] == "deferred" and len(args) <= 2:
         cmd_deferred(t, args[1] if len(args) == 2 else None)
     elif len(args) == 2 and args[0] == "milestone":

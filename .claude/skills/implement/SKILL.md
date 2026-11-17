@@ -14,13 +14,16 @@ Do one work unit from start to finish, and never ask the user anything: nobody m
 - `git status --porcelain` must print nothing. Otherwise stop with `UNIT blocked: working tree not clean`. Never stash, restore, or commit changes that this session didn't make.
 - Find the work: `just trace next` for `next`; `just trace <spec ID>` for a spec; given requirement IDs are the unit.
   - `nothing left`: stop with `UNIT nothing left`.
-  - `CLOSE M<n>`: run `/milestone-close M<n>` with the Skill tool instead, then stop.
+  - `CLOSE M<n>`: run `/milestone-close M<n>` with the Skill tool instead, then stop. In a slot, stop with `UNIT nothing free` instead: the batch runs the close alone.
+  - `WAIT M<n>`: stop with `UNIT nothing free`.
+- A first line `slot <k> of a parallel batch` means this unit runs in a worktree of its own while units in other slots run beside it (`just auto` with jobs above 1). Steps 2 and 5 then add a claim and a landing.
 
 ## 2. Pick the unit
 
 - From the open list, take 5–15 requirements that belong together: one design subsection of one spec, one crate, buildable on the code that exists. Start where the list starts, unless those requirements need something not built yet.
 - A requirement that needs a crate or capability from a later milestone: defer it now as `later:M<n>`, naming that milestone, and pick others.
 - Keep the diff to about 1,000 lines. Split a bigger unit and do the first part.
+- In a slot, `just claim <IDs>` before loading context. If units in other slots hold some of them, pick again without those. `just trace next`'s `Claimed` line lists what other slots are building, which isn't on main yet: pick work that doesn't need it.
 
 ## 3. Load context, and only this
 
@@ -51,6 +54,8 @@ Deferred: ENG-CORE-005 (later:M22)
 Spec changes: ENG-CORE-012's Accept names the frame it is measured in
 ```
 
+- In a slot, `just land` after the commit: it puts the commit on top of main, runs the gate, and moves main. On a conflict, edit the files to keep both main's work and yours (a question number that main took meanwhile becomes the next free one), `git add` them, and `just land` again. When the gate fails on the combined code, fix it, commit, and `just land` again. If landing still fails after three tries, `just land --abort` and end with `UNIT blocked: can't land: <reason>`.
+
 ## 6. Result
 
 End the final message with at most 5 lines on what was built, decided, and deferred, then exactly one result line:
@@ -58,6 +63,7 @@ End the final message with at most 5 lines on what was built, decided, and defer
 - `UNIT done: <IDs>`
 - `UNIT parked: <IDs> (Q-NNN)`
 - `UNIT nothing left`
+- `UNIT nothing free` (in a slot: other units claimed all open work, or a milestone close is next)
 - `UNIT blocked: <reason>`
 
 ## When stuck
@@ -66,4 +72,4 @@ You are stuck when the same failure survives three different fixes, or when the 
 
 1. `git stash push -u -m "impl: <unit summary>"`.
 2. Add a question to `docs/open-questions.md`. Context: what failed or what must be decided, and the stash name. Blocks: the requirement IDs. Defer those IDs as `blocked:Q-NNN`, and add `defer` lines to `impl/veto.md` for MUST requirements among them.
-3. Commit only those files: `docs: park <IDs> on Q-NNN`. End with `UNIT parked: …`.
+3. Commit only those files: `docs: park <IDs> on Q-NNN`, and in a slot `just land` it. End with `UNIT parked: …`.

@@ -1,0 +1,3 @@
+# Line lists that parallel units of /implement each append to: a cherry-pick keeps both sides.
+impl/veto.md merge=union
+impl/deferred.toml merge=union

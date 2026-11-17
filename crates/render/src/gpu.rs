@@ -349,10 +349,6 @@ impl Gpu {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "render's passes, later in M11, use these")
-)]
 impl Gpu {
     /// Submits the frame's command buffers and moves on to the next frame.
     pub(crate) fn submit_frame(&mut self, commands: impl IntoIterator<Item = wgpu::CommandBuffer>) {
@@ -396,6 +392,10 @@ impl Gpu {
     }
 
     /// Releases a buffer: it is destroyed once the frame being recorded has finished.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "render's scene passes, later in M11, use it")
+    )]
     pub(crate) fn release_buffer(&mut self, buffer: GpuBuffer) {
         self.released
             .push_back((self.frame, Released::Buffer(buffer)));

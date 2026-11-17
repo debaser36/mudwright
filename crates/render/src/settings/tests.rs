@@ -83,8 +83,7 @@ fn choosing_low_applies_it_and_changing_one_setting_makes_custom() {
     assert_eq!(s.preset(), None);
 }
 
-// Untagged until render reports the 3D image's size in its statistics and upscales it:
-// ENG-REN-023, ENG-REN-026.
+// The size rule behind ENG-REN-023; the passes' tests check the drawn image.
 #[test]
 fn the_3d_image_size_is_the_output_times_the_render_scale_rounded_down() {
     let at = |render_scale, output| {

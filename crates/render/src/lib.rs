@@ -2,12 +2,14 @@
 //! inputs, and the CPU side of each frame: culling, maximum draw distances, levels of detail,
 //! the per-frame limits of ENG-REN's Render API, the texture residency policy, the sun's and
 //! moon's paths, the graphics settings, the present thread, the GPU device with its memory
-//! count and frames in flight, and the mesh asset kind with its glTF import.
+//! count and frames in flight, the mesh asset kind with its glTF import, and the frame targets
+//! with post-processing.
 
 pub mod frame;
 pub mod gpu;
 pub mod lod;
 pub mod mesh;
+pub mod passes;
 pub mod prepare;
 pub mod present;
 pub mod residency;
@@ -16,6 +18,9 @@ pub mod settings;
 pub mod sky;
 pub mod view;
 mod warn;
+
+#[cfg(test)]
+mod testing;
 
 pub use frame::{
     MAX_PARTICLES, MAX_PREVIEW_INSTANCES, MAX_PREVIEW_SIZE, MAX_PREVIEW_VIEWS, MAX_RIBBON_POINTS,
@@ -29,6 +34,7 @@ pub use mesh::{
     Bone, Level, MAX_BONES, MAX_INFLUENCES, MESH_COOK_VERSION, MESH_KIND, MeshData, MeshLight,
     MeshNode, Primitive, Vertex, mesh_kind,
 };
+pub use passes::{FrameStats, GRADING_SIZE, Passes};
 pub use prepare::{
     DEFAULT_DRAW_RADII, Draw, DrawStats, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_SKINNED,
     MAX_VOLUMES_IN_VIEW, MIN_DEFAULT_DRAW_DISTANCE, Prepared, max_draw_distance, reach,

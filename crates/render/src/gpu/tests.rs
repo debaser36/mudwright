@@ -1,55 +1,5 @@
-use std::sync::{Mutex, Once};
-
-use log::{Level, Log, Metadata, Record};
-
 use super::*;
-
-/// Error lines that wgpu and the Vulkan validation layers log, from any thread.
-static GPU_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-struct Capture;
-
-impl Log for Capture {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &Record<'_>) {
-        if record.level() == Level::Error {
-            GPU_ERRORS
-                .lock()
-                .unwrap()
-                .push(format!("{}: {}", record.target(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn capture_errors() {
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
-        log::set_logger(&Capture).unwrap();
-        log::set_max_level(log::LevelFilter::Warn);
-    });
-    GPU_ERRORS.lock().unwrap().clear();
-}
-
-fn gpu() -> Gpu {
-    capture_errors();
-    Gpu::new(GpuOptions {
-        validation: true,
-        ..GpuOptions::default()
-    })
-    .unwrap()
-}
-
-fn assert_no_gpu_errors(gpu: &Gpu) {
-    assert_eq!(gpu.validation_errors(), 0);
-    assert_eq!(gpu.failure(), None);
-    let errors = GPU_ERRORS.lock().unwrap();
-    assert!(errors.is_empty(), "GPU errors: {errors:#?}");
-}
+use crate::testing::{assert_no_gpu_errors, gpu};
 
 fn texture_desc(
     size: (u32, u32, u32),

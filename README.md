@@ -46,6 +46,7 @@ Claude may push only `main` and milestone tags (`m<n>`); a hook blocks every oth
 | --- | --- |
 | `/status` | See what's done, what's blocked, and what's next |
 | `/implement next` | Have Claude implement one work unit: tests, code, gate, commit |
+| `/implement-batch [N]` | Run `/implement next` five times (or N), each unit in a fresh session, like `just auto` |
 | `/milestone-close M<n>` | Review and tag a finished milestone (`/implement` runs it on its own) |
 | `/interview <topic>` | Write or extend a doc through questions and answers |
 | `/decide <question>` | Settle a design choice and record it as an ADR |

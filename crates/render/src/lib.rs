@@ -1,13 +1,15 @@
 //! The render crate (ENG-REN): the retained scene that render-extract feeds, the per-frame
 //! inputs, and the CPU side of each frame: culling, maximum draw distances, levels of detail,
-//! the per-frame limits of ENG-REN's Render API, the texture residency policy, and the sun's
-//! and moon's paths.
+//! the per-frame limits of ENG-REN's Render API, the texture residency policy, the sun's and
+//! moon's paths, the graphics settings, and the present thread.
 
 pub mod frame;
 pub mod lod;
 pub mod prepare;
+pub mod present;
 pub mod residency;
 pub mod scene;
+pub mod settings;
 pub mod sky;
 pub mod view;
 mod warn;
@@ -19,9 +21,12 @@ pub use frame::{
 };
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
 pub use prepare::{
-    DEFAULT_DRAW_RADII, Draw, DrawStats, GraphicsSettings, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW,
-    MAX_SKINNED, MAX_VOLUMES_IN_VIEW, MIN_DEFAULT_DRAW_DISTANCE, Prepared, max_draw_distance,
-    reach,
+    DEFAULT_DRAW_RADII, Draw, DrawStats, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_SKINNED,
+    MAX_VOLUMES_IN_VIEW, MIN_DEFAULT_DRAW_DISTANCE, Prepared, max_draw_distance, reach,
+};
+pub use present::{
+    OUTPUT_TEXTURES, OutputFrame, OutputWait, PRESENT_DEADLINE, PresentMode, PresentTarget,
+    Presented, Presenter, present_mode,
 };
 pub use residency::{
     Plan, Residency, ResidencyStats, TextureHandle, TextureInfo, vram_budget, wanted_level,
@@ -29,6 +34,10 @@ pub use residency::{
 pub use scene::{
     Decal, DecalHandle, InstanceHandle, InteriorVolume, LightHandle, LightShape, LocalLight,
     MeshHandle, MeshInfo, MeshInstance, Scene, VolumeHandle,
+};
+pub use settings::{
+    AntiAliasing, GraphicsSettings, MAX_RENDER_SCALE, MIN_RENDER_SCALE, OptionError, Options,
+    Preset, TextureQuality, VSYNC,
 };
 pub use sky::{
     Body, ColorGrading, DirectionalLight, LIGHT_FADE, SkyParams, SkyState, SunSide, TimeOfDay,

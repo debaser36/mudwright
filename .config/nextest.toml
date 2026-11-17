@@ -8,3 +8,9 @@ trybuild = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = "binary(compile_fail)"
 test-group = "trybuild"
+
+# Tests that assert a wall-clock bound from their Accept run alone, so the other tests' load
+# doesn't delay their threads' wake-ups past it.
+[[profile.default.overrides]]
+filter = "binary(mudwright_render) & test(=present::tests::with_presentation_withheld_every_frame_ends_within_52_ms_of_its_start)"
+threads-required = "num-test-threads"

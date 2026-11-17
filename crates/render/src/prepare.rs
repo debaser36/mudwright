@@ -9,6 +9,7 @@ use mudwright_core::math::{Affine3A, Vec3};
 use crate::frame::{ParticleBatch, PreviewView, RibbonBatch};
 use crate::lod;
 use crate::scene::{DecalHandle, InstanceHandle, LightHandle, Scene, VolumeHandle, box_sphere};
+use crate::settings::GraphicsSettings;
 use crate::sky::{SkyState, Weather};
 use crate::view::{Frustum, Sphere};
 use crate::warn::warn;
@@ -26,21 +27,6 @@ pub const MAX_SKINNED: usize = 256;
 pub const DEFAULT_DRAW_RADII: f32 = 150.0;
 /// The default maximum draw distance's lower bound in meters (ENG-REN-086).
 pub const MIN_DEFAULT_DRAW_DISTANCE: f32 = 30.0;
-
-/// The graphics settings frame preparation reads (ENG-REN, Graphics settings).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GraphicsSettings {
-    /// Scales every object's maximum draw distance; 1.0 at High.
-    pub draw_distance_scale: f32,
-}
-
-impl Default for GraphicsSettings {
-    fn default() -> Self {
-        Self {
-            draw_distance_scale: 1.0,
-        }
-    }
-}
 
 /// An object's maximum draw distance: its own or the default for its bounding radius, scaled
 /// by the draw distance setting, and never beyond the region's view distance (ENG-REN-055,
@@ -189,7 +175,7 @@ impl Scene {
             let max = max_draw_distance(
                 sphere.radius,
                 state.desc.max_draw_distance,
-                s.draw_distance_scale,
+                s.draw_distance_scale(),
                 self.view_distance,
             );
             if distance > max || !frustum.intersects(sphere) {

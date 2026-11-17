@@ -82,9 +82,10 @@ fn nothing_is_drawn_beyond_the_scaled_maximum_draw_distance() {
     let mut desc = instance(mesh, Vec3::ZERO);
     desc.max_draw_distance = Some(50.0);
     let h = scene.add_instance(desc);
-    for (scale, max) in [(1.0, 50.0), (0.6, 30.0)] {
+    for (scale, max) in [(100, 50.0), (60, 30.0)] {
         let settings = GraphicsSettings {
-            draw_distance_scale: scale,
+            draw_distance: scale,
+            ..GraphicsSettings::default()
         };
         for (d, expected) in [(max - 1.0, true), (max + 1.0, false)] {
             desc.transform = Affine3A::from_translation(ahead(d));

@@ -314,3 +314,17 @@ pub(crate) mod logs {
         })
     }
 }
+
+/// Asserts a measured time is within a budget the spec sets for the reference machine.
+/// On a shared CI runner, which is neither the reference machine nor quiet, it allows three
+/// times the bound, which still catches a change in the order of the cost; the dev server
+/// checks the bound itself, and the reference machine confirms it (`ref-machine`).
+pub(crate) fn within_budget(what: &str, measured: std::time::Duration, bound: std::time::Duration) {
+    let allowed = if std::env::var_os("CI").is_some() {
+        bound * 3
+    } else {
+        bound
+    };
+    eprintln!("{what}: {measured:?} (bound {bound:?})");
+    assert!(measured <= allowed, "{what}: {measured:?} over {allowed:?}");
+}

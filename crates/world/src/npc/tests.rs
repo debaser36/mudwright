@@ -994,9 +994,10 @@ mod unloaded {
         // The whole tick, the rolling check included, stays under the check's 0.1 ms.
         let per_tick = spent / ticks as u32;
         eprintln!("a tick with 300 listed NPCs takes {per_tick:?}");
-        assert!(
-            per_tick <= std::time::Duration::from_micros(100),
-            "{per_tick:?}"
+        crate::testkit::within_budget(
+            "a tick with 300 listed NPCs",
+            per_tick,
+            std::time::Duration::from_micros(100),
         );
         let (tick, at) = spawned_at.expect("it arrives");
         // Within 2 s of its route reaching the arrival distance.

@@ -484,7 +484,11 @@ fn checking_200_quests_of_three_false_transitions_fits_its_budget() {
         .min()
         .unwrap();
     eprintln!("checking 200 quests: {check:?} per tick (a whole tick {per_tick:?})");
-    assert!(check <= std::time::Duration::from_micros(100), "{check:?}");
+    crate::testkit::within_budget(
+        "checking 200 quests",
+        check,
+        std::time::Duration::from_micros(100),
+    );
     assert!(yes(&mut s, "quest_started", quest("b0")));
 }
 

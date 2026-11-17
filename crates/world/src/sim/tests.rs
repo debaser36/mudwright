@@ -222,7 +222,7 @@ fn a_route_is_deterministic_and_a_point_along_it_is_cheap_to_read() {
     let each = start.elapsed() / 10_000;
     eprintln!("a route point read takes {each:?}");
     assert!(sum.x > 0.0);
-    assert!(each <= std::time::Duration::from_micros(5), "{each:?}");
+    crate::testkit::within_budget("a point read", each, std::time::Duration::from_micros(5));
 }
 
 // req: ENG-SIM-038
@@ -263,7 +263,7 @@ fn derivation_reads_no_file_and_gives_the_position_the_pace_gives() {
     }
     let each = start.elapsed() / 10_000;
     eprintln!("a derivation takes {each:?}");
-    assert!(each <= std::time::Duration::from_micros(20), "{each:?}");
+    crate::testkit::within_budget("a derivation", each, std::time::Duration::from_micros(20));
 }
 
 // req: ENG-SIM-045

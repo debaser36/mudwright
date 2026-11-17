@@ -1143,9 +1143,10 @@ fn building_the_menu_of_200_topics_fits_its_budget() {
     assert_eq!(count, 200);
     let per_menu = spent / runs;
     eprintln!("a menu of 200 topics takes {per_menu:?}");
-    assert!(
-        per_menu <= std::time::Duration::from_micros(100),
-        "{per_menu:?}"
+    crate::testkit::within_budget(
+        "a menu of 200 topics",
+        per_menu,
+        std::time::Duration::from_micros(100),
     );
 }
 

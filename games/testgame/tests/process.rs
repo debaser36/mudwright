@@ -296,6 +296,8 @@ fn exits_on_exit_hook_runs_before_the_engines_shutdown() {
             .unwrap_or_else(|| panic!("no `{text}` in {log}"))
     };
     assert!(at("testgame: exit hook") < at("shutting down the platform"));
+    // Startup reports the game settings (ENG-DLG-057).
+    assert!(at("dialogue settings: ") < at("testgame: exit hook"));
     assert!(at("shutting down the platform") < at("shutting down the worker pool"));
 }
 

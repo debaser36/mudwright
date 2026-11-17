@@ -573,7 +573,7 @@ fn told_on_a_per_entity_topic_or_told_by_on_a_shared_one_is_invalid() {
     assert!(v.get("quest", "q").is_none());
 }
 
-// ENG-DLG-057 gets its tag once the test game registers dialogue.
+// req: ENG-DLG-057
 #[test]
 fn the_settings_default_as_the_spec_says_and_the_leave_text_is_required() {
     let d = DialogueSettings::default();
@@ -1549,3 +1549,5 @@ fn an_untagged_line_plays_in_a_development_build() {
     pick(&mut s, "New?");
     assert_eq!(line(&s), "Hello.");
 }
+
+mod interface;

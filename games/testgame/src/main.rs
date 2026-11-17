@@ -1,49 +1,5 @@
-//! The engine's test game (ENG-GOAL-001). It grows a scene or test for every capability
-//! goal as the engine implements it (ENG-GOAL-039).
-
-use mudwright::{Game, StateId};
-use mudwright_content::{ContentKind, Field, FieldType, Schema};
-use mudwright_platform::ValueType;
-
-/// The test game's data content sources, hot reloaded in development builds.
-fn content_root() -> std::path::PathBuf {
-    std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/content"))
-}
-
-/// The test game's registration: on-foot actions with keyboard bindings, and a simulation
-/// that logs the actions it sees.
-fn game() -> Game {
-    let mut game = Game::new("mudwright-testgame", "Mudwright Test Game");
-    let on_foot = game.registry.add_set("on_foot");
-    let jump = game
-        .registry
-        .add_action(on_foot, "jump", ValueType::Button, false);
-    game.registry
-        .add_action(on_foot, "move", ValueType::Axis2, false);
-    // The default bindings are data content (ENG-PLAT-017).
-    game.content_sources = Some(content_root());
-    game.content_kinds.register(ContentKind {
-        name: "item".to_owned(),
-        schema: Schema::new(vec![
-            Field::optional("value", FieldType::Int),
-            Field::optional("name", FieldType::PlayerText),
-        ]),
-        cook_version: 1,
-        check: None,
-    });
-    game.states.set_action_sets(StateId::PLAY, vec![on_foot]);
-    game.states.on_exit(
-        StateId::EXIT,
-        Box::new(|_| log::info!("testgame: exit hook")),
-    );
-    game.simulation = Box::new(move |cx| {
-        if cx.input.button(jump).presses > 0 {
-            log::info!("testgame: jump at tick {}", cx.tick);
-        }
-    });
-    game
-}
+//! The engine's test game (ENG-GOAL-001), registered in its library.
 
 fn main() {
-    std::process::exit(mudwright::run(game()));
+    std::process::exit(mudwright::run(testgame::game()));
 }

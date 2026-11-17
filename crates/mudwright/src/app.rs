@@ -15,6 +15,8 @@ use mudwright_platform::{
     sleep_until,
 };
 
+use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
+
 use crate::content::{DevContent, content_bindings, touches_bindings};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 use crate::runner::{DEVELOPMENT, FrameSteps, Runner, TickCx};
@@ -48,6 +50,8 @@ pub struct Game {
     pub logic: LogicRegistry,
     /// The data content sources a development build loads and hot reloads, if any.
     pub content_sources: Option<std::path::PathBuf>,
+    /// The dialogue settings; the leave text has no default (ENG-DLG-057).
+    pub dialogue: DialogueSettings,
 }
 
 impl Game {
@@ -68,8 +72,33 @@ impl Game {
             content_kinds: KindRegistry::with_engine_kinds(),
             logic: LogicRegistry::new(),
             content_sources: None,
+            dialogue: DialogueSettings::default(),
         }
     }
+}
+
+/// Checks the game settings that have no default, at startup: an error naming the first
+/// one unset, or a line reporting every setting (ENG-DLG-057).
+pub fn game_settings(game: &Game) -> Result<String, String> {
+    let d = &game.dialogue;
+    let Some(leave) = &d.leave_text else {
+        return Err(
+            "the dialogue setting `leave text` isn't set: a game sets it at registration"
+                .to_owned(),
+        );
+    };
+    let advance = match d.advance {
+        LineAdvance::Wait => "wait",
+        LineAdvance::Auto => "advance on its own",
+    };
+    Ok(format!(
+        "dialogue settings: detention {}, conversation distance {} m, line advance {advance}, \
+         reading time {} s + {} s per character, leave text `{leave}`",
+        if d.detention { "on" } else { "off" },
+        d.distance,
+        d.reading_base,
+        d.reading_per_char,
+    ))
 }
 
 /// The option that turns the test hooks on (ENG-ARCH-040).
@@ -304,6 +333,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         log::warn!("ignored the test hook `{option}`: `{TEST_HOOKS}` isn't given");
     }
     log::info!("user data: {}", dirs.user_data.display());
+    match game_settings(&game) {
+        Ok(report) => log::info!("{report}"),
+        Err(e) => {
+            log::error!("{e}");
+            eprintln!("{}: {e}", game.title);
+            show_error_box(&game.title, &e);
+            sink.flush();
+            return 1;
+        }
+    }
 
     let mut pool: WorkerPool<()> = WorkerPool::new();
     let config = WindowConfig {

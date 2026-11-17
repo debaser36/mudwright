@@ -165,7 +165,7 @@ Local lights have no per-object limit: every surface receives every light whose 
 
 A light without shadows shines through walls: a torch in one room lights the next room within its range. Authors prevent that by keeping ranges inside the room, or by marking the torch as shadow-casting, which only helps while it is among the nearest shadowed lights (see Shadows).
 
-The cluster grid has 16 × 9 tiles on screen and 24 depth slices, with at most 64 lights per cluster.
+The cluster grid has 16 × 9 tiles on screen and 24 depth slices, with at most 64 lights per cluster. The slices divide the depth from the near to the far plane exponentially. A cluster's center, where the cluster limits measure reach and distance, is the point on its tile's central ray halfway between its slice's two depths. Statistics count a cluster's overflow once the GPU has finished its frame, so they lag the frame by up to the frames in flight.
 
 ### Decals
 

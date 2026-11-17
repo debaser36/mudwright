@@ -2,6 +2,8 @@
 # Add project-specific words that typos wrongly flags under [default.extend-words].
 
 [default.extend-words]
+# Level of detail, a rendering term (ENG-REN).
+lod = "lod"
 
 [files]
 # Generated fixtures of hashes, which hold random letter runs.

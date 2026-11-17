@@ -1,0 +1,17 @@
+[package]
+name = "mudwright-render"
+description = "The render crate: retained scene, frame preparation, passes (ENG-REN)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+layer = 2
+
+[dependencies]
+mudwright-core.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,334 @@
+//! Render's retained scene: objects that persist between frames behind render's own handles
+//! (ENG-REN, Render API), and the per-frame inputs collected until the frame is prepared.
+
+use std::sync::Arc;
+
+use mudwright_core::math::{Affine3A, Quat, Vec3};
+use mudwright_core::{Handle, HandleAllocator};
+
+use crate::frame::FrameInputs;
+use crate::view::{Camera, Sphere};
+use crate::warn::Latch;
+
+/// Kind marker of [`MeshHandle`].
+pub enum MeshKind {}
+/// Kind marker of [`InstanceHandle`].
+pub enum InstanceKind {}
+/// Kind marker of [`LightHandle`].
+pub enum LightKind {}
+/// Kind marker of [`DecalHandle`].
+pub enum DecalKind {}
+/// Kind marker of [`VolumeHandle`].
+pub enum VolumeKind {}
+
+/// A mesh known to render.
+pub type MeshHandle = Handle<MeshKind>;
+/// A mesh instance in the retained scene.
+pub type InstanceHandle = Handle<InstanceKind>;
+/// A local light in the retained scene.
+pub type LightHandle = Handle<LightKind>;
+/// A decal in the retained scene.
+pub type DecalHandle = Handle<DecalKind>;
+/// An interior volume in the retained scene.
+pub type VolumeHandle = Handle<VolumeKind>;
+
+/// What frame preparation needs of a mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshInfo {
+    /// The sphere around the mesh's bounds, in mesh space.
+    pub bounds: Sphere,
+    /// Its levels of detail, the full mesh included; at least 1.
+    pub levels: u8,
+}
+
+/// A mesh instance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshInstance {
+    /// The mesh it draws.
+    pub mesh: MeshHandle,
+    /// Its world transform.
+    pub transform: Affine3A,
+    /// Its own maximum draw distance in meters, instead of the default (ENG-REN-086).
+    pub max_draw_distance: Option<f32>,
+    /// Whether it casts shadows.
+    pub casts_shadows: bool,
+    /// Whether it is skinned, which counts it against [`crate::MAX_SKINNED`].
+    pub skinned: bool,
+}
+
+/// The shape of a local light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightShape {
+    /// Shines in every direction.
+    Point,
+    /// Shines in a cone around `direction`; the angles are half-angles in radians.
+    Spot {
+        /// The cone's axis.
+        direction: Vec3,
+        /// Where the falloff starts.
+        inner: f32,
+        /// Where the light ends.
+        outer: f32,
+    },
+}
+
+/// A point or spot light.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalLight {
+    /// The position in world space.
+    pub position: Vec3,
+    /// Point or spot.
+    pub shape: LightShape,
+    /// The linear color.
+    pub color: Vec3,
+    /// The intensity in candela.
+    pub intensity: f32,
+    /// The range in meters.
+    pub range: f32,
+    /// Whether it casts shadows.
+    pub casts_shadows: bool,
+    /// The area it belongs to, named in overflow warnings (ENG-REN-044).
+    pub area: Arc<str>,
+}
+
+/// A decal's box; `size` is its full extent along each local axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decal {
+    /// The box's center.
+    pub position: Vec3,
+    /// The box's orientation.
+    pub rotation: Quat,
+    /// The box's full size.
+    pub size: Vec3,
+}
+
+/// An interior volume (ENG-REN, Lighting); `size` is its box's full extent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InteriorVolume {
+    /// The box's center.
+    pub position: Vec3,
+    /// The box's orientation.
+    pub rotation: Quat,
+    /// The box's full size.
+    pub size: Vec3,
+    /// The linear ambient color.
+    pub ambient_color: Vec3,
+    /// The ambient intensity.
+    pub ambient_intensity: f32,
+    /// The exposure bias in stops.
+    pub exposure_bias: f32,
+    /// Whether the directional light is off inside.
+    pub directional_off: bool,
+}
+
+/// The sphere around a box of this center and full size.
+pub(crate) fn box_sphere(center: Vec3, size: Vec3) -> Sphere {
+    Sphere {
+        center,
+        radius: size.length() * 0.5,
+    }
+}
+
+/// Retained objects of one kind, behind generational handles.
+pub(crate) struct Slots<K, T> {
+    alloc: HandleAllocator<K>,
+    items: Vec<Option<T>>,
+}
+
+impl<K, T> Slots<K, T> {
+    fn new() -> Self {
+        Self {
+            alloc: HandleAllocator::new(),
+            items: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, item: T) -> Handle<K> {
+        let h = self.alloc.allocate();
+        let i = h.index() as usize;
+        if self.items.len() <= i {
+            self.items.resize_with(i + 1, || None);
+        }
+        self.items[i] = Some(item);
+        h
+    }
+
+    pub(crate) fn get(&self, h: Handle<K>) -> Option<&T> {
+        if !self.alloc.is_live(h) {
+            return None;
+        }
+        self.items.get(h.index() as usize)?.as_ref()
+    }
+
+    pub(crate) fn get_mut(&mut self, h: Handle<K>) -> Option<&mut T> {
+        if !self.alloc.is_live(h) {
+            return None;
+        }
+        self.items.get_mut(h.index() as usize)?.as_mut()
+    }
+
+    pub(crate) fn remove(&mut self, h: Handle<K>) -> Option<T> {
+        if !self.alloc.free(h) {
+            return None;
+        }
+        self.items.get_mut(h.index() as usize)?.take()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Handle<K>, &T)> {
+        self.items.iter().enumerate().filter_map(|(i, t)| {
+            let t = t.as_ref()?;
+            Some((self.alloc.live_at(u32::try_from(i).ok()?)?, t))
+        })
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (Handle<K>, &mut T)> {
+        let alloc = &self.alloc;
+        self.items.iter_mut().enumerate().filter_map(move |(i, t)| {
+            let t = t.as_mut()?;
+            Some((alloc.live_at(u32::try_from(i).ok()?)?, t))
+        })
+    }
+}
+
+/// A mesh instance with the state render keeps for it.
+pub(crate) struct InstanceState {
+    pub(crate) desc: MeshInstance,
+    /// The level of detail it was last drawn at (ENG-REN-015).
+    pub(crate) lod: u8,
+}
+
+/// A decal with its run-time state.
+pub(crate) struct DecalState {
+    pub(crate) decal: Decal,
+    /// For a run-time decal: its spawn order and fade-out time in seconds.
+    pub(crate) spawned: Option<(u64, f32)>,
+}
+
+/// The overflow latches of the per-frame limits.
+#[derive(Default)]
+pub(crate) struct Latches {
+    pub(crate) particles: Latch,
+    pub(crate) ribbons: Latch,
+    pub(crate) previews: Latch,
+    pub(crate) preview_instances: Latch,
+    pub(crate) preview_size: Latch,
+    pub(crate) skinned: Latch,
+    pub(crate) decals: Latch,
+    pub(crate) volumes: Latch,
+}
+
+/// Render's retained scene and the frame's inputs. Render-extract creates, updates, and
+/// removes objects; [`Scene::prepare`] turns them into what the frame's passes draw.
+pub struct Scene {
+    pub(crate) meshes: Slots<MeshKind, MeshInfo>,
+    pub(crate) instances: Slots<InstanceKind, InstanceState>,
+    pub(crate) lights: Slots<LightKind, LocalLight>,
+    pub(crate) decals: Slots<DecalKind, DecalState>,
+    pub(crate) volumes: Slots<VolumeKind, InteriorVolume>,
+    pub(crate) next_spawn: u64,
+    /// The main view's camera.
+    pub camera: Camera,
+    /// The region's view distance in meters (ENG-WORLD, Beyond the loaded areas).
+    pub view_distance: f32,
+    pub(crate) frame: FrameInputs,
+    pub(crate) latches: Latches,
+    /// Areas already warned about for too many lights in view (ENG-REN-044).
+    pub(crate) light_areas_warned: Vec<Arc<str>>,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Scene {
+    /// An empty scene with a default camera and an unlimited view distance.
+    pub fn new() -> Self {
+        Self {
+            meshes: Slots::new(),
+            instances: Slots::new(),
+            lights: Slots::new(),
+            decals: Slots::new(),
+            volumes: Slots::new(),
+            next_spawn: 0,
+            camera: Camera::default(),
+            view_distance: f32::INFINITY,
+            frame: FrameInputs::default(),
+            latches: Latches::default(),
+            light_areas_warned: Vec::new(),
+        }
+    }
+
+    /// Registers a mesh.
+    pub fn add_mesh(&mut self, info: MeshInfo) -> MeshHandle {
+        self.meshes.insert(info)
+    }
+
+    /// Adds a mesh instance.
+    pub fn add_instance(&mut self, desc: MeshInstance) -> InstanceHandle {
+        self.instances.insert(InstanceState { desc, lod: 0 })
+    }
+
+    /// Replaces a mesh instance's data, keeping its level of detail. False for a stale handle.
+    pub fn update_instance(&mut self, h: InstanceHandle, desc: MeshInstance) -> bool {
+        self.instances.get_mut(h).map(|s| s.desc = desc).is_some()
+    }
+
+    /// Removes a mesh instance. False for a stale handle.
+    pub fn remove_instance(&mut self, h: InstanceHandle) -> bool {
+        self.instances.remove(h).is_some()
+    }
+
+    /// A mesh instance's data.
+    pub fn instance(&self, h: InstanceHandle) -> Option<&MeshInstance> {
+        self.instances.get(h).map(|s| &s.desc)
+    }
+
+    /// Adds a local light.
+    pub fn add_light(&mut self, light: LocalLight) -> LightHandle {
+        self.lights.insert(light)
+    }
+
+    /// Removes a local light. False for a stale handle.
+    pub fn remove_light(&mut self, h: LightHandle) -> bool {
+        self.lights.remove(h).is_some()
+    }
+
+    /// Adds a placed decal.
+    pub fn add_decal(&mut self, decal: Decal) -> DecalHandle {
+        self.decals.insert(DecalState {
+            decal,
+            spawned: None,
+        })
+    }
+
+    /// Spawns a run-time decal that fades out after `fade_out` seconds (ENG-REN-036).
+    pub fn spawn_decal(&mut self, decal: Decal, fade_out: f32) -> DecalHandle {
+        self.next_spawn += 1;
+        self.decals.insert(DecalState {
+            decal,
+            spawned: Some((self.next_spawn, fade_out)),
+        })
+    }
+
+    /// Whether a decal is still in the scene; run-time decals are removed by the decal limit.
+    pub fn has_decal(&self, h: DecalHandle) -> bool {
+        self.decals.get(h).is_some()
+    }
+
+    /// Removes a decal. False for a stale handle.
+    pub fn remove_decal(&mut self, h: DecalHandle) -> bool {
+        self.decals.remove(h).is_some()
+    }
+
+    /// Adds an interior volume.
+    pub fn add_volume(&mut self, volume: InteriorVolume) -> VolumeHandle {
+        self.volumes.insert(volume)
+    }
+
+    /// Removes an interior volume. False for a stale handle.
+    pub fn remove_volume(&mut self, h: VolumeHandle) -> bool {
+        self.volumes.remove(h).is_some()
+    }
+}

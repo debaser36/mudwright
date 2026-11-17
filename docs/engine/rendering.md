@@ -491,7 +491,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-045** (MUST): A cluster with more than 64 lights keeps the 64 with the highest reach at its center, and development builds count the overflow.
   - Accept: 80 point lights within range of one test cluster light it with the 64 of highest reach at its center, and render's statistics report an overflow of 16 for that cluster.
 - **ENG-REN-046** (MUST): With more than 512 decals in view, the run-time decals spawned earliest are removed first, then the placed decals farthest from the camera are left out.
-  - Accept: With 500 placed decals and 20 run-time decals in view, spawning a 21st run-time decal removes the earliest one. With 520 placed decals and none spawned, the 8 farthest are not drawn, and one warning is logged.
+  - Accept: With 500 placed decals and 12 run-time decals in view, spawning a 13th run-time decal removes the earliest one. With 520 placed decals and none spawned, the 8 farthest are not drawn, and one warning is logged.
 - **ENG-REN-047** (MUST): A worn mesh with a bone that the wearing character's skeleton lacks is not drawn, and an error names the mesh and the bone.
   - Accept: Equipping a test helmet rigged with a bone missing from the test character's skeleton shows no helmet and logs one error naming the helmet's mesh and the missing bone.
 - **ENG-REN-048** (MUST): The cooker keeps the 4 strongest bone influences of a vertex and renormalizes their weights.

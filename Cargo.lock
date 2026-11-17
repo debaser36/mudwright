@@ -220,6 +220,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mudwright-render"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "mudwright-core",
+]
+
+[[package]]
 name = "mudwright-world"
 version = "0.1.0"
 dependencies = [

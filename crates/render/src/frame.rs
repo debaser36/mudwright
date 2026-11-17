@@ -1,0 +1,203 @@
+//! Per-frame inputs: particle and ribbon batches and preview views, with their limits
+//! (ENG-REN, Render API). They are collected until [`Scene::prepare`] takes them.
+
+use mudwright_core::math::{Affine3A, Vec3, Vec4};
+
+use crate::scene::{MeshHandle, Scene};
+use crate::view::Camera;
+
+/// Particles drawn per frame at most (ENG-REN-075).
+pub const MAX_PARTICLES: usize = 65_536;
+/// Ribbon points drawn per frame at most (ENG-REN-079, ADR-0022).
+pub const MAX_RIBBON_POINTS: usize = 8_192;
+/// Preview views per frame at most (ENG-REN-049).
+pub const MAX_PREVIEW_VIEWS: usize = 4;
+/// Instances one preview view shows at most.
+pub const MAX_PREVIEW_INSTANCES: usize = 32;
+/// The largest preview view, in pixels per side.
+pub const MAX_PREVIEW_SIZE: u32 = 512;
+
+/// One particle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Particle {
+    /// The position in world space.
+    pub position: Vec3,
+    /// The size in meters.
+    pub size: f32,
+    /// The linear color with alpha.
+    pub color: Vec4,
+}
+
+/// The particles of one batch, drawn or dropped whole.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParticleBatch {
+    /// Its particles.
+    pub particles: Vec<Particle>,
+}
+
+/// One point of a ribbon strip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RibbonPoint {
+    /// The position in world space.
+    pub position: Vec3,
+    /// The strip's width here, in meters.
+    pub width: f32,
+    /// The linear color with alpha.
+    pub color: Vec4,
+}
+
+/// Connected strips such as trails, drawn or dropped whole (ADR-0022).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RibbonBatch {
+    /// Its strips, each a list of points.
+    pub strips: Vec<Vec<RibbonPoint>>,
+}
+
+impl RibbonBatch {
+    /// The points of all its strips.
+    pub fn points(&self) -> usize {
+        self.strips.iter().map(Vec::len).sum()
+    }
+}
+
+/// A preview view's simple light setup: one directional light and an ambient term.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewLight {
+    /// The direction the light shines in.
+    pub direction: Vec3,
+    /// The light's linear color times its intensity.
+    pub color: Vec3,
+    /// The linear ambient color.
+    pub ambient: Vec3,
+}
+
+/// One object a preview view shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewInstance {
+    /// Its mesh.
+    pub mesh: MeshHandle,
+    /// Its transform in the preview's space.
+    pub transform: Affine3A,
+}
+
+/// A small offscreen view of a few objects (ENG-REN, Cameras and views).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewView {
+    /// Its camera.
+    pub camera: Camera,
+    /// Its light setup.
+    pub light: PreviewLight,
+    /// What it shows.
+    pub instances: Vec<PreviewInstance>,
+    /// Its texture's width and height in pixels.
+    pub size: [u32; 2],
+}
+
+/// A preview view request beyond [`MAX_PREVIEW_VIEWS`] in one frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewRefused;
+
+impl std::fmt::Display for PreviewRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "more than {MAX_PREVIEW_VIEWS} preview views in one frame"
+        )
+    }
+}
+
+impl std::error::Error for PreviewRefused {}
+
+/// The frame's per-frame inputs so far.
+#[derive(Default)]
+pub(crate) struct FrameInputs {
+    pub(crate) particles: Vec<ParticleBatch>,
+    pub(crate) particle_count: usize,
+    pub(crate) particles_full: bool,
+    pub(crate) particles_dropped: u32,
+    pub(crate) ribbons: Vec<RibbonBatch>,
+    pub(crate) ribbon_points: usize,
+    pub(crate) ribbons_full: bool,
+    pub(crate) ribbons_dropped: u32,
+    pub(crate) previews: Vec<PreviewView>,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl Scene {
+    /// Submits a particle batch for this frame. Once a batch doesn't fit in
+    /// [`MAX_PARTICLES`], it and every later batch of the frame are dropped (ENG-REN-075).
+    /// Returns whether the batch will be drawn.
+    pub fn submit_particles(&mut self, batch: ParticleBatch) -> bool {
+        let f = &mut self.frame;
+        let n = batch.particles.len();
+        if f.particles_full || f.particle_count + n > MAX_PARTICLES {
+            f.particles_full = true;
+            f.particles_dropped += 1;
+            self.latches.particles.hit(&mut f.warnings, || {
+                format!(
+                    "more than {MAX_PARTICLES} particles this frame; the batches submitted last are dropped"
+                )
+            });
+            return false;
+        }
+        f.particle_count += n;
+        f.particles.push(batch);
+        true
+    }
+
+    /// Submits a ribbon batch for this frame, under [`MAX_RIBBON_POINTS`] as particles are
+    /// under theirs (ENG-REN-079). Returns whether the batch will be drawn.
+    pub fn submit_ribbons(&mut self, batch: RibbonBatch) -> bool {
+        let f = &mut self.frame;
+        let n = batch.points();
+        if f.ribbons_full || f.ribbon_points + n > MAX_RIBBON_POINTS {
+            f.ribbons_full = true;
+            f.ribbons_dropped += 1;
+            self.latches.ribbons.hit(&mut f.warnings, || {
+                format!(
+                    "more than {MAX_RIBBON_POINTS} ribbon points this frame; the batches submitted last are dropped"
+                )
+            });
+            return false;
+        }
+        f.ribbon_points += n;
+        f.ribbons.push(batch);
+        true
+    }
+
+    /// Requests a preview view for this frame. A fifth request is refused; instances beyond
+    /// the 32nd are dropped and a larger size is clamped, each with a warning (ENG-REN-049).
+    /// Returns the view's index among this frame's preview views.
+    pub fn request_preview(&mut self, mut view: PreviewView) -> Result<usize, PreviewRefused> {
+        let f = &mut self.frame;
+        if f.previews.len() >= MAX_PREVIEW_VIEWS {
+            self.latches.previews.hit(&mut f.warnings, || {
+                format!(
+                    "more than {MAX_PREVIEW_VIEWS} preview views in one frame; the rest are refused"
+                )
+            });
+            return Err(PreviewRefused);
+        }
+        if view.instances.len() > MAX_PREVIEW_INSTANCES {
+            let n = view.instances.len();
+            view.instances.truncate(MAX_PREVIEW_INSTANCES);
+            self.latches.preview_instances.hit(&mut f.warnings, || {
+                format!(
+                    "a preview view shows {n} instances; the last {} submitted are dropped",
+                    n - MAX_PREVIEW_INSTANCES
+                )
+            });
+        }
+        if view.size.iter().any(|&s| s > MAX_PREVIEW_SIZE) {
+            let [w, h] = view.size;
+            view.size = view.size.map(|s| s.min(MAX_PREVIEW_SIZE));
+            self.latches.preview_size.hit(&mut f.warnings, || {
+                format!(
+                    "a preview view of {w}x{h} is clamped to at most {MAX_PREVIEW_SIZE}x{MAX_PREVIEW_SIZE}"
+                )
+            });
+        }
+        f.previews.push(view);
+        Ok(f.previews.len() - 1)
+    }
+}

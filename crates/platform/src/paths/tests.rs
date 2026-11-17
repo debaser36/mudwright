@@ -53,7 +53,8 @@ fn listing(dir: &Path) -> BTreeMap<PathBuf, (u64, SystemTime)> {
     while let Some(d) = stack.pop() {
         for entry in fs::read_dir(&d).unwrap() {
             let entry = entry.unwrap();
-            let meta = entry.metadata().unwrap();
+            // The file's own metadata: on Windows, a directory listing's copy can be stale.
+            let meta = fs::metadata(entry.path()).unwrap();
             if meta.is_dir() {
                 stack.push(entry.path());
             }

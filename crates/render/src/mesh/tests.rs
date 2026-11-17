@@ -1,0 +1,527 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use mudwright_assets::{CookReport, Cooker, KindRegistry};
+use serde_json::{Value, json};
+
+use super::gltf::LIGHT_CUTOFF;
+use super::*;
+
+/// Builds glTF test files: accessors go into one binary buffer.
+struct Builder {
+    json: Value,
+    bin: Vec<u8>,
+}
+
+impl Builder {
+    fn new() -> Self {
+        Self {
+            json: json!({
+                "asset": {"version": "2.0"},
+                "scene": 0,
+                "scenes": [{"nodes": []}],
+                "nodes": [], "meshes": [], "accessors": [], "bufferViews": [], "skins": [],
+            }),
+            bin: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, key: &str, v: Value) -> usize {
+        let a = self.json[key].as_array_mut().unwrap();
+        a.push(v);
+        a.len() - 1
+    }
+
+    fn accessor(&mut self, bytes: Vec<u8>, ctype: u32, ty: &str, count: usize) -> usize {
+        while !self.bin.len().is_multiple_of(4) {
+            self.bin.push(0);
+        }
+        let view = self.push(
+            "bufferViews",
+            json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()}),
+        );
+        self.bin.extend(bytes);
+        self.push(
+            "accessors",
+            json!({"bufferView": view, "componentType": ctype, "type": ty, "count": count}),
+        )
+    }
+
+    fn floats(&mut self, data: &[f32], ty: &str, comps: usize) -> usize {
+        let bytes = data.iter().flat_map(|x| x.to_le_bytes()).collect();
+        self.accessor(bytes, 5126, ty, data.len() / comps)
+    }
+
+    fn u16s(&mut self, data: &[u16], ty: &str, comps: usize) -> usize {
+        let bytes = data.iter().flat_map(|x| x.to_le_bytes()).collect();
+        self.accessor(bytes, 5123, ty, data.len() / comps)
+    }
+
+    fn indices(&mut self, data: &[u32]) -> usize {
+        let bytes = data.iter().flat_map(|x| x.to_le_bytes()).collect();
+        self.accessor(bytes, 5125, "SCALAR", data.len())
+    }
+
+    /// A triangle list primitive from positions and indices.
+    fn primitive(&mut self, positions: &[Vec3], indices: &[u32]) -> Value {
+        let flat: Vec<f32> = positions.iter().flat_map(|p| p.to_array()).collect();
+        let pos = self.floats(&flat, "VEC3", 3);
+        let idx = self.indices(indices);
+        json!({"attributes": {"POSITION": pos}, "indices": idx})
+    }
+
+    fn mesh(&mut self, name: &str, primitives: Vec<Value>) -> usize {
+        self.push("meshes", json!({"name": name, "primitives": primitives}))
+    }
+
+    /// Adds a node; a root node joins the scene.
+    fn node(&mut self, node: Value, root: bool) -> usize {
+        let i = self.push("nodes", node);
+        if root {
+            self.json["scenes"][0]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(i));
+        }
+        i
+    }
+
+    /// The `.gltf` text with the buffer in the external file `bin`.
+    fn gltf(&self, bin: &str) -> Vec<u8> {
+        let mut j = self.json.clone();
+        j["buffers"] = json!([{"uri": bin, "byteLength": self.bin.len()}]);
+        serde_json::to_vec(&j).unwrap()
+    }
+
+    /// The same file as GLB.
+    fn glb(&self) -> Vec<u8> {
+        let mut j = self.json.clone();
+        j["buffers"] = json!([{"byteLength": self.bin.len()}]);
+        let mut text = serde_json::to_vec(&j).unwrap();
+        while !text.len().is_multiple_of(4) {
+            text.push(b' ');
+        }
+        let mut bin = self.bin.clone();
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let mut out = b"glTF".to_vec();
+        out.extend(2u32.to_le_bytes());
+        out.extend(((12 + 8 + text.len() + 8 + bin.len()) as u32).to_le_bytes());
+        out.extend((text.len() as u32).to_le_bytes());
+        out.extend(0x4E4F_534Au32.to_le_bytes());
+        out.extend(text);
+        out.extend((bin.len() as u32).to_le_bytes());
+        out.extend(0x004E_4942u32.to_le_bytes());
+        out.extend(bin);
+        out
+    }
+
+    /// Imports the `.gltf` form as `models/test.gltf`.
+    fn import(&self) -> Result<gltf::Imported, String> {
+        let bin = self.bin.clone();
+        gltf::import(
+            &self.gltf("test.bin"),
+            Path::new("models/test.gltf"),
+            &|p| (p == Path::new("models/test.bin")).then(|| bin.clone()),
+        )
+    }
+}
+
+/// A cube of side 1 around the origin: 8 corners, 12 triangles.
+fn cube() -> (Vec<Vec3>, Vec<u32>) {
+    let corners = (0..8)
+        .map(|i| {
+            Vec3::new(
+                (i & 1) as f32 - 0.5,
+                ((i >> 1) & 1) as f32 - 0.5,
+                ((i >> 2) & 1) as f32 - 0.5,
+            )
+        })
+        .collect();
+    let faces = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let indices = faces
+        .iter()
+        .flat_map(|[a, b, c, d]| [*a, *b, *c, *a, *c, *d])
+        .collect();
+    (corners, indices)
+}
+
+/// A flat strip of `n` triangles in the XZ plane, with texture coordinates 1 unit per meter.
+fn strip(n: u32) -> (Vec<Vec3>, Vec<u32>) {
+    let columns = n.div_ceil(2) + 1;
+    let positions = (0..columns)
+        .flat_map(|c| [Vec3::new(c as f32, 0.0, 0.0), Vec3::new(c as f32, 0.0, 1.0)])
+        .collect();
+    let indices = (0..n)
+        .flat_map(|t| {
+            let c = t / 2 * 2;
+            if t % 2 == 0 {
+                [c, c + 1, c + 2]
+            } else {
+                [c + 1, c + 3, c + 2]
+            }
+        })
+        .collect();
+    (positions, indices)
+}
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "mudwright-mesh-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(path.join("models")).unwrap();
+        Self(path)
+    }
+    fn write(&self, rel: &str, bytes: &[u8]) {
+        std::fs::write(self.0.join(rel), bytes).unwrap();
+    }
+    fn cook(&self) -> CookReport {
+        let mut kinds = KindRegistry::new();
+        kinds.register(mesh_kind());
+        Cooker::new(&kinds, &self.0).cook_all()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The cooked mesh of `models/<name>` in a report, read back through the load function.
+fn cooked(report: &CookReport, name: &str) -> MeshData {
+    let result = report
+        .results
+        .values()
+        .find(|r| r.file == Path::new("models").join(name))
+        .unwrap();
+    let kind = mesh_kind();
+    let value = (kind.load.unwrap())(0, result.assets[0].parts[0].clone()).unwrap();
+    value.downcast_ref::<MeshData>().unwrap().clone()
+}
+
+/// A skinned triangle whose skin has `bones` joints under one root node, with the given
+/// joint and weight sets on every vertex.
+fn skinned(bones: usize, sets: &[([u16; 4], [f32; 4])]) -> Builder {
+    let mut b = Builder::new();
+    let (positions, indices) = strip(1);
+    let mut prim = b.primitive(&positions, &indices);
+    for (k, (joints, weights)) in sets.iter().enumerate() {
+        let j: Vec<u16> = positions.iter().flat_map(|_| *joints).collect();
+        let w: Vec<f32> = positions.iter().flat_map(|_| *weights).collect();
+        prim["attributes"][format!("JOINTS_{k}")] = json!(b.u16s(&j, "VEC4", 4));
+        prim["attributes"][format!("WEIGHTS_{k}")] = json!(b.floats(&w, "VEC4", 4));
+    }
+    let mesh = b.mesh("Body", vec![prim]);
+    let joints: Vec<usize> = (0..bones)
+        .map(|i| b.node(json!({"name": format!("bone{i}")}), false))
+        .collect();
+    b.node(json!({"name": "Armature", "children": joints}), true);
+    let skin = b.push("skins", json!({"name": "Armature", "joints": joints}));
+    b.node(json!({"name": "Body", "mesh": mesh, "skin": skin}), true);
+    b
+}
+
+// req: ENG-REN-048
+#[test]
+fn a_vertex_keeps_its_4_strongest_influences_with_weights_summing_to_1() {
+    // 6 influences: joints 0..6 with these weights; joints 2 and 5 tie at 0.1.
+    let b = skinned(
+        6,
+        &[
+            ([0, 1, 2, 3], [0.05, 0.3, 0.1, 0.25]),
+            ([4, 5, 0, 0], [0.2, 0.1, 0.0, 0.0]),
+        ],
+    );
+    let mesh = b.import().unwrap().mesh;
+    assert_eq!(mesh.bones.len(), 6);
+    let p = &mesh.primitives[0];
+    assert!(p.skinned);
+    for v in &p.levels[0].vertices {
+        // The strongest first; of the tie, the lower joint stays.
+        assert_eq!(v.joints, [1, 3, 4, 2]);
+        let names: Vec<&str> = v
+            .joints
+            .iter()
+            .map(|&j| mesh.bones[usize::from(j)].name.as_str())
+            .collect();
+        assert_eq!(names, ["bone1", "bone3", "bone4", "bone2"]);
+        let sum: f32 = v.weights.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-6, "weights sum to {sum}");
+        let kept = 0.3 + 0.25 + 0.2 + 0.1;
+        assert!((v.weights[0] - 0.3 / kept).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn bones_come_parents_first_with_their_parents() {
+    let mut b = Builder::new();
+    let (positions, indices) = strip(1);
+    let mut prim = b.primitive(&positions, &indices);
+    prim["attributes"]["JOINTS_0"] = json!(b.u16s(&[0; 16], "VEC4", 4));
+    prim["attributes"]["WEIGHTS_0"] = json!(b.floats(&[1.0, 0.0, 0.0, 0.0].repeat(4), "VEC4", 4));
+    let mesh = b.mesh("Body", vec![prim]);
+    // The skin lists the hand before its parent, the arm.
+    let hand = b.node(
+        json!({"name": "hand", "translation": [0.0, 0.0, 0.5]}),
+        false,
+    );
+    let arm = b.node(json!({"name": "arm", "children": [hand]}), true);
+    let skin = b.push("skins", json!({"joints": [hand, arm]}));
+    b.node(json!({"name": "Body", "mesh": mesh, "skin": skin}), true);
+    let mesh = b.import().unwrap().mesh;
+    let names: Vec<&str> = mesh.bones.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["arm", "hand"]);
+    assert_eq!(mesh.bones[1].parent, Some(0));
+    assert_eq!(mesh.bones[1].translation, Vec3::new(0.0, 0.0, 0.5));
+    // Joint 0 of the source is the hand, now bone 1.
+    assert_eq!(mesh.primitives[0].levels[0].vertices[0].joints[0], 1);
+}
+
+// req: ENG-REN-056
+#[test]
+fn a_skeleton_of_257_bones_fails_the_cook_naming_the_asset() {
+    let dir = Dir::new();
+    for (file, bones) in [("big", 257), ("fits", 256)] {
+        let b = skinned(bones, &[([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])]);
+        dir.write(
+            &format!("models/{file}.gltf"),
+            &b.gltf(&format!("{file}.bin")),
+        );
+        dir.write(&format!("models/{file}.bin"), &b.bin);
+    }
+    let report = dir.cook();
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    let error = &report.errors[0];
+    assert!(error.starts_with("models/big.gltf: "), "{error}");
+    assert!(error.contains("257 bones"), "{error}");
+    assert_eq!(cooked(&report, "fits.gltf").bones.len(), 256);
+}
+
+// req: ENG-REN-014
+#[test]
+fn authored_levels_of_detail_cook_to_exactly_those_levels() {
+    let mut b = Builder::new();
+    let (p0, i0) = strip(40);
+    let (p1, i1) = strip(10);
+    let fine = b.primitive(&p0, &i0);
+    let coarse = b.primitive(&p1, &i1);
+    let m0 = b.mesh("Rock", vec![fine]);
+    let m1 = b.mesh("Rock_coarse", vec![coarse]);
+    b.node(json!({"name": "Rock_LOD0", "mesh": m0}), true);
+    b.node(json!({"name": "Rock_LOD1", "mesh": m1}), true);
+    let mesh = b.import().unwrap().mesh;
+    // One node and one primitive, with the 2 authored levels as its levels.
+    assert_eq!(mesh.nodes.len(), 1);
+    assert_eq!(mesh.primitives.len(), 1);
+    let triangles: Vec<usize> = mesh.primitives[0]
+        .levels
+        .iter()
+        .map(Level::triangles)
+        .collect();
+    assert_eq!(triangles, [40, 10]);
+    assert_eq!(mesh.info().levels, 2);
+}
+
+#[test]
+fn a_plain_name_is_level_0_and_a_missing_level_fails() {
+    let mut b = Builder::new();
+    let (p, i) = strip(4);
+    let prim = b.primitive(&p, &i);
+    let m = b.mesh("Tree", vec![prim]);
+    b.node(json!({"name": "Tree", "mesh": m}), true);
+    b.node(json!({"name": "tree_lod1", "mesh": m}), true);
+    assert_eq!(b.import().unwrap().mesh.primitives[0].levels.len(), 2);
+    b.node(json!({"name": "Tree_LOD3", "mesh": m}), true);
+    let error = b.import().unwrap_err();
+    assert!(error.contains("level of detail 3 but no 2"), "{error}");
+}
+
+// ENG-REN-050, untagged until render draws scenery blocks with their lights.
+#[test]
+fn a_gltf_light_is_imported_and_placed_with_every_instance() {
+    let mut b = Builder::new();
+    let (p, i) = cube();
+    let prim = b.primitive(&p, &i);
+    let m = b.mesh("Torch", vec![prim]);
+    b.json["extensionsUsed"] = json!(["KHR_lights_punctual"]);
+    b.json["extensions"] = json!({"KHR_lights_punctual": {"lights": [
+        {"name": "flame", "type": "point", "color": [1.0, 0.6, 0.2], "intensity": 40.0, "range": 6.0},
+        {"name": "glow", "type": "point", "intensity": 10.0},
+    ]}});
+    let flame = b.node(
+        json!({"name": "flame", "translation": [0.0, 0.5, 0.0],
+               "extensions": {"KHR_lights_punctual": {"light": 0}}}),
+        false,
+    );
+    let glow = b.node(
+        json!({"name": "glow", "extensions": {"KHR_lights_punctual": {"light": 1}}}),
+        false,
+    );
+    b.node(
+        json!({"name": "Torch", "mesh": m, "scale": [2.0, 2.0, 2.0], "children": [flame, glow]}),
+        true,
+    );
+    let mesh = b.import().unwrap().mesh;
+    assert_eq!(mesh.lights.len(), 2);
+    // A light without a range ends where its reach falls to the cutoff.
+    assert!((mesh.lights[1].range - (10.0 / LIGHT_CUTOFF).sqrt()).abs() < 1e-4);
+
+    // Placed as 3 scenery items: 3 lights at the torches' flames, each with the light's
+    // color and range.
+    let area: Arc<str> = Arc::from("village");
+    let places = [
+        Vec3::new(10.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -5.0),
+        Vec3::new(3.0, 1.0, 3.0),
+    ];
+    let mut scene = crate::Scene::new();
+    for at in places {
+        for light in mesh.placed_lights(Affine3A::from_translation(at), &area) {
+            scene.add_light(light);
+        }
+    }
+    let flames: Vec<LocalLight> = places
+        .iter()
+        .map(|&at| mesh.placed_lights(Affine3A::from_translation(at), &area)[0].clone())
+        .collect();
+    for (light, at) in flames.iter().zip(places) {
+        // The node's scale of 2 doubles the flame's height above the torch's origin.
+        assert!((light.position - (at + Vec3::new(0.0, 1.0, 0.0))).length() < 1e-5);
+        assert_eq!(light.color, Vec3::new(1.0, 0.6, 0.2));
+        assert_eq!((light.intensity, light.range), (40.0, 6.0));
+        assert_eq!(light.shape, LightShape::Point);
+    }
+}
+
+#[test]
+fn a_spot_light_points_down_its_node_and_a_directional_one_is_left_out_with_a_warning() {
+    let mut b = Builder::new();
+    b.json["extensions"] = json!({"KHR_lights_punctual": {"lights": [
+        {"type": "spot", "intensity": 5.0, "range": 3.0, "spot": {"outerConeAngle": 0.5}},
+        {"name": "sun", "type": "directional"},
+    ]}});
+    // Rotated a quarter turn about X: -Z turns to -Y.
+    let r = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    b.node(
+        json!({"name": "lamp", "rotation": r.to_array(),
+               "extensions": {"KHR_lights_punctual": {"light": 0}}}),
+        true,
+    );
+    b.node(
+        json!({"name": "sky", "extensions": {"KHR_lights_punctual": {"light": 1}}}),
+        true,
+    );
+    let imported = b.import().unwrap();
+    assert_eq!(imported.mesh.lights.len(), 1);
+    let LightShape::Spot {
+        direction, outer, ..
+    } = imported.mesh.lights[0].shape
+    else {
+        panic!("not a spot light");
+    };
+    assert!((direction - Vec3::NEG_Y).length() < 1e-5, "{direction}");
+    assert_eq!(outer, 0.5);
+    assert_eq!(imported.warnings.len(), 1);
+    assert!(imported.warnings[0].contains("`sun`"));
+}
+
+// req: ENG-ASSET-056
+#[test]
+fn a_scale_that_isnt_uniform_is_baked_into_the_vertices_with_one_warning() {
+    let mut b = Builder::new();
+    let (p, i) = cube();
+    let prim = b.primitive(&p, &i);
+    let m = b.mesh("Crate", vec![prim]);
+    b.node(
+        json!({"name": "Tall crate", "mesh": m, "scale": [1.0, 2.0, 1.0], "translation": [0.0, 1.0, 0.0]}),
+        true,
+    );
+    let dir = Dir::new();
+    dir.write("models/crate.gltf", &b.gltf("crate.bin"));
+    dir.write("models/crate.bin", &b.bin);
+    let report = dir.cook();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    let warning = &report.warnings[0];
+    assert!(
+        warning.starts_with("models/crate.gltf: ") && warning.contains("`Tall crate`"),
+        "{warning}"
+    );
+    let mesh = cooked(&report, "crate.gltf");
+    // The source cube is 1 m tall; the cooked mesh's bounds are 2 m tall.
+    let size = mesh.bounds_max - mesh.bounds_min;
+    assert!((size - Vec3::new(1.0, 2.0, 1.0)).length() < 1e-5, "{size}");
+    assert_eq!(mesh.nodes[0].scale, 1.0);
+    assert_eq!(mesh.nodes[0].translation, Vec3::new(0.0, 1.0, 0.0));
+    // Normals of the stretched faces stay unit length.
+    for v in &mesh.primitives[0].levels[0].vertices {
+        assert!((v.normal.length() - 1.0).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn a_uniform_scale_stays_on_the_node_without_a_warning() {
+    let mut b = Builder::new();
+    let (p, i) = cube();
+    let prim = b.primitive(&p, &i);
+    let m = b.mesh("Crate", vec![prim]);
+    b.node(
+        json!({"name": "Big", "mesh": m, "scale": [3.0, 3.0, 3.0]}),
+        true,
+    );
+    let imported = b.import().unwrap();
+    assert!(imported.warnings.is_empty());
+    assert_eq!(imported.mesh.nodes[0].scale, 3.0);
+    let info = imported.mesh.info();
+    assert!((info.bounds.radius - 3.0 * 0.75f32.sqrt()).abs() < 1e-5);
+    assert_eq!(imported.other_files, [PathBuf::from("models/test.bin")]);
+}
+
+#[test]
+fn glb_and_gltf_cook_to_the_same_mesh_which_survives_encoding() {
+    let mut b = Builder::new();
+    let (p, i) = strip(6);
+    let flat: Vec<f32> = p.iter().flat_map(|x| [x.x, x.z]).collect();
+    let mut prim = b.primitive(&p, &i);
+    prim["attributes"]["TEXCOORD_0"] = json!(b.floats(&flat, "VEC2", 2));
+    let m = b.mesh("Floor", vec![prim]);
+    b.node(json!({"name": "Floor", "mesh": m}), true);
+    let from_gltf = b.import().unwrap().mesh;
+    let from_glb = gltf::import(&b.glb(), Path::new("models/floor.glb"), &|_| None)
+        .unwrap()
+        .mesh;
+    assert_eq!(from_gltf, from_glb);
+    // Texture coordinates of 1 unit per meter, and normals computed facing up or down.
+    assert!((from_gltf.uv_density - 1.0).abs() < 1e-5);
+    assert!(from_gltf.primitives[0].levels[0].vertices[0].normal.y.abs() > 0.99);
+    let bytes = from_gltf.encode();
+    assert_eq!(MeshData::decode(&bytes).unwrap(), from_gltf);
+    assert!(MeshData::decode(&bytes[..bytes.len() - 1]).is_err());
+}
+
+#[test]
+fn a_missing_buffer_fails_naming_it() {
+    let mut b = Builder::new();
+    let (p, i) = strip(2);
+    let prim = b.primitive(&p, &i);
+    let m = b.mesh("Floor", vec![prim]);
+    b.node(json!({"mesh": m}), true);
+    let error =
+        gltf::import(&b.gltf("gone.bin"), Path::new("models/f.gltf"), &|_| None).unwrap_err();
+    assert!(error.contains("`gone.bin`"), "{error}");
+}

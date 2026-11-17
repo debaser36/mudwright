@@ -39,6 +39,8 @@ pub struct CookOutput {
     pub assets: Vec<CookedPart>,
     /// Other files it read, relative to the content root, such as a glTF's `.bin` buffers.
     pub other_files: Vec<PathBuf>,
+    /// Warnings about the source that don't fail the cook; the cooker prefixes the file.
+    pub warnings: Vec<String>,
 }
 
 /// A cook function: deterministic, the same inputs give the same bytes.

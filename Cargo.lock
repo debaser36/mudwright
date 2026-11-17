@@ -470,7 +470,9 @@ name = "mudwright-render"
 version = "0.1.0"
 dependencies = [
  "log",
+ "mudwright-assets",
  "mudwright-core",
+ "serde_json",
  "wgpu",
 ]
 

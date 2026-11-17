@@ -11,7 +11,9 @@ layer = 2
 
 [dependencies]
 mudwright-core.workspace = true
+mudwright-assets.workspace = true
 log.workspace = true
+serde_json.workspace = true
 wgpu.workspace = true
 
 [lints]

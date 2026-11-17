@@ -27,6 +27,8 @@ pub struct CookResult {
     pub references: Vec<(String, AssetRef)>,
     /// Other files the cook read.
     pub other_files: Vec<PathBuf>,
+    /// The cook's warnings, each naming the file; kept in the cache with the result.
+    pub warnings: Vec<String>,
 }
 
 /// What a run of the cooker did.
@@ -158,6 +160,7 @@ impl<'a> Cooker<'a> {
             match self.cook_file(&file, path, &rules) {
                 Ok((result, fresh)) => {
                     report.cooked += usize::from(fresh);
+                    report.warnings.extend(result.warnings.iter().cloned());
                     report.results.insert(path.clone(), result);
                 }
                 Err(e) => report.errors.push(e),
@@ -296,6 +299,11 @@ impl<'a> Cooker<'a> {
             assets,
             references,
             other_files: output.other_files,
+            warnings: output
+                .warnings
+                .iter()
+                .map(|w| format!("{}: {w}", shown(file)))
+                .collect(),
         };
         if let Some(cache) = &self.cache {
             self.store(cache, kind, &bytes, &settings, &result);
@@ -327,6 +335,10 @@ impl<'a> Cooker<'a> {
         for (name, r) in &result.references {
             index.push_str(&format!("ref {name} {r}\n"));
         }
+        for warning in &result.warnings {
+            // One line each: a line break inside a warning becomes a space.
+            index.push_str(&format!("warning {}\n", warning.replace(['\n', '\r'], " ")));
+        }
         // The result first, then the index that points to it, so a crash between the two
         // leaves only an unused result.
         if write_package(&dir.join(format!("{key:016x}.pak")), &result.assets).is_ok() {
@@ -347,11 +359,13 @@ impl<'a> Cooker<'a> {
         let mut stored_key = None;
         let mut other_files = Vec::new();
         let mut references = Vec::new();
+        let mut warnings = Vec::new();
         for line in index.lines() {
             let (tag, rest) = line.split_once(' ')?;
             match tag {
                 "key" => stored_key = u64::from_str_radix(rest, 16).ok(),
                 "other" => other_files.push(PathBuf::from(rest)),
+                "warning" => warnings.push(rest.to_owned()),
                 "ref" => {
                     let (name, r) = rest.split_once(' ')?;
                     references.push((name.to_owned(), AssetRef::parse(r).ok()?));
@@ -388,6 +402,7 @@ impl<'a> Cooker<'a> {
             assets,
             references,
             other_files,
+            warnings,
         })
     }
 }

@@ -65,6 +65,7 @@ fn kinds() -> Arc<KindRegistry> {
                     references,
                 }],
                 other_files: Vec::new(),
+                warnings: Vec::new(),
             })
         }),
         load: Some(Arc::new(|_, bytes: Vec<u8>| {

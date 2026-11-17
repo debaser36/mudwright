@@ -30,7 +30,7 @@ impl Drop for Dir {
 }
 
 /// A test kind of text files: `ref <reference>` lines are references, `sub <name>` lines
-/// sub-assets, `bin <file>` lines other files read; the cooked bytes are the text with the
+/// sub-assets, `warn <text>` lines warnings, `bin <file>` lines other files read; the cooked bytes are the text with the
 /// other files appended, cut to `max_size` bytes.
 fn kinds() -> KindRegistry {
     let mut kinds = KindRegistry::new();
@@ -70,6 +70,8 @@ fn kinds_texture() -> AssetKind {
                         parts: vec![name.as_bytes().to_vec()],
                         references: Vec::new(),
                     });
+                } else if let Some(warning) = line.strip_prefix("warn ") {
+                    out.warnings.push(warning.to_owned());
                 } else if let Some(other) = line.strip_prefix("bin ") {
                     let p = PathBuf::from(other);
                     bytes.extend(read(&p).ok_or("missing .bin file")?);
@@ -423,4 +425,22 @@ fn rules_that_set_different_settings_both_apply() {
     let bytes = base(&r, "textures/brick_n");
     assert_eq!(bytes.len(), 512 + b"[normal map]".len());
     assert!(bytes.ends_with(b"[normal map]"));
+}
+
+#[test]
+fn cook_warnings_name_the_file_and_survive_the_cache() {
+    let src = Dir::new();
+    src.write(
+        "models/odd.tex",
+        "odd\nwarn node `Box` has a scale that isn't uniform\n",
+    );
+    let cache = Dir::new();
+    let kinds = kinds();
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    let expected = vec!["models/odd.tex: node `Box` has a scale that isn't uniform".to_owned()];
+    let first = cooker.cook_all();
+    assert_eq!(first.warnings, expected);
+    let cached = cooker.cook_all();
+    assert_eq!(cached.cooked, 0);
+    assert_eq!(cached.warnings, expected);
 }

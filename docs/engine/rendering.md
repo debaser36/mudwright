@@ -436,7 +436,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-019** (MUST): Exposure adapts to the image's brightness within a clamped range.
   - Accept: Walking the player from a test field at in-game noon into a test cellar lit by one torch, the final image's mean luminance comes within 20 % of its settled value within 4 s, and back outside within 2 s.
 - **ENG-REN-020** (MUST): An interior volume's exposure bias offsets the exposure that adaptation aims for inside it, and fades with the volume's ambient at its edge.
-  - Accept: In the test cellar, a volume bias of −2 stops gives a settled mean image luminance a quarter, within 10 %, of that with no bias. Standing in the middle of the volume's fade margin gives a settled luminance between the two.
+  - Accept: In the test cellar, a volume bias of −2 stops gives a settled mean image luminance, after exposure and before tone mapping, a quarter, within 10 %, of that with no bias. Standing in the middle of the volume's fade margin gives a settled luminance between the two.
 - **ENG-REN-021** (MUST): The sky and the directional light follow the in-game time of day.
   - Accept: At 12 sampled times of one in-game day, with the default sky parameters and with a test region's own, the sun or moon disc lies within 0.5° of the direction that the sun and moon path model in Sky and weather gives, and the directional light points the same way. Over a day run at 600× clock rate, the mean sky luminance changes by at most 2 % from one frame to the next outside the half hours around sunrise and sunset, and by at most 5 % within them.
 - **ENG-REN-022** (MUST): Cloud cover, fog density, sky haze, wind, wetness, and the color grading table can be changed at run time.

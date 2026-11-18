@@ -80,3 +80,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `dep` meshopt-pure: pure-Rust port of meshoptimizer (MIT, no dependencies), pinned at 1.3.0, for the cooker's generated levels of detail (ENG-REN-013).
 - `spec` ENG-REN, Render API: an interior volume now carries its place entry ID and position in that entry's list, since Lighting breaks ties between equal boxes by them and render had no other way to know them.
 - `spec` ENG-REN, Boundaries: skinning said render takes bone matrices per instance, against the Render API's tick poses that the skinning pass blends and turns into matrices on the GPU; it now says render takes the tick poses.
+- `spec` ENG-REN-020: its Accept measured the settled mean image luminance without saying where; after tone mapping, the tone mapper's toe makes a −2-stop bias darken the image by far more than a quarter, so it is now measured after exposure and before tone mapping.

@@ -36,7 +36,7 @@ fn settled(luminance: f32) -> f32 {
     luminance * e.multiplier()
 }
 
-// Groundwork for ENG-REN-019: tagged once the GPU passes draw it.
+// The CPU side of ENG-REN-019; pass::tests checks the drawn image.
 #[test]
 fn exposure_adapts_into_the_cellar_within_4_s_and_back_out_within_2_s() {
     // Noon in the test field and one torch in the test cellar, in cd/m².
@@ -54,7 +54,7 @@ fn exposure_adapts_into_the_cellar_within_4_s_and_back_out_within_2_s() {
     assert!(out > 0.25, "brighter adapts gradually: {out} s");
 }
 
-// Groundwork for ENG-REN-019: tagged once the GPU passes draw it.
+// The CPU side of ENG-REN-019; pass::tests checks the drawn image.
 #[test]
 fn adaptation_stays_within_its_clamped_range() {
     let mut e = Exposure::default();

@@ -3,8 +3,9 @@
 //!
 //! The 3D image is an HDR texture at the render size: the output size times the render scale,
 //! each dimension rounded down (ENG-REN-023). It follows the output size, the window's size in
-//! physical pixels, from the first frame drawn at a new size (ENG-REN-026). Post-processing
-//! tone-maps it with Khronos PBR Neutral and applies color grading, both always on and not
+//! physical pixels, from the first frame drawn at a new size (ENG-REN-026). Frames drawn with
+//! the world measure its luminance histogram for automatic exposure, which post-processing
+//! multiplies it by (ENG-REN, Exposure). Post-processing then tone-maps it with Khronos PBR Neutral and applies color grading, both always on and not
 //! settings (ENG-REN-040, ENG-REN-070), into an 8-bit image at the render size that holds
 //! sRGB-encoded values. That image is then scaled to one of the [`OUTPUT_TEXTURES`] at the
 //! output size, which the present thread shows.
@@ -14,6 +15,7 @@
 //! textures, so a game's tables apply from then.
 
 use crate::cluster::{ClusterInputs, ClusterPass};
+use crate::exposure::pass::ExposurePass;
 use crate::gpu::{Gpu, GpuBuffer, GpuTexture};
 use crate::mesh::MeshData;
 use crate::opaque::{self, DEPTH_FORMAT, MOTION_FORMAT, NORMAL_FORMAT, OpaquePass};
@@ -58,6 +60,7 @@ struct Targets {
     outputs: [GpuTexture; OUTPUT_TEXTURES],
     post: wgpu::BindGroup,
     upscale: wgpu::BindGroup,
+    histogram: wgpu::BindGroup,
     stats: FrameStats,
 }
 
@@ -77,6 +80,7 @@ pub struct Passes {
     slow: Option<crate::testing::Slow>,
     opaque: OpaquePass,
     clusters: ClusterPass,
+    exposure: ExposurePass,
 }
 
 impl std::fmt::Debug for Passes {
@@ -175,6 +179,7 @@ impl Passes {
             slow: None,
             opaque: OpaquePass::new(gpu),
             clusters: ClusterPass::new(gpu, crate::warn::DEVELOPMENT),
+            exposure: ExposurePass::new(gpu),
         }
     }
 
@@ -186,6 +191,12 @@ impl Passes {
     /// Test hook for ENG-REN-040: skips color grading.
     pub fn skip_grading(&mut self, skip: bool) {
         self.skip_grading = skip;
+    }
+
+    /// Test hook: post-processing multiplies the 3D image by `multiplier` instead of the
+    /// adapted exposure; `None` returns to adaptation.
+    pub fn fix_exposure(&mut self, multiplier: Option<f32>) {
+        self.exposure.fix(multiplier);
     }
 
     /// Uploads a mesh's geometry for drawing, replacing an earlier upload under the same
@@ -259,8 +270,15 @@ impl Passes {
             return stats;
         };
 
+        // Frames without the world measure nothing, so they keep the exposure.
+        let exposure = match world {
+            Some((scene, _)) => self
+                .exposure
+                .adapt(scene.frame_seconds, scene.camera_exposure_bias()),
+            None => self.exposure.current(),
+        };
         let mut params = [0u8; 16];
-        params[0..4].copy_from_slice(&1.0f32.to_le_bytes());
+        params[0..4].copy_from_slice(&exposure.to_le_bytes());
         params[8..12].copy_from_slice(&u32::from(!self.skip_grading).to_le_bytes());
         gpu.queue().write_buffer(&self.params.buffer, 0, &params);
 
@@ -292,6 +310,8 @@ impl Passes {
             let inputs = ClusterInputs::gather(scene, prepared, aspect);
             self.clusters.record(gpu, &mut encoder, &inputs);
             self.opaque.record_shading(&mut encoder, &frame_targets);
+            self.exposure
+                .record(gpu, &mut encoder, &targets.histogram, stats.image);
         }
         fullscreen_pass(
             &mut encoder,
@@ -399,7 +419,9 @@ impl Passes {
                 },
             ],
         });
+        let histogram = self.exposure.bind_group(gpu, &image);
         self.targets = Some(Targets {
+            histogram,
             image,
             depth,
             normals,
@@ -425,6 +447,12 @@ impl Passes {
     #[cfg(test)]
     pub(crate) fn slow_gpu(&mut self, gpu: &mut Gpu, iterations: u32) {
         self.slow = Some(crate::testing::Slow::new(gpu, iterations));
+    }
+
+    /// The exposure multiplier of the last frame drawn.
+    #[cfg(test)]
+    pub(crate) fn exposure_multiplier(&self) -> f32 {
+        self.exposure.current()
     }
 
     /// The prepass's depth.

@@ -294,6 +294,8 @@ pub struct Scene {
     pub interpolation: f32,
     /// The game's exposure bias in stops, added to the interior volumes' (ENG-REN, Exposure).
     pub exposure_bias: f32,
+    /// The real time in seconds since the previous frame, which exposure adapts over.
+    pub frame_seconds: f32,
     pub(crate) frame: FrameInputs,
     pub(crate) latches: Latches,
     /// Areas already warned about for too many lights in view (ENG-REN-044).
@@ -329,6 +331,7 @@ impl Scene {
             weather: Weather::default(),
             interpolation: 0.0,
             exposure_bias: 0.0,
+            frame_seconds: 0.0,
             frame: FrameInputs::default(),
             latches: Latches::default(),
             light_areas_warned: Vec::new(),

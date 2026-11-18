@@ -139,6 +139,7 @@ fn mean(image: &[[u8; 4]]) -> f64 {
 fn a_surface_receives_every_light_that_reaches_it_among_256_in_view() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let (mut scene, wall) = with_mesh(&mut gpu, &mut passes, &quad(30.0, 20.0));
     let material = scene.add_material(Material {
         base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
@@ -202,6 +203,7 @@ fn head_on(base: f32, roughness: f32, intensity: f32, distance: f32) -> f32 {
 fn a_point_light_shades_a_dielectric_as_gltf_brdf_gives() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let (mut scene, wall) = with_mesh(&mut gpu, &mut passes, &quad(30.0, 20.0));
     let material = scene.add_material(Material {
         base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
@@ -235,6 +237,7 @@ fn center_drawn(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> bool {
 fn masked_surfaces_are_drawn_where_alpha_reaches_the_cutoff() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let (mut scene, wall) = with_mesh(&mut gpu, &mut passes, &quad(30.0, 20.0));
     let material = scene.add_material(Material::default());
     let h = scene.add_instance(instance(wall, Vec3::new(0.0, 0.0, -10.0), material));
@@ -285,6 +288,7 @@ fn move_to(scene: &mut Scene, h: InstanceHandle, at: Vec3) {
 fn the_prepass_writes_where_a_moved_surface_was_in_the_previous_frame() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let (mut scene, wall) = with_mesh(&mut gpu, &mut passes, &quad(4.0, 4.0));
     let material = scene.add_material(Material::default());
     let h = scene.add_instance(instance(wall, Vec3::new(0.0, 0.0, -5.0), material));
@@ -320,6 +324,7 @@ fn the_prepass_writes_where_a_moved_surface_was_in_the_previous_frame() {
 fn a_replaced_or_removed_mesh_frees_its_buffers_after_its_frames() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let (mut scene, wall) = with_mesh(&mut gpu, &mut passes, &quad(4.0, 4.0));
     let material = scene.add_material(Material {
         emissive: Vec3::ONE,

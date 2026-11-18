@@ -71,6 +71,7 @@ fn half_floats_round_to_nearest_and_saturate() {
 fn the_3d_image_renders_at_the_render_scale_and_is_upscaled_to_the_output() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     for (scale, image) in [(50, (960, 540)), (67, (1286, 723))] {
         let (stats, pixels) = render(
             &mut gpu,
@@ -107,6 +108,7 @@ fn the_3d_image_renders_at_the_render_scale_and_is_upscaled_to_the_output() {
 fn the_3d_image_follows_the_output_size_from_the_next_frame() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let full = settings(100);
     gpu.begin_frame();
     let stats = passes.draw(&mut gpu, (1280, 720), &full, 0);
@@ -156,6 +158,7 @@ fn the_neutral_grading_table_changes_nothing() {
     );
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     // Every channel sweeps the tone-mapped range, at different rates.
     let ramp = |x: u32, y: u32| {
         [
@@ -193,6 +196,7 @@ fn tone_mapping_draws_ten_times_white_below_full_white() {
     );
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let (_, pixels) = render(&mut gpu, &mut passes, (32, 32), &settings(100), |x, _| {
         if x < 16 { [10.0; 3] } else { [1.0; 3] }
     });

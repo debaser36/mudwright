@@ -140,6 +140,7 @@ fn a_mesh_that_fails_to_load_is_drawn_as_the_placeholder_cube() {
 
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let mut scene = Scene::new();
     let placeholder = add_mesh(&mut gpu, &mut passes, &mut scene, &MeshData::placeholder());
     // The cube's front face is 1.75 m in front of the camera.
@@ -163,6 +164,7 @@ fn a_mesh_that_fails_to_load_is_drawn_as_the_placeholder_cube() {
 fn a_hot_reloaded_mesh_or_material_is_drawn_in_its_new_version_from_the_next_frame() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     let mut scene = Scene::new();
     let mesh = add_mesh(&mut gpu, &mut passes, &mut scene, &MeshData::placeholder());
     let material = scene.add_material(emissive(Vec3::new(0.5, 0.0, 0.0)));
@@ -249,6 +251,7 @@ fn unload_area(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene, area: Area
 fn unloading_an_area_every_frame_frees_nothing_the_gpu_still_reads() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
     passes.slow_gpu(&mut gpu, 200_000);
     let mut scene = Scene::new();
     let mut area = load_area(&mut gpu, &mut passes, &mut scene);

@@ -1,7 +1,9 @@
 //! Automatic exposure (ENG-REN, Exposure): the luminance histogram's average with the darkest
 //! and brightest pixels ignored, and adaptation toward it within a clamped range. The
 //! histogram's compute pass bins the frame's pixels the way [`LuminanceHistogram::add`] does;
-//! render reads the bins back and adapts here.
+//! render reads the bins back a frame or two later and adapts here.
+
+pub(crate) mod pass;
 
 /// Bins of the luminance histogram.
 pub const HISTOGRAM_BINS: usize = 128;

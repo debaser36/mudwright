@@ -8,6 +8,7 @@ use mudwright_core::math::{Affine3A, Quat, Vec3};
 use mudwright_core::{Handle, HandleAllocator};
 
 use crate::frame::FrameInputs;
+use crate::material::{Material, MaterialHandle, MaterialKind};
 use crate::scenery::{BlockState, ClusterHandle, ClusterKind, ClusterState, SceneryKind};
 use crate::skin::{Skeleton, TickPoses};
 use crate::sky::{SkyParams, TimeOfDay, Weather};
@@ -65,6 +66,9 @@ pub struct MeshInstance {
     pub wears: Option<InstanceHandle>,
     /// The primitives of its mesh that no pass draws, by index (ENG-REN-076).
     pub hidden: Arc<[u16]>,
+    /// The material of each primitive, by index; primitives past the list's end use its last.
+    /// An empty list or a removed material draws the placeholder material.
+    pub materials: Arc<[MaterialHandle]>,
 }
 
 /// The shape of a local light.
@@ -273,6 +277,7 @@ pub struct Scene {
     pub(crate) clusters: Slots<ClusterKind, ClusterState>,
     pub(crate) scenery: Slots<SceneryKind, BlockState>,
     pub(crate) skeletons: HashMap<MeshHandle, Skeleton>,
+    pub(crate) materials: Slots<MaterialKind, Material>,
     pub(crate) next_spawn: u64,
     /// The main view's camera.
     pub camera: Camera,
@@ -315,6 +320,7 @@ impl Scene {
             clusters: Slots::new(),
             scenery: Slots::new(),
             skeletons: HashMap::new(),
+            materials: Slots::new(),
             next_spawn: 0,
             camera: Camera::default(),
             view_distance: f32::INFINITY,

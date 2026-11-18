@@ -13,7 +13,9 @@ pub mod frame;
 pub mod gpu;
 pub mod interior;
 pub mod lod;
+pub mod material;
 pub mod mesh;
+pub mod opaque;
 pub mod passes;
 pub mod prepare;
 pub mod present;
@@ -47,12 +49,14 @@ pub use frame::{
 pub use gpu::{FRAMES_IN_FLIGHT, Gpu, GpuError, GpuFailure, GpuMemory, GpuOptions};
 pub use interior::{INTERIOR_MARGIN, InteriorBlend, blend_at, volume_weight};
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
+pub use material::{AlphaMode, Material, MaterialHandle, MaterialKind};
 pub use mesh::gltf::LIGHT_CUTOFF;
 pub use mesh::{
     Bone, LEVEL_SHARES, Level, MAX_BONES, MAX_INFLUENCES, MAX_LEVEL_STEP, MESH_COOK_VERSION,
     MESH_KIND, MIN_LEVEL_TRIANGLES, MIN_SOURCE_TRIANGLES, MeshData, MeshLight, MeshNode, Primitive,
     Vertex, mesh_kind,
 };
+pub use opaque::{MOON_ILLUMINANCE, SUN_ILLUMINANCE};
 pub use passes::{FrameStats, GRADING_SIZE, Passes};
 pub use prepare::{
     DEFAULT_DRAW_RADII, Draw, DrawStats, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_SKINNED,

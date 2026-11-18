@@ -182,10 +182,6 @@ pub(crate) struct ClusterInputs {
 }
 
 /// The view-space box around a rotated box.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "render's frame, later in M11, records this pass")
-)]
 fn view_box(to_view: Quat, eye: Vec3, position: Vec3, rotation: Quat, size: Vec3) -> CullBox {
     let center = to_view * (position - eye);
     let m = Mat3::from_quat(to_view * rotation);
@@ -198,10 +194,6 @@ fn view_box(to_view: Quat, eye: Vec3, position: Vec3, rotation: Quat, size: Vec3
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "render's frame, later in M11, records this pass")
-)]
 impl ClusterInputs {
     /// Gathers the lights, decals, and volumes in view that `prepared` lists.
     pub(crate) fn gather(scene: &Scene, prepared: &Prepared, aspect: f32) -> Self {
@@ -295,10 +287,6 @@ struct Readback {
 }
 
 /// The cluster assignment pass and its buffers.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "render's frame, later in M11, records this pass")
-)]
 #[derive(Debug)]
 pub(crate) struct ClusterPass {
     pipeline: wgpu::ComputePipeline,
@@ -316,10 +304,6 @@ pub(crate) struct ClusterPass {
     overflow_frame: u64,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "render's frame, later in M11, records this pass")
-)]
 impl ClusterPass {
     /// Creates the pass. With `count_overflow`, it reads back each cluster's overflow, as
     /// development builds do (`crate::warn::DEVELOPMENT`).
@@ -424,8 +408,17 @@ impl ClusterPass {
         }
     }
 
+    /// The buffers shading reads the assignment from: each cluster's header, and its indices.
+    pub(crate) fn assignment(&self) -> (&wgpu::Buffer, &wgpu::Buffer) {
+        (&self.headers.buffer, &self.indices.buffer)
+    }
+
     /// The overflowing clusters of the latest frame read back; empty without overflow
     /// counting.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "render's statistics report it later in M11")
+    )]
     pub(crate) fn overflow(&self) -> &[ClusterOverflow] {
         &self.overflow
     }
@@ -521,6 +514,13 @@ impl ClusterPass {
     }
 
     /// Releases the pass's buffers; they are destroyed once their frames have finished.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Passes keeps its cluster pass for the device's lifetime"
+        )
+    )]
     pub(crate) fn release(self, gpu: &mut Gpu) {
         for b in [
             self.params,

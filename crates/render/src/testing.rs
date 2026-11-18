@@ -56,8 +56,14 @@ pub(crate) fn assert_no_gpu_errors(gpu: &Gpu) {
 
 /// Reads back a 2D texture of 4 bytes per pixel, after every submitted frame finished.
 pub(crate) fn read_rgba8(gpu: &mut Gpu, texture: &wgpu::Texture) -> Vec<[u8; 4]> {
+    read_texels(gpu, texture, 4).as_chunks::<4>().0.to_vec()
+}
+
+/// Reads back a 2D texture of `texel` bytes per pixel, rows top to bottom, after every
+/// submitted frame finished.
+pub(crate) fn read_texels(gpu: &mut Gpu, texture: &wgpu::Texture, texel: u32) -> Vec<u8> {
     let (width, height) = (texture.width(), texture.height());
-    let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let row = (width * texel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
         size: u64::from(row * height),
@@ -85,12 +91,34 @@ pub(crate) fn read_rgba8(gpu: &mut Gpu, texture: &wgpu::Texture) -> Vec<[u8; 4]>
         .map_async(wgpu::MapMode::Read, |r| r.unwrap());
     gpu.wait_idle();
     let data = buffer.slice(..).get_mapped_range().unwrap();
-    let mut pixels = Vec::with_capacity((width * height) as usize);
+    let mut texels = Vec::with_capacity((width * height * texel) as usize);
     for y in 0..height {
         let start = (y * row) as usize;
-        pixels.extend_from_slice(data[start..start + (width * 4) as usize].as_chunks::<4>().0);
+        texels.extend_from_slice(&data[start..start + (width * texel) as usize]);
     }
-    pixels
+    texels
+}
+
+/// The value of IEEE half-precision bits.
+pub(crate) fn f16_value(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let mantissa = f32::from(bits & 0x3ff);
+    sign * match exponent {
+        0 => mantissa * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        e => (1.0 + mantissa / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// Reads back a texture of half floats, `channels` per pixel.
+pub(crate) fn read_f16(gpu: &mut Gpu, texture: &wgpu::Texture, channels: u32) -> Vec<f32> {
+    read_texels(gpu, texture, channels * 2)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| f16_value(u16::from_le_bytes(*b)))
+        .collect()
 }
 
 /// Reads back a buffer's first `floats` 32-bit floats, after every submitted frame finished.

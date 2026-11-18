@@ -335,6 +335,7 @@ fn scene_with(character: &[Bone], helmet: Vec<Bone>) -> (Scene, InstanceHandleAn
         skinned: true,
         wears: None,
         hidden: Arc::from([]),
+        materials: Arc::from([]),
     });
     let helmet = scene.add_instance(MeshInstance {
         mesh: helmet_mesh,

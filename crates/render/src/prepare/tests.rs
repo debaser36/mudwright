@@ -31,6 +31,7 @@ fn instance(mesh: MeshHandle, at: Vec3) -> MeshInstance {
         skinned: false,
         wears: None,
         hidden: Arc::from([]),
+        materials: Arc::from([]),
     }
 }
 

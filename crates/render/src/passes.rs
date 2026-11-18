@@ -13,15 +13,20 @@
 //! it in a later unit. Only the engine's neutral grading table exists until render uploads
 //! textures, so a game's tables apply from then.
 
+use crate::cluster::{ClusterInputs, ClusterPass};
 use crate::gpu::{Gpu, GpuBuffer, GpuTexture};
+use crate::mesh::MeshData;
+use crate::opaque::{self, DEPTH_FORMAT, MOTION_FORMAT, NORMAL_FORMAT, OpaquePass};
+use crate::prepare::Prepared;
 use crate::present::OUTPUT_TEXTURES;
+use crate::scene::{MeshHandle, Scene};
 use crate::settings::GraphicsSettings;
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
 pub const GRADING_SIZE: u32 = 32;
 
 /// The format of the 3D image before post-processing.
-const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The format of the post-processed image and the output textures: sRGB-encoded values.
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
@@ -46,6 +51,9 @@ pub struct FrameStats {
 /// The textures sized by the output, recreated when the output or render size changes.
 struct Targets {
     image: GpuTexture,
+    depth: GpuTexture,
+    normals: GpuTexture,
+    motion: GpuTexture,
     graded: GpuTexture,
     outputs: [GpuTexture; OUTPUT_TEXTURES],
     post: wgpu::BindGroup,
@@ -65,6 +73,8 @@ pub struct Passes {
     params: GpuBuffer,
     targets: Option<Targets>,
     skip_grading: bool,
+    opaque: OpaquePass,
+    clusters: ClusterPass,
 }
 
 impl std::fmt::Debug for Passes {
@@ -159,6 +169,8 @@ impl Passes {
             params,
             targets: None,
             skip_grading: false,
+            opaque: OpaquePass::new(gpu),
+            clusters: ClusterPass::new(gpu, crate::warn::DEVELOPMENT),
         }
     }
 
@@ -172,12 +184,59 @@ impl Passes {
         self.skip_grading = skip;
     }
 
-    /// Draws the frame into output texture `texture` (from [`crate::Presenter`]) at `output`,
-    /// the window's size in physical pixels, and submits it; call after
-    /// [`Gpu::begin_frame`]. An output without area draws and submits nothing.
+    /// Uploads a mesh's geometry for drawing, replacing an earlier upload under the same
+    /// handle; the old geometry is freed once the frames in flight have finished.
+    pub fn upload_mesh(&mut self, gpu: &mut Gpu, mesh: MeshHandle, data: &MeshData) {
+        self.opaque.upload_mesh(gpu, mesh, data);
+    }
+
+    /// Frees a mesh's geometry once the frames in flight that draw it have finished.
+    pub fn remove_mesh(&mut self, gpu: &mut Gpu, mesh: MeshHandle) {
+        self.opaque.remove_mesh(gpu, mesh);
+    }
+
+    /// The main view's primitive draws issued in the last frame drawn with the world.
+    pub fn main_view_draws(&self) -> usize {
+        self.opaque.draws()
+    }
+
+    /// Test hook for ENG-REN-002: shades each pixel with every light in view, instead of its
+    /// cluster's, as a reference render.
+    pub fn sum_all_lights(&mut self, on: bool) {
+        self.opaque.sum_all_lights(on);
+    }
+
+    /// Draws a frame without world geometry into output texture `texture` (from
+    /// [`crate::Presenter`]) at `output`, the window's size in physical pixels, and submits it;
+    /// call after [`Gpu::begin_frame`]. An output without area draws and submits nothing.
     pub fn draw(
         &mut self,
         gpu: &mut Gpu,
+        output: (u32, u32),
+        settings: &GraphicsSettings,
+        texture: usize,
+    ) -> FrameStats {
+        self.draw_frame(gpu, None, output, settings, texture)
+    }
+
+    /// Draws a frame of `scene`, which `prepared` came from with the 3D image's aspect ratio,
+    /// like [`Passes::draw`].
+    pub fn draw_world(
+        &mut self,
+        gpu: &mut Gpu,
+        scene: &Scene,
+        prepared: &Prepared,
+        output: (u32, u32),
+        settings: &GraphicsSettings,
+        texture: usize,
+    ) -> FrameStats {
+        self.draw_frame(gpu, Some((scene, prepared)), output, settings, texture)
+    }
+
+    fn draw_frame(
+        &mut self,
+        gpu: &mut Gpu,
+        world: Option<(&Scene, &Prepared)>,
         output: (u32, u32),
         settings: &GraphicsSettings,
         texture: usize,
@@ -206,6 +265,26 @@ impl Passes {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        if let Some((scene, prepared)) = world {
+            let frame_targets = opaque::Targets {
+                depth: &targets.depth.texture,
+                normals: &targets.normals.texture,
+                motion: &targets.motion.texture,
+                image: &targets.image.texture,
+            };
+            self.opaque.record_prepass(
+                gpu,
+                &mut encoder,
+                scene,
+                prepared,
+                &self.clusters,
+                &frame_targets,
+            );
+            let aspect = stats.image.0 as f32 / stats.image.1 as f32;
+            let inputs = ClusterInputs::gather(scene, prepared, aspect);
+            self.clusters.record(gpu, &mut encoder, &inputs);
+            self.opaque.record_shading(&mut encoder, &frame_targets);
+        }
         fullscreen_pass(
             &mut encoder,
             "post",
@@ -229,6 +308,9 @@ impl Passes {
     fn resize(&mut self, gpu: &mut Gpu, stats: FrameStats) {
         if let Some(old) = self.targets.take() {
             gpu.release_texture(old.image);
+            gpu.release_texture(old.depth);
+            gpu.release_texture(old.normals);
+            gpu.release_texture(old.motion);
             gpu.release_texture(old.graded);
             for output in old.outputs {
                 gpu.release_texture(output);
@@ -241,8 +323,12 @@ impl Passes {
             "3D image",
             stats.image,
             IMAGE_FORMAT,
-            attachment | wgpu::TextureUsages::COPY_DST,
+            attachment | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
         );
+        let prepass = attachment | wgpu::TextureUsages::COPY_SRC;
+        let depth = create_2d(gpu, "depth", stats.image, DEPTH_FORMAT, prepass);
+        let normals = create_2d(gpu, "normals", stats.image, NORMAL_FORMAT, prepass);
+        let motion = create_2d(gpu, "motion vectors", stats.image, MOTION_FORMAT, prepass);
         let graded = create_2d(
             gpu,
             "post-processed image",
@@ -307,6 +393,9 @@ impl Passes {
         });
         self.targets = Some(Targets {
             image,
+            depth,
+            normals,
+            motion,
             graded,
             outputs,
             post,
@@ -327,6 +416,11 @@ impl Passes {
     /// The 3D image, before post-processing.
     pub(crate) fn image(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.image.texture)
+    }
+
+    /// The motion vector target of the prepass.
+    pub(crate) fn motion(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.motion.texture)
     }
 
     /// Output texture `index`.

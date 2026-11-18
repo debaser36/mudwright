@@ -1,0 +1,635 @@
+//! The main view's prepass and opaque shading (ENG-REN, Frame and passes, Materials,
+//! Lighting), and the meshes they draw.
+//!
+//! The prepass draws opaque and alpha-masked primitives into the depth buffer, the view-space
+//! normal target, and the motion vector target. Opaque shading draws them again with an equal
+//! depth test, so each pixel is shaded once, by glTF 2.0's metallic-roughness BRDF under the
+//! directional light, the ambient light, and the local lights of the pixel's cluster
+//! (ADR-0017). Depth is reversed: 1 at the near plane, 0 at the far plane.
+//!
+//! Until the sky's ambient model and the shadow, decal, and interior volume passes exist, the
+//! ambient light is a fixed share of the directional light, and no shadows, decals, or volumes
+//! apply. Blended materials wait for the transparent pass, and skinned instances draw in their
+//! bind pose until these passes draw the skinning pass's output.
+
+use std::collections::HashMap;
+
+use mudwright_core::math::{Affine3A, Mat4, Vec3, Vec4};
+
+use crate::cluster::ClusterPass;
+use crate::gpu::{Gpu, GpuBuffer};
+use crate::material::AlphaMode;
+use crate::mesh::{MeshData, Vertex};
+use crate::prepare::{MAX_LIGHTS_IN_VIEW, Prepared};
+use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
+use crate::sky::Body;
+use crate::view::Camera;
+
+/// The directional light's illuminance in lux with the sun at full strength.
+pub const SUN_ILLUMINANCE: f32 = 100_000.0;
+/// The directional light's illuminance in lux with a full moon at full strength.
+pub const MOON_ILLUMINANCE: f32 = 0.3;
+/// The ambient irradiance as a share of the directional light's, until the sky model gives it.
+const AMBIENT_SHARE: f32 = 0.1;
+
+pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+
+const SHADER: &str = include_str!("shaders/opaque.wgsl");
+const FRAME_BYTES: u64 = 4 * 64 + 6 * 16;
+const DRAW_BYTES: u64 = 3 * 64 + 3 * 16;
+const LIGHT_BYTES: u64 = 64;
+const VERTEX_BYTES: u64 = 32;
+/// The draw buffer's first capacity, in draws; it doubles when a frame needs more.
+const FIRST_DRAWS: u64 = 1024;
+
+/// One level of one primitive in a mesh's buffers.
+#[derive(Clone, Copy, Debug)]
+struct Range {
+    base_vertex: i32,
+    first_index: u32,
+    indices: u32,
+}
+
+/// A mesh's vertex and index buffers.
+#[derive(Debug)]
+struct GpuMesh {
+    vertices: GpuBuffer,
+    indices: GpuBuffer,
+    /// Per primitive: its node's transform within the mesh, and its levels, finest first.
+    primitives: Vec<(Affine3A, Vec<Range>)>,
+}
+
+/// The views of the frame's targets that the two passes draw into.
+pub(crate) struct Targets<'a> {
+    pub(crate) depth: &'a wgpu::Texture,
+    pub(crate) normals: &'a wgpu::Texture,
+    pub(crate) motion: &'a wgpu::Texture,
+    pub(crate) image: &'a wgpu::Texture,
+}
+
+/// A primitive drawn this frame: the mesh and level range, and its index in the draw buffer.
+struct Recorded {
+    mesh: MeshHandle,
+    range: Range,
+}
+
+/// The prepass, opaque shading, and the GPU meshes.
+pub(crate) struct OpaquePass {
+    layout: wgpu::BindGroupLayout,
+    prepass: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
+    frame: GpuBuffer,
+    draws: GpuBuffer,
+    lights: GpuBuffer,
+    meshes: HashMap<MeshHandle, GpuMesh>,
+    /// The transforms instances were drawn with last frame.
+    previous: HashMap<InstanceHandle, Affine3A>,
+    previous_view_proj: Option<Mat4>,
+    recorded: Vec<Recorded>,
+    bind_group: Option<wgpu::BindGroup>,
+    all_lights: bool,
+}
+
+impl std::fmt::Debug for OpaquePass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpaquePass")
+            .field("meshes", &self.meshes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn buffer(gpu: &mut Gpu, label: &str, size: u64, usage: wgpu::BufferUsages) -> GpuBuffer {
+    gpu.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn push(out: &mut Vec<u8>, values: &[f32]) {
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn push_u32(out: &mut Vec<u8>, values: &[u32]) {
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+/// The reversed-depth projection of a camera for a view of this width-to-height ratio.
+pub(crate) fn view_proj(camera: &Camera, aspect: f32) -> Mat4 {
+    let (near, far) = (camera.near, camera.far);
+    let f = 1.0 / (camera.fov_y * 0.5).tan();
+    let a = near / (far - near);
+    let projection = Mat4::from_cols(
+        Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, f, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, a, -1.0),
+        Vec4::new(0.0, 0.0, a * far, 0.0),
+    );
+    projection * view_matrix(camera)
+}
+
+fn view_matrix(camera: &Camera) -> Mat4 {
+    Mat4::from_rotation_translation(camera.rotation, camera.position).inverse()
+}
+
+impl OpaquePass {
+    /// Creates the two pipelines and the per-frame buffers.
+    pub(crate) fn new(gpu: &mut Gpu) -> Self {
+        let storage = wgpu::BufferUsages::STORAGE;
+        let frame = buffer(
+            gpu,
+            "opaque frame",
+            FRAME_BYTES,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let draws = buffer(gpu, "opaque draws", FIRST_DRAWS * DRAW_BYTES, storage);
+        let lights = buffer(
+            gpu,
+            "opaque lights",
+            MAX_LIGHTS_IN_VIEW as u64 * LIGHT_BYTES,
+            storage,
+        );
+        let device = gpu.device();
+        let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: both,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let read = wgpu::BufferBindingType::Storage { read_only: true };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("opaque"),
+            entries: &[
+                entry(0, wgpu::BufferBindingType::Uniform),
+                entry(1, read),
+                entry(2, read),
+                entry(3, read),
+                entry(4, read),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("opaque"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("opaque"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |label, fragment, targets: &[Option<wgpu::ColorTargetState>], write| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vertex"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_BYTES,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3, 1 => Float32x3, 2 => Float32x2
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..wgpu::PrimitiveState::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(write),
+                    depth_compare: Some(if write {
+                        wgpu::CompareFunction::Greater
+                    } else {
+                        wgpu::CompareFunction::Equal
+                    }),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let target = |format| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        };
+        let prepass = pipeline(
+            "prepass",
+            "prepass",
+            &[target(NORMAL_FORMAT), target(MOTION_FORMAT)],
+            true,
+        );
+        let shade = pipeline(
+            "opaque shading",
+            "shade",
+            &[target(crate::passes::IMAGE_FORMAT)],
+            false,
+        );
+        Self {
+            layout,
+            prepass,
+            shade,
+            frame,
+            draws,
+            lights,
+            meshes: HashMap::new(),
+            previous: HashMap::new(),
+            previous_view_proj: None,
+            recorded: Vec::new(),
+            bind_group: None,
+            all_lights: false,
+        }
+    }
+
+    /// Test hook for ENG-REN-002: shades with every light in view instead of the cluster's.
+    pub(crate) fn sum_all_lights(&mut self, on: bool) {
+        self.all_lights = on;
+    }
+
+    /// Uploads a mesh's levels; a mesh uploaded before is replaced, and its old buffers freed
+    /// once the frames in flight that use them have finished (ENG-REN-061).
+    pub(crate) fn upload_mesh(&mut self, gpu: &mut Gpu, h: MeshHandle, data: &MeshData) {
+        let mut vertices: Vec<u8> = Vec::new();
+        let mut indices: Vec<u8> = Vec::new();
+        let mut primitives = Vec::with_capacity(data.primitives.len());
+        for p in &data.primitives {
+            let mut levels = Vec::with_capacity(p.levels.len());
+            for level in &p.levels {
+                let range = Range {
+                    base_vertex: i32::try_from(vertices.len() as u64 / VERTEX_BYTES)
+                        .unwrap_or(i32::MAX),
+                    first_index: u32::try_from(indices.len() / 4).unwrap_or(u32::MAX),
+                    indices: u32::try_from(level.indices.len()).unwrap_or(u32::MAX),
+                };
+                for v in &level.vertices {
+                    push_vertex(&mut vertices, v);
+                }
+                push_u32(&mut indices, &level.indices);
+                levels.push(range);
+            }
+            primitives.push((data.node_transform(p.node), levels));
+        }
+        // Buffers can't be empty; a mesh without geometry gets one unused vertex.
+        vertices.resize(vertices.len().max(VERTEX_BYTES as usize), 0);
+        indices.resize(indices.len().max(4), 0);
+        let mut upload = |label, bytes: &[u8], usage| {
+            let b = buffer(gpu, label, bytes.len() as u64, usage);
+            gpu.queue().write_buffer(&b.buffer, 0, bytes);
+            b
+        };
+        let mesh = GpuMesh {
+            vertices: upload("mesh vertices", &vertices, wgpu::BufferUsages::VERTEX),
+            indices: upload("mesh indices", &indices, wgpu::BufferUsages::INDEX),
+            primitives,
+        };
+        if let Some(old) = self.meshes.insert(h, mesh) {
+            release_mesh(gpu, old);
+        }
+    }
+
+    /// Frees a mesh's buffers once the frames in flight that use them have finished.
+    pub(crate) fn remove_mesh(&mut self, gpu: &mut Gpu, h: MeshHandle) {
+        if let Some(old) = self.meshes.remove(&h) {
+            release_mesh(gpu, old);
+        }
+    }
+
+    /// Uploads the frame's draws and lights and records the prepass. `size` is the 3D image's.
+    pub(crate) fn record_prepass(
+        &mut self,
+        gpu: &mut Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        prepared: &Prepared,
+        clusters: &ClusterPass,
+        targets: &Targets<'_>,
+    ) {
+        let (width, height) = (targets.image.width(), targets.image.height());
+        let aspect = width as f32 / height.max(1) as f32;
+        let camera = &scene.camera;
+        let view_proj = view_proj(camera, aspect);
+        let previous_view_proj = match self.previous_view_proj {
+            Some(m) if !camera.cut => m,
+            _ => view_proj,
+        };
+        self.previous_view_proj = Some(view_proj);
+
+        let draws = self.gather_draws(scene, prepared);
+        let needed = (draws.len() as u64).max(1) * DRAW_BYTES;
+        if self.draws.buffer.size() < needed {
+            let size = needed.next_power_of_two().max(FIRST_DRAWS * DRAW_BYTES);
+            let old = std::mem::replace(
+                &mut self.draws,
+                buffer(gpu, "opaque draws", size, wgpu::BufferUsages::STORAGE),
+            );
+            gpu.release_buffer(old);
+        }
+        if !draws.is_empty() {
+            gpu.queue().write_buffer(&self.draws.buffer, 0, &draws);
+        }
+        let lights = gather_lights(scene, prepared);
+        let light_count = lights.len() as u64 / LIGHT_BYTES;
+        if !lights.is_empty() {
+            gpu.queue().write_buffer(&self.lights.buffer, 0, &lights);
+        }
+        let frame = self.frame_data(scene, prepared, view_proj, previous_view_proj, targets);
+        let mut frame = frame;
+        push_u32(
+            &mut frame,
+            &[
+                u32::try_from(light_count).unwrap_or(0),
+                u32::from(self.all_lights),
+                0,
+                0,
+            ],
+        );
+        gpu.queue().write_buffer(&self.frame.buffer, 0, &frame);
+
+        let (headers, indices) = clusters.assignment();
+        let bind_group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("opaque"),
+            layout: &self.layout,
+            entries: &[
+                (0, &self.frame.buffer),
+                (1, &self.draws.buffer),
+                (2, &self.lights.buffer),
+                (3, headers),
+                (4, indices),
+            ]
+            .map(|(binding, b)| wgpu::BindGroupEntry {
+                binding,
+                resource: b.as_entire_binding(),
+            }),
+        });
+        let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
+        let (normals, motion, depth) = (
+            view(targets.normals),
+            view(targets.motion),
+            view(targets.depth),
+        );
+        let color = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("prepass"),
+            color_attachments: &[color(&normals), color(&motion)],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.prepass);
+        self.draw_all(&mut pass, &bind_group);
+        drop(pass);
+        self.bind_group = Some(bind_group);
+    }
+
+    /// Records opaque shading into the 3D image, after the prepass and the cluster assignment.
+    pub(crate) fn record_shading(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &Targets<'_>,
+    ) {
+        let Some(bind_group) = self.bind_group.take() else {
+            return;
+        };
+        let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
+        let (image, depth) = (view(targets.image), view(targets.depth));
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("opaque shading"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &image,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.shade);
+        self.draw_all(&mut pass, &bind_group);
+    }
+
+    /// The main view's draws issued in the last frame.
+    pub(crate) fn draws(&self) -> usize {
+        self.recorded.len()
+    }
+
+    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup) {
+        pass.set_bind_group(0, bind_group, &[]);
+        let mut bound = None;
+        for (n, r) in self.recorded.iter().enumerate() {
+            let Some(mesh) = self.meshes.get(&r.mesh) else {
+                continue;
+            };
+            if bound != Some(r.mesh) {
+                pass.set_vertex_buffer(0, mesh.vertices.buffer.slice(..));
+                pass.set_index_buffer(mesh.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                bound = Some(r.mesh);
+            }
+            let first = r.range.first_index;
+            let draw = u32::try_from(n).unwrap_or(u32::MAX);
+            pass.draw_indexed(
+                first..first + r.range.indices,
+                r.range.base_vertex,
+                draw..draw + 1,
+            );
+        }
+    }
+
+    /// Collects the main view's opaque and masked draws whose meshes are uploaded, and returns
+    /// their draw buffer contents.
+    fn gather_draws(&mut self, scene: &Scene, prepared: &Prepared) -> Vec<u8> {
+        self.recorded.clear();
+        let mut bytes = Vec::new();
+        let mut current = HashMap::with_capacity(self.previous.len());
+        for d in &prepared.main {
+            let Some(state) = scene.instances.get(d.instance) else {
+                continue;
+            };
+            let desc = &state.desc;
+            let Some((node, levels)) = self
+                .meshes
+                .get(&desc.mesh)
+                .and_then(|m| m.primitives.get(usize::from(d.part)))
+            else {
+                continue;
+            };
+            let Some(&range) = levels.get(usize::from(d.lod)).or_else(|| levels.last()) else {
+                continue;
+            };
+            let material = scene.material_of(&desc.materials, d.part);
+            let cutoff = match material.map(|m| m.alpha) {
+                Some(AlphaMode::Blend) => continue,
+                Some(AlphaMode::Mask { cutoff }) => cutoff,
+                Some(AlphaMode::Opaque) | None => -1.0,
+            };
+            let model = desc.transform * *node;
+            let previous = *self.previous.get(&d.instance).unwrap_or(&desc.transform) * *node;
+            current.insert(d.instance, desc.transform);
+            let normal = Mat4::from_mat3a(model.matrix3.inverse().transpose());
+            for m in [Mat4::from(model), Mat4::from(previous), normal] {
+                push(&mut bytes, &m.to_cols_array());
+            }
+            match material {
+                Some(m) => {
+                    push(&mut bytes, &m.base_color.to_array());
+                    push(&mut bytes, &m.emissive.extend(m.metallic).to_array());
+                    push(&mut bytes, &[m.roughness, cutoff, 0.0, 0.0]);
+                }
+                None => {
+                    push(&mut bytes, &[1.0; 4]);
+                    push(&mut bytes, &[0.0; 4]);
+                    push(&mut bytes, &[1.0, cutoff, 1.0, 0.0]);
+                }
+            }
+            self.recorded.push(Recorded {
+                mesh: desc.mesh,
+                range,
+            });
+        }
+        self.previous = current;
+        bytes
+    }
+
+    /// The frame uniform up to its light counts.
+    fn frame_data(
+        &self,
+        scene: &Scene,
+        prepared: &Prepared,
+        view_proj: Mat4,
+        previous_view_proj: Mat4,
+        targets: &Targets<'_>,
+    ) -> Vec<u8> {
+        let camera = &scene.camera;
+        let mut bytes = Vec::with_capacity(FRAME_BYTES as usize);
+        for m in [view_proj, previous_view_proj, view_matrix(camera)] {
+            push(&mut bytes, &m.to_cols_array());
+        }
+        push(&mut bytes, &camera.position.extend(1.0).to_array());
+        let (toward, sun) = match prepared.sky.light {
+            Some(light) => {
+                let full = match light.body {
+                    Body::Sun => SUN_ILLUMINANCE,
+                    Body::Moon => MOON_ILLUMINANCE,
+                };
+                (light.toward, Vec3::splat(full * light.strength))
+            }
+            None => (Vec3::Y, Vec3::ZERO),
+        };
+        push(&mut bytes, &toward.extend(0.0).to_array());
+        push(&mut bytes, &sun.extend(0.0).to_array());
+        push(&mut bytes, &(sun * AMBIENT_SHARE).extend(0.0).to_array());
+        push(
+            &mut bytes,
+            &[
+                camera.near,
+                camera.far,
+                targets.image.width() as f32,
+                targets.image.height() as f32,
+            ],
+        );
+        bytes
+    }
+}
+
+fn release_mesh(gpu: &mut Gpu, mesh: GpuMesh) {
+    gpu.release_buffer(mesh.vertices);
+    gpu.release_buffer(mesh.indices);
+}
+
+fn push_vertex(out: &mut Vec<u8>, v: &Vertex) {
+    push(out, &v.position.to_array());
+    push(out, &v.normal.to_array());
+    push(out, &v.uv.to_array());
+}
+
+/// The lights in view, in the order of the cluster assignment's inputs, as shading reads them.
+fn gather_lights(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for light in prepared
+        .lights
+        .iter()
+        .filter_map(|&h| scene.lights.get(h))
+        .take(MAX_LIGHTS_IN_VIEW)
+    {
+        push(&mut bytes, &light.position.extend(light.range).to_array());
+        let (spot, direction, scale, offset) = match light.shape {
+            LightShape::Point => (0.0, Vec3::NEG_Z, 0.0, 1.0),
+            LightShape::Spot {
+                direction,
+                inner,
+                outer,
+            } => {
+                let scale = 1.0 / (inner.cos() - outer.cos()).max(0.001);
+                (
+                    1.0,
+                    direction.normalize_or_zero(),
+                    scale,
+                    -outer.cos() * scale,
+                )
+            }
+        };
+        push(
+            &mut bytes,
+            &(light.color * light.intensity).extend(spot).to_array(),
+        );
+        push(&mut bytes, &direction.extend(scale).to_array());
+        push(&mut bytes, &[offset, 0.0, 0.0, 0.0]);
+    }
+    bytes
+}
+
+#[cfg(test)]
+mod tests;

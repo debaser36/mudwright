@@ -13,6 +13,7 @@ use std::sync::Arc;
 use mudwright_core::Handle;
 use mudwright_core::math::{Affine3A, Vec3};
 
+use crate::material::MaterialHandle;
 use crate::scene::{
     Decal, DecalHandle, InstanceHandle, InteriorVolume, LightHandle, LocalLight, MeshHandle,
     MeshInstance, Scene, VolumeHandle,
@@ -41,6 +42,8 @@ pub struct SceneryObject {
     pub transform: Affine3A,
     /// The item's own maximum draw distance in meters, instead of the default (ENG-REN-086).
     pub max_draw_distance: Option<f32>,
+    /// The material of each primitive, as [`MeshInstance::materials`] holds them.
+    pub materials: Arc<[MaterialHandle]>,
 }
 
 /// All scenery of one area.
@@ -185,6 +188,7 @@ impl Scene {
                             skinned: false,
                             wears: None,
                             hidden: Arc::from([]),
+                            materials: Arc::clone(&o.materials),
                         },
                         Some(cluster),
                     );

@@ -26,6 +26,7 @@ fn object(mesh: MeshHandle, at: Vec3) -> SceneryObject {
         mesh,
         transform: Affine3A::from_translation(at),
         max_draw_distance: None,
+        materials: Arc::from([]),
     }
 }
 
@@ -95,6 +96,7 @@ fn objects_and_scenery_behind_the_camera_get_no_main_view_draw() {
             skinned: false,
             wears: None,
             hidden: Arc::from([]),
+            materials: Arc::from([]),
         });
     }
     let items: Vec<_> = grid(30.0).map(|at| object(mesh, at)).collect();

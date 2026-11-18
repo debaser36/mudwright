@@ -4,9 +4,9 @@ use std::sync::atomic::Ordering;
 use mudwright_core::math::{Quat, Vec3};
 
 use super::*;
-use crate::testing::{assert_no_gpu_errors, gpu};
 use crate::scene::{Decal, InteriorVolume, LightShape, LocalLight};
 use crate::settings::GraphicsSettings;
+use crate::testing::{assert_no_gpu_errors, gpu};
 
 const ASPECT: f32 = 16.0 / 9.0;
 

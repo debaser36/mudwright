@@ -400,6 +400,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "meshopt-pure"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "442047e34b8a2b5bde280628982846bb867daafd034257a8bf12f83d3f64bacb"
+
+[[package]]
 name = "mudwright"
 version = "0.1.0"
 dependencies = [
@@ -470,6 +476,7 @@ name = "mudwright-render"
 version = "0.1.0"
 dependencies = [
  "log",
+ "meshopt-pure",
  "mudwright-assets",
  "mudwright-core",
  "serde_json",

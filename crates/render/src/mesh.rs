@@ -4,7 +4,8 @@
 //! A source file cooks to one mesh, its file-level asset, which holds every node of the file's
 //! scene with its transform, the primitives of the nodes' meshes with their levels of detail,
 //! the bounds, the texel density, the file's punctual lights, and the skeleton of a skinned
-//! mesh. Everything is in the base part.
+//! mesh. Everything is in the base part. A source without levels of detail gets generated
+//! ones (ENG-REN-013).
 
 use std::sync::Arc;
 
@@ -15,11 +16,14 @@ use crate::scene::{LightShape, LocalLight, MeshInfo};
 use crate::view::Sphere;
 
 pub mod gltf;
+mod simplify;
+
+pub use simplify::{LEVEL_SHARES, MAX_LEVEL_STEP, MIN_LEVEL_TRIANGLES, MIN_SOURCE_TRIANGLES};
 
 /// The asset kind's name.
 pub const MESH_KIND: &str = "mesh";
 /// The cook function's version: bumped when the cooked form or the import changes.
-pub const MESH_COOK_VERSION: u32 = 1;
+pub const MESH_COOK_VERSION: u32 = 2;
 /// The most bones a skeleton has (ENG-REN-056).
 pub const MAX_BONES: usize = 256;
 /// The most bones that influence a vertex (ENG-REN-048).

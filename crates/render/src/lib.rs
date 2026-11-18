@@ -37,8 +37,9 @@ pub use gpu::{FRAMES_IN_FLIGHT, Gpu, GpuError, GpuFailure, GpuMemory, GpuOptions
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
 pub use mesh::gltf::LIGHT_CUTOFF;
 pub use mesh::{
-    Bone, Level, MAX_BONES, MAX_INFLUENCES, MESH_COOK_VERSION, MESH_KIND, MeshData, MeshLight,
-    MeshNode, Primitive, Vertex, mesh_kind,
+    Bone, LEVEL_SHARES, Level, MAX_BONES, MAX_INFLUENCES, MAX_LEVEL_STEP, MESH_COOK_VERSION,
+    MESH_KIND, MIN_LEVEL_TRIANGLES, MIN_SOURCE_TRIANGLES, MeshData, MeshLight, MeshNode, Primitive,
+    Vertex, mesh_kind,
 };
 pub use passes::{FrameStats, GRADING_SIZE, Passes};
 pub use prepare::{

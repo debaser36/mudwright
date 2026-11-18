@@ -256,7 +256,7 @@ The **system-library allowlist** lists every library a Linux release build may t
 | `libudev`, `libdbus` | At run time | No | SDL uses them for device hotplug and desktop integration when present, with fallbacks otherwise. |
 | Audio back ends (`libpipewire-0.3`, `libpulse`, `libasound`, `libjack`) | At run time | No | SDL uses the first that works (ADR-0028); with none, the game plays silently (ENG-AUD, Output devices). Each must match the system's sound server. |
 
-The C++ libraries the engine builds, such as Recast and Detour (ADR-0020) and meshoptimizer (ENG-REN), link the C++ standard library statically, with its symbols hidden, and no `libstdc++` is bundled or taken from the system by the executable. A bundled `libstdc++` older than the system's would break Mesa's Vulkan drivers, which load the system's own.
+The C++ libraries the engine builds, such as Recast and Detour (ADR-0020), link the C++ standard library statically, with its symbols hidden, and no `libstdc++` is bundled or taken from the system by the executable. A bundled `libstdc++` older than the system's would break Mesa's Vulkan drivers, which load the system's own.
 
 SDL is built so that it loads every audio back end at run time, not only PipeWire; ADR-0028 confirmed this for the PipeWire driver. Its sndio audio back end and its libusb-based HIDAPI back end are disabled at build time, so SDL loads no library outside the allowlist's rows.
 

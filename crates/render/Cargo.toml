@@ -13,6 +13,7 @@ layer = 2
 mudwright-core.workspace = true
 mudwright-assets.workspace = true
 log.workspace = true
+meshopt-pure.workspace = true
 serde_json.workspace = true
 wgpu.workspace = true
 

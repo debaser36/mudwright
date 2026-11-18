@@ -385,6 +385,7 @@ impl<'a, 'w> Importer<'a, 'w> {
             }
         }
         self.bones(mesh)?;
+        super::simplify::generate_levels(mesh, self.warnings);
         bounds_and_density(mesh);
         Ok(())
     }

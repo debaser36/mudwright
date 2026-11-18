@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -524,4 +525,189 @@ fn a_missing_buffer_fails_naming_it() {
     let error =
         gltf::import(&b.gltf("gone.bin"), Path::new("models/f.gltf"), &|_| None).unwrap_err();
     assert!(error.contains("`gone.bin`"), "{error}");
+}
+
+/// A unit UV sphere of `2 * segments * (rings - 1)` triangles, with a texture seam where its
+/// longitude wraps and at its poles: vertices there share a position but not their texture
+/// coordinates.
+fn uv_sphere(segments: u32, rings: u32) -> (Vec<Vec3>, Vec<f32>, Vec<u32>) {
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    for r in 0..=rings {
+        for c in 0..=segments {
+            let theta = std::f32::consts::PI * r as f32 / rings as f32;
+            let phi = std::f32::consts::TAU * (c % segments) as f32 / segments as f32;
+            let p = match r {
+                0 => Vec3::Y,
+                _ if r == rings => Vec3::NEG_Y,
+                _ => Vec3::new(
+                    theta.sin() * phi.cos(),
+                    theta.cos(),
+                    theta.sin() * phi.sin(),
+                ),
+            };
+            positions.push(p);
+            uvs.extend([c as f32 / segments as f32, r as f32 / rings as f32]);
+        }
+    }
+    let at = |r: u32, c: u32| r * (segments + 1) + c;
+    let mut indices = Vec::new();
+    for r in 0..rings {
+        for c in 0..segments {
+            let (a, b, d, e) = (at(r, c), at(r + 1, c), at(r + 1, c + 1), at(r, c + 1));
+            if r != 0 {
+                indices.extend([a, d, e]);
+            }
+            if r != rings - 1 {
+                indices.extend([a, b, d]);
+            }
+        }
+    }
+    (positions, uvs, indices)
+}
+
+/// A glTF of one sphere node; with `skinned`, two bones blend from the bottom to the top.
+fn sphere_gltf(segments: u32, rings: u32, skinned: bool) -> Builder {
+    let mut b = Builder::new();
+    let (positions, uvs, indices) = uv_sphere(segments, rings);
+    let mut prim = b.primitive(&positions, &indices);
+    prim["attributes"]["TEXCOORD_0"] = json!(b.floats(&uvs, "VEC2", 2));
+    let mesh = if skinned {
+        let joints: Vec<u16> = positions.iter().flat_map(|_| [0, 1, 0, 0]).collect();
+        let weights: Vec<f32> = positions
+            .iter()
+            .flat_map(|p| {
+                let top = ((p.y + 1.0) / 2.0).clamp(0.0, 1.0);
+                [1.0 - top, top, 0.0, 0.0]
+            })
+            .collect();
+        prim["attributes"]["JOINTS_0"] = json!(b.u16s(&joints, "VEC4", 4));
+        prim["attributes"]["WEIGHTS_0"] = json!(b.floats(&weights, "VEC4", 4));
+        b.mesh("Body", vec![prim])
+    } else {
+        b.mesh("Ball", vec![prim])
+    };
+    if skinned {
+        let lower = b.node(json!({"name": "lower"}), false);
+        let upper = b.node(json!({"name": "upper"}), false);
+        b.node(
+            json!({"name": "Armature", "children": [lower, upper]}),
+            true,
+        );
+        let skin = b.push("skins", json!({"joints": [lower, upper]}));
+        b.node(json!({"name": "Body", "mesh": mesh, "skin": skin}), true);
+    } else {
+        b.node(json!({"name": "Ball", "mesh": mesh}), true);
+    }
+    b
+}
+
+/// Asserts that triangles form a closed surface, without a crack: every edge between two
+/// positions is shared by an even number of triangles, 2 or more where simplification pinched
+/// the surface.
+fn assert_closed(positions: &[Vec3], indices: &[u32]) {
+    let edges = edges_by_position(positions, indices);
+    let open = edges.values().filter(|&&n| n % 2 == 1).count();
+    assert_eq!(
+        open,
+        0,
+        "{open} open edges in {} triangles",
+        indices.len() / 3
+    );
+}
+
+/// Each undirected edge between two positions with the number of triangles that use it.
+fn edges_by_position(positions: &[Vec3], indices: &[u32]) -> BTreeMap<[[u32; 3]; 2], usize> {
+    let key = |i: u32| {
+        positions[i as usize]
+            .to_array()
+            .map(|x| (x + 0.0).to_bits())
+    };
+    let mut edges = BTreeMap::new();
+    for t in indices.as_chunks::<3>().0 {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (a, b) = (key(a), key(b));
+            assert_ne!(a, b, "a degenerate triangle");
+            *edges
+                .entry(if a < b { [a, b] } else { [b, a] })
+                .or_default() += 1;
+        }
+    }
+    edges
+}
+
+// req: ENG-REN-013
+#[test]
+fn a_10000_triangle_mesh_cooks_to_3_extra_levels_each_at_most_55_percent_of_the_last() {
+    let dir = Dir::new();
+    let b = sphere_gltf(100, 51, false);
+    dir.write("models/ball.gltf", &b.gltf("ball.bin"));
+    dir.write("models/ball.bin", &b.bin);
+    let report = dir.cook();
+    let mesh = cooked(&report, "ball.gltf");
+    let triangles: Vec<usize> = mesh.primitives[0]
+        .levels
+        .iter()
+        .map(Level::triangles)
+        .collect();
+    assert_eq!(triangles[0], 10_000);
+    assert!(triangles.len() > 3, "{triangles:?}");
+    for pair in triangles.windows(2) {
+        assert!(pair[1] * 100 <= pair[0] * 55, "{triangles:?}");
+    }
+    assert_eq!(mesh.info().levels as usize, triangles.len());
+    // The levels stay closed: simplifying collapsed the seam's vertices together.
+    for level in &mesh.primitives[0].levels {
+        let positions: Vec<Vec3> = level.vertices.iter().map(|v| v.position).collect();
+        assert_closed(&positions, &level.indices);
+    }
+}
+
+// req: ENG-REN-013
+#[test]
+fn a_skinned_mesh_gets_levels_that_animate_without_detached_vertices() {
+    let mesh = sphere_gltf(100, 51, true).import().unwrap().mesh;
+    let levels = &mesh.primitives[0].levels;
+    assert!(mesh.primitives[0].skinned);
+    assert!(levels.len() > 3, "{}", levels.len());
+    // A pose that bends the upper bone away from the lower one.
+    let bones = [
+        Mat4::IDENTITY,
+        Mat4::from_rotation_translation(Quat::from_rotation_z(1.0), Vec3::new(0.3, 0.2, 0.0)),
+    ];
+    let skin = |v: &Vertex| {
+        v.joints
+            .iter()
+            .zip(v.weights)
+            .map(|(&j, w)| bones[j as usize].transform_point3(v.position) * w)
+            .sum::<Vec3>()
+    };
+    let finest: Vec<Vertex> = levels[0].vertices.clone();
+    for level in levels {
+        // Every vertex is one of the finest level's, with its own bone influences.
+        for v in &level.vertices {
+            assert!(finest.contains(v));
+        }
+        // Posed, each level is still a closed surface: no vertex came apart from its seam.
+        let posed: Vec<Vec3> = level.vertices.iter().map(skin).collect();
+        assert_closed(&posed, &level.indices);
+    }
+}
+
+// req: ENG-REN-013
+#[test]
+fn a_300_triangle_mesh_gets_no_generated_levels() {
+    // 2 * 10 * 15 triangles.
+    let mesh = sphere_gltf(10, 16, false).import().unwrap().mesh;
+    assert_eq!(mesh.primitives[0].levels.len(), 1);
+    assert_eq!(mesh.primitives[0].levels[0].triangles(), 300);
+    // 500 triangles is enough: 250 and 125 are generated, and 62 would be too few.
+    let mesh = sphere_gltf(10, 26, false).import().unwrap().mesh;
+    let triangles: Vec<usize> = mesh.primitives[0]
+        .levels
+        .iter()
+        .map(Level::triangles)
+        .collect();
+    assert_eq!(triangles.len(), 3, "{triangles:?}");
+    assert_eq!(triangles[0], 500);
 }

@@ -392,10 +392,6 @@ impl Gpu {
     }
 
     /// Releases a buffer: it is destroyed once the frame being recorded has finished.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "render's scene passes, later in M11, use it")
-    )]
     pub(crate) fn release_buffer(&mut self, buffer: GpuBuffer) {
         self.released
             .push_back((self.frame, Released::Buffer(buffer)));

@@ -23,7 +23,7 @@ Specifies the render crate (layer 2, ENG-ARCH Crate layering): how the engine tu
 
 Render depends on core, platform, assets, and the terrain crate, whose plain-data types it builds terrain's GPU data from (ENG-TER, Overview), and not on the ECS (ENG-ARCH, Crate layering). Everything it draws arrives through its API as plain data, during render-extract and submission (ENG-ARCH, Frame sequence, steps 5 and 7):
 
-- **Skinning**: render takes bone matrices per skinned instance and deforms meshes on the GPU. The animation and effects spec produces the poses. Render also combines the worn meshes of one character (ENG-ENT, Equipment).
+- **Skinning**: render takes the previous and current tick poses per skinned instance, blends them, builds the bone matrices, and deforms meshes on the GPU (see Render API). The animation and effects spec produces the poses. Render also combines the worn meshes of one character (ENG-ENT, Equipment).
 - **Particles**: render draws particle batches and ribbon batches (ADR-0022). Effects, emitters, trails, and particle simulation belong to the animation and effects spec, which extracts particles and ribbons into render's API like any other drawable.
 - **2D drawing**: render draws plain 2D draw lists over the 3D image. The UI toolkit sits in the same layer, so it can't call render; it produces its own draw list, and a higher layer converts it. Debug overlays and the editor use the same path.
 

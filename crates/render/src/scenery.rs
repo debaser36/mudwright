@@ -183,6 +183,7 @@ impl Scene {
                             max_draw_distance: o.max_draw_distance,
                             casts_shadows: true,
                             skinned: false,
+                            wears: None,
                             hidden: Arc::from([]),
                         },
                         Some(cluster),

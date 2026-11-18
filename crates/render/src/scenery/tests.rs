@@ -93,6 +93,7 @@ fn objects_and_scenery_behind_the_camera_get_no_main_view_draw() {
             max_draw_distance: None,
             casts_shadows: true,
             skinned: false,
+            wears: None,
             hidden: Arc::from([]),
         });
     }

@@ -1,6 +1,7 @@
 //! Render's retained scene: objects that persist between frames behind render's own handles
 //! (ENG-REN, Render API), and the per-frame inputs collected until the frame is prepared.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use mudwright_core::math::{Affine3A, Quat, Vec3};
@@ -8,6 +9,7 @@ use mudwright_core::{Handle, HandleAllocator};
 
 use crate::frame::FrameInputs;
 use crate::scenery::{BlockState, ClusterHandle, ClusterKind, ClusterState, SceneryKind};
+use crate::skin::{Skeleton, TickPoses};
 use crate::sky::{SkyParams, TimeOfDay, Weather};
 use crate::view::{Camera, Sphere};
 use crate::warn::Latch;
@@ -58,6 +60,9 @@ pub struct MeshInstance {
     pub casts_shadows: bool,
     /// Whether it is skinned, which counts it against [`crate::MAX_SKINNED`].
     pub skinned: bool,
+    /// For a worn mesh, the instance of the character that wears it, whose poses it uses
+    /// (ENG-REN-028). Its bones are matched to the wearer's by name (ENG-REN-047).
+    pub wears: Option<InstanceHandle>,
     /// The primitives of its mesh that no pass draws, by index (ENG-REN-076).
     pub hidden: Arc<[u16]>,
 }
@@ -207,6 +212,34 @@ pub(crate) struct InstanceState {
     pub(crate) lod: u8,
     /// The scenery cluster it belongs to; none for an instance added on its own.
     pub(crate) cluster: Option<ClusterHandle>,
+    /// Its tick poses, for a skinned instance that isn't worn.
+    pub(crate) poses: Option<TickPoses>,
+    /// A worn mesh's bones matched to its wearer's.
+    pub(crate) binding: Binding,
+}
+
+impl InstanceState {
+    pub(crate) fn new(desc: MeshInstance, cluster: Option<ClusterHandle>) -> Self {
+        Self {
+            desc,
+            lod: 0,
+            cluster,
+            poses: None,
+            binding: Binding::Unchecked,
+        }
+    }
+}
+
+/// A worn mesh's binding to its wearer's skeleton (ENG-REN-047).
+#[derive(Clone, Debug, Default)]
+pub(crate) enum Binding {
+    /// Not matched since the instance, its wearer, or a skeleton last changed.
+    #[default]
+    Unchecked,
+    /// For each of the worn mesh's bones, the wearer's bone of its name.
+    Bound(Arc<[u16]>),
+    /// A bone is missing from the wearer's skeleton: the error was logged, and it isn't drawn.
+    Missing,
 }
 
 /// A decal with its run-time state.
@@ -239,6 +272,7 @@ pub struct Scene {
     pub(crate) volumes: Slots<VolumeKind, InteriorVolume>,
     pub(crate) clusters: Slots<ClusterKind, ClusterState>,
     pub(crate) scenery: Slots<SceneryKind, BlockState>,
+    pub(crate) skeletons: HashMap<MeshHandle, Skeleton>,
     pub(crate) next_spawn: u64,
     /// The main view's camera.
     pub camera: Camera,
@@ -250,6 +284,9 @@ pub struct Scene {
     pub time: TimeOfDay,
     /// The weather parameters.
     pub weather: Weather,
+    /// The frame's interpolation factor (ENG-LOOP, Accumulator), which blends skinned
+    /// instances' tick poses (ENG-REN-059).
+    pub interpolation: f32,
     /// The game's exposure bias in stops, added to the interior volumes' (ENG-REN, Exposure).
     pub exposure_bias: f32,
     pub(crate) frame: FrameInputs,
@@ -277,12 +314,14 @@ impl Scene {
             volumes: Slots::new(),
             clusters: Slots::new(),
             scenery: Slots::new(),
+            skeletons: HashMap::new(),
             next_spawn: 0,
             camera: Camera::default(),
             view_distance: f32::INFINITY,
             sky: SkyParams::default(),
             time: TimeOfDay::default(),
             weather: Weather::default(),
+            interpolation: 0.0,
             exposure_bias: 0.0,
             frame: FrameInputs::default(),
             latches: Latches::default(),
@@ -296,6 +335,19 @@ impl Scene {
         self.meshes.insert(info)
     }
 
+    /// Sets a skinned mesh's skeleton, which its instances' poses and worn meshes' bones refer
+    /// to. False for a stale handle.
+    pub fn set_skeleton(&mut self, mesh: MeshHandle, skeleton: Skeleton) -> bool {
+        if self.meshes.get(mesh).is_none() {
+            return false;
+        }
+        self.skeletons.insert(mesh, skeleton);
+        for (_, s) in self.instances.iter_mut() {
+            s.binding = Binding::Unchecked;
+        }
+        true
+    }
+
     /// Adds a mesh instance.
     pub fn add_instance(&mut self, desc: MeshInstance) -> InstanceHandle {
         self.insert_instance(desc, None)
@@ -306,20 +358,37 @@ impl Scene {
         desc: MeshInstance,
         cluster: Option<ClusterHandle>,
     ) -> InstanceHandle {
-        self.instances.insert(InstanceState {
-            desc,
-            lod: 0,
-            cluster,
-        })
+        self.instances.insert(InstanceState::new(desc, cluster))
     }
 
-    /// Replaces a mesh instance's data, keeping its level of detail. False for a stale handle
-    /// and for an instance of a scenery block, which changes only with its block.
+    /// Replaces a mesh instance's data, keeping its level of detail and poses. False for a
+    /// stale handle and for an instance of a scenery block, which changes only with its block.
     pub fn update_instance(&mut self, h: InstanceHandle, desc: MeshInstance) -> bool {
+        let Some(s) = self.instances.get_mut(h).filter(|s| s.cluster.is_none()) else {
+            return false;
+        };
+        let new_mesh = s.desc.mesh != desc.mesh;
+        if new_mesh || s.desc.wears != desc.wears {
+            s.binding = Binding::Unchecked;
+        }
+        s.desc = desc;
+        if new_mesh {
+            // Its worn meshes match their bones against a new skeleton.
+            for (_, worn) in self.instances.iter_mut() {
+                if worn.desc.wears == Some(h) {
+                    worn.binding = Binding::Unchecked;
+                }
+            }
+        }
+        true
+    }
+
+    /// Sets a skinned instance's tick poses, sent whenever a tick changes them. False for a
+    /// stale handle.
+    pub fn set_poses(&mut self, h: InstanceHandle, poses: TickPoses) -> bool {
         self.instances
             .get_mut(h)
-            .filter(|s| s.cluster.is_none())
-            .map(|s| s.desc = desc)
+            .map(|s| s.poses = Some(poses))
             .is_some()
     }
 

@@ -40,3 +40,9 @@ pub(crate) fn log_always(out: &mut Vec<String>, message: String) {
     log::warn!("{message}");
     out.push(message);
 }
+
+/// Logs an error and keeps it for the frame's report, in every build.
+pub(crate) fn error(out: &mut Vec<String>, message: String) {
+    log::error!("{message}");
+    out.push(message);
+}

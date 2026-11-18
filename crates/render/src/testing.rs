@@ -92,3 +92,28 @@ pub(crate) fn read_rgba8(gpu: &mut Gpu, texture: &wgpu::Texture) -> Vec<[u8; 4]>
     }
     pixels
 }
+
+/// Reads back a buffer's first `floats` 32-bit floats, after every submitted frame finished.
+pub(crate) fn read_f32(gpu: &mut Gpu, source: &wgpu::Buffer, floats: usize) -> Vec<f32> {
+    let size = (floats as u64 * 4).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+    let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_buffer_to_buffer(source, 0, &buffer, 0, size);
+    gpu.queue().submit([encoder.finish()]);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    gpu.wait_idle();
+    let data = buffer.slice(..).get_mapped_range().unwrap();
+    data.as_chunks::<4>().0[..floats]
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect()
+}

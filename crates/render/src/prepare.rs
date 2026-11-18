@@ -1,7 +1,7 @@
 //! Frame preparation on the CPU: what each pass draws this frame. Culls against the view
 //! frustum, the shadow views' volumes, and maximum draw distances, picks levels of detail and
-//! shadowed lights, and applies the per-frame limits of ENG-REN's Render API, Lighting, and
-//! Decals.
+//! shadowed lights, binds worn meshes to their wearers' skeletons, and applies the per-frame
+//! limits of ENG-REN's Render API, Lighting, and Decals.
 
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -10,12 +10,15 @@ use mudwright_core::math::{Affine3A, Vec3};
 
 use crate::frame::{ParticleBatch, PreviewView, RibbonBatch};
 use crate::lod;
-use crate::scene::{DecalHandle, InstanceHandle, LightHandle, Scene, VolumeHandle, box_sphere};
+use crate::scene::{
+    Binding, DecalHandle, InstanceHandle, LightHandle, Scene, VolumeHandle, box_sphere,
+};
 use crate::settings::GraphicsSettings;
 use crate::shadow::{Cascade, SHADOW_SWAP, ShadowedLight, cascade_slices};
+use crate::skin::bind_worn;
 use crate::sky::{SkyState, Weather};
 use crate::view::{Frustum, Sphere};
-use crate::warn::warn;
+use crate::warn::{error, warn};
 
 /// Local lights in view at most (ENG-REN-044).
 pub const MAX_LIGHTS_IN_VIEW: usize = 256;
@@ -56,6 +59,17 @@ pub struct Draw {
     pub lod: u8,
     /// Drawn in its bind pose, without skinning (ENG-REN-078).
     pub bind_pose: bool,
+}
+
+/// A skinned instance that the skinning pass deforms this frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkinnedInstance {
+    /// The instance.
+    pub instance: InstanceHandle,
+    /// The instance whose skeleton and tick poses move it: itself, or a worn mesh's wearer.
+    pub skeleton: InstanceHandle,
+    /// For a worn mesh, the wearer's bone that each of its bones follows (ENG-REN-028).
+    pub bones: Option<Arc<[u16]>>,
 }
 
 /// Render's draw statistics for one frame.
@@ -108,10 +122,16 @@ pub struct Prepared {
     pub sky: SkyState,
     /// The weather parameters.
     pub weather: Weather,
+    /// Skinned instances some pass draws skinned, in the scene's order.
+    pub skinned: Vec<SkinnedInstance>,
+    /// The frame's interpolation factor, which blends the skinned instances' tick poses.
+    pub interpolation: f32,
     /// The frame's statistics.
     pub stats: DrawStats,
     /// The warnings this frame logged, in development builds.
     pub warnings: Vec<String>,
+    /// The errors this frame logged, in every build.
+    pub errors: Vec<String>,
 }
 
 /// The sphere of a mesh's bounds under a transform.
@@ -153,6 +173,9 @@ struct Candidate {
     parts: u16,
     hidden: Arc<[u16]>,
     skinned: bool,
+    /// The instance whose skeleton moves it, and a worn mesh's bone map.
+    skeleton: InstanceHandle,
+    bones: Option<Arc<[u16]>>,
     /// In the main view's frustum.
     main: bool,
     /// Casting into some shadow view.
@@ -191,6 +214,7 @@ impl Scene {
             warnings: frame.warnings,
             sky: self.sky.state(self.time),
             weather: self.weather,
+            interpolation: self.interpolation,
             ..Prepared::default()
         };
         out.stats.particle_batches_dropped = frame.particles_dropped;
@@ -203,6 +227,7 @@ impl Scene {
             cascades: self.cascades(aspect, settings, &out.sky),
             lights: self.shadowed_lights(eye, settings.shadowed_local_lights, &out.lights),
         };
+        self.bind_worn_meshes(&mut out);
         self.prepare_instances(&frustum, &mut shadows, settings, &mut out);
         out.cascades = shadows.cascades;
         out.shadowed_lights = shadows.lights.into_iter().map(|(l, _)| l).collect();
@@ -248,6 +273,12 @@ impl Scene {
             let Some(mesh) = self.meshes.get(state.desc.mesh) else {
                 continue;
             };
+            let bones = match (&state.desc.wears, &state.binding) {
+                (None, _) => None,
+                (Some(_), Binding::Bound(map)) => Some(Arc::clone(map)),
+                // Not drawn until its bones match its wearer's (ENG-REN-047).
+                (Some(_), Binding::Unchecked | Binding::Missing) => continue,
+            };
             let sphere = world_sphere(mesh.bounds, &state.desc.transform);
             let distance = sphere.center.distance(eye);
             let max = max_draw_distance(
@@ -280,6 +311,8 @@ impl Scene {
                 parts: mesh.parts.max(1),
                 hidden: state.desc.hidden.clone(),
                 skinned: state.desc.skinned,
+                skeleton: state.desc.wears.unwrap_or(h),
+                bones,
                 main,
                 casts,
                 bind_pose: false,
@@ -288,6 +321,13 @@ impl Scene {
         self.limit_skinned(&mut candidates, out);
 
         for c in &candidates {
+            if c.skinned && !c.bind_pose {
+                out.skinned.push(SkinnedInstance {
+                    instance: c.instance,
+                    skeleton: c.skeleton,
+                    bones: c.bones.clone(),
+                });
+            }
             if c.main {
                 c.push_draws(&mut out.main);
             }
@@ -317,6 +357,38 @@ impl Scene {
                 .map(|(l, _)| l.draws.len())
                 .sum::<usize>();
         out.stats.shadow_draws = count(shadow_draws);
+    }
+
+    /// Matches the bones of worn meshes not yet bound to their wearers' skeletons. A worn mesh
+    /// with a bone its wearer lacks logs one error and isn't drawn (ENG-REN-047); one whose
+    /// wearer or skeletons aren't known yet waits.
+    fn bind_worn_meshes(&mut self, out: &mut Prepared) {
+        let pending: Vec<_> = self
+            .instances
+            .iter()
+            .filter(|(_, s)| matches!(s.binding, Binding::Unchecked))
+            .filter_map(|(h, s)| Some((h, s.desc.mesh, s.desc.wears?)))
+            .collect();
+        for (h, mesh, wearer) in pending {
+            let Some(wearer_mesh) = self.instances.get(wearer).map(|w| w.desc.mesh) else {
+                continue;
+            };
+            let (Some(worn), Some(skeleton)) =
+                (self.skeletons.get(&mesh), self.skeletons.get(&wearer_mesh))
+            else {
+                continue;
+            };
+            let binding = match bind_worn(worn, skeleton) {
+                Ok(map) => Binding::Bound(map),
+                Err(missing) => {
+                    error(&mut out.errors, missing.to_string());
+                    Binding::Missing
+                }
+            };
+            if let Some(s) = self.instances.get_mut(h) {
+                s.binding = binding;
+            }
+        }
     }
 
     /// Beyond [`MAX_SKINNED`] skinned instances drawn in any pass, the farthest from the

@@ -5,7 +5,7 @@
 //! count and frames in flight, the mesh asset kind with its glTF import, the frame targets
 //! with post-processing, scenery blocks with their clusters, the assignment of lights,
 //! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
-//! point, and exposure adaptation.
+//! point, exposure adaptation, and the skinning pass with worn meshes.
 
 pub mod cluster;
 pub mod exposure;
@@ -22,6 +22,7 @@ pub mod scene;
 pub mod scenery;
 pub mod settings;
 pub mod shadow;
+pub mod skin;
 pub mod sky;
 pub mod view;
 mod warn;
@@ -55,7 +56,8 @@ pub use mesh::{
 pub use passes::{FrameStats, GRADING_SIZE, Passes};
 pub use prepare::{
     DEFAULT_DRAW_RADII, Draw, DrawStats, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_SKINNED,
-    MAX_VOLUMES_IN_VIEW, MIN_DEFAULT_DRAW_DISTANCE, Prepared, max_draw_distance, reach,
+    MAX_VOLUMES_IN_VIEW, MIN_DEFAULT_DRAW_DISTANCE, Prepared, SkinnedInstance, max_draw_distance,
+    reach,
 };
 pub use present::{
     OUTPUT_TEXTURES, OutputFrame, OutputWait, PRESENT_DEADLINE, PresentMode, PresentTarget,
@@ -76,6 +78,10 @@ pub use settings::{
     Preset, TextureQuality, VSYNC,
 };
 pub use shadow::{Cascade, SHADOW_DISTANCE, SHADOW_SWAP, ShadowedLight, cascade_slices};
+pub use skin::{
+    BonePose, MissingBone, Skeleton, SkinInput, Skinning, TickPoses, bind_worn, bone_globals,
+    skin_matrices, skin_vertex, slerp_shortest,
+};
 pub use sky::{
     Body, ColorGrading, DirectionalLight, LIGHT_FADE, SkyParams, SkyState, SunSide, TimeOfDay,
     Weather,

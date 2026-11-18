@@ -29,6 +29,7 @@ fn instance(mesh: MeshHandle, at: Vec3) -> MeshInstance {
         max_draw_distance: None,
         casts_shadows: true,
         skinned: false,
+        wears: None,
         hidden: Arc::from([]),
     }
 }

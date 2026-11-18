@@ -147,7 +147,7 @@ The sky cubemap and probes are 128×128 texels per face and prefiltered for roug
 
 Interiors and dungeons sit in place in the region (ENG-WORLD, Interiors), so sky ambient would leak into rooms and caves that the sky can't reach. An **interior volume** stops that: a box that authors place, inside which sky ambient and sky reflections fade out and the volume's own ambient and reflection probe apply instead. Walls and ceilings block the directional light through shadows.
 
-Interior volumes are scenery items (ADR-0018), and edit mode draws them as boxes. A volume can also switch the directional light off inside it, for dungeons deeper than the shadow cascades reach. Volumes are assigned to clusters like lights, so the shading of a surface finds the volumes that contain it.
+Interior volumes are scenery items (ADR-0018), and edit mode draws them as boxes. A volume can also switch the directional light off inside it, for dungeons deeper than the shadow cascades reach. Volumes are assigned to clusters like lights, so the shading of a surface finds the volumes that contain it. A volume's ambient light is its color times its intensity, an irradiance in lux like sky ambient's.
 
 Each effect of a volume applies at its own point:
 

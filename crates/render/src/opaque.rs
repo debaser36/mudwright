@@ -5,12 +5,14 @@
 //! normal target, and the motion vector target. Opaque shading draws them again with an equal
 //! depth test, so each pixel is shaded once, by glTF 2.0's metallic-roughness BRDF under the
 //! directional light, the ambient light, and the local lights of the pixel's cluster
-//! (ADR-0017). Depth is reversed: 1 at the near plane, 0 at the far plane.
+//! (ADR-0017). The interior volumes of the pixel's cluster replace sky ambient with their own
+//! and can switch the directional light off, by the rules of [`crate::interior`]. Depth is
+//! reversed: 1 at the near plane, 0 at the far plane.
 //!
 //! Shading darkens the directional light and the shadowed local lights by their shadow maps
-//! (see [`crate::shadow::pass`]). Until the sky's ambient model and the decal and interior
-//! volume passes exist, the ambient light is a fixed share of the directional light, and no
-//! decals or volumes apply. Blended materials wait for the transparent pass, and skinned instances draw in their
+//! (see [`crate::shadow::pass`]). Until the sky's ambient model and the decal pass exist, sky
+//! ambient is a fixed share of the directional light, and no decals apply. Blended materials
+//! wait for the transparent pass, and skinned instances draw in their
 //! bind pose until these passes draw the skinning pass's output.
 
 use std::collections::HashMap;
@@ -19,9 +21,10 @@ use mudwright_core::math::{Affine3A, Mat4, Vec3, Vec4};
 
 use crate::cluster::ClusterPass;
 use crate::gpu::{Gpu, GpuBuffer};
+use crate::interior::ranks;
 use crate::material::{AlphaMode, Material};
 use crate::mesh::{MeshData, Vertex};
-use crate::prepare::{Draw, MAX_LIGHTS_IN_VIEW, Prepared};
+use crate::prepare::{Draw, MAX_LIGHTS_IN_VIEW, MAX_VOLUMES_IN_VIEW, Prepared};
 use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
 use crate::shadow::pass::ShadowPass;
 use crate::sky::Body;
@@ -42,6 +45,7 @@ const SHADER: &str = include_str!("shaders/opaque.wgsl");
 const FRAME_BYTES: u64 = 4 * 64 + 6 * 16;
 const DRAW_BYTES: u64 = 3 * 64 + 3 * 16;
 const LIGHT_BYTES: u64 = 64;
+const VOLUME_BYTES: u64 = 64;
 const VERTEX_BYTES: u64 = 32;
 /// The draw buffer's first capacity, in draws; it doubles when a frame needs more.
 const FIRST_DRAWS: u64 = 1024;
@@ -101,6 +105,7 @@ pub(crate) struct OpaquePass {
     frame: GpuBuffer,
     draws: GpuBuffer,
     lights: GpuBuffer,
+    volumes: GpuBuffer,
     meshes: HashMap<MeshHandle, GpuMesh>,
     /// The transforms instances were drawn with last frame.
     previous: HashMap<InstanceHandle, Affine3A>,
@@ -174,6 +179,12 @@ impl OpaquePass {
             MAX_LIGHTS_IN_VIEW as u64 * LIGHT_BYTES,
             storage,
         );
+        let volumes = buffer(
+            gpu,
+            "opaque volumes",
+            MAX_VOLUMES_IN_VIEW as u64 * VOLUME_BYTES,
+            storage,
+        );
         let device = gpu.device();
         let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -200,6 +211,7 @@ impl OpaquePass {
                 ShadowPass::map_entry(7),
                 ShadowPass::map_entry(8),
                 ShadowPass::sampler_entry(9),
+                entry(10, read),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -279,6 +291,7 @@ impl OpaquePass {
             frame,
             draws,
             lights,
+            volumes,
             meshes: HashMap::new(),
             previous: HashMap::new(),
             previous_view_proj: None,
@@ -385,6 +398,10 @@ impl OpaquePass {
         if !lights.is_empty() {
             gpu.queue().write_buffer(&self.lights.buffer, 0, &lights);
         }
+        let volumes = gather_volumes(scene, prepared);
+        if !volumes.is_empty() {
+            gpu.queue().write_buffer(&self.volumes.buffer, 0, &volumes);
+        }
         let frame = self.frame_data(scene, prepared, view_proj, previous_view_proj, targets);
         let mut frame = frame;
         push_u32(
@@ -405,6 +422,7 @@ impl OpaquePass {
             (2, &self.lights.buffer),
             (3, headers),
             (4, indices),
+            (10, &self.volumes.buffer),
         ]
         .map(|(binding, b)| wgpu::BindGroupEntry {
             binding,
@@ -691,5 +709,33 @@ fn gather_lights(
     bytes
 }
 
+/// The interior volumes in view, in the order of the cluster assignment's inputs, as shading
+/// reads them: the box's inverse rotation, its center and rank (see [`ranks`]), its half size
+/// and the directional light's factor inside, and its ambient irradiance.
+fn gather_volumes(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
+    let volumes: Vec<_> = prepared
+        .volumes
+        .iter()
+        .filter_map(|&h| scene.volumes.get(h))
+        .take(MAX_VOLUMES_IN_VIEW)
+        .collect();
+    let mut bytes = Vec::with_capacity(volumes.len() * VOLUME_BYTES as usize);
+    for (v, rank) in volumes.iter().zip(ranks(&volumes)) {
+        push(&mut bytes, &v.rotation.inverse().normalize().to_array());
+        push(&mut bytes, &v.position.extend(rank as f32).to_array());
+        let directional = if v.directional_off { 0.0 } else { 1.0 };
+        push(&mut bytes, &(v.size * 0.5).extend(directional).to_array());
+        push(
+            &mut bytes,
+            &(v.ambient_color * v.ambient_intensity)
+                .extend(0.0)
+                .to_array(),
+        );
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod volume_tests;

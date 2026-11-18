@@ -11,10 +11,10 @@ use crate::scene::{InstanceHandle, LightShape, LocalLight, MeshHandle, MeshInsta
 use crate::settings::GraphicsSettings;
 use crate::testing::{assert_no_gpu_errors, gpu, read_f16, read_rgba8};
 
-const OUTPUT: (u32, u32) = (320, 180);
-const ASPECT: f32 = 320.0 / 180.0;
+pub(super) const OUTPUT: (u32, u32) = (320, 180);
+pub(super) const ASPECT: f32 = 320.0 / 180.0;
 
-fn settings() -> GraphicsSettings {
+pub(super) fn settings() -> GraphicsSettings {
     GraphicsSettings {
         render_scale: 100,
         ..GraphicsSettings::default()
@@ -22,7 +22,7 @@ fn settings() -> GraphicsSettings {
 }
 
 /// A rectangle of `width` × `height` meters in the XY plane, facing +Z.
-fn quad(width: f32, height: f32) -> MeshData {
+pub(super) fn quad(width: f32, height: f32) -> MeshData {
     let (w, h) = (width * 0.5, height * 0.5);
     let corner = |x: f32, y: f32, u: f32, v: f32| Vertex {
         position: Vec3::new(x, y, 0.0),
@@ -59,14 +59,18 @@ fn quad(width: f32, height: f32) -> MeshData {
 }
 
 /// A scene with the default camera, its mesh uploaded to `passes`.
-fn with_mesh(gpu: &mut Gpu, passes: &mut Passes, data: &MeshData) -> (Scene, MeshHandle) {
+pub(super) fn with_mesh(
+    gpu: &mut Gpu,
+    passes: &mut Passes,
+    data: &MeshData,
+) -> (Scene, MeshHandle) {
     let mut scene = Scene::new();
     let mesh = scene.add_mesh(data.info());
     passes.upload_mesh(gpu, mesh, data);
     (scene, mesh)
 }
 
-fn instance(mesh: MeshHandle, at: Vec3, material: MaterialHandle) -> MeshInstance {
+pub(super) fn instance(mesh: MeshHandle, at: Vec3, material: MaterialHandle) -> MeshInstance {
     MeshInstance {
         mesh,
         transform: Affine3A::from_translation(at),
@@ -104,7 +108,7 @@ fn draw_hdr(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> Vec<f32> {
     read_f16(gpu, &image, 4)
 }
 
-fn point(at: Vec3, color: Vec3, intensity: f32, range: f32) -> LocalLight {
+pub(super) fn point(at: Vec3, color: Vec3, intensity: f32, range: f32) -> LocalLight {
     LocalLight {
         position: at,
         shape: LightShape::Point,

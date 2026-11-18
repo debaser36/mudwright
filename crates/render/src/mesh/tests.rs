@@ -352,7 +352,7 @@ fn a_plain_name_is_level_0_and_a_missing_level_fails() {
     assert!(error.contains("level of detail 3 but no 2"), "{error}");
 }
 
-// ENG-REN-050, untagged until render draws scenery blocks with their lights.
+// req: ENG-REN-050
 #[test]
 fn a_gltf_light_is_imported_and_placed_with_every_instance() {
     let mut b = Builder::new();

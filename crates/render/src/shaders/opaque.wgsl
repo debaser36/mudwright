@@ -7,6 +7,11 @@ const TILES_X: u32 = 16u;
 const TILES_Y: u32 = 9u;
 const SLICES: u32 = 24u;
 const STRIDE: u32 = 84u;
+// Where a cluster's volume indices start, and how many it holds at most.
+const VOLUMES_AT: u32 = 80u;
+const MAX_VOLUMES: u32 = 4u;
+// The margin inside a volume's edge over which it fades, in meters (crate::interior).
+const MARGIN: f32 = 1.0;
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -19,7 +24,7 @@ struct Frame {
     sun_toward: vec4<f32>,
     // rgb: the directional light's illuminance in lux; zero without one.
     sun: vec4<f32>,
-    // rgb: the ambient irradiance.
+    // rgb: sky ambient's irradiance.
     ambient: vec4<f32>,
     // The near and far planes, and the 3D image's width and height in pixels.
     clusters: vec4<f32>,
@@ -72,6 +77,18 @@ struct Shadows {
     info: vec4<f32>,
 }
 
+// An interior volume (crate::interior).
+struct Volume {
+    // The box's inverse rotation, as a quaternion.
+    inverse_rotation: vec4<f32>,
+    // xyz: the box's center; w: its rank, rising from the volume that loses every overlap.
+    center: vec4<f32>,
+    // xyz: half the box's size; w: the directional light's factor inside, 0 or 1.
+    half: vec4<f32>,
+    // rgb: the ambient irradiance.
+    ambient: vec4<f32>,
+}
+
 struct Header {
     counts: vec4<u32>,
     overflow: vec4<u32>,
@@ -87,6 +104,7 @@ struct Header {
 @group(0) @binding(7) var point_maps: texture_depth_2d_array;
 @group(0) @binding(8) var spot_maps: texture_depth_2d_array;
 @group(0) @binding(9) var shadow_sampler: sampler_comparison;
+@group(0) @binding(10) var<storage, read> volumes: array<Volume>;
 
 struct Varyings {
     @invariant @builtin(position) clip: vec4<f32>,
@@ -285,6 +303,61 @@ fn cluster_at(pixel: vec2<f32>, depth: f32) -> u32 {
     return i + TILES_X * (j + TILES_Y * k);
 }
 
+// A volume's weight at a point: 0 outside, rising linearly over the margin inside its edge.
+fn volume_weight(v: Volume, p: vec3<f32>) -> f32 {
+    let q = v.inverse_rotation;
+    let d = p - v.center.xyz;
+    let local = d + 2.0 * cross(q.xyz, cross(q.xyz, d) + q.w * d);
+    let inside = v.half.xyz - abs(local);
+    return clamp(min(inside.x, min(inside.y, inside.z)) / MARGIN, 0.0, 1.0);
+}
+
+// What the interior volumes make of the light at a point.
+struct Interior {
+    // The weight of sky ambient.
+    sky: f32,
+    // The volumes' ambient irradiance.
+    ambient: vec3<f32>,
+    // The factor on the directional light.
+    directional: f32,
+}
+
+// The blend of the cluster's volumes at a point: the volumes containing it apply by rising
+// rank, each fading what came before toward its own values by its weight.
+fn interior(cluster: u32, p: vec3<f32>) -> Interior {
+    var index: array<u32, MAX_VOLUMES>;
+    var weight: array<f32, MAX_VOLUMES>;
+    var found = 0u;
+    let count = min(headers[cluster].counts.z, MAX_VOLUMES);
+    for (var i = 0u; i < count; i++) {
+        let n = indices[cluster * STRIDE + VOLUMES_AT + i];
+        let w = volume_weight(volumes[n], p);
+        if w <= 0.0 {
+            continue;
+        }
+        // Insert by rank.
+        var at = found;
+        while at > 0u && volumes[index[at - 1u]].center.w > volumes[n].center.w {
+            index[at] = index[at - 1u];
+            weight[at] = weight[at - 1u];
+            at -= 1u;
+        }
+        index[at] = n;
+        weight[at] = w;
+        found += 1u;
+    }
+    var out = Interior(1.0, vec3<f32>(0.0), 1.0);
+    for (var i = 0u; i < found; i++) {
+        let v = volumes[index[i]];
+        let w = weight[i];
+        let keep = 1.0 - w;
+        out.sky *= keep;
+        out.ambient = out.ambient * keep + v.ambient.rgb * w;
+        out.directional = out.directional * keep + v.half.w * w;
+    }
+    return out;
+}
+
 @fragment
 fn shade(in: Varyings) -> @location(0) vec4<f32> {
     let d = draws[in.draw];
@@ -294,19 +367,23 @@ fn shade(in: Varyings) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
     let v = normalize(frame.camera.xyz - in.world);
 
-    var color = d.emissive.rgb;
-    color += mix(base, vec3<f32>(0.0), metallic) * frame.ambient.rgb / PI;
     let depth = -(frame.view * vec4<f32>(in.world, 1.0)).z;
-    if dot(n, frame.sun_toward.xyz) > 0.0 && any(frame.sun.rgb > vec3<f32>(0.0)) {
+    let cluster = cluster_at(in.clip.xy, depth);
+    let inside = interior(cluster, in.world);
+    let ambient = frame.ambient.rgb * inside.sky + inside.ambient;
+
+    var color = d.emissive.rgb;
+    color += mix(base, vec3<f32>(0.0), metallic) * ambient / PI;
+    let sun = frame.sun.rgb * inside.directional;
+    if dot(n, frame.sun_toward.xyz) > 0.0 && any(sun > vec3<f32>(0.0)) {
         let lit = sun_visibility(in.world, n, depth);
-        color += brdf(n, v, frame.sun_toward.xyz, base, metallic, roughness) * frame.sun.rgb * lit;
+        color += brdf(n, v, frame.sun_toward.xyz, base, metallic, roughness) * sun * lit;
     }
     if frame.all_lights != 0u {
         for (var i = 0u; i < frame.lights; i++) {
             color += local_light(i, in.world, n, v, base, metallic, roughness);
         }
     } else {
-        let cluster = cluster_at(in.clip.xy, depth);
         let count = headers[cluster].counts.x;
         for (var i = 0u; i < count; i++) {
             let light = indices[cluster * STRIDE + i];

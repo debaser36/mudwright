@@ -89,6 +89,19 @@ fn wins(a: &InteriorVolume, b: &InteriorVolume) -> Ordering {
         .then(a.index.cmp(&b.index))
 }
 
+/// Each volume's place in the order volumes apply in, where they overlap: 0 for the one that
+/// loses every overlap, rising to the one that wins. The opaque pass's shading applies the
+/// volumes containing a point in this order, as [`blend_at`] does.
+pub(crate) fn ranks(volumes: &[&InteriorVolume]) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..volumes.len()).collect();
+    order.sort_by(|&a, &b| wins(volumes[b], volumes[a]));
+    let mut ranks = vec![0; volumes.len()];
+    for (rank, i) in order.into_iter().enumerate() {
+        ranks[i] = u32::try_from(rank).unwrap_or(u32::MAX);
+    }
+    ranks
+}
+
 /// The blend at a point from these volumes. Volumes containing the point apply from the one
 /// that loses every overlap to the one that wins, each fading what came before toward its own
 /// values by its weight, so the winner fades toward the others' values at its margin rather

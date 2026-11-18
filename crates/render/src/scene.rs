@@ -128,7 +128,7 @@ pub struct InteriorVolume {
     pub size: Vec3,
     /// The linear ambient color.
     pub ambient_color: Vec3,
-    /// The ambient intensity.
+    /// The ambient intensity: with the color, the ambient irradiance in lux.
     pub ambient_intensity: f32,
     /// The exposure bias in stops.
     pub exposure_bias: f32,

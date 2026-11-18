@@ -28,7 +28,7 @@ fn indirect(b: &InteriorBlend, sky: f32, probe: f32) -> f32 {
     b.sky * sky + b.probes.iter().map(|&(_, w)| w).sum::<f32>() * probe
 }
 
-// Groundwork for ENG-REN-003: tagged once the GPU passes draw it.
+// req: ENG-REN-003
 #[test]
 fn a_volume_with_zero_ambient_leaves_its_floor_under_one_percent_of_outside() {
     // A sealed 6 x 3 x 6 m room; its volume reaches the margin beyond walls, floor, and ceiling.
@@ -65,7 +65,7 @@ fn reflections_fade_monotonically_over_the_margin_to_the_probe_alone() {
     assert!(ambient.sky > 0.0 && ambient.sky < 1.0, "ambient fades too");
 }
 
-// Groundwork for ENG-REN-073: tagged once the GPU passes draw it.
+// req: ENG-REN-073
 #[test]
 fn the_smaller_of_overlapping_volumes_applies_and_fades_toward_the_larger() {
     let mut scene = Scene::new();
@@ -86,7 +86,7 @@ fn the_smaller_of_overlapping_volumes_applies_and_fades_toward_the_larger() {
     }
 }
 
-// Groundwork for ENG-REN-073: tagged once the GPU passes draw it.
+// req: ENG-REN-073
 #[test]
 fn a_partial_overlap_and_equal_boxes_pick_the_winner_by_size_then_entry_then_index() {
     let mut scene = Scene::new();

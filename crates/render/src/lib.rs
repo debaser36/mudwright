@@ -3,8 +3,9 @@
 //! the per-frame limits of ENG-REN's Render API, the texture residency policy, the sun's and
 //! moon's paths, the graphics settings, the present thread, the GPU device with its memory
 //! count and frames in flight, the mesh asset kind with its glTF import, the frame targets
-//! with post-processing, the assignment of lights, decals, and interior volumes to the
-//! view's clusters, the interior volumes' blend at a point, and exposure adaptation.
+//! with post-processing, scenery blocks with their clusters, the assignment of lights,
+//! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
+//! point, and exposure adaptation.
 
 pub mod cluster;
 pub mod exposure;
@@ -18,6 +19,7 @@ pub mod prepare;
 pub mod present;
 pub mod residency;
 pub mod scene;
+pub mod scenery;
 pub mod settings;
 pub mod shadow;
 pub mod sky;
@@ -65,6 +67,9 @@ pub use residency::{
 pub use scene::{
     Decal, DecalHandle, InstanceHandle, InteriorVolume, LightHandle, LightShape, LocalLight,
     MeshHandle, MeshInfo, MeshInstance, Scene, VolumeHandle,
+};
+pub use scenery::{
+    MAX_CLUSTER_OBJECTS, SceneryBlock, SceneryHandle, SceneryObject, split_clusters,
 };
 pub use settings::{
     AntiAliasing, GraphicsSettings, MAX_RENDER_SCALE, MIN_RENDER_SCALE, OptionError, Options,

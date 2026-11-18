@@ -7,6 +7,7 @@ use mudwright_core::math::{Affine3A, Quat, Vec3};
 use mudwright_core::{Handle, HandleAllocator};
 
 use crate::frame::FrameInputs;
+use crate::scenery::{BlockState, ClusterHandle, ClusterKind, ClusterState, SceneryKind};
 use crate::sky::{SkyParams, TimeOfDay, Weather};
 use crate::view::{Camera, Sphere};
 use crate::warn::Latch;
@@ -204,6 +205,8 @@ pub(crate) struct InstanceState {
     pub(crate) desc: MeshInstance,
     /// The level of detail it was last drawn at (ENG-REN-015).
     pub(crate) lod: u8,
+    /// The scenery cluster it belongs to; none for an instance added on its own.
+    pub(crate) cluster: Option<ClusterHandle>,
 }
 
 /// A decal with its run-time state.
@@ -234,6 +237,8 @@ pub struct Scene {
     pub(crate) lights: Slots<LightKind, LocalLight>,
     pub(crate) decals: Slots<DecalKind, DecalState>,
     pub(crate) volumes: Slots<VolumeKind, InteriorVolume>,
+    pub(crate) clusters: Slots<ClusterKind, ClusterState>,
+    pub(crate) scenery: Slots<SceneryKind, BlockState>,
     pub(crate) next_spawn: u64,
     /// The main view's camera.
     pub camera: Camera,
@@ -270,6 +275,8 @@ impl Scene {
             lights: Slots::new(),
             decals: Slots::new(),
             volumes: Slots::new(),
+            clusters: Slots::new(),
+            scenery: Slots::new(),
             next_spawn: 0,
             camera: Camera::default(),
             view_distance: f32::INFINITY,
@@ -291,16 +298,37 @@ impl Scene {
 
     /// Adds a mesh instance.
     pub fn add_instance(&mut self, desc: MeshInstance) -> InstanceHandle {
-        self.instances.insert(InstanceState { desc, lod: 0 })
+        self.insert_instance(desc, None)
     }
 
-    /// Replaces a mesh instance's data, keeping its level of detail. False for a stale handle.
+    pub(crate) fn insert_instance(
+        &mut self,
+        desc: MeshInstance,
+        cluster: Option<ClusterHandle>,
+    ) -> InstanceHandle {
+        self.instances.insert(InstanceState {
+            desc,
+            lod: 0,
+            cluster,
+        })
+    }
+
+    /// Replaces a mesh instance's data, keeping its level of detail. False for a stale handle
+    /// and for an instance of a scenery block, which changes only with its block.
     pub fn update_instance(&mut self, h: InstanceHandle, desc: MeshInstance) -> bool {
-        self.instances.get_mut(h).map(|s| s.desc = desc).is_some()
+        self.instances
+            .get_mut(h)
+            .filter(|s| s.cluster.is_none())
+            .map(|s| s.desc = desc)
+            .is_some()
     }
 
-    /// Removes a mesh instance. False for a stale handle.
+    /// Removes a mesh instance. False for a stale handle and for an instance of a scenery
+    /// block, which goes only with its block.
     pub fn remove_instance(&mut self, h: InstanceHandle) -> bool {
+        if self.instances.get(h).is_none_or(|s| s.cluster.is_some()) {
+            return false;
+        }
         self.instances.remove(h).is_some()
     }
 

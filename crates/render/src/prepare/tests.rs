@@ -60,7 +60,6 @@ fn stop_distance(scene: &mut Scene, h: InstanceHandle, settings: &GraphicsSettin
     }
 }
 
-// Main-view part of ENG-REN-012; tagged once scenery clusters exist.
 #[test]
 fn objects_behind_the_camera_get_no_main_view_draw() {
     let mut scene = Scene::new();

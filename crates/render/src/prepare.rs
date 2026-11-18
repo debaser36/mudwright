@@ -63,6 +63,8 @@ pub struct Draw {
 pub struct DrawStats {
     /// Primitive draws in the main view.
     pub main_view_draws: u32,
+    /// Scenery clusters the main view culled as a whole.
+    pub clusters_culled: u32,
     /// Primitive draws in shadow maps, cascades and local lights together.
     pub shadow_draws: u32,
     /// Skinned instances drawn in their bind pose.
@@ -113,7 +115,7 @@ pub struct Prepared {
 }
 
 /// The sphere of a mesh's bounds under a transform.
-fn world_sphere(bounds: Sphere, t: &Affine3A) -> Sphere {
+pub(crate) fn world_sphere(bounds: Sphere, t: &Affine3A) -> Sphere {
     let m = t.matrix3;
     let scale = m
         .x_axis
@@ -235,6 +237,12 @@ impl Scene {
     ) {
         let eye = self.camera.position;
         let fov_y = self.camera.fov_y;
+        let mut clusters_culled = 0;
+        for (_, c) in self.clusters.iter_mut() {
+            c.in_view = frustum.intersects(c.sphere);
+            clusters_culled += usize::from(!c.in_view);
+        }
+        out.stats.clusters_culled = count(clusters_culled);
         let mut candidates = Vec::new();
         for (h, state) in self.instances.iter_mut() {
             let Some(mesh) = self.meshes.get(state.desc.mesh) else {
@@ -251,7 +259,11 @@ impl Scene {
             if distance > max {
                 continue;
             }
-            let main = frustum.intersects(sphere);
+            let cluster_in_view = state
+                .cluster
+                .and_then(|c| self.clusters.get(c))
+                .is_none_or(|c| c.in_view);
+            let main = cluster_in_view && frustum.intersects(sphere);
             let casts = state.desc.casts_shadows
                 && (shadows.cascades.iter().any(|c| c.reaches(sphere))
                     || shadows.lights.iter().any(|&(_, l)| overlaps(l, sphere)));

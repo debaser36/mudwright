@@ -163,6 +163,7 @@ impl MeshData {
                 radius: (self.bounds_max - center).length(),
             },
             levels: u8::try_from(levels.unwrap_or(1).max(1)).unwrap_or(u8::MAX),
+            parts: u16::try_from(self.primitives.len().max(1)).unwrap_or(u16::MAX),
         }
     }
 

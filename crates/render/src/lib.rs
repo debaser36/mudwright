@@ -17,6 +17,7 @@ pub mod present;
 pub mod residency;
 pub mod scene;
 pub mod settings;
+pub mod shadow;
 pub mod sky;
 pub mod view;
 mod warn;
@@ -61,6 +62,7 @@ pub use settings::{
     AntiAliasing, GraphicsSettings, MAX_RENDER_SCALE, MIN_RENDER_SCALE, OptionError, Options,
     Preset, TextureQuality, VSYNC,
 };
+pub use shadow::{Cascade, SHADOW_DISTANCE, SHADOW_SWAP, ShadowedLight, cascade_slices};
 pub use sky::{
     Body, ColorGrading, DirectionalLight, LIGHT_FADE, SkyParams, SkyState, SunSide, TimeOfDay,
     Weather,

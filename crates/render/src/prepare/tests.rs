@@ -5,6 +5,7 @@ use mudwright_core::math::{Affine3A, Quat, Vec3, Vec4};
 use super::*;
 use crate::frame::{Particle, PreviewInstance, PreviewLight, RibbonPoint};
 use crate::scene::{Decal, InteriorVolume, LightShape, LocalLight, MeshInfo, MeshInstance};
+use crate::sky::TimeOfDay;
 use crate::view::Camera;
 use crate::{LOD_THRESHOLDS, MeshHandle, PreviewRefused};
 
@@ -17,6 +18,7 @@ fn cube(scene: &mut Scene, side: f32, levels: u8) -> MeshHandle {
             radius: side * 3f32.sqrt() * 0.5,
         },
         levels,
+        parts: 1,
     })
 }
 
@@ -27,6 +29,7 @@ fn instance(mesh: MeshHandle, at: Vec3) -> MeshInstance {
         max_draw_distance: None,
         casts_shadows: true,
         skinned: false,
+        hidden: Arc::from([]),
     }
 }
 
@@ -45,11 +48,11 @@ fn drawn(scene: &mut Scene, settings: &GraphicsSettings) -> bool {
 
 /// The distance at which a single instance stops being drawn, searched in 1 cm steps.
 fn stop_distance(scene: &mut Scene, h: InstanceHandle, settings: &GraphicsSettings) -> f32 {
-    let mut desc = *scene.instance(h).unwrap();
+    let mut desc = scene.instance(h).unwrap().clone();
     let mut d = 1.0;
     loop {
         desc.transform = Affine3A::from_translation(ahead(d));
-        scene.update_instance(h, desc);
+        scene.update_instance(h, desc.clone());
         if !drawn(scene, settings) {
             return d;
         }
@@ -74,27 +77,35 @@ fn objects_behind_the_camera_get_no_main_view_draw() {
     assert_eq!(p.main[0].instance, front);
 }
 
-// Main-view part of ENG-REN-055; tagged once shadow passes exist.
+// req: ENG-REN-055
 #[test]
-fn nothing_is_drawn_beyond_the_scaled_maximum_draw_distance() {
-    let mut scene = Scene::new();
+fn no_pass_draws_beyond_the_scaled_maximum_draw_distance() {
+    let mut scene = noon();
     let mesh = cube(&mut scene, 1.0, 1);
     let mut desc = instance(mesh, Vec3::ZERO);
     desc.max_draw_distance = Some(50.0);
-    let h = scene.add_instance(desc);
+    let h = scene.add_instance(desc.clone());
     for (scale, max) in [(100, 50.0), (60, 30.0)] {
         let settings = GraphicsSettings {
             draw_distance: scale,
             ..GraphicsSettings::default()
         };
-        for (d, expected) in [(max - 1.0, true), (max + 1.0, false)] {
+        for (d, expected) in [(max - 1.0, 1), (max + 1.0, 0)] {
             desc.transform = Affine3A::from_translation(ahead(d));
-            scene.update_instance(h, desc);
-            assert_eq!(
-                drawn(&mut scene, &settings),
-                expected,
-                "scale {scale}, {d} m"
-            );
+            scene.update_instance(h, desc.clone());
+            let torch = scene.add_light(torch(ahead(d) + Vec3::Y));
+            let p = scene.prepare(ASPECT, &settings);
+            let at = format!("scale {scale}, {d} m");
+            assert_eq!(p.shadowed_lights.len(), 1, "{at}");
+            assert_eq!(p.shadowed_lights[0].light, torch, "{at}");
+            assert_eq!(p.stats.main_view_draws, expected, "{at}");
+            assert_eq!(p.shadowed_lights[0].draws.len() as u32, expected, "{at}");
+            let in_cascades: usize = p.cascades.iter().map(|c| c.draws.len()).sum();
+            assert_eq!(in_cascades > 0, expected == 1, "{at}");
+            if expected == 0 {
+                assert_eq!(p.stats.shadow_draws, 0, "{at}");
+            }
+            scene.remove_light(torch);
         }
     }
 }
@@ -127,7 +138,7 @@ fn the_default_draw_distance_follows_the_bounding_radius() {
 /// Moves a 4-level mesh from `from` to `to` meters in 1 cm steps and returns the screen
 /// fractions at which its level changed, with the new level.
 fn sweep(scene: &mut Scene, h: InstanceHandle, from: f32, to: f32) -> Vec<(f32, u8)> {
-    let mut desc = *scene.instance(h).unwrap();
+    let mut desc = scene.instance(h).unwrap().clone();
     let radius = 3f32.sqrt() * 0.5;
     let steps = ((to - from).abs() * 100.0) as u32;
     let mut level = None;
@@ -135,7 +146,7 @@ fn sweep(scene: &mut Scene, h: InstanceHandle, from: f32, to: f32) -> Vec<(f32, 
     for i in 0..=steps {
         let d = from + (to - from) * i as f32 / steps as f32;
         desc.transform = Affine3A::from_translation(ahead(d));
-        scene.update_instance(h, desc);
+        scene.update_instance(h, desc.clone());
         let lod = prepare(scene).main[0].lod;
         if level.is_some_and(|l| l != lod) {
             switches.push((lod::screen_fraction(radius, d, scene.camera.fov_y), lod));
@@ -152,7 +163,7 @@ fn levels_switch_at_their_screen_fractions_with_hysteresis() {
     let mesh = cube(&mut scene, 1.0, 4);
     let mut desc = instance(mesh, ahead(1.0));
     desc.max_draw_distance = Some(1_000.0);
-    let h = scene.add_instance(desc);
+    let h = scene.add_instance(desc.clone());
     let close = |got: f32, want: f32| (got - want).abs() <= want * 0.05;
 
     let away = sweep(&mut scene, h, 1.0, 40.0);
@@ -176,13 +187,13 @@ fn a_mesh_held_at_a_switching_distance_changes_level_at_most_once() {
     let mesh = cube(&mut scene, 1.0, 4);
     let mut desc = instance(mesh, Vec3::ZERO);
     desc.max_draw_distance = Some(1_000.0);
-    let h = scene.add_instance(desc);
+    let h = scene.add_instance(desc.clone());
     let radius = 3f32.sqrt() * 0.5;
     let half = (scene.camera.fov_y * 0.5).tan();
     for threshold in LOD_THRESHOLDS {
         let d = radius / (threshold * half);
         desc.transform = Affine3A::from_translation(ahead(d));
-        scene.update_instance(h, desc);
+        scene.update_instance(h, desc.clone());
         let mut level = prepare(&mut scene).main[0].lod;
         let mut changes = 0;
         // Seeded jitter of the camera within ±1 cm.
@@ -316,7 +327,7 @@ fn beyond_64_volumes_in_view_the_farthest_are_left_out() {
     assert_eq!(p.warnings.len(), 1);
 }
 
-// Main-view part of ENG-REN-078; tagged once shadow cascades exist.
+// req: ENG-REN-078
 #[test]
 fn beyond_256_skinned_instances_the_farthest_are_drawn_in_their_bind_pose() {
     let mut scene = Scene::new();
@@ -325,7 +336,7 @@ fn beyond_256_skinned_instances_the_farthest_are_drawn_in_their_bind_pose() {
     for i in 0..260 {
         let mut desc = instance(mesh, spot(i));
         desc.skinned = true;
-        let h = scene.add_instance(desc);
+        let h = scene.add_instance(desc.clone());
         if i >= 256 {
             far.push(h);
         }
@@ -433,4 +444,217 @@ fn preview_views_beyond_four_are_refused_and_oversized_ones_trimmed() {
     let p = prepare(&mut scene);
     assert_eq!(p.previews[0].size, [512, 512]);
     assert_eq!(p.warnings.len(), 1);
+}
+
+/// A scene at in-game noon, when the sun is the directional light.
+fn noon() -> Scene {
+    let mut scene = Scene::new();
+    scene.time = TimeOfDay {
+        day: 0,
+        fraction: 0.5,
+    };
+    scene
+}
+
+/// A shadow-casting torch with a 5 m range.
+fn torch(at: Vec3) -> LocalLight {
+    LocalLight {
+        casts_shadows: true,
+        ..light(at, 100.0, "dungeon")
+    }
+}
+
+fn skinned(mesh: MeshHandle, at: Vec3) -> MeshInstance {
+    MeshInstance {
+        skinned: true,
+        ..instance(mesh, at)
+    }
+}
+
+/// The instances drawn in their bind pose in a list of draws, sorted.
+fn in_bind_pose(draws: &[Draw]) -> Vec<InstanceHandle> {
+    let mut v: Vec<_> = draws
+        .iter()
+        .filter(|d| d.bind_pose)
+        .map(|d| d.instance)
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+// req: ENG-REN-078
+#[test]
+fn the_skinned_limit_counts_shadow_casters_behind_the_camera() {
+    let mut scene = noon();
+    let mesh = cube(&mut scene, 1.0, 1);
+    for i in 0..250 {
+        scene.add_instance(skinned(mesh, spot(i)));
+    }
+    let mut behind = Vec::new();
+    for i in 0..10u8 {
+        let at = Vec3::new(0.0, 0.0, 40.0 + f32::from(i));
+        behind.push(scene.add_instance(skinned(mesh, at)));
+    }
+    let p = prepare(&mut scene);
+    assert_eq!(p.main.len(), 250);
+    assert!(
+        in_bind_pose(&p.main).is_empty(),
+        "the farthest are behind the camera"
+    );
+    let far = behind[6..].to_vec();
+    let cast: Vec<Draw> = p.cascades.iter().flat_map(|c| c.draws.clone()).collect();
+    for &h in &behind {
+        assert!(
+            cast.iter().any(|d| d.instance == h),
+            "behind, inside a cascade"
+        );
+    }
+    assert_eq!(in_bind_pose(&cast), far);
+    assert_eq!(p.stats.bind_pose, 4);
+    assert_eq!(p.warnings.len(), 1);
+}
+
+// req: ENG-REN-076
+#[test]
+fn hidden_parts_are_drawn_in_no_pass() {
+    let mut scene = noon();
+    let body = scene.add_mesh(MeshInfo {
+        bounds: Sphere {
+            center: Vec3::ZERO,
+            radius: 1.0,
+        },
+        levels: 1,
+        parts: 3,
+    });
+    const FOREARM: u16 = 1;
+    let mut desc = instance(body, ahead(5.0));
+    desc.hidden = Arc::from([FOREARM]);
+    let h = scene.add_instance(desc);
+    let other = scene.add_instance(instance(body, ahead(5.0) + Vec3::X * 2.0));
+    scene.add_light(torch(ahead(5.0) + Vec3::Y * 2.0));
+    let p = prepare(&mut scene);
+    let parts = |draws: &[Draw], of: InstanceHandle| {
+        let mut v: Vec<u16> = draws
+            .iter()
+            .filter(|d| d.instance == of)
+            .map(|d| d.part)
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    let mut passes = vec![p.main.clone()];
+    passes.extend(p.cascades.iter().map(|c| c.draws.clone()));
+    passes.extend(p.shadowed_lights.iter().map(|l| l.draws.clone()));
+    assert_eq!(passes.len(), 6, "main, 4 cascades, 1 shadowed light");
+    let mut shadow_passes_with_it = 0;
+    for draws in &passes {
+        let mine = parts(draws, h);
+        assert!(!mine.contains(&FOREARM), "{mine:?}");
+        if !mine.is_empty() {
+            assert_eq!(mine, [0, 2]);
+            assert_eq!(parts(draws, other), [0, 1, 2]);
+            shadow_passes_with_it += 1;
+        }
+    }
+    assert!(shadow_passes_with_it >= 3, "main, a cascade, and the torch");
+}
+
+// The selection's part of ENG-REN-005; tagged once the GPU shadow passes draw the maps.
+#[test]
+fn the_n_nearest_marked_lights_in_view_cast_shadows() {
+    let mut scene = Scene::new();
+    let mesh = cube(&mut scene, 1.0, 1);
+    scene.add_instance(instance(mesh, ahead(9.0)));
+    // 6 marked torches at 4, 6, ..., 14 m; one unmarked light nearer than all of them.
+    let torches: Vec<_> = (0..6u8)
+        .map(|i| scene.add_light(torch(ahead(4.0 + 2.0 * f32::from(i)))))
+        .collect();
+    scene.add_light(light(ahead(2.0), 100.0, "dungeon"));
+    let shadowed = |scene: &mut Scene, n: u8| {
+        let s = GraphicsSettings {
+            shadowed_local_lights: n,
+            ..GraphicsSettings::default()
+        };
+        let p = scene.prepare(ASPECT, &s);
+        for l in &p.shadowed_lights {
+            assert!(
+                !l.draws.is_empty(),
+                "the occluder is in every torch's range"
+            );
+        }
+        let mut v: Vec<_> = p.shadowed_lights.iter().map(|l| l.light).collect();
+        v.sort();
+        v
+    };
+    for n in [4u8, 2, 0] {
+        assert_eq!(
+            shadowed(&mut scene, n),
+            torches[..usize::from(n)],
+            "N = {n}"
+        );
+    }
+    assert_eq!(shadowed(&mut scene, 4), torches[..4]);
+    // Facing the other way from 18 m, the far 4 are nearest, each by more than 10 %.
+    scene.camera.position = ahead(18.0);
+    scene.camera.rotation = Quat::from_rotation_y(std::f32::consts::PI);
+    assert_eq!(shadowed(&mut scene, 4), torches[2..], "within one frame");
+}
+
+// The selection's part of ENG-REN-005; tagged once the GPU shadow passes draw the maps.
+#[test]
+fn a_shadowed_light_keeps_its_shadow_until_another_is_10_percent_nearer() {
+    let one = GraphicsSettings {
+        shadowed_local_lights: 1,
+        ..GraphicsSettings::default()
+    };
+    let first = |scene: &mut Scene| scene.prepare(ASPECT, &one).shadowed_lights[0].light;
+    // Without a light that cast shadows before, the nearest wins.
+    let mut scene = Scene::new();
+    scene.add_light(torch(ahead(5.0)));
+    let c = scene.add_light(torch(ahead(4.6)));
+    assert_eq!(first(&mut scene), c);
+
+    let mut scene = Scene::new();
+    let b = scene.add_light(torch(ahead(5.0)));
+    assert_eq!(first(&mut scene), b);
+    let c = scene.add_light(torch(ahead(4.6)));
+    assert_eq!(first(&mut scene), b, "8 % nearer");
+    assert_eq!(first(&mut scene), b, "and in the next frame");
+    scene.remove_light(c);
+    let c = scene.add_light(torch(ahead(4.4)));
+    assert_eq!(first(&mut scene), c, "12 % nearer");
+}
+
+// The culling part of ENG-REN-004 and ENG-REN-041; tagged once the GPU shadow passes draw.
+#[test]
+fn a_caster_behind_the_camera_casts_into_a_cascade_like_one_in_front() {
+    let mut scene = noon();
+    let tree = cube(&mut scene, 2.0, 1);
+    let behind = scene.add_instance(instance(tree, Vec3::new(0.0, 0.0, 20.0)));
+    let front = scene.add_instance(instance(tree, ahead(20.0)));
+    let mut far = instance(tree, Vec3::new(0.0, 0.0, 40.0));
+    far.max_draw_distance = Some(30.0);
+    let far = scene.add_instance(far);
+    let p = prepare(&mut scene);
+    assert_eq!(p.cascades.len(), 4);
+    assert!(p.sky.light.is_some());
+    assert_eq!(
+        p.main.iter().map(|d| d.instance).collect::<Vec<_>>(),
+        [front]
+    );
+    let cascades_of = |h: InstanceHandle| -> Vec<usize> {
+        p.cascades
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.draws.iter().any(|d| d.instance == h))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    assert!(!cascades_of(behind).is_empty());
+    assert!(
+        cascades_of(front).contains(&3),
+        "20 m lies in the 12-43 m slice"
+    );
+    assert!(cascades_of(far).is_empty(), "beyond its draw distance");
 }

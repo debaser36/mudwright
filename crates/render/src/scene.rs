@@ -40,10 +40,12 @@ pub struct MeshInfo {
     pub bounds: Sphere,
     /// Its levels of detail, the full mesh included; at least 1.
     pub levels: u8,
+    /// Its primitives, each drawn on its own; at least 1.
+    pub parts: u16,
 }
 
 /// A mesh instance.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshInstance {
     /// The mesh it draws.
     pub mesh: MeshHandle,
@@ -55,6 +57,8 @@ pub struct MeshInstance {
     pub casts_shadows: bool,
     /// Whether it is skinned, which counts it against [`crate::MAX_SKINNED`].
     pub skinned: bool,
+    /// The primitives of its mesh that no pass draws, by index (ENG-REN-076).
+    pub hidden: Arc<[u16]>,
 }
 
 /// The shape of a local light.
@@ -241,6 +245,8 @@ pub struct Scene {
     pub(crate) latches: Latches,
     /// Areas already warned about for too many lights in view (ENG-REN-044).
     pub(crate) light_areas_warned: Vec<Arc<str>>,
+    /// The local lights that cast shadows last frame (ENG-REN-005).
+    pub(crate) shadowed: Vec<LightHandle>,
 }
 
 impl Default for Scene {
@@ -267,6 +273,7 @@ impl Scene {
             frame: FrameInputs::default(),
             latches: Latches::default(),
             light_areas_warned: Vec::new(),
+            shadowed: Vec::new(),
         }
     }
 

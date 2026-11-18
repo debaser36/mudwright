@@ -1,8 +1,10 @@
 //! Frame preparation on the CPU: what each pass draws this frame. Culls against the view
-//! frustum and maximum draw distances, picks levels of detail, and applies the per-frame
-//! limits of ENG-REN's Render API, Lighting, and Decals.
+//! frustum, the shadow views' volumes, and maximum draw distances, picks levels of detail and
+//! shadowed lights, and applies the per-frame limits of ENG-REN's Render API, Lighting, and
+//! Decals.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use mudwright_core::math::{Affine3A, Vec3};
 
@@ -10,6 +12,7 @@ use crate::frame::{ParticleBatch, PreviewView, RibbonBatch};
 use crate::lod;
 use crate::scene::{DecalHandle, InstanceHandle, LightHandle, Scene, VolumeHandle, box_sphere};
 use crate::settings::GraphicsSettings;
+use crate::shadow::{Cascade, SHADOW_SWAP, ShadowedLight, cascade_slices};
 use crate::sky::{SkyState, Weather};
 use crate::view::{Frustum, Sphere};
 use crate::warn::warn;
@@ -42,11 +45,13 @@ pub fn reach(intensity: f32, light: Vec3, at: Vec3) -> f32 {
     intensity / light.distance_squared(at).max(0.25)
 }
 
-/// One mesh instance drawn in the main view.
+/// One primitive of a mesh instance drawn in a pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Draw {
     /// The instance.
     pub instance: InstanceHandle,
+    /// The primitive of its mesh.
+    pub part: u16,
     /// Its level of detail, 0 being the full mesh.
     pub lod: u8,
     /// Drawn in its bind pose, without skinning (ENG-REN-078).
@@ -56,8 +61,10 @@ pub struct Draw {
 /// Render's draw statistics for one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrawStats {
-    /// Mesh instances drawn in the main view.
+    /// Primitive draws in the main view.
     pub main_view_draws: u32,
+    /// Primitive draws in shadow maps, cascades and local lights together.
+    pub shadow_draws: u32,
     /// Skinned instances drawn in their bind pose.
     pub bind_pose: u32,
     /// Local lights in view left out.
@@ -77,8 +84,12 @@ pub struct DrawStats {
 /// What the frame's passes draw.
 #[derive(Debug, Default)]
 pub struct Prepared {
-    /// Mesh instances in the main view, in the scene's order.
+    /// Primitives drawn in the main view, in the scene's order.
     pub main: Vec<Draw>,
+    /// The directional light's cascades, near to far; none without a directional light.
+    pub cascades: Vec<Cascade>,
+    /// The shadowed local lights (ENG-REN-005).
+    pub shadowed_lights: Vec<ShadowedLight>,
     /// Local lights in view, at most [`MAX_LIGHTS_IN_VIEW`].
     pub lights: Vec<LightHandle>,
     /// Decals in view, at most [`MAX_DECALS_IN_VIEW`].
@@ -115,6 +126,52 @@ fn world_sphere(bounds: Sphere, t: &Affine3A) -> Sphere {
     }
 }
 
+/// A count as a statistic.
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Whether two spheres overlap.
+fn overlaps(a: Sphere, b: Sphere) -> bool {
+    a.center.distance(b.center) <= a.radius + b.radius
+}
+
+/// The frame's shadow views, with each shadowed light's range sphere.
+struct ShadowViews {
+    cascades: Vec<Cascade>,
+    lights: Vec<(ShadowedLight, Sphere)>,
+}
+
+/// A mesh instance within its draw distance that some pass draws.
+struct Candidate {
+    instance: InstanceHandle,
+    sphere: Sphere,
+    distance: f32,
+    lod: u8,
+    parts: u16,
+    hidden: Arc<[u16]>,
+    skinned: bool,
+    /// In the main view's frustum.
+    main: bool,
+    /// Casting into some shadow view.
+    casts: bool,
+    bind_pose: bool,
+}
+
+impl Candidate {
+    /// One draw per primitive that isn't hidden (ENG-REN-076).
+    fn push_draws(&self, list: &mut Vec<Draw>) {
+        for part in (0..self.parts).filter(|p| !self.hidden.contains(p)) {
+            list.push(Draw {
+                instance: self.instance,
+                part,
+                lod: self.lod,
+                bind_pose: self.bind_pose,
+            });
+        }
+    }
+}
+
 /// Orders by a float key, then by handle, so that ties resolve the same way every run.
 fn by<K: Ord + Copy>(a: (K, f32), b: (K, f32)) -> Ordering {
     a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))
@@ -139,8 +196,14 @@ impl Scene {
 
         let frustum = Frustum::new(&self.camera, aspect);
         let eye = self.camera.position;
-        self.prepare_instances(&frustum, settings, &mut out);
         self.prepare_lights(&frustum, eye, &mut out);
+        let mut shadows = ShadowViews {
+            cascades: self.cascades(aspect, settings, &out.sky),
+            lights: self.shadowed_lights(eye, settings.shadowed_local_lights, &out.lights),
+        };
+        self.prepare_instances(&frustum, &mut shadows, settings, &mut out);
+        out.cascades = shadows.cascades;
+        out.shadowed_lights = shadows.lights.into_iter().map(|(l, _)| l).collect();
         self.prepare_decals(&frustum, eye, &mut out);
         self.prepare_volumes(&frustum, eye, &mut out);
 
@@ -160,12 +223,19 @@ impl Scene {
         out
     }
 
-    /// Main-view draws: frustum and draw distance culling, levels of detail, and the skinned
-    /// instance limit.
-    fn prepare_instances(&mut self, frustum: &Frustum, s: &GraphicsSettings, out: &mut Prepared) {
+    /// Every pass's mesh draws: draw distance culling, the main view's frustum, the shadow
+    /// views' own volumes, levels of detail, hidden parts, and the skinned instance limit over
+    /// all passes.
+    fn prepare_instances(
+        &mut self,
+        frustum: &Frustum,
+        shadows: &mut ShadowViews,
+        s: &GraphicsSettings,
+        out: &mut Prepared,
+    ) {
         let eye = self.camera.position;
         let fov_y = self.camera.fov_y;
-        let mut skinned = Vec::new();
+        let mut candidates = Vec::new();
         for (h, state) in self.instances.iter_mut() {
             let Some(mesh) = self.meshes.get(state.desc.mesh) else {
                 continue;
@@ -178,35 +248,145 @@ impl Scene {
                 s.draw_distance_scale(),
                 self.view_distance,
             );
-            if distance > max || !frustum.intersects(sphere) {
+            if distance > max {
+                continue;
+            }
+            let main = frustum.intersects(sphere);
+            let casts = state.desc.casts_shadows
+                && (shadows.cascades.iter().any(|c| c.reaches(sphere))
+                    || shadows.lights.iter().any(|&(_, l)| overlaps(l, sphere)));
+            if !main && !casts {
                 continue;
             }
             let fraction = lod::screen_fraction(sphere.radius, distance, fov_y);
             state.lod = lod::select(state.lod, mesh.levels, fraction);
-            if state.desc.skinned {
-                skinned.push((out.main.len(), distance));
-            }
-            out.main.push(Draw {
+            candidates.push(Candidate {
                 instance: h,
+                sphere,
+                distance,
                 lod: state.lod,
+                parts: mesh.parts.max(1),
+                hidden: state.desc.hidden.clone(),
+                skinned: state.desc.skinned,
+                main,
+                casts,
                 bind_pose: false,
             });
         }
-        if skinned.len() > MAX_SKINNED {
-            let n = skinned.len();
-            skinned.sort_by(|&a, &b| by(b, a));
-            for &(i, _) in &skinned[..n - MAX_SKINNED] {
-                out.main[i].bind_pose = true;
+        self.limit_skinned(&mut candidates, out);
+
+        for c in &candidates {
+            if c.main {
+                c.push_draws(&mut out.main);
             }
-            out.stats.bind_pose = u32::try_from(n - MAX_SKINNED).unwrap_or(u32::MAX);
-            self.latches.skinned.hit(&mut out.warnings, || {
-                format!(
-                    "{n} skinned instances drawn; the {} farthest are drawn in their bind pose",
-                    n - MAX_SKINNED
-                )
-            });
+            if !c.casts {
+                continue;
+            }
+            for cascade in &mut shadows.cascades {
+                if cascade.reaches(c.sphere) {
+                    c.push_draws(&mut cascade.draws);
+                }
+            }
+            for (light, range) in &mut shadows.lights {
+                if overlaps(*range, c.sphere) {
+                    c.push_draws(&mut light.draws);
+                }
+            }
         }
-        out.stats.main_view_draws = u32::try_from(out.main.len()).unwrap_or(u32::MAX);
+        out.stats.main_view_draws = count(out.main.len());
+        let shadow_draws = shadows
+            .cascades
+            .iter()
+            .map(|c| c.draws.len())
+            .sum::<usize>()
+            + shadows
+                .lights
+                .iter()
+                .map(|(l, _)| l.draws.len())
+                .sum::<usize>();
+        out.stats.shadow_draws = count(shadow_draws);
+    }
+
+    /// Beyond [`MAX_SKINNED`] skinned instances drawn in any pass, the farthest from the
+    /// camera are drawn in their bind pose in every pass (ENG-REN-078).
+    fn limit_skinned(&mut self, candidates: &mut [Candidate], out: &mut Prepared) {
+        let mut skinned: Vec<_> = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.skinned)
+            .map(|(i, c)| (i, c.distance))
+            .collect();
+        let n = skinned.len();
+        if n <= MAX_SKINNED {
+            return;
+        }
+        skinned.sort_by(|&a, &b| by(b, a));
+        for &(i, _) in &skinned[..n - MAX_SKINNED] {
+            candidates[i].bind_pose = true;
+        }
+        out.stats.bind_pose = count(n - MAX_SKINNED);
+        self.latches.skinned.hit(&mut out.warnings, || {
+            format!(
+                "{n} skinned instances drawn; the {} farthest are drawn in their bind pose",
+                n - MAX_SKINNED
+            )
+        });
+    }
+
+    /// The directional light's cascades, or none without a directional light.
+    fn cascades(&self, aspect: f32, s: &GraphicsSettings, sky: &SkyState) -> Vec<Cascade> {
+        let Some(light) = sky.light else {
+            return Vec::new();
+        };
+        let n = s.shadow_cascades.clamp(1, 4);
+        cascade_slices(n, self.camera.near, self.camera.far)
+            .into_iter()
+            .map(|slice| Cascade::new(&self.camera, aspect, slice, light.toward))
+            .collect()
+    }
+
+    /// The shadowed local lights: of the marked lights in view, the N nearest to the camera,
+    /// where a light that cast shadows last frame keeps them until another is nearer than
+    /// [`SHADOW_SWAP`] of its distance (ENG-REN-005).
+    fn shadowed_lights(
+        &mut self,
+        eye: Vec3,
+        n: u8,
+        lights: &[LightHandle],
+    ) -> Vec<(ShadowedLight, Sphere)> {
+        let mut marked: Vec<_> = lights
+            .iter()
+            .filter_map(|&h| {
+                let l = self.lights.get(h).filter(|l| l.casts_shadows)?;
+                let d = l.position.distance(eye);
+                let key = if self.shadowed.contains(&h) {
+                    d * SHADOW_SWAP
+                } else {
+                    d
+                };
+                Some((h, key))
+            })
+            .collect();
+        marked.sort_by(|&a, &b| by(a, b));
+        marked.truncate(usize::from(n));
+        self.shadowed = marked.iter().map(|&(h, _)| h).collect();
+        marked
+            .into_iter()
+            .filter_map(|(h, _)| {
+                let l = self.lights.get(h)?;
+                let range = Sphere {
+                    center: l.position,
+                    radius: l.range,
+                };
+                Some((
+                    ShadowedLight {
+                        light: h,
+                        draws: Vec::new(),
+                    },
+                    range,
+                ))
+            })
+            .collect()
     }
 
     /// Lights in view, ranked by reach at the camera beyond the limit (ENG-REN-044).

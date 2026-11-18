@@ -28,7 +28,7 @@ fn indirect(b: &InteriorBlend, sky: f32, probe: f32) -> f32 {
     b.sky * sky + b.probes.iter().map(|&(_, w)| w).sum::<f32>() * probe
 }
 
-// req: ENG-REN-003
+// Groundwork for ENG-REN-003: tagged once the GPU passes draw it.
 #[test]
 fn a_volume_with_zero_ambient_leaves_its_floor_under_one_percent_of_outside() {
     // A sealed 6 x 3 x 6 m room; its volume reaches the margin beyond walls, floor, and ceiling.
@@ -45,7 +45,7 @@ fn a_volume_with_zero_ambient_leaves_its_floor_under_one_percent_of_outside() {
     assert!(lit(&inside) < 0.01 * lit(&outside), "{inside:?}");
 }
 
-// req: ENG-REN-072
+// Groundwork for ENG-REN-072: tagged once the GPU passes draw it.
 #[test]
 fn reflections_fade_monotonically_over_the_margin_to_the_probe_alone() {
     // A door in the volume's wall at x = 5; a chrome sphere walks in along -x.
@@ -65,7 +65,7 @@ fn reflections_fade_monotonically_over_the_margin_to_the_probe_alone() {
     assert!(ambient.sky > 0.0 && ambient.sky < 1.0, "ambient fades too");
 }
 
-// req: ENG-REN-073
+// Groundwork for ENG-REN-073: tagged once the GPU passes draw it.
 #[test]
 fn the_smaller_of_overlapping_volumes_applies_and_fades_toward_the_larger() {
     let mut scene = Scene::new();
@@ -86,7 +86,7 @@ fn the_smaller_of_overlapping_volumes_applies_and_fades_toward_the_larger() {
     }
 }
 
-// req: ENG-REN-073
+// Groundwork for ENG-REN-073: tagged once the GPU passes draw it.
 #[test]
 fn a_partial_overlap_and_equal_boxes_pick_the_winner_by_size_then_entry_then_index() {
     let mut scene = Scene::new();
@@ -142,7 +142,7 @@ fn a_volume_can_switch_the_directional_light_off() {
     assert_eq!(scene.interior_at(Vec3::new(9.0, 0.0, 0.0)).directional, 1.0);
 }
 
-// req: ENG-REN-077
+// Groundwork for ENG-REN-077: tagged once the GPU passes draw it.
 #[test]
 fn surfaces_inside_a_volume_stay_dry_at_any_wetness() {
     let mut scene = Scene::new();
@@ -172,7 +172,7 @@ fn settled(scene: &Scene, luminance: f32) -> f32 {
     luminance * e.multiplier()
 }
 
-// req: ENG-REN-020
+// Groundwork for ENG-REN-020: tagged once the GPU passes draw it.
 #[test]
 fn a_volume_bias_of_minus_two_stops_quarters_the_settled_image_and_fades_at_the_edge() {
     // The test cellar: lit by one torch, about 3 cd/m².

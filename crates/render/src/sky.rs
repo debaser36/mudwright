@@ -1,5 +1,5 @@
-//! The sun's and moon's paths, the moon's phase, the directional light, and the weather
-//! parameters (ENG-REN, Sky and weather).
+//! The sun's and moon's paths, the moon's phase, the directional light, the weather
+//! parameters, and the sky pass (ENG-REN, Sky and weather).
 
 use std::f64::consts::{PI, TAU};
 
@@ -302,5 +302,6 @@ impl Default for Weather {
     }
 }
 
+pub(crate) mod pass;
 #[cfg(test)]
 mod tests;

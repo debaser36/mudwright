@@ -1,0 +1,316 @@
+use std::sync::Arc;
+
+use mudwright_core::math::{Affine3A, Quat, Vec2, Vec3, Vec4};
+
+use crate::gpu::Gpu;
+use crate::material::Material;
+use crate::mesh::{Level, MeshData, MeshNode, Primitive, Vertex};
+use crate::passes::Passes;
+use crate::prepare::Prepared;
+use crate::scene::{MeshInstance, Scene};
+use crate::settings::GraphicsSettings;
+use crate::sky::{Body, SkyParams, SunSide, TimeOfDay};
+use crate::testing::{assert_no_gpu_errors, gpu, read_f16};
+use crate::view::Camera;
+
+fn settings() -> GraphicsSettings {
+    GraphicsSettings {
+        render_scale: 100,
+        ..GraphicsSettings::default()
+    }
+}
+
+/// Prepares and draws one frame of `scene` at `size`, and returns the prepared frame and the
+/// 3D image's RGBA values.
+fn draw(
+    gpu: &mut Gpu,
+    passes: &mut Passes,
+    scene: &mut Scene,
+    size: (u32, u32),
+    edit: impl FnOnce(&mut Prepared),
+) -> (Prepared, Vec<f32>) {
+    let mut prepared = scene.prepare(size.0 as f32 / size.1 as f32, &settings());
+    edit(&mut prepared);
+    gpu.begin_frame();
+    passes.draw_world(gpu, scene, &prepared, size, &settings(), 0);
+    let image = passes.image().unwrap().clone();
+    (prepared, read_f16(gpu, &image, 4))
+}
+
+fn luminance(p: &[f32]) -> f32 {
+    0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+}
+
+/// The mean luminance of the pixels farther than 1° from the sun's and the moon's centers.
+fn sky_luminance(camera: &Camera, size: (u32, u32), prepared: &Prepared, image: &[f32]) -> f64 {
+    let near = 1f32.to_radians().cos();
+    let (mut sum, mut n) = (0.0, 0);
+    for (i, p) in image.chunks(4).enumerate() {
+        let i = i as u32;
+        let d = pixel_direction(camera, size, i % size.0, i / size.0);
+        if d.dot(prepared.sky.sun) < near && d.dot(prepared.sky.moon) < near {
+            sum += f64::from(luminance(p));
+            n += 1;
+        }
+    }
+    sum / f64::from(n)
+}
+
+fn mean_luminance(image: &[f32]) -> f64 {
+    let sum: f64 = image.chunks(4).map(|p| f64::from(luminance(p))).sum();
+    sum / (image.len() / 4) as f64
+}
+
+/// The direction through the center of pixel (x, y).
+fn pixel_direction(camera: &Camera, size: (u32, u32), x: u32, y: u32) -> Vec3 {
+    let ty = (camera.fov_y * 0.5).tan();
+    let tx = ty * size.0 as f32 / size.1 as f32;
+    let nx = (x as f32 + 0.5) / size.0 as f32 * 2.0 - 1.0;
+    let ny = 1.0 - (y as f32 + 0.5) / size.1 as f32 * 2.0;
+    (camera.rotation * Vec3::new(nx * tx, ny * ty, -1.0)).normalize()
+}
+
+/// The mean direction of the pixels at least half as bright as the brightest: a disc's center.
+fn brightest_disc(camera: &Camera, size: (u32, u32), image: &[f32]) -> Vec3 {
+    let lum: Vec<f32> = image.chunks(4).map(luminance).collect();
+    let max = lum.iter().copied().fold(0.0, f32::max);
+    let mut sum = Vec3::ZERO;
+    for (i, &l) in lum.iter().enumerate() {
+        if l >= max * 0.5 {
+            let i = i as u32;
+            sum += pixel_direction(camera, size, i % size.0, i / size.0);
+        }
+    }
+    sum.normalize()
+}
+
+fn degrees_between(a: Vec3, b: Vec3) -> f32 {
+    a.dot(b).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+/// A camera at 2 m with a 10° field of view, looking 2° beside `target`.
+fn aimed_near(target: Vec3) -> Camera {
+    let side = target.cross(Vec3::Y).normalize();
+    let aim = (target + side * 2f32.to_radians().tan()).normalize();
+    Camera {
+        position: Vec3::new(0.0, 2.0, 0.0),
+        rotation: Quat::from_rotation_arc(Vec3::NEG_Z, aim),
+        fov_y: 10f32.to_radians(),
+        ..Camera::default()
+    }
+}
+
+/// A region's own sky: long days, a low sun leaning right, and a short moon cycle.
+fn region_sky() -> SkyParams {
+    SkyParams {
+        sunrise: 0.2,
+        sunset: 0.8,
+        sun_elevation: 35f64.to_radians(),
+        sun_azimuth: 110f64.to_radians(),
+        sun_side: SunSide::Right,
+        moon_cycle: 20.0,
+        ..SkyParams::default()
+    }
+}
+
+// req: ENG-REN-021
+#[test]
+#[ignore = "device: GPU"]
+fn the_sun_and_moon_discs_and_the_directional_light_follow_the_time_of_day() {
+    const SIZE: (u32, u32) = (320, 180);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    for params in [SkyParams::default(), region_sky()] {
+        let mut checked = 0;
+        for i in 0..12 {
+            let time = TimeOfDay {
+                day: 0,
+                fraction: (f64::from(i) + 0.5) / 12.0,
+            };
+            let state = params.state(time);
+            for (body, toward) in [(Body::Sun, state.sun), (Body::Moon, state.moon)] {
+                // A body within 2° of the horizon is partly hidden by the ground.
+                if toward.y < 2f32.to_radians().sin() {
+                    continue;
+                }
+                scene.sky = params;
+                scene.time = time;
+                scene.camera = aimed_near(toward);
+                let (prepared, image) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+                let disc = brightest_disc(&scene.camera, SIZE, &image);
+                let off = degrees_between(disc, toward);
+                assert!(off < 0.5, "{body:?} at {time:?}: disc {off}° off");
+                let light = prepared.sky.light.expect("a body is up");
+                if light.body == body {
+                    let off = degrees_between(light.toward, disc);
+                    assert!(off < 0.5, "light at {time:?}: {off}° off the disc");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 12, "{checked} discs checked");
+    }
+    assert_no_gpu_errors(&gpu);
+}
+
+// req: ENG-REN-021
+#[test]
+#[ignore = "device: GPU"]
+fn the_sky_brightens_and_darkens_smoothly_over_a_day_at_600_times_clock_rate() {
+    // 600 × 1/60 s of clock time per frame.
+    const STEP: f64 = 10.0 / 86_400.0;
+    const SIZE: (u32, u32) = (128, 72);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    // Facing the sun's side, south, with the frustum's lower edge 5° above the horizon.
+    scene.camera = Camera {
+        position: Vec3::new(0.0, 2.0, 0.0),
+        rotation: Quat::from_rotation_y(std::f32::consts::PI)
+            * Quat::from_rotation_x(35f32.to_radians()),
+        ..Camera::default()
+    };
+    // Twilight: the sun between 12° below and 3° above the horizon.
+    let params = SkyParams::default();
+    let twilight = |f: f64| {
+        let elevation = params.sun(f).y.asin().to_degrees();
+        (-12.0..=3.0).contains(&elevation)
+    };
+    let frames = (1.0 / STEP).round() as u32;
+    let (mut worst_outside, mut worst_within) = ((0.0, 0.0), (0.0, 0.0));
+    let mut previous: Option<f64> = None;
+    for n in 0..=frames {
+        let fraction = (f64::from(n) * STEP).rem_euclid(1.0);
+        scene.time = TimeOfDay { day: 0, fraction };
+        let (prepared, image) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+        let mean = sky_luminance(&scene.camera, SIZE, &prepared, &image);
+        assert!(mean > 0.0 && mean.is_finite(), "mean {mean} at {fraction}");
+        if let Some(p) = previous {
+            let change = (mean / p - 1.0).abs();
+            let worst = if twilight(fraction) || twilight(fraction - STEP) {
+                &mut worst_within
+            } else {
+                &mut worst_outside
+            };
+            if change > worst.0 {
+                *worst = (change, fraction);
+            }
+        }
+        previous = Some(mean);
+    }
+    assert_no_gpu_errors(&gpu);
+    assert!(
+        worst_outside.0 <= 0.02,
+        "{:.2} % at {:.4} outside twilight",
+        worst_outside.0 * 100.0,
+        worst_outside.1
+    );
+    assert!(
+        worst_within.0 <= 0.06,
+        "{:.2} % at {:.4} in twilight",
+        worst_within.0 * 100.0,
+        worst_within.1
+    );
+}
+
+// req: ENG-REN-022
+#[test]
+#[ignore = "device: GPU"]
+fn a_haze_change_changes_the_next_frame() {
+    const SIZE: (u32, u32) = (160, 90);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    scene.time = TimeOfDay {
+        day: 0,
+        fraction: 0.4,
+    };
+    scene.camera.rotation = Quat::from_rotation_x(20f32.to_radians());
+    let (_, clear) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    scene.weather.haze = 1.0;
+    let (_, hazy) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    scene.weather.haze = 0.0;
+    let (_, again) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    assert_no_gpu_errors(&gpu);
+    let (a, b) = (mean_luminance(&clear), mean_luminance(&hazy));
+    assert!((b / a - 1.0).abs() > 0.05, "clear {a} hazy {b}");
+    assert_eq!(clear, again, "the clear sky returns when the haze does");
+}
+
+/// A 4 × 4 m square facing +Z.
+fn square() -> MeshData {
+    let corner = |x: f32, y: f32| Vertex {
+        position: Vec3::new(x, y, 0.0),
+        normal: Vec3::Z,
+        uv: Vec2::ZERO,
+        ..Vertex::default()
+    };
+    MeshData {
+        nodes: vec![MeshNode {
+            name: String::new(),
+            parent: None,
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: 1.0,
+        }],
+        primitives: vec![Primitive {
+            name: "square".into(),
+            node: 0,
+            skinned: false,
+            levels: vec![Level {
+                vertices: vec![
+                    corner(-2.0, -2.0),
+                    corner(2.0, -2.0),
+                    corner(2.0, 2.0),
+                    corner(-2.0, 2.0),
+                ],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }],
+        }],
+        bounds_min: Vec3::new(-2.0, -2.0, 0.0),
+        bounds_max: Vec3::new(2.0, 2.0, 0.0),
+        ..MeshData::default()
+    }
+}
+
+#[test]
+#[ignore = "device: GPU"]
+fn the_sky_is_drawn_only_where_the_prepass_left_no_geometry() {
+    const SIZE: (u32, u32) = (160, 90);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    scene.time = TimeOfDay {
+        day: 0,
+        fraction: 0.5,
+    };
+    scene.camera.rotation = Quat::from_rotation_x(20f32.to_radians());
+    let data = square();
+    let mesh = scene.add_mesh(data.info());
+    passes.upload_mesh(&mut gpu, mesh, &data);
+    let black = scene.add_material(Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        ..Material::default()
+    });
+    // In front of the camera's left half.
+    let at = scene.camera.rotation * Vec3::new(-2.0, 0.0, -5.0);
+    scene.add_instance(MeshInstance {
+        mesh,
+        transform: Affine3A::from_rotation_translation(scene.camera.rotation, at),
+        max_draw_distance: None,
+        casts_shadows: false,
+        skinned: false,
+        wears: None,
+        hidden: Arc::from([]),
+        materials: Arc::from([black]),
+    });
+    // Without the directional light, the black square reflects nothing.
+    let (_, image) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |p| {
+        p.sky.light = None
+    });
+    assert_no_gpu_errors(&gpu);
+    let at = |x: u32, y: u32| luminance(&image[((y * SIZE.0 + x) * 4) as usize..][..4]);
+    assert_eq!(at(40, 45), 0.0, "the square");
+    assert!(at(140, 45) > 100.0, "the sky beside it: {}", at(140, 45));
+}

@@ -24,6 +24,7 @@ use crate::present::OUTPUT_TEXTURES;
 use crate::scene::{MeshHandle, Scene};
 use crate::settings::GraphicsSettings;
 use crate::shadow::pass::ShadowPass;
+use crate::sky::pass::SkyPass;
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
 pub const GRADING_SIZE: u32 = 32;
@@ -83,6 +84,7 @@ pub struct Passes {
     clusters: ClusterPass,
     exposure: ExposurePass,
     shadows: ShadowPass,
+    sky: SkyPass,
 }
 
 impl std::fmt::Debug for Passes {
@@ -183,6 +185,7 @@ impl Passes {
             clusters: ClusterPass::new(gpu, crate::warn::DEVELOPMENT),
             exposure: ExposurePass::new(gpu),
             shadows: ShadowPass::new(gpu),
+            sky: SkyPass::new(gpu),
         }
     }
 
@@ -316,6 +319,14 @@ impl Passes {
             let inputs = ClusterInputs::gather(scene, prepared, aspect);
             self.clusters.record(gpu, &mut encoder, &inputs);
             self.opaque.record_shading(&mut encoder, &frame_targets);
+            self.sky.record(
+                gpu,
+                &mut encoder,
+                scene,
+                prepared,
+                &targets.image.texture,
+                &targets.depth.texture,
+            );
             self.exposure
                 .record(gpu, &mut encoder, &targets.histogram, stats.image);
         }

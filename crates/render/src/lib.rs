@@ -5,7 +5,7 @@
 //! count and frames in flight, the mesh asset kind with its glTF import, the frame targets
 //! with post-processing, scenery blocks with their clusters, the assignment of lights,
 //! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
-//! point, exposure adaptation, and the skinning pass with worn meshes.
+//! point, exposure adaptation, the skinning pass with worn meshes, and the sky pass.
 
 pub mod cluster;
 pub mod exposure;

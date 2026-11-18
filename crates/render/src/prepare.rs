@@ -231,6 +231,7 @@ impl Scene {
         self.prepare_instances(&frustum, &mut shadows, settings, &mut out);
         out.cascades = shadows.cascades;
         out.shadowed_lights = shadows.lights.into_iter().map(|(l, _)| l).collect();
+        self.age_decals();
         self.prepare_decals(&frustum, eye, &mut out);
         self.prepare_volumes(&frustum, eye, &mut out);
 
@@ -510,6 +511,28 @@ impl Scene {
         out.lights = in_view.into_iter().map(|(h, _)| h).collect();
     }
 
+    /// Ages the run-time decals by the frame's simulated time and removes those that have
+    /// faded out (ENG-REN-036).
+    fn age_decals(&mut self) {
+        let seconds = self.simulated_seconds.max(0.0);
+        let mut faded = Vec::new();
+        for (h, d) in self.decals.iter_mut() {
+            if let Some(s) = &mut d.spawned {
+                if s.new {
+                    s.new = false;
+                } else {
+                    s.age += seconds;
+                }
+                if s.age >= s.fade_out {
+                    faded.push(h);
+                }
+            }
+        }
+        for h in faded {
+            self.decals.remove(h);
+        }
+    }
+
     /// Decals in view: beyond the limit, run-time decals are removed earliest first, then
     /// placed decals farthest from the camera are left out (ENG-REN-046).
     fn prepare_decals(&mut self, frustum: &Frustum, eye: Vec3, out: &mut Prepared) {
@@ -521,7 +544,7 @@ impl Scene {
                 continue;
             }
             match d.spawned {
-                Some((order, _)) => runtime.push((h, order)),
+                Some(s) => runtime.push((h, s.order)),
                 None => placed.push((h, sphere.center.distance(eye))),
             }
         }

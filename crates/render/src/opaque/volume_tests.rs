@@ -298,6 +298,7 @@ fn a_blocks_light_and_volume_show_while_its_area_is_loaded() {
             position: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             size: Vec3::ONE,
+            ..Decal::default()
         }],
         volumes: vec![volume(room, Vec3::new(6.0, 4.0, 6.0), RED, false)],
         ..SceneryBlock::default()

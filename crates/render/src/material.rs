@@ -41,6 +41,8 @@ pub struct Material {
     pub emissive: Vec3,
     /// The alpha mode.
     pub alpha: AlphaMode,
+    /// Whether decals change it; skin, for example, opts out (ENG-REN, Decals).
+    pub receives_decals: bool,
 }
 
 impl Default for Material {
@@ -51,6 +53,7 @@ impl Default for Material {
             roughness: 1.0,
             emissive: Vec3::ZERO,
             alpha: AlphaMode::Opaque,
+            receives_decals: true,
         }
     }
 }

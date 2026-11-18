@@ -194,6 +194,7 @@ fn a_blocks_lights_decals_and_volumes_come_and_go_with_it() {
             position: at,
             rotation: Quat::IDENTITY,
             size: Vec3::ONE,
+            ..Decal::default()
         }],
         volumes: vec![volume(at)],
         ..SceneryBlock::default()

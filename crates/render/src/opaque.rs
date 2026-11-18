@@ -10,8 +10,10 @@
 //! reversed: 1 at the near plane, 0 at the far plane.
 //!
 //! Shading darkens the directional light and the shadowed local lights by their shadow maps
-//! (see [`crate::shadow::pass`]). Until the sky's ambient model and the decal pass exist, sky
-//! ambient is a fixed share of the directional light, and no decals apply. Blended materials
+//! (see [`crate::shadow::pass`]). Before lighting, it applies the decals of the pixel's
+//! cluster to the surface's base color, normal, and roughness, unless its material opts out
+//! (ENG-REN, Decals). Until the sky's ambient model exists, sky ambient is a fixed share of
+//! the directional light. Blended materials
 //! wait for the transparent pass, and skinned instances draw in their
 //! bind pose until these passes draw the skinning pass's output.
 
@@ -24,7 +26,7 @@ use crate::gpu::{Gpu, GpuBuffer};
 use crate::interior::ranks;
 use crate::material::{AlphaMode, Material};
 use crate::mesh::{MeshData, Vertex};
-use crate::prepare::{Draw, MAX_LIGHTS_IN_VIEW, MAX_VOLUMES_IN_VIEW, Prepared};
+use crate::prepare::{Draw, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_VOLUMES_IN_VIEW, Prepared};
 use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
 use crate::shadow::pass::ShadowPass;
 use crate::sky::Body;
@@ -46,6 +48,7 @@ const FRAME_BYTES: u64 = 4 * 64 + 6 * 16;
 const DRAW_BYTES: u64 = 3 * 64 + 3 * 16;
 const LIGHT_BYTES: u64 = 64;
 const VOLUME_BYTES: u64 = 64;
+const DECAL_BYTES: u64 = 64 + 5 * 16;
 const VERTEX_BYTES: u64 = 32;
 /// The draw buffer's first capacity, in draws; it doubles when a frame needs more.
 const FIRST_DRAWS: u64 = 1024;
@@ -106,6 +109,7 @@ pub(crate) struct OpaquePass {
     draws: GpuBuffer,
     lights: GpuBuffer,
     volumes: GpuBuffer,
+    decals: GpuBuffer,
     meshes: HashMap<MeshHandle, GpuMesh>,
     /// The transforms instances were drawn with last frame.
     previous: HashMap<InstanceHandle, Affine3A>,
@@ -185,6 +189,12 @@ impl OpaquePass {
             MAX_VOLUMES_IN_VIEW as u64 * VOLUME_BYTES,
             storage,
         );
+        let decals = buffer(
+            gpu,
+            "opaque decals",
+            MAX_DECALS_IN_VIEW as u64 * DECAL_BYTES,
+            storage,
+        );
         let device = gpu.device();
         let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -212,6 +222,7 @@ impl OpaquePass {
                 ShadowPass::map_entry(8),
                 ShadowPass::sampler_entry(9),
                 entry(10, read),
+                entry(11, read),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -292,6 +303,7 @@ impl OpaquePass {
             draws,
             lights,
             volumes,
+            decals,
             meshes: HashMap::new(),
             previous: HashMap::new(),
             previous_view_proj: None,
@@ -402,6 +414,10 @@ impl OpaquePass {
         if !volumes.is_empty() {
             gpu.queue().write_buffer(&self.volumes.buffer, 0, &volumes);
         }
+        let decals = gather_decals(scene, prepared);
+        if !decals.is_empty() {
+            gpu.queue().write_buffer(&self.decals.buffer, 0, &decals);
+        }
         let frame = self.frame_data(scene, prepared, view_proj, previous_view_proj, targets);
         let mut frame = frame;
         push_u32(
@@ -423,6 +439,7 @@ impl OpaquePass {
             (3, headers),
             (4, indices),
             (10, &self.volumes.buffer),
+            (11, &self.decals.buffer),
         ]
         .map(|(binding, b)| wgpu::BindGroupEntry {
             binding,
@@ -598,12 +615,13 @@ impl OpaquePass {
                 Some(m) => {
                     push(&mut bytes, &m.base_color.to_array());
                     push(&mut bytes, &m.emissive.extend(m.metallic).to_array());
-                    push(&mut bytes, &[m.roughness, cutoff, 0.0, 0.0]);
+                    let decals = if m.receives_decals { 1.0 } else { 0.0 };
+                    push(&mut bytes, &[m.roughness, cutoff, 0.0, decals]);
                 }
                 None => {
                     push(&mut bytes, &[1.0; 4]);
                     push(&mut bytes, &[0.0; 4]);
-                    push(&mut bytes, &[1.0, cutoff, 1.0, 0.0]);
+                    push(&mut bytes, &[1.0, cutoff, 1.0, 1.0]);
                 }
             }
             self.recorded.push(recorded);
@@ -662,6 +680,44 @@ fn push_vertex(out: &mut Vec<u8>, v: &Vertex) {
     push(out, &v.position.to_array());
     push(out, &v.normal.to_array());
     push(out, &v.uv.to_array());
+}
+
+/// The decals in view, in the order of the cluster assignment's inputs, as shading reads them:
+/// the world-to-box transform onto the unit box centered at the origin, the box's axes with
+/// the roughness and the faded opacity, the base color, and the normal.
+fn gather_decals(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for state in prepared
+        .decals
+        .iter()
+        .filter_map(|&h| scene.decals.get(h))
+        .take(MAX_DECALS_IN_VIEW)
+    {
+        let d = &state.decal;
+        let to_box = Mat4::from_scale_rotation_translation(
+            d.size.max(Vec3::splat(1e-4)),
+            d.rotation,
+            d.position,
+        )
+        .inverse();
+        push(&mut bytes, &to_box.to_cols_array());
+        let opacity = d.base_color.w.clamp(0.0, 1.0) * state.fade();
+        push(
+            &mut bytes,
+            &(d.rotation * Vec3::X).extend(d.roughness).to_array(),
+        );
+        push(
+            &mut bytes,
+            &(d.rotation * Vec3::Y).extend(opacity).to_array(),
+        );
+        push(&mut bytes, &(d.rotation * Vec3::Z).extend(0.0).to_array());
+        push(&mut bytes, &d.base_color.to_array());
+        push(
+            &mut bytes,
+            &d.normal.normalize_or(Vec3::Z).extend(0.0).to_array(),
+        );
+    }
+    bytes
 }
 
 /// The lights in view, in the order of the cluster assignment's inputs, as shading reads them.

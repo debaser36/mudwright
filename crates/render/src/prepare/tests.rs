@@ -4,7 +4,9 @@ use mudwright_core::math::{Affine3A, Quat, Vec3, Vec4};
 
 use super::*;
 use crate::frame::{Particle, PreviewInstance, PreviewLight, RibbonPoint};
-use crate::scene::{Decal, InteriorVolume, LightShape, LocalLight, MeshInfo, MeshInstance};
+use crate::scene::{
+    Decal, DecalState, InteriorVolume, LightShape, LocalLight, MeshInfo, MeshInstance,
+};
 use crate::sky::TimeOfDay;
 use crate::view::Camera;
 use crate::{LOD_THRESHOLDS, MeshHandle, PreviewRefused};
@@ -259,6 +261,7 @@ fn decal(at: Vec3) -> Decal {
         position: at,
         rotation: Quat::IDENTITY,
         size: Vec3::splat(0.5),
+        ..Decal::default()
     }
 }
 
@@ -301,6 +304,45 @@ fn the_decal_limit_removes_early_run_time_decals_then_leaves_out_far_placed_ones
         prepare(&mut scene).warnings.is_empty(),
         "one warning while it lasts"
     );
+}
+
+// req: ENG-REN-036
+#[test]
+fn a_spawned_decal_is_visible_at_once_and_gone_after_its_fade_time() {
+    let mut scene = Scene::new();
+    let placed = scene.add_decal(decal(ahead(5.0)));
+    scene.simulated_seconds = 0.25;
+    let hit = scene.spawn_decal(decal(ahead(5.0)), 10.0);
+    let fade = |scene: &Scene| scene.decals.get(hit).map(DecalState::fade);
+
+    let p = prepare(&mut scene);
+    assert!(p.decals.contains(&hit), "drawn in the frame it is spawned");
+    assert_eq!(fade(&scene), Some(1.0), "at full opacity");
+    // 10 s in frames of 0.25 s: drawn and fading until the last.
+    for frame in 1..40 {
+        let p = prepare(&mut scene);
+        assert!(p.decals.contains(&hit), "frame {frame}");
+        let expected = 1.0 - frame as f32 * 0.025;
+        let got = fade(&scene).unwrap();
+        assert!(
+            (got - expected).abs() < 1e-4,
+            "frame {frame}: {got} against {expected}"
+        );
+    }
+    let p = prepare(&mut scene);
+    assert!(
+        !p.decals.contains(&hit) && !scene.has_decal(hit),
+        "gone after 10 s"
+    );
+    assert!(p.decals.contains(&placed), "placed decals don't fade");
+
+    // Without simulated time, as while paused, it holds.
+    let held = scene.spawn_decal(decal(ahead(5.0)), 10.0);
+    scene.simulated_seconds = 0.0;
+    for _ in 0..100 {
+        prepare(&mut scene);
+    }
+    assert_eq!(scene.decals.get(held).map(DecalState::fade), Some(1.0));
 }
 
 fn volume(at: Vec3) -> InteriorVolume {

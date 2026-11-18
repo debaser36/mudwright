@@ -12,6 +12,8 @@ const VOLUMES_AT: u32 = 80u;
 const MAX_VOLUMES: u32 = 4u;
 // The margin inside a volume's edge over which it fades, in meters (crate::interior).
 const MARGIN: f32 = 1.0;
+// Where a cluster's decal indices start among its index slots.
+const DECALS_AT: u32 = 64u;
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -45,7 +47,8 @@ struct DrawData {
     base_color: vec4<f32>,
     // rgb: emissive, w: metallic.
     emissive: vec4<f32>,
-    // x: roughness, y: alpha cutoff (negative for opaque), z: 1 for the placeholder material.
+    // x: roughness, y: alpha cutoff (negative for opaque), z: 1 for the placeholder material,
+    // w: 1 when it receives decals.
     params: vec4<f32>,
 }
 
@@ -58,6 +61,20 @@ struct Light {
     direction: vec4<f32>,
     // x: the cone's angle offset, y: its shadow slot, negative without shadows.
     cone: vec4<f32>,
+}
+
+struct Decal {
+    // World space to the box's space, where the box is the unit cube around the origin.
+    to_box: mat4x4<f32>,
+    // The box's X axis in world space; w: the roughness.
+    x: vec4<f32>,
+    // The box's Y axis; w: the opacity, faded.
+    y: vec4<f32>,
+    // The box's Z axis, toward the surfaces it projects onto.
+    z: vec4<f32>,
+    base_color: vec4<f32>,
+    // xyz: the tangent-space normal.
+    normal: vec4<f32>,
 }
 
 // The shadow maps' views (crate::shadow::pass).
@@ -105,6 +122,7 @@ struct Header {
 @group(0) @binding(8) var spot_maps: texture_depth_2d_array;
 @group(0) @binding(9) var shadow_sampler: sampler_comparison;
 @group(0) @binding(10) var<storage, read> volumes: array<Volume>;
+@group(0) @binding(11) var<storage, read> decals: array<Decal>;
 
 struct Varyings {
     @invariant @builtin(position) clip: vec4<f32>,
@@ -358,17 +376,59 @@ fn interior(cluster: u32, p: vec3<f32>) -> Interior {
     return out;
 }
 
+// The surface properties that decals change.
+struct Surface {
+    base: vec3<f32>,
+    roughness: f32,
+    n: vec3<f32>,
+}
+
+// Blends decal `i` over the surface at `p`, if `p` lies in its box: by its opacity, fully on
+// surfaces that face its Z axis within 60 degrees and fading to nothing at 90 degrees, so it
+// doesn't smear along surfaces parallel to its projection.
+fn apply_decal(i: u32, p: vec3<f32>, s: Surface) -> Surface {
+    let decal = decals[i];
+    let local = (decal.to_box * vec4<f32>(p, 1.0)).xyz;
+    if any(abs(local) > vec3<f32>(0.5)) {
+        return s;
+    }
+    let w = decal.y.w * smoothstep(0.0, 0.5, dot(s.n, decal.z.xyz));
+    if w <= 0.0 {
+        return s;
+    }
+    let t = normalize(decal.x.xyz - s.n * dot(s.n, decal.x.xyz));
+    let b = cross(s.n, t);
+    let m = decal.normal.xyz;
+    let bent = normalize(t * m.x + b * m.y + s.n * m.z);
+    var out: Surface;
+    out.base = mix(s.base, decal.base_color.rgb, w);
+    out.roughness = mix(s.roughness, decal.x.w, w);
+    out.n = normalize(mix(s.n, bent, w));
+    return out;
+}
+
 @fragment
 fn shade(in: Varyings) -> @location(0) vec4<f32> {
     let d = draws[in.draw];
-    let base = base_color(d, in.uv).rgb;
     let metallic = clamp(d.emissive.w, 0.0, 1.0);
-    let roughness = clamp(d.params.x, 0.03, 1.0);
-    let n = normalize(in.normal);
     let v = normalize(frame.camera.xyz - in.world);
-
     let depth = -(frame.view * vec4<f32>(in.world, 1.0)).z;
     let cluster = cluster_at(in.clip.xy, depth);
+
+    var surface: Surface;
+    surface.base = base_color(d, in.uv).rgb;
+    surface.roughness = d.params.x;
+    surface.n = normalize(in.normal);
+    if d.params.w > 0.5 {
+        let count = headers[cluster].counts.y;
+        for (var i = 0u; i < count; i++) {
+            surface = apply_decal(indices[cluster * STRIDE + DECALS_AT + i], in.world, surface);
+        }
+    }
+    let base = surface.base;
+    let roughness = clamp(surface.roughness, 0.03, 1.0);
+    let n = surface.n;
+
     let inside = interior(cluster, in.world);
     let ambient = frame.ambient.rgb * inside.sky + inside.ambient;
 

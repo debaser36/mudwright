@@ -7,7 +7,9 @@ use crate::material::{AlphaMode, Material, MaterialHandle};
 use crate::mesh::{Level, MeshData, MeshNode, Primitive, Vertex};
 use crate::passes::Passes;
 use crate::prepare::Prepared;
-use crate::scene::{InstanceHandle, LightShape, LocalLight, MeshHandle, MeshInstance, Scene};
+use crate::scene::{
+    Decal, InstanceHandle, LightShape, LocalLight, MeshHandle, MeshInstance, Scene,
+};
 use crate::settings::GraphicsSettings;
 use crate::testing::{assert_no_gpu_errors, gpu, read_f16, read_rgba8};
 
@@ -349,4 +351,189 @@ fn a_replaced_or_removed_mesh_frees_its_buffers_after_its_frames() {
     assert!(!center_drawn(&mut gpu, &mut passes, &mut scene));
     assert_eq!(passes.main_view_draws(), 0);
     assert_no_gpu_errors(&gpu);
+}
+
+/// A wall 10 m ahead, facing the camera, with this material.
+fn decal_wall(gpu: &mut Gpu, passes: &mut Passes, material: Material) -> (Scene, MaterialHandle) {
+    let (mut scene, wall) = with_mesh(gpu, passes, &quad(30.0, 20.0));
+    let h = scene.add_material(material);
+    scene.add_instance(instance(wall, Vec3::new(0.0, 0.0, -10.0), h));
+    (scene, h)
+}
+
+fn grey(base: f32, roughness: f32) -> Material {
+    Material {
+        base_color: Vec4::new(base, base, base, 1.0),
+        metallic: 0.0,
+        roughness,
+        ..Material::default()
+    }
+}
+
+/// A 4 m decal box on the wall, projecting onto it.
+fn dark_decal() -> Decal {
+    Decal {
+        position: Vec3::new(0.0, 0.0, -10.0),
+        size: Vec3::new(4.0, 4.0, 1.0),
+        base_color: Vec4::new(0.2, 0.2, 0.2, 1.0),
+        roughness: 0.3,
+        ..Decal::default()
+    }
+}
+
+/// The 3D image's RGB values in the central 40 × 40 pixels, which the decal covers.
+fn decal_area(image: &[f32]) -> Vec<f32> {
+    let (cx, cy) = (OUTPUT.0 / 2, OUTPUT.1 / 2);
+    let mut out = Vec::new();
+    for y in cy - 20..cy + 20 {
+        for x in cx - 20..cx + 20 {
+            let at = (y * OUTPUT.0 + x) as usize * 4;
+            out.extend_from_slice(&image[at..at + 3]);
+        }
+    }
+    out
+}
+
+/// The largest per-value difference of `a` from `b`, relative to `b`.
+fn worst_relative(a: &[f32], b: &[f32]) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs() / y.abs().max(1e-6))
+        .fold(0.0, f32::max)
+}
+
+/// Draws the wall with each light position in turn and returns its decal area per position.
+fn lit_across(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> Vec<Vec<f32>> {
+    let mut out = Vec::new();
+    for x in [-3.0, -1.0, 0.5, 2.0] {
+        let h = scene.add_light(point(Vec3::new(x, 0.5, -9.0), Vec3::ONE, 3.0, 8.0));
+        out.push(decal_area(&draw_hdr(gpu, passes, scene)));
+        scene.remove_light(h);
+    }
+    out
+}
+
+// The Accept's custom-material test object joins this test with custom materials
+// (ENG-REN-008), which receive decals through the engine's lighting function.
+// req: ENG-REN-035
+#[test]
+#[ignore = "device: GPU"]
+fn a_decal_changes_the_surface_which_is_then_lit_like_it() {
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
+
+    // The wall as the decal should leave it: its base color and roughness.
+    let (mut scene, _) = decal_wall(&mut gpu, &mut passes, grey(0.2, 0.3));
+    let reference = lit_across(&mut gpu, &mut passes, &mut scene);
+    let (mut scene, _) = decal_wall(&mut gpu, &mut passes, grey(0.8, 0.6));
+    let plain = lit_across(&mut gpu, &mut passes, &mut scene);
+    scene.add_decal(dark_decal());
+    let decaled = lit_across(&mut gpu, &mut passes, &mut scene);
+    assert_no_gpu_errors(&gpu);
+    for ((got, want), before) in decaled.iter().zip(&reference).zip(&plain) {
+        let error = worst_relative(got, want);
+        assert!(error < 0.01, "worst per-pixel error {error}");
+        let (sum_got, sum_before): (f32, f32) = (got.iter().sum(), before.iter().sum());
+        assert!(sum_got < 0.5 * sum_before, "{sum_got} against {sum_before}");
+    }
+
+    // A material that opts out shows no change.
+    let (mut scene, _) = decal_wall(
+        &mut gpu,
+        &mut passes,
+        Material {
+            receives_decals: false,
+            ..grey(0.8, 0.6)
+        },
+    );
+    scene.add_decal(dark_decal());
+    let opted_out = lit_across(&mut gpu, &mut passes, &mut scene);
+    assert_no_gpu_errors(&gpu);
+    for (got, want) in opted_out.iter().zip(&plain) {
+        assert_eq!(worst_relative(got, want), 0.0);
+    }
+}
+
+// req: ENG-REN-035
+#[test]
+#[ignore = "device: GPU"]
+fn a_decal_bends_the_surface_normal_toward_its_own() {
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
+    let (mut scene, _) = decal_wall(&mut gpu, &mut passes, grey(0.8, 0.6));
+    // A light far off to the right, which the flat wall barely faces.
+    let light = scene.add_light(point(Vec3::new(6.0, 0.0, -9.5), Vec3::ONE, 20.0, 20.0));
+    let flat = decal_area(&draw_hdr(&mut gpu, &mut passes, &mut scene));
+    let tilted = |x: f32| Decal {
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        roughness: 0.6,
+        normal: Vec3::new(x, 0.0, 1.0),
+        ..dark_decal()
+    };
+    let toward = scene.add_decal(tilted(1.0));
+    let bent = decal_area(&draw_hdr(&mut gpu, &mut passes, &mut scene));
+    scene.remove_decal(toward);
+    scene.add_decal(tilted(-1.0));
+    let away = decal_area(&draw_hdr(&mut gpu, &mut passes, &mut scene));
+    scene.remove_light(light);
+    assert_no_gpu_errors(&gpu);
+    let sum = |v: &[f32]| v.iter().sum::<f32>();
+    assert!(
+        sum(&bent) > 1.5 * sum(&flat) && sum(&away) < 0.75 * sum(&flat),
+        "toward {} flat {} away {}",
+        sum(&bent),
+        sum(&flat),
+        sum(&away)
+    );
+}
+
+// req: ENG-REN-036
+#[test]
+#[ignore = "device: GPU"]
+fn a_run_time_decal_fades_out_over_its_fade_time() {
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    passes.fix_exposure(Some(1.0));
+    let light = point(Vec3::new(0.5, 0.5, -9.0), Vec3::ONE, 3.0, 8.0);
+    let area = |gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene| {
+        decal_area(&draw_hdr(gpu, passes, scene))
+    };
+    let mut reference = Vec::new();
+    for base in [0.2, 0.5] {
+        let (mut scene, _) = decal_wall(&mut gpu, &mut passes, grey(base, 0.3));
+        scene.add_light(light.clone());
+        reference.push(area(&mut gpu, &mut passes, &mut scene));
+    }
+
+    let (mut scene, _) = decal_wall(&mut gpu, &mut passes, grey(0.8, 0.3));
+    scene.add_light(light);
+    scene.simulated_seconds = 5.0;
+    let hit = scene.spawn_decal(
+        Decal {
+            roughness: 0.3,
+            ..dark_decal()
+        },
+        10.0,
+    );
+    let at_once = area(&mut gpu, &mut passes, &mut scene);
+    let halfway = area(&mut gpu, &mut passes, &mut scene);
+    let unmarked = {
+        let (mut plain, _) = decal_wall(&mut gpu, &mut passes, grey(0.8, 0.3));
+        plain.add_light(point(Vec3::new(0.5, 0.5, -9.0), Vec3::ONE, 3.0, 8.0));
+        area(&mut gpu, &mut passes, &mut plain)
+    };
+    let gone = area(&mut gpu, &mut passes, &mut scene);
+    assert_no_gpu_errors(&gpu);
+    assert!(
+        worst_relative(&at_once, &reference[0]) < 0.01,
+        "visible at once"
+    );
+    assert!(
+        worst_relative(&halfway, &reference[1]) < 0.01,
+        "half faded after 5 s"
+    );
+    assert!(!scene.has_decal(hit));
+    assert_eq!(worst_relative(&gone, &unmarked), 0.0, "gone after 10 s");
 }

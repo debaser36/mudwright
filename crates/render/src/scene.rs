@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mudwright_core::math::{Affine3A, Quat, Vec3};
+use mudwright_core::math::{Affine3A, Quat, Vec3, Vec4};
 use mudwright_core::{Handle, HandleAllocator};
 
 use crate::frame::FrameInputs;
@@ -106,7 +106,10 @@ pub struct LocalLight {
     pub area: Arc<str>,
 }
 
-/// A decal's box; `size` is its full extent along each local axis.
+/// A decal: a box that projects along its local -Z axis onto the surfaces it intersects that
+/// face its +Z axis, and what it changes there (ENG-REN, Decals). `size` is the box's full
+/// extent along each local axis. Its factors are its whole look until render uploads textures;
+/// then they multiply its texture in the decal atlas, as glTF's factors do.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Decal {
     /// The box's center.
@@ -115,6 +118,28 @@ pub struct Decal {
     pub rotation: Quat,
     /// The box's full size.
     pub size: Vec3,
+    /// The linear base color it gives the surface, and in `w` its opacity, which blends its
+    /// base color, roughness, and normal over the surface's.
+    pub base_color: Vec4,
+    /// The perceptual roughness it gives the surface.
+    pub roughness: f32,
+    /// The normal it gives the surface, in tangent space with the box's X and Y axes as tangent
+    /// and bitangent: +Z leaves the surface's normal as it is.
+    pub normal: Vec3,
+}
+
+impl Default for Decal {
+    /// A white, fully opaque, rough, flat 1 m box at the origin.
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            size: Vec3::ONE,
+            base_color: Vec4::ONE,
+            roughness: 1.0,
+            normal: Vec3::Z,
+        }
+    }
 }
 
 /// An interior volume (ENG-REN, Lighting); `size` is its box's full extent.
@@ -249,8 +274,35 @@ pub(crate) enum Binding {
 /// A decal with its run-time state.
 pub(crate) struct DecalState {
     pub(crate) decal: Decal,
-    /// For a run-time decal: its spawn order and fade-out time in seconds.
-    pub(crate) spawned: Option<(u64, f32)>,
+    /// For a run-time decal: its spawn order and fade.
+    pub(crate) spawned: Option<Spawned>,
+}
+
+/// A run-time decal's fade (ENG-REN-036).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spawned {
+    /// Its spawn order: the earliest has the lowest.
+    pub(crate) order: u64,
+    /// The simulated seconds it fades out over.
+    pub(crate) fade_out: f32,
+    /// The simulated seconds since the frame after its spawn.
+    pub(crate) age: f32,
+    /// Spawned since the last frame was prepared, so that frame's time doesn't age it.
+    pub(crate) new: bool,
+}
+
+impl DecalState {
+    /// How much of the decal's opacity is left: 1 for a placed decal, and for a run-time decal
+    /// falling linearly from 1 when spawned to 0 at its fade-out time.
+    pub(crate) fn fade(&self) -> f32 {
+        self.spawned.map_or(1.0, |s| {
+            if s.fade_out > 0.0 {
+                (1.0 - s.age / s.fade_out).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        })
+    }
 }
 
 /// The overflow latches of the per-frame limits.
@@ -296,6 +348,9 @@ pub struct Scene {
     pub exposure_bias: f32,
     /// The real time in seconds since the previous frame, which exposure adapts over.
     pub frame_seconds: f32,
+    /// The simulated time in seconds since the previous frame, which run-time decals fade
+    /// over: zero in frames of states that run no ticks.
+    pub simulated_seconds: f32,
     pub(crate) frame: FrameInputs,
     pub(crate) latches: Latches,
     /// Areas already warned about for too many lights in view (ENG-REN-044).
@@ -332,6 +387,7 @@ impl Scene {
             interpolation: 0.0,
             exposure_bias: 0.0,
             frame_seconds: 0.0,
+            simulated_seconds: 0.0,
             frame: FrameInputs::default(),
             latches: Latches::default(),
             light_areas_warned: Vec::new(),
@@ -447,16 +503,23 @@ impl Scene {
         })
     }
 
-    /// Spawns a run-time decal that fades out after `fade_out` seconds (ENG-REN-036).
+    /// Spawns a run-time decal, drawn from the next frame, that fades out over `fade_out`
+    /// seconds of simulated time and is then removed (ENG-REN-036).
     pub fn spawn_decal(&mut self, decal: Decal, fade_out: f32) -> DecalHandle {
         self.next_spawn += 1;
         self.decals.insert(DecalState {
             decal,
-            spawned: Some((self.next_spawn, fade_out)),
+            spawned: Some(Spawned {
+                order: self.next_spawn,
+                fade_out,
+                age: 0.0,
+                new: true,
+            }),
         })
     }
 
-    /// Whether a decal is still in the scene; run-time decals are removed by the decal limit.
+    /// Whether a decal is still in the scene; run-time decals are removed once faded out, and
+    /// by the decal limit.
     pub fn has_decal(&self, h: DecalHandle) -> bool {
         self.decals.get(h).is_some()
     }

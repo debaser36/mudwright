@@ -232,6 +232,7 @@ fn a_cluster_applies_the_16_decals_and_4_volumes_nearest_its_center() {
             position: world(&cam, view),
             rotation: rotation(i),
             size: Vec3::splat(2.0),
+            ..Decal::default()
         });
         decals.push((h, i));
     }

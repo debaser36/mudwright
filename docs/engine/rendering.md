@@ -43,7 +43,7 @@ Render keeps a retained scene: objects that persist between frames behind render
 | Scenery block | Retained | All scenery of one area, created and removed in one call each: meshes, and the lights, decals, and interior volumes that ADR-0018 makes scenery items. |
 | Local light | Retained | Point or spot, color, intensity in candela, range, cone, and whether it casts shadows. Lights that must change at run time, such as a torch the player snuffs, are entities with a light component (ADR-0018). |
 | Decal | Retained | Oriented box (position, rotation, size), decal texture, and for run-time decals, a fade-out time. |
-| Interior volume | Retained | Oriented box (position, rotation, size), ambient color and intensity, exposure bias, and whether the directional light is off inside. |
+| Interior volume | Retained | Oriented box (position, rotation, size), ambient color and intensity, exposure bias, whether the directional light is off inside, and the ID of the place entry that lists it with its position in that list, which break ties between equal boxes (see Lighting). |
 | Camera, sky, weather, color grading | Retained | The main view's camera with a **cut** flag that the game sets for a frame in which the camera jumps, such as switching to a cutscene camera, and the parameters in Sky and weather and Post-processing. |
 | Particle batch | Per frame | Particles to draw this frame, with positions, sizes, colors, and a material. |
 | Ribbon batch | Per frame | Connected strips to draw this frame, such as trails, each a list of points with a width and a color per point, and a material (ADR-0022). |

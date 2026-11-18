@@ -246,6 +246,8 @@ fn a_cluster_applies_the_16_decals_and_4_volumes_nearest_its_center() {
             ambient_intensity: 1.0,
             exposure_bias: 0.0,
             directional_off: false,
+            entry: "place".into(),
+            index: u32::try_from(i).unwrap(),
         });
         volumes.push((h, i));
     }

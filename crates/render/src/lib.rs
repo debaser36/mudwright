@@ -3,12 +3,14 @@
 //! the per-frame limits of ENG-REN's Render API, the texture residency policy, the sun's and
 //! moon's paths, the graphics settings, the present thread, the GPU device with its memory
 //! count and frames in flight, the mesh asset kind with its glTF import, the frame targets
-//! with post-processing, and the assignment of lights, decals, and interior volumes to the
-//! view's clusters.
+//! with post-processing, the assignment of lights, decals, and interior volumes to the
+//! view's clusters, the interior volumes' blend at a point, and exposure adaptation.
 
 pub mod cluster;
+pub mod exposure;
 pub mod frame;
 pub mod gpu;
+pub mod interior;
 pub mod lod;
 pub mod mesh;
 pub mod passes;
@@ -29,12 +31,18 @@ pub use cluster::{
     CLUSTER_SLICES, CLUSTER_TILES_X, CLUSTER_TILES_Y, CLUSTERS, ClusterGrid, ClusterId,
     ClusterOverflow, MAX_DECALS_PER_CLUSTER, MAX_LIGHTS_PER_CLUSTER, MAX_VOLUMES_PER_CLUSTER,
 };
+pub use exposure::{
+    ADAPTATION_LOG2_MAX, ADAPTATION_LOG2_MIN, BRIGHTER_SECONDS, DARKER_SECONDS, EXPOSURE_KEY,
+    Exposure, HISTOGRAM_BINS, HISTOGRAM_IGNORED, HISTOGRAM_LOG2_MAX, HISTOGRAM_LOG2_MIN,
+    LuminanceHistogram,
+};
 pub use frame::{
     MAX_PARTICLES, MAX_PREVIEW_INSTANCES, MAX_PREVIEW_SIZE, MAX_PREVIEW_VIEWS, MAX_RIBBON_POINTS,
     Particle, ParticleBatch, PreviewInstance, PreviewLight, PreviewRefused, PreviewView,
     RibbonBatch, RibbonPoint,
 };
 pub use gpu::{FRAMES_IN_FLIGHT, Gpu, GpuError, GpuFailure, GpuMemory, GpuOptions};
+pub use interior::{INTERIOR_MARGIN, InteriorBlend, blend_at, volume_weight};
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
 pub use mesh::gltf::LIGHT_CUTOFF;
 pub use mesh::{

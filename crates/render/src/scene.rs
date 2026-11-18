@@ -108,7 +108,7 @@ pub struct Decal {
 }
 
 /// An interior volume (ENG-REN, Lighting); `size` is its box's full extent.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InteriorVolume {
     /// The box's center.
     pub position: Vec3,
@@ -124,6 +124,10 @@ pub struct InteriorVolume {
     pub exposure_bias: f32,
     /// Whether the directional light is off inside.
     pub directional_off: bool,
+    /// The ID of the place entry that lists it; of two equal boxes, the first by code point wins.
+    pub entry: Arc<str>,
+    /// Its position in that entry's list; within one entry, the lower wins among equal boxes.
+    pub index: u32,
 }
 
 /// The sphere around a box of this center and full size.
@@ -241,6 +245,8 @@ pub struct Scene {
     pub time: TimeOfDay,
     /// The weather parameters.
     pub weather: Weather,
+    /// The game's exposure bias in stops, added to the interior volumes' (ENG-REN, Exposure).
+    pub exposure_bias: f32,
     pub(crate) frame: FrameInputs,
     pub(crate) latches: Latches,
     /// Areas already warned about for too many lights in view (ENG-REN-044).
@@ -270,6 +276,7 @@ impl Scene {
             sky: SkyParams::default(),
             time: TimeOfDay::default(),
             weather: Weather::default(),
+            exposure_bias: 0.0,
             frame: FrameInputs::default(),
             latches: Latches::default(),
             light_areas_warned: Vec::new(),

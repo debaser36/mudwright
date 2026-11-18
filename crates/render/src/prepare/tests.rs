@@ -311,6 +311,8 @@ fn volume(at: Vec3) -> InteriorVolume {
         ambient_intensity: 1.0,
         exposure_bias: 0.0,
         directional_off: false,
+        entry: Arc::from("place"),
+        index: 0,
     }
 }
 

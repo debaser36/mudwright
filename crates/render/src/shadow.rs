@@ -12,6 +12,12 @@ pub const SHADOW_DISTANCE: f32 = 150.0;
 /// A shadowed local light keeps its shadow until another marked light is nearer to the camera
 /// than this fraction of its distance.
 pub const SHADOW_SWAP: f32 = 0.9;
+/// The most shadowed local lights a frame draws maps for, whatever the setting.
+pub const MAX_SHADOWED_LIGHTS: u8 = 4;
+
+#[cfg(test)]
+mod gpu_tests;
+pub(crate) mod pass;
 
 /// The view-depth slices of `n` cascades, near to far. The first starts at the camera's near
 /// plane; the i-th of n ends at `SHADOW_DISTANCE^(i/n)` meters, so the splits grow
@@ -46,6 +52,8 @@ pub struct Cascade {
     pub radius: f32,
     /// The unit vector toward the light.
     pub toward: Vec3,
+    /// How far toward the light, from the center, its casters reach: at least the radius.
+    pub reach: f32,
     /// What the cascade's shadow map draws.
     pub draws: Vec<Draw>,
 }
@@ -74,6 +82,7 @@ impl Cascade {
             center,
             radius,
             toward,
+            reach: radius,
             draws: Vec::new(),
         }
     }
@@ -86,6 +95,12 @@ impl Cascade {
         let across = (v - self.toward * along).length();
         let reach = self.radius + caster.radius;
         across <= reach && along >= -reach
+    }
+
+    /// Adds a caster that [`Cascade::reaches`] the slice, extending the reach toward the light.
+    pub(crate) fn add_caster(&mut self, caster: Sphere) {
+        let along = (caster.center - self.center).dot(self.toward) + caster.radius;
+        self.reach = self.reach.max(along);
     }
 }
 
@@ -124,6 +139,7 @@ mod tests {
             center: Vec3::ZERO,
             radius: 5.0,
             toward: Vec3::Y,
+            reach: 5.0,
             draws: Vec::new(),
         };
         let at = |x: f32, y: f32| {

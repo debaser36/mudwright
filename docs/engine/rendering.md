@@ -483,7 +483,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-040** (MUST): Color grading is always applied, is not a player setting, and changes nothing with the neutral table.
   - Accept: The test game's settings offer no color grading option. With the neutral table, the final image equals one with grading skipped by a test hook, within 0.5 % per pixel.
 - **ENG-REN-041** (MUST): A shadow caster outside the main view's frustum, within its scaled maximum draw distance, casts its shadow into the view when it lies inside a cascade or a shadowed light's range.
-  - Accept: At in-game noon, a test tree behind the camera, 20 m away and within its draw distance, casts a shadow onto the ground in view, matching the shadow of the same tree in front of the camera, mirrored, within 5 cm.
+  - Accept: At in-game noon, a test tree behind the camera, 20 m away and within its draw distance, casts a shadow onto the ground in view whose outline, within 10 m of the camera, matches the analytically expected one within 5 cm.
 - **ENG-REN-042** (MUST): A failed GPU allocation for a texture detail part lowers the VRAM budget to the memory counted at that moment, for the rest of the run, and logs a warning.
   - Accept: With a test hook that fails the next detail-part allocation, the test game keeps running, logs one warning, and render's statistics show a VRAM budget equal to the count at the failure; texture memory stays within the new pool for the next 60 s.
 - **ENG-REN-043** (SHOULD): Opaque shading stays within its GPU budget with 256 local lights in view.

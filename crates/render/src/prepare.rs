@@ -14,7 +14,7 @@ use crate::scene::{
     Binding, DecalHandle, InstanceHandle, LightHandle, Scene, VolumeHandle, box_sphere,
 };
 use crate::settings::GraphicsSettings;
-use crate::shadow::{Cascade, SHADOW_SWAP, ShadowedLight, cascade_slices};
+use crate::shadow::{Cascade, MAX_SHADOWED_LIGHTS, SHADOW_SWAP, ShadowedLight, cascade_slices};
 use crate::skin::bind_worn;
 use crate::sky::{SkyState, Weather};
 use crate::view::{Frustum, Sphere};
@@ -336,6 +336,7 @@ impl Scene {
             }
             for cascade in &mut shadows.cascades {
                 if cascade.reaches(c.sphere) {
+                    cascade.add_caster(c.sphere);
                     c.push_draws(&mut cascade.draws);
                 }
             }
@@ -452,7 +453,7 @@ impl Scene {
             })
             .collect();
         marked.sort_by(|&a, &b| by(a, b));
-        marked.truncate(usize::from(n));
+        marked.truncate(usize::from(n.min(MAX_SHADOWED_LIGHTS)));
         self.shadowed = marked.iter().map(|&(h, _)| h).collect();
         marked
             .into_iter()

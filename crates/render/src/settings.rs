@@ -132,6 +132,9 @@ impl GraphicsSettings {
     pub fn clamped(mut self) -> Self {
         self.render_scale = self.render_scale.clamp(MIN_RENDER_SCALE, MAX_RENDER_SCALE);
         self.shadow_cascades = self.shadow_cascades.clamp(1, 4);
+        self.shadowed_local_lights = self
+            .shadowed_local_lights
+            .min(crate::shadow::MAX_SHADOWED_LIGHTS);
         self.draw_distance = self.draw_distance.clamp(1, 100);
         self
     }

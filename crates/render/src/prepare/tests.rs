@@ -563,7 +563,7 @@ fn hidden_parts_are_drawn_in_no_pass() {
     assert!(shadow_passes_with_it >= 3, "main, a cascade, and the torch");
 }
 
-// The selection's part of ENG-REN-005; tagged once the GPU shadow passes draw the maps.
+// req: ENG-REN-005
 #[test]
 fn the_n_nearest_marked_lights_in_view_cast_shadows() {
     let mut scene = Scene::new();
@@ -604,7 +604,7 @@ fn the_n_nearest_marked_lights_in_view_cast_shadows() {
     assert_eq!(shadowed(&mut scene, 4), torches[2..], "within one frame");
 }
 
-// The selection's part of ENG-REN-005; tagged once the GPU shadow passes draw the maps.
+// req: ENG-REN-005
 #[test]
 fn a_shadowed_light_keeps_its_shadow_until_another_is_10_percent_nearer() {
     let one = GraphicsSettings {
@@ -629,7 +629,7 @@ fn a_shadowed_light_keeps_its_shadow_until_another_is_10_percent_nearer() {
     assert_eq!(first(&mut scene), c, "12 % nearer");
 }
 
-// The culling part of ENG-REN-004 and ENG-REN-041; tagged once the GPU shadow passes draw.
+// req: ENG-REN-004, ENG-REN-041
 #[test]
 fn a_caster_behind_the_camera_casts_into_a_cascade_like_one_in_front() {
     let mut scene = noon();

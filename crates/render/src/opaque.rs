@@ -7,9 +7,10 @@
 //! directional light, the ambient light, and the local lights of the pixel's cluster
 //! (ADR-0017). Depth is reversed: 1 at the near plane, 0 at the far plane.
 //!
-//! Until the sky's ambient model and the shadow, decal, and interior volume passes exist, the
-//! ambient light is a fixed share of the directional light, and no shadows, decals, or volumes
-//! apply. Blended materials wait for the transparent pass, and skinned instances draw in their
+//! Shading darkens the directional light and the shadowed local lights by their shadow maps
+//! (see [`crate::shadow::pass`]). Until the sky's ambient model and the decal and interior
+//! volume passes exist, the ambient light is a fixed share of the directional light, and no
+//! decals or volumes apply. Blended materials wait for the transparent pass, and skinned instances draw in their
 //! bind pose until these passes draw the skinning pass's output.
 
 use std::collections::HashMap;
@@ -18,10 +19,11 @@ use mudwright_core::math::{Affine3A, Mat4, Vec3, Vec4};
 
 use crate::cluster::ClusterPass;
 use crate::gpu::{Gpu, GpuBuffer};
-use crate::material::AlphaMode;
+use crate::material::{AlphaMode, Material};
 use crate::mesh::{MeshData, Vertex};
-use crate::prepare::{MAX_LIGHTS_IN_VIEW, Prepared};
+use crate::prepare::{Draw, MAX_LIGHTS_IN_VIEW, Prepared};
 use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
+use crate::shadow::pass::ShadowPass;
 use crate::sky::Body;
 use crate::view::Camera;
 
@@ -46,7 +48,7 @@ const FIRST_DRAWS: u64 = 1024;
 
 /// One level of one primitive in a mesh's buffers.
 #[derive(Clone, Copy, Debug)]
-struct Range {
+pub(crate) struct Range {
     base_vertex: i32,
     first_index: u32,
     indices: u32,
@@ -69,10 +71,26 @@ pub(crate) struct Targets<'a> {
     pub(crate) image: &'a wgpu::Texture,
 }
 
-/// A primitive drawn this frame: the mesh and level range, and its index in the draw buffer.
-struct Recorded {
-    mesh: MeshHandle,
-    range: Range,
+/// A primitive drawn this frame: the mesh and level range; its index in the list is its
+/// index in the draw buffer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Recorded {
+    pub(crate) mesh: MeshHandle,
+    pub(crate) range: Range,
+}
+
+/// A draw resolved to the mesh level it draws and the values its material gives it.
+pub(crate) struct Resolved<'a> {
+    /// The mesh level to draw.
+    pub(crate) recorded: Recorded,
+    /// The instance's transform.
+    pub(crate) transform: Affine3A,
+    /// The primitive's node transform within the mesh.
+    pub(crate) node: Affine3A,
+    /// The material, or `None` for the placeholder.
+    pub(crate) material: Option<&'a Material>,
+    /// The alpha cutoff of a masked material, negative for an opaque one.
+    pub(crate) cutoff: f32,
 }
 
 /// The prepass, opaque shading, and the GPU meshes.
@@ -177,6 +195,11 @@ impl OpaquePass {
                 entry(2, read),
                 entry(3, read),
                 entry(4, read),
+                entry(5, wgpu::BufferBindingType::Uniform),
+                ShadowPass::map_entry(6),
+                ShadowPass::map_entry(7),
+                ShadowPass::map_entry(8),
+                ShadowPass::sampler_entry(9),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -318,7 +341,12 @@ impl OpaquePass {
         }
     }
 
-    /// Uploads the frame's draws and lights and records the prepass. `size` is the 3D image's.
+    /// Uploads the frame's draws and lights and records the prepass, binding the cluster
+    /// assignment and the shadow maps for shading.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the frame's passes, each by reference"
+    )]
     pub(crate) fn record_prepass(
         &mut self,
         gpu: &mut Gpu,
@@ -326,6 +354,7 @@ impl OpaquePass {
         scene: &Scene,
         prepared: &Prepared,
         clusters: &ClusterPass,
+        shadows: &ShadowPass,
         targets: &Targets<'_>,
     ) {
         let (width, height) = (targets.image.width(), targets.image.height());
@@ -351,7 +380,7 @@ impl OpaquePass {
         if !draws.is_empty() {
             gpu.queue().write_buffer(&self.draws.buffer, 0, &draws);
         }
-        let lights = gather_lights(scene, prepared);
+        let lights = gather_lights(scene, prepared, shadows.local_slots());
         let light_count = lights.len() as u64 / LIGHT_BYTES;
         if !lights.is_empty() {
             gpu.queue().write_buffer(&self.lights.buffer, 0, &lights);
@@ -370,20 +399,23 @@ impl OpaquePass {
         gpu.queue().write_buffer(&self.frame.buffer, 0, &frame);
 
         let (headers, indices) = clusters.assignment();
+        let buffers = [
+            (0, &self.frame.buffer),
+            (1, &self.draws.buffer),
+            (2, &self.lights.buffer),
+            (3, headers),
+            (4, indices),
+        ]
+        .map(|(binding, b)| wgpu::BindGroupEntry {
+            binding,
+            resource: b.as_entire_binding(),
+        });
+        let mut entries = buffers.to_vec();
+        entries.extend(shadows.bindings(5));
         let bind_group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("opaque"),
             layout: &self.layout,
-            entries: &[
-                (0, &self.frame.buffer),
-                (1, &self.draws.buffer),
-                (2, &self.lights.buffer),
-                (3, headers),
-                (4, indices),
-            ]
-            .map(|(binding, b)| wgpu::BindGroupEntry {
-                binding,
-                resource: b.as_entire_binding(),
-            }),
+            entries: &entries,
         });
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let (normals, motion, depth) = (
@@ -468,8 +500,14 @@ impl OpaquePass {
 
     fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup) {
         pass.set_bind_group(0, bind_group, &[]);
+        self.draw_list(pass, &self.recorded, 0);
+    }
+
+    /// Draws mesh levels, the n-th with instance index `first + n`, which shaders use to find
+    /// its draw data.
+    pub(crate) fn draw_list(&self, pass: &mut wgpu::RenderPass<'_>, list: &[Recorded], first: u32) {
         let mut bound = None;
-        for (n, r) in self.recorded.iter().enumerate() {
+        for (n, r) in (first..).zip(list) {
             let Some(mesh) = self.meshes.get(&r.mesh) else {
                 continue;
             };
@@ -479,13 +517,39 @@ impl OpaquePass {
                 bound = Some(r.mesh);
             }
             let first = r.range.first_index;
-            let draw = u32::try_from(n).unwrap_or(u32::MAX);
             pass.draw_indexed(
                 first..first + r.range.indices,
                 r.range.base_vertex,
-                draw..draw + 1,
+                n..n + 1,
             );
         }
+    }
+
+    /// What a draw draws, or `None` when its mesh isn't uploaded or its material is blended.
+    pub(crate) fn resolve<'a>(&self, scene: &'a Scene, d: &Draw) -> Option<Resolved<'a>> {
+        let desc = &scene.instances.get(d.instance)?.desc;
+        let (node, levels) = self
+            .meshes
+            .get(&desc.mesh)?
+            .primitives
+            .get(usize::from(d.part))?;
+        let range = *levels.get(usize::from(d.lod)).or_else(|| levels.last())?;
+        let material = scene.material_of(&desc.materials, d.part);
+        let cutoff = match material.map(|m| m.alpha) {
+            Some(AlphaMode::Blend) => return None,
+            Some(AlphaMode::Mask { cutoff }) => cutoff,
+            Some(AlphaMode::Opaque) | None => -1.0,
+        };
+        Some(Resolved {
+            recorded: Recorded {
+                mesh: desc.mesh,
+                range,
+            },
+            transform: desc.transform,
+            node: *node,
+            material,
+            cutoff,
+        })
     }
 
     /// Collects the main view's opaque and masked draws whose meshes are uploaded, and returns
@@ -495,29 +559,19 @@ impl OpaquePass {
         let mut bytes = Vec::new();
         let mut current = HashMap::with_capacity(self.previous.len());
         for d in &prepared.main {
-            let Some(state) = scene.instances.get(d.instance) else {
-                continue;
-            };
-            let desc = &state.desc;
-            let Some((node, levels)) = self
-                .meshes
-                .get(&desc.mesh)
-                .and_then(|m| m.primitives.get(usize::from(d.part)))
+            let Some(Resolved {
+                recorded,
+                transform,
+                node,
+                material,
+                cutoff,
+            }) = self.resolve(scene, d)
             else {
                 continue;
             };
-            let Some(&range) = levels.get(usize::from(d.lod)).or_else(|| levels.last()) else {
-                continue;
-            };
-            let material = scene.material_of(&desc.materials, d.part);
-            let cutoff = match material.map(|m| m.alpha) {
-                Some(AlphaMode::Blend) => continue,
-                Some(AlphaMode::Mask { cutoff }) => cutoff,
-                Some(AlphaMode::Opaque) | None => -1.0,
-            };
-            let model = desc.transform * *node;
-            let previous = *self.previous.get(&d.instance).unwrap_or(&desc.transform) * *node;
-            current.insert(d.instance, desc.transform);
+            let model = transform * node;
+            let previous = *self.previous.get(&d.instance).unwrap_or(&transform) * node;
+            current.insert(d.instance, transform);
             let normal = Mat4::from_mat3a(model.matrix3.inverse().transpose());
             for m in [Mat4::from(model), Mat4::from(previous), normal] {
                 push(&mut bytes, &m.to_cols_array());
@@ -534,10 +588,7 @@ impl OpaquePass {
                     push(&mut bytes, &[1.0, cutoff, 1.0, 0.0]);
                 }
             }
-            self.recorded.push(Recorded {
-                mesh: desc.mesh,
-                range,
-            });
+            self.recorded.push(recorded);
         }
         self.previous = current;
         bytes
@@ -596,14 +647,23 @@ fn push_vertex(out: &mut Vec<u8>, v: &Vertex) {
 }
 
 /// The lights in view, in the order of the cluster assignment's inputs, as shading reads them.
-fn gather_lights(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
+/// `slots` are the lights with shadow maps, in the order of their slots.
+fn gather_lights(
+    scene: &Scene,
+    prepared: &Prepared,
+    slots: &[crate::scene::LightHandle],
+) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for light in prepared
+    for (h, light) in prepared
         .lights
         .iter()
-        .filter_map(|&h| scene.lights.get(h))
+        .filter_map(|&h| Some((h, scene.lights.get(h)?)))
         .take(MAX_LIGHTS_IN_VIEW)
     {
+        let slot = slots
+            .iter()
+            .position(|&s| s == h)
+            .map_or(-1.0, |s| s as f32);
         push(&mut bytes, &light.position.extend(light.range).to_array());
         let (spot, direction, scale, offset) = match light.shape {
             LightShape::Point => (0.0, Vec3::NEG_Z, 0.0, 1.0),
@@ -626,7 +686,7 @@ fn gather_lights(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
             &(light.color * light.intensity).extend(spot).to_array(),
         );
         push(&mut bytes, &direction.extend(scale).to_array());
-        push(&mut bytes, &[offset, 0.0, 0.0, 0.0]);
+        push(&mut bytes, &[offset, slot, 0.0, 0.0]);
     }
     bytes
 }

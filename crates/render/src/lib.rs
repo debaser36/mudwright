@@ -81,7 +81,9 @@ pub use settings::{
     AntiAliasing, GraphicsSettings, MAX_RENDER_SCALE, MIN_RENDER_SCALE, OptionError, Options,
     Preset, TextureQuality, VSYNC,
 };
-pub use shadow::{Cascade, SHADOW_DISTANCE, SHADOW_SWAP, ShadowedLight, cascade_slices};
+pub use shadow::{
+    Cascade, MAX_SHADOWED_LIGHTS, SHADOW_DISTANCE, SHADOW_SWAP, ShadowedLight, cascade_slices,
+};
 pub use skin::{
     BonePose, MissingBone, Skeleton, SkinInput, Skinning, TickPoses, bind_worn, bone_globals,
     skin_matrices, skin_vertex, slerp_shortest,

@@ -51,8 +51,25 @@ struct Light {
     color: vec4<f32>,
     // xyz: the spot's axis, along which light travels; w: the cone's angle scale.
     direction: vec4<f32>,
-    // x: the cone's angle offset.
+    // x: the cone's angle offset, y: its shadow slot, negative without shadows.
     cone: vec4<f32>,
+}
+
+// The shadow maps' views (crate::shadow::pass).
+struct Shadows {
+    // World to the cascades' maps, depth 0 at the light.
+    cascades: array<mat4x4<f32>, 4>,
+    // Per shadow slot, 6 matrices: a point light's cube faces +X, -X, +Y, -Y, +Z, -Z, or a
+    // spot light's view in the first.
+    local: array<mat4x4<f32>, 24>,
+    // The view depth where each cascade ends.
+    splits: vec4<f32>,
+    // The world size of a texel of each cascade's map.
+    texels: vec4<f32>,
+    // Per shadow slot, the size of a texel at 1 m from the light.
+    local_texels: vec4<f32>,
+    // x: the cascades in use.
+    info: vec4<f32>,
 }
 
 struct Header {
@@ -65,6 +82,11 @@ struct Header {
 @group(0) @binding(2) var<storage, read> lights: array<Light>;
 @group(0) @binding(3) var<storage, read> headers: array<Header>;
 @group(0) @binding(4) var<storage, read> indices: array<u32>;
+@group(0) @binding(5) var<uniform> shadows: Shadows;
+@group(0) @binding(6) var cascade_maps: texture_depth_2d_array;
+@group(0) @binding(7) var point_maps: texture_depth_2d_array;
+@group(0) @binding(8) var spot_maps: texture_depth_2d_array;
+@group(0) @binding(9) var shadow_sampler: sampler_comparison;
 
 struct Varyings {
     @invariant @builtin(position) clip: vec4<f32>,
@@ -154,6 +176,82 @@ fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, metallic: f32
     return (diffuse + fresnel * distribution * visibility) * n_l;
 }
 
+// The lit fraction of a shadow map's 3x3 texel neighborhood at `uv`, each tap filtered
+// bilinearly, for a receiver at map depth `depth`.
+fn filtered(map: texture_depth_2d_array, layer: i32, uv: vec2<f32>, depth: f32) -> f32 {
+    let texel = 1.0 / vec2<f32>(textureDimensions(map));
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let at = uv + vec2<f32>(f32(x), f32(y)) * texel;
+            lit += textureSampleCompareLevel(map, shadow_sampler, at, layer, depth);
+        }
+    }
+    return lit / 9.0;
+}
+
+// The point a receiver at `p` looks its shadow up at, for a map texel of world size `texel`
+// there: half a texel along the normal, and toward the light by a texel plus the depth the
+// 3x3 filter spans on a surface at this angle to the light.
+fn receiver(p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, texel: f32) -> vec3<f32> {
+    let c = max(dot(n, l), 1e-3);
+    let slope = min(sqrt(max(1.0 - c * c, 0.0)) / c, 8.0);
+    return p + n * 0.5 * texel + l * texel * (1.0 + 2.0 * slope);
+}
+
+// Where a world position falls in a shadow map: texture coordinates and depth.
+fn project(m: mat4x4<f32>, p: vec3<f32>) -> vec3<f32> {
+    let clip = m * vec4<f32>(p, 1.0);
+    let ndc = clip.xyz / clip.w;
+    return vec3<f32>(ndc.xy * vec2<f32>(0.5, -0.5) + 0.5, ndc.z);
+}
+
+// The directional light's lit fraction at `p`, from the cascade that holds view depth `depth`.
+fn sun_visibility(p: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
+    let count = u32(shadows.info.x);
+    var c = 0u;
+    loop {
+        if c >= count {
+            return 1.0;
+        }
+        if depth <= shadows.splits[c] {
+            break;
+        }
+        c++;
+    }
+    let texel = shadows.texels[c];
+    let at = project(shadows.cascades[c], receiver(p, n, frame.sun_toward.xyz, texel));
+    if any(at.xy < vec2<f32>(0.0)) || any(at.xy > vec2<f32>(1.0)) {
+        return 1.0;
+    }
+    return filtered(cascade_maps, i32(c), at.xy, at.z);
+}
+
+// A local light's lit fraction at `p`, which `l` points from toward the light.
+fn local_visibility(light: Light, p: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
+    let slot = i32(light.cone.y);
+    if slot < 0 {
+        return 1.0;
+    }
+    let v = p - light.position.xyz;
+    let q = receiver(p, n, l, length(v) * shadows.local_texels[slot]);
+    if light.color.w > 0.5 {
+        let at = project(shadows.local[slot * 6], q);
+        return filtered(spot_maps, slot, at.xy, at.z);
+    }
+    let a = abs(v);
+    var face = 0;
+    if a.x >= a.y && a.x >= a.z {
+        face = select(1, 0, v.x > 0.0);
+    } else if a.y >= a.z {
+        face = select(3, 2, v.y > 0.0);
+    } else {
+        face = select(5, 4, v.z > 0.0);
+    }
+    let at = project(shadows.local[slot * 6 + face], q);
+    return filtered(point_maps, slot * 6 + face, at.xy, at.z);
+}
+
 // The radiance a local light adds: KHR_lights_punctual's inverse square falloff, windowed to
 // zero at the light's range, and a spot's smooth cone.
 fn local_light(i: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>,
@@ -169,9 +267,10 @@ fn local_light(i: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base: vec3<f32>
         let cone = clamp(dot(light.direction.xyz, -l) * light.direction.w + light.cone.x, 0.0, 1.0);
         falloff *= cone * cone;
     }
-    if falloff <= 0.0 {
+    if falloff <= 0.0 || dot(n, l) <= 0.0 {
         return vec3<f32>(0.0);
     }
+    falloff *= local_visibility(light, p, n, l);
     return brdf(n, v, l, base, metallic, roughness) * light.color.rgb * falloff;
 }
 
@@ -197,13 +296,16 @@ fn shade(in: Varyings) -> @location(0) vec4<f32> {
 
     var color = d.emissive.rgb;
     color += mix(base, vec3<f32>(0.0), metallic) * frame.ambient.rgb / PI;
-    color += brdf(n, v, frame.sun_toward.xyz, base, metallic, roughness) * frame.sun.rgb;
+    let depth = -(frame.view * vec4<f32>(in.world, 1.0)).z;
+    if dot(n, frame.sun_toward.xyz) > 0.0 && any(frame.sun.rgb > vec3<f32>(0.0)) {
+        let lit = sun_visibility(in.world, n, depth);
+        color += brdf(n, v, frame.sun_toward.xyz, base, metallic, roughness) * frame.sun.rgb * lit;
+    }
     if frame.all_lights != 0u {
         for (var i = 0u; i < frame.lights; i++) {
             color += local_light(i, in.world, n, v, base, metallic, roughness);
         }
     } else {
-        let depth = -(frame.view * vec4<f32>(in.world, 1.0)).z;
         let cluster = cluster_at(in.clip.xy, depth);
         let count = headers[cluster].counts.x;
         for (var i = 0u; i < count; i++) {

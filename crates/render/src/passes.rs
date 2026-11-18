@@ -23,6 +23,7 @@ use crate::prepare::Prepared;
 use crate::present::OUTPUT_TEXTURES;
 use crate::scene::{MeshHandle, Scene};
 use crate::settings::GraphicsSettings;
+use crate::shadow::pass::ShadowPass;
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
 pub const GRADING_SIZE: u32 = 32;
@@ -81,6 +82,7 @@ pub struct Passes {
     opaque: OpaquePass,
     clusters: ClusterPass,
     exposure: ExposurePass,
+    shadows: ShadowPass,
 }
 
 impl std::fmt::Debug for Passes {
@@ -180,6 +182,7 @@ impl Passes {
             opaque: OpaquePass::new(gpu),
             clusters: ClusterPass::new(gpu, crate::warn::DEVELOPMENT),
             exposure: ExposurePass::new(gpu),
+            shadows: ShadowPass::new(gpu),
         }
     }
 
@@ -298,12 +301,15 @@ impl Passes {
                 motion: &targets.motion.texture,
                 image: &targets.image.texture,
             };
+            self.shadows
+                .record(gpu, &mut encoder, scene, prepared, &self.opaque, settings);
             self.opaque.record_prepass(
                 gpu,
                 &mut encoder,
                 scene,
                 prepared,
                 &self.clusters,
+                &self.shadows,
                 &frame_targets,
             );
             let aspect = stats.image.0 as f32 / stats.image.1 as f32;

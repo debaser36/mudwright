@@ -73,6 +73,8 @@ pub struct Passes {
     params: GpuBuffer,
     targets: Option<Targets>,
     skip_grading: bool,
+    #[cfg(test)]
+    slow: Option<crate::testing::Slow>,
     opaque: OpaquePass,
     clusters: ClusterPass,
 }
@@ -169,6 +171,8 @@ impl Passes {
             params,
             targets: None,
             skip_grading: false,
+            #[cfg(test)]
+            slow: None,
             opaque: OpaquePass::new(gpu),
             clusters: ClusterPass::new(gpu, crate::warn::DEVELOPMENT),
         }
@@ -265,6 +269,10 @@ impl Passes {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        #[cfg(test)]
+        if let Some(slow) = &self.slow {
+            slow.record(&mut encoder);
+        }
         if let Some((scene, prepared)) = world {
             let frame_targets = opaque::Targets {
                 depth: &targets.depth.texture,
@@ -413,6 +421,17 @@ impl Passes {
     )
 )]
 impl Passes {
+    /// Test hook for ENG-REN-061: keeps the GPU busy for `iterations` steps each frame.
+    #[cfg(test)]
+    pub(crate) fn slow_gpu(&mut self, gpu: &mut Gpu, iterations: u32) {
+        self.slow = Some(crate::testing::Slow::new(gpu, iterations));
+    }
+
+    /// The prepass's depth.
+    pub(crate) fn depth(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.depth.texture)
+    }
+
     /// The 3D image, before post-processing.
     pub(crate) fn image(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.image.texture)
@@ -590,5 +609,7 @@ pub(crate) fn f16_bits(value: f32) -> u16 {
     sign | (((exponent as u32) << 10) + (mantissa >> 13)).min(0x7c00) as u16
 }
 
+#[cfg(test)]
+mod lifetime_tests;
 #[cfg(test)]
 mod tests;

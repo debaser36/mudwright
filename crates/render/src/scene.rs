@@ -341,6 +341,20 @@ impl Scene {
         self.meshes.insert(info)
     }
 
+    /// Updates a hot-reloaded mesh in place (ENG-REN-062): its handle and every instance of it
+    /// stay valid, and draw the new version once [`crate::Passes::upload_mesh`] has its data.
+    /// False for a stale handle.
+    pub fn update_mesh(&mut self, h: MeshHandle, info: MeshInfo) -> bool {
+        self.meshes.get_mut(h).map(|m| *m = info).is_some()
+    }
+
+    /// Removes a mesh: its instances are drawn no more from the next frame prepared. Its GPU
+    /// data goes with [`crate::Passes::remove_mesh`]. False for a stale handle.
+    pub fn remove_mesh(&mut self, h: MeshHandle) -> bool {
+        self.skeletons.remove(&h);
+        self.meshes.remove(h).is_some()
+    }
+
     /// Sets a skinned mesh's skeleton, which its instances' poses and worn meshes' bones refer
     /// to. False for a stale handle.
     pub fn set_skeleton(&mut self, mesh: MeshHandle, skeleton: Skeleton) -> bool {

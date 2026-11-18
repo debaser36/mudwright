@@ -28,6 +28,8 @@ pub const MESH_COOK_VERSION: u32 = 2;
 pub const MAX_BONES: usize = 256;
 /// The most bones that influence a vertex (ENG-REN-048).
 pub const MAX_INFLUENCES: usize = 4;
+/// The edge length of the placeholder cube in meters (ENG-REN, Asset kinds).
+pub const PLACEHOLDER_SIDE: f32 = 0.5;
 
 /// One vertex of a level of detail, in its node's space.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -284,6 +286,56 @@ impl MeshData {
         w.vec3(self.bounds_max);
         w.f32(self.uv_density);
         w.0
+    }
+
+    /// The mesh kind's placeholder: a cube of [`PLACEHOLDER_SIDE`] around the origin, one
+    /// primitive with texture coordinates spanning each face, which the checkerboard texture
+    /// turns into a checkered cube (ENG-REN, Asset kinds).
+    pub fn placeholder() -> Self {
+        let h = PLACEHOLDER_SIDE / 2.0;
+        let mut level = Level::default();
+        for n in [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ] {
+            // u × v = n, so the corners below wind counterclockwise seen from outside.
+            let u = if n.x == 0.0 { Vec3::X } else { Vec3::Y };
+            let v = n.cross(u);
+            let first = level.vertices.len() as u32;
+            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                level.vertices.push(Vertex {
+                    position: (n + u * a + v * b) * h,
+                    normal: n,
+                    uv: Vec2::new((a + 1.0) / 2.0, (b + 1.0) / 2.0),
+                    ..Vertex::default()
+                });
+            }
+            level.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+        }
+        Self {
+            nodes: vec![MeshNode {
+                name: String::new(),
+                parent: None,
+                translation: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                scale: 1.0,
+            }],
+            primitives: vec![Primitive {
+                name: "placeholder".into(),
+                node: 0,
+                skinned: false,
+                levels: vec![level],
+            }],
+            lights: Vec::new(),
+            bones: Vec::new(),
+            bounds_min: Vec3::splat(-h),
+            bounds_max: Vec3::splat(h),
+            uv_density: 1.0 / PLACEHOLDER_SIDE,
+        }
     }
 
     /// Reads cooked bytes back.

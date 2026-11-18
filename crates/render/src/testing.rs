@@ -145,3 +145,54 @@ pub(crate) fn read_f32(gpu: &mut Gpu, source: &wgpu::Buffer, floats: usize) -> V
         .map(|b| f32::from_le_bytes(*b))
         .collect()
 }
+
+/// Test hook for ENG-REN-061: a compute pass that keeps the GPU busy, so frames stay in flight.
+pub(crate) struct Slow {
+    pipeline: wgpu::ComputePipeline,
+    bind_group: wgpu::BindGroup,
+}
+
+impl Slow {
+    pub(crate) fn new(gpu: &mut Gpu, iterations: u32) -> Self {
+        let device = gpu.device();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("slow"),
+            size: 8,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue()
+            .write_buffer(&buffer, 0, &[iterations.to_le_bytes(), [0; 4]].concat());
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("slow"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/slow.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("slow"),
+            layout: None,
+            module: &module,
+            entry_point: Some("slow"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("slow"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Self {
+            pipeline,
+            bind_group,
+        }
+    }
+
+    pub(crate) fn record(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+}

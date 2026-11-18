@@ -53,8 +53,8 @@ pub use material::{AlphaMode, Material, MaterialHandle, MaterialKind};
 pub use mesh::gltf::LIGHT_CUTOFF;
 pub use mesh::{
     Bone, LEVEL_SHARES, Level, MAX_BONES, MAX_INFLUENCES, MAX_LEVEL_STEP, MESH_COOK_VERSION,
-    MESH_KIND, MIN_LEVEL_TRIANGLES, MIN_SOURCE_TRIANGLES, MeshData, MeshLight, MeshNode, Primitive,
-    Vertex, mesh_kind,
+    MESH_KIND, MIN_LEVEL_TRIANGLES, MIN_SOURCE_TRIANGLES, MeshData, MeshLight, MeshNode,
+    PLACEHOLDER_SIDE, Primitive, Vertex, mesh_kind,
 };
 pub use opaque::{MOON_ILLUMINANCE, SUN_ILLUMINANCE};
 pub use passes::{FrameStats, GRADING_SIZE, Passes};

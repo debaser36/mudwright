@@ -97,8 +97,8 @@ Surfaces are shaded by clustered forward rendering with a depth-and-normal prepa
 | 7 | Clusters | Compute: assigns local lights and decals to clusters (ADR-0017). |
 | 8 | SSAO | From the prepass's depth and normals. |
 | 9 | Opaque shading | Each material's shader, lit through the engine's lighting function. |
-| 10 | Sky | Drawn where the prepass left no geometry. |
-| 11 | Transparent | Transparent surfaces, particles, and ribbons, sorted back to front. |
+| 10 | Sky | Drawn where the prepass left no geometry; then distance fog and the weather's fog density blend the opaque geometry toward the sky behind it, from the prepass's depth. |
+| 11 | Transparent | Transparent surfaces, particles, and ribbons, sorted back to front, each fogged in its own shader as pass 10 fogs opaque geometry. |
 | 12 | Volumetric fog | When enabled (see Post-processing). |
 | 13 | Post-processing | Anti-aliasing resolve, bloom, tone mapping, color grading, at render scale, then upscaled to the output size. |
 | 14 | 2D | Draw lists for UI, debug overlays, and the editor, at the output size. |

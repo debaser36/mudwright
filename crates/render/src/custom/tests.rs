@@ -103,7 +103,7 @@ fn a_missing_function_is_placed_after_the_files_last_line() {
 /// A floor at y = 0 seen straight down from 4 m, the screen's x along the world's x, under
 /// the noon sun. A roof 8 m up and out of view shades `x` in [-3, 0]; a point light lights
 /// the floor around `(1, 0, 0)`; an interior volume without the directional light covers `x`
-/// in [2.5, 4.5].
+/// in [2.5, 4.5]. Fog of density 0.05 per meter covers it in part.
 fn lit_floor(gpu: &mut Gpu, passes: &mut Passes, material: Material) -> Scene {
     let (mut scene, floor) = with_mesh(gpu, passes, &quad(40.0, 40.0));
     let h = scene.add_material(material);
@@ -116,6 +116,7 @@ fn lit_floor(gpu: &mut Gpu, passes: &mut Passes, material: Material) -> Scene {
         day: 0,
         fraction: 0.5,
     };
+    scene.weather.fog_density = 0.05;
     let sun = scene.prepare(ASPECT, &settings()).sky.light.unwrap();
     assert_eq!(sun.body, Body::Sun);
 
@@ -206,8 +207,6 @@ fn mean_abs_error(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
     sum / (a.len() * 3) as f64
 }
 
-// Fog joins this test with distance fog (ENG-REN-070); until then it is deferred
-// (`after:ENG-REN-070` in impl/deferred.toml).
 // req: ENG-REN-008
 #[test]
 #[ignore = "device: GPU"]
@@ -223,12 +222,18 @@ fn a_custom_material_through_the_lighting_function_renders_like_the_standard_one
         let custom = draw(&mut gpu, &mut passes, &mut scene, mode, 4);
         assert_no_gpu_errors(&gpu);
 
-        // The scene shows each feature: the roof's shadow, the local light, and the volume
-        // that switches the directional light off.
+        // The scene shows each feature: the roof's shadow, the local light, the volume that
+        // switches the directional light off, and the fog.
         let l = |x, z| luminance(standard[at(&scene, x, z)]);
         assert!(l(-1.5, 0.0) < 0.5 * l(-3.7, 0.0), "shadow");
         assert!(l(1.0, 0.0) > 1.2 * l(1.0, -2.1), "local light");
         assert!(l(3.5, 0.0) < 0.5 * l(-3.7, 0.0), "interior volume");
+        let (mut clear_passes, _) = passes_with_mirror(&mut gpu);
+        let mut clear = lit_floor(&mut gpu, &mut clear_passes, floor_material());
+        clear.weather.fog_density = 0.0;
+        let unfogged = draw(&mut gpu, &mut clear_passes, &mut clear, mode, 4);
+        let fog = mean_abs_error(&standard, &unfogged);
+        assert!(fog > 0.01, "{mode:?}: fog changes the image by {fog}");
 
         let error = mean_abs_error(&custom, &standard);
         assert!(error < 0.005, "{mode:?}: mean absolute error {error}");

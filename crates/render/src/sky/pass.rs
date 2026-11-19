@@ -1,5 +1,12 @@
 //! The sky pass (ENG-REN, Frame and passes, pass 10; Sky and weather): the procedural sky's
-//! tables and its drawing where the prepass left no geometry.
+//! tables, its drawing where the prepass left no geometry, and the fog over the geometry.
+//!
+//! Fog is drawn from the prepass's depth after the sky, so it covers every opaque material
+//! alike, the standard one and custom ones (ENG-REN-008). Each pixel's geometry is blended
+//! toward the sky's color in its direction, without the discs, by the distance fog, which
+//! rises from 60 % of the region's view distance to full at it (ENG-REN-070), together with
+//! the weather's fog density: the light that comes through is the product of what each lets
+//! through. Geometry at the view distance thus has the sky's own color behind it.
 //!
 //! The model is single scattering in an Earth-like atmosphere (Hillaire 2020, without its
 //! multiple-scattering term), lit by the sun and the moon along the paths [`SkyParams`] gives.
@@ -33,7 +40,7 @@ const VIEW_SIZE: (u32, u32) = (256, 128);
 const MAX_ALTITUDE: f32 = 30.0;
 /// The lowest, so that rays toward the horizon don't start inside the ground.
 const MIN_ALTITUDE: f32 = 0.001;
-const UNIFORM_BYTES: u64 = 6 * 16;
+const UNIFORM_BYTES: u64 = 7 * 16;
 const WORKGROUP: u32 = 8;
 const TABLE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
@@ -47,9 +54,12 @@ pub(crate) struct SkyPass {
     transmittance_pipeline: wgpu::ComputePipeline,
     view_pipeline: wgpu::ComputePipeline,
     draw_pipeline: wgpu::RenderPipeline,
+    fog_pipeline: wgpu::RenderPipeline,
     transmittance_group: wgpu::BindGroup,
     view_group: wgpu::BindGroup,
     draw_group: wgpu::BindGroup,
+    around: wgpu::Sampler,
+    sky_view: wgpu::TextureView,
     /// The haze the transmittance table was computed with.
     haze: Option<f32>,
 }
@@ -113,39 +123,65 @@ impl SkyPass {
         };
         let transmittance_pipeline = compute("transmittance_table");
         let view_pipeline = compute("sky_view_table");
-        let draw_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sky"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("fullscreen"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            // The full-screen triangle lies at depth 0, the cleared far plane of reversed
-            // depth, so it passes only where the prepass drew nothing.
-            depth_stencil: Some(wgpu::DepthStencilState {
+        let fullscreen = |label, entry, depth_test, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("fullscreen"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: depth_test,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: IMAGE_FORMAT,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // The fullscreen triangle lies at depth 0, the far plane of reversed depth, so the
+        // equal test passes only where the prepass left no geometry.
+        let draw_pipeline = fullscreen(
+            "sky",
+            "sky_pass",
+            Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
                 depth_compare: Some(wgpu::CompareFunction::Equal),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("sky_pass"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: IMAGE_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+            None,
+        );
+        // Over the shaded color by the fog's opacity; the image's alpha stays.
+        let fog_pipeline = fullscreen(
+            "fog",
+            "fog_pass",
+            None,
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
             }),
-            multiview_mask: None,
-            cache: None,
-        });
+        );
         let sampler = |label, u| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some(label),
@@ -215,9 +251,12 @@ impl SkyPass {
             transmittance_pipeline,
             view_pipeline,
             draw_pipeline,
+            fog_pipeline,
             transmittance_group,
             view_group,
             draw_group,
+            around,
+            sky_view,
             haze: None,
         }
     }
@@ -280,6 +319,49 @@ impl SkyPass {
         pass.set_pipeline(&self.draw_pipeline);
         pass.set_bind_group(0, &self.draw_group, &[]);
         pass.draw(0..3, 0..1);
+        drop(pass);
+
+        let fog_group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fog"),
+            layout: &self.fog_pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&self.sky_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&self.around),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&depth),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("fog"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &image,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.fog_pipeline);
+        pass.set_bind_group(0, &fog_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 
@@ -311,6 +393,16 @@ fn uniform(scene: &Scene, prepared: &Prepared, image: &wgpu::Texture) -> Vec<u8>
     push(&mut bytes, axis(Vec3::NEG_Z, 1.0));
     push(&mut bytes, axis(Vec3::X, tx));
     push(&mut bytes, axis(Vec3::Y, ty));
+    let edge = if scene.view_distance.is_finite() {
+        scene.view_distance.max(0.0)
+    } else {
+        0.0
+    };
+    let a = camera.near / (camera.far - camera.near);
+    push(
+        &mut bytes,
+        [edge, prepared.weather.fog_density, a, a * camera.far],
+    );
     bytes
 }
 

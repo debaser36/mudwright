@@ -314,3 +314,133 @@ fn the_sky_is_drawn_only_where_the_prepass_left_no_geometry() {
     assert_eq!(at(40, 45), 0.0, "the square");
     assert!(at(140, 45) > 100.0, "the sky beside it: {}", at(140, 45));
 }
+
+/// A camera 2 m up looking north, at noon, where the sky behind a wall in the north is plain.
+fn looking_north() -> Scene {
+    let mut scene = Scene::new();
+    scene.time = TimeOfDay {
+        day: 0,
+        fraction: 0.5,
+    };
+    scene.camera.position = Vec3::new(0.0, 2.0, 0.0);
+    scene
+}
+
+/// Adds a red 40 × 40 m wall facing the camera, `distance` meters north of it.
+fn add_wall(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene, distance: f32) {
+    let data = square();
+    let mesh = scene.add_mesh(data.info());
+    passes.upload_mesh(gpu, mesh, &data);
+    let red = scene.add_material(Material {
+        base_color: Vec4::new(0.8, 0.05, 0.05, 1.0),
+        ..Material::default()
+    });
+    scene.add_instance(MeshInstance {
+        mesh,
+        transform: Affine3A::from_scale_rotation_translation(
+            Vec3::splat(10.0),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 2.0, -distance),
+        ),
+        max_draw_distance: Some(10_000.0),
+        casts_shadows: false,
+        skinned: false,
+        wears: None,
+        hidden: Arc::from([]),
+        materials: Arc::from([red]),
+    });
+}
+
+/// The largest difference between two images' pixels, relative to the brighter one.
+fn largest_difference(a: &[f32], b: &[f32]) -> f32 {
+    a.chunks(4)
+        .zip(b.chunks(4))
+        .map(|(p, q)| {
+            let (lp, lq) = (luminance(p), luminance(q));
+            let rgb = (0..3).map(|c| (p[c] - q[c]).abs()).fold(0.0, f32::max);
+            rgb / lp.max(lq).max(1e-6)
+        })
+        .fold(0.0, f32::max)
+}
+
+// The settings half of ENG-REN-070 is checked with tone mapping in crate::passes.
+// req: ENG-REN-070
+#[test]
+#[ignore = "device: GPU"]
+fn an_object_at_the_view_distance_is_fully_hidden_by_fog() {
+    const SIZE: (u32, u32) = (160, 90);
+    const VIEW: f32 = 200.0;
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut empty = looking_north();
+    empty.view_distance = VIEW;
+    let (_, sky) = draw(&mut gpu, &mut passes, &mut empty, SIZE, |_| {});
+
+    // Fresh passes for each, so each is the first frame of TAA's jitter sequence.
+    let wall_at = |gpu: &mut Gpu, distance: f32, view: f32, fog: f32| {
+        let mut passes = Passes::new(gpu);
+        let mut scene = looking_north();
+        scene.view_distance = view;
+        scene.weather.fog_density = fog;
+        add_wall(gpu, &mut passes, &mut scene, distance);
+        draw(gpu, &mut passes, &mut scene, SIZE, |_| {}).1
+    };
+    // Without a view distance, the wall stands out against the sky.
+    let unfogged = wall_at(&mut gpu, VIEW, f32::INFINITY, 0.0);
+    assert!(
+        largest_difference(&unfogged, &sky) > 0.5,
+        "the wall is drawn"
+    );
+    // At the view distance, nothing of it shows.
+    let hidden = wall_at(&mut gpu, VIEW, VIEW, 0.0);
+    let off = largest_difference(&hidden, &sky);
+    assert!(off < 1e-3, "the wall at the view distance shows by {off}");
+
+    // At half the view distance, distance fog leaves it alone; the weather's fog covers it
+    // in part.
+    let near = wall_at(&mut gpu, VIEW / 2.0, f32::INFINITY, 0.0);
+    let clear = wall_at(&mut gpu, VIEW / 2.0, VIEW, 0.0);
+    let off = largest_difference(&clear, &near);
+    assert!(off < 1e-3, "distance fog at half the view distance: {off}");
+    let foggy = wall_at(&mut gpu, VIEW / 2.0, VIEW, 0.01);
+    let center = ((SIZE.1 / 2 * SIZE.0 + SIZE.0 / 2) * 4) as usize;
+    let red = |image: &[f32]| image[center] / image[center + 2].max(1e-6);
+    assert!(
+        red(&foggy) < 0.5 * red(&clear) && red(&foggy) > red(&sky),
+        "fog density 0.01 at 100 m: {} between the wall's {} and the sky's {}",
+        red(&foggy),
+        red(&clear),
+        red(&sky)
+    );
+    assert_no_gpu_errors(&gpu);
+}
+
+// req: ENG-REN-022
+#[test]
+#[ignore = "device: GPU"]
+fn a_fog_density_change_changes_the_next_frame() {
+    const SIZE: (u32, u32) = (160, 90);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = looking_north();
+    add_wall(&mut gpu, &mut passes, &mut scene, 100.0);
+    let center = ((SIZE.1 / 2 * SIZE.0 + SIZE.0 / 2) * 4) as usize;
+    let mut red = |scene: &mut Scene| {
+        let (_, image) = draw(&mut gpu, &mut passes, scene, SIZE, |_| {});
+        image[center] / image[center + 2].max(1e-6)
+    };
+    let clear = red(&mut scene);
+    scene.weather.fog_density = 0.01;
+    let foggy = red(&mut scene);
+    scene.weather.fog_density = 0.0;
+    let again = red(&mut scene);
+    assert!(
+        foggy < 0.5 * clear,
+        "fog density 0.01 at 100 m: {foggy} against {clear}"
+    );
+    assert!(
+        (again / clear - 1.0).abs() < 1e-3,
+        "the clear view returns with the fog: {again} against {clear}"
+    );
+    assert_no_gpu_errors(&gpu);
+}

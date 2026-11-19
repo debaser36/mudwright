@@ -184,8 +184,9 @@ fn the_neutral_grading_table_changes_nothing() {
     assert_no_gpu_errors(&gpu);
 }
 
-// The tone-mapping part of ENG-REN-070; tagged once distance fog hides an object at the
-// region's view distance.
+// The test game's settings are the graphics settings, so neither shows among them; distance
+// fog hiding an object is checked in crate::sky::pass.
+// req: ENG-REN-070
 #[test]
 #[ignore = "device: GPU"]
 fn tone_mapping_draws_ten_times_white_below_full_white() {

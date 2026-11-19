@@ -3,7 +3,9 @@
 // the haze changes, gives the light that reaches a point from the top of the atmosphere; a sky
 // view table, computed each frame, holds the sky's radiance around the camera by azimuth and
 // zenith angle; the sky pass draws it where the prepass left no geometry, with the sun's and the
-// moon's discs. Distances are in kilometers, radiance in cd/m², illuminance in lux.
+// moon's discs. The fog pass then blends geometry toward the sky behind it by distance fog and
+// the weather's fog density. Distances are in kilometers, radiance in cd/m², illuminance in lux,
+// except the fog's distances, which are in meters.
 // The constants match crate::sky::pass.
 
 const PI: f32 = 3.14159265;
@@ -29,6 +31,9 @@ const SUN_DISC: f32 = 40000.0;
 const MOON_DISC: f32 = 4500.0;
 // Below half float's largest value, so the 3D image never holds infinity.
 const MAX_RADIANCE: f32 = 60000.0;
+// The fraction of the view distance at which distance fog starts; it is full at the view
+// distance.
+const FOG_START: f32 = 0.6;
 
 struct Sky {
     // xyz: toward the sun, w: its illuminance at the top of the atmosphere.
@@ -42,6 +47,9 @@ struct Sky {
     forward: vec4<f32>,
     right: vec4<f32>,
     up: vec4<f32>,
+    // x: the view distance in meters, 0 without one; y: the fog density per meter; z and w: a
+    // and a × far of the reversed depth a × far / t − a at view depth t.
+    fog: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> sky: Sky;
@@ -51,6 +59,7 @@ struct Sky {
 @group(0) @binding(4) var view_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var sky_view: texture_2d<f32>;
 @group(0) @binding(6) var around: sampler;
+@group(0) @binding(7) var depth: texture_depth_2d;
 
 // r² − R², kept precise near the surface, where both are large and close.
 fn above(r: f32, radius: f32) -> f32 {
@@ -248,13 +257,24 @@ fn disc_offset(d: vec3<f32>, center: vec3<f32>, radius: f32) -> vec2<f32> {
     return vec2<f32>(dot(d, right), dot(d, up)) / sin(radius);
 }
 
-@fragment
-fn sky_pass(in: Fullscreen) -> @location(0) vec4<f32> {
-    let ndc = in.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let d = normalize(sky.forward.xyz + sky.right.xyz * ndc.x + sky.up.xyz * ndc.y);
+// The camera's ray through a point of the image, not normalized: its length is the distance
+// along it per meter of view depth.
+fn view_ray(uv: vec2<f32>) -> vec3<f32> {
+    let ndc = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    return sky.forward.xyz + sky.right.xyz * ndc.x + sky.up.xyz * ndc.y;
+}
+
+// The sky's radiance in direction d, without the discs.
+fn sky_color(d: vec3<f32>) -> vec3<f32> {
     let azimuth = atan2(d.x, -d.z) / (2.0 * PI);
     let zenith = acos(clamp(d.y, -1.0, 1.0));
-    var color = textureSampleLevel(sky_view, around, vec2<f32>(azimuth, view_v(zenith)), 0.0).rgb;
+    return textureSampleLevel(sky_view, around, vec2<f32>(azimuth, view_v(zenith)), 0.0).rgb;
+}
+
+@fragment
+fn sky_pass(in: Fullscreen) -> @location(0) vec4<f32> {
+    let d = normalize(view_ray(in.uv));
+    var color = sky_color(d);
 
     let r0 = observer_radius();
     if to_ground(r0, d.y) < 0.0 {
@@ -274,4 +294,28 @@ fn sky_pass(in: Fullscreen) -> @location(0) vec4<f32> {
         }
     }
     return vec4<f32>(min(color, vec3<f32>(MAX_RADIANCE)), 1.0);
+}
+
+// Distance fog and the weather's fog over the geometry: the sky behind a pixel, with the fog's
+// opacity as alpha, which the pipeline blends over the shaded image. Distance fog rises from
+// FOG_START of the view distance to full at it, so geometry there is the sky's own color and
+// the loaded set's edge never shows (ENG-REN-070).
+@fragment
+fn fog_pass(in: Fullscreen) -> @location(0) vec4<f32> {
+    let z = textureLoad(depth, vec2<i32>(in.position.xy), 0);
+    if z <= 0.0 {
+        discard;
+    }
+    let ray = view_ray(in.uv);
+    let distance = sky.fog.w / (z + sky.fog.z) * length(ray);
+    var clear = exp(-max(sky.fog.y, 0.0) * distance);
+    let edge = sky.fog.x;
+    if edge > 0.0 {
+        clear *= 1.0 - smoothstep(FOG_START * edge, edge, distance);
+    }
+    if clear >= 1.0 {
+        discard;
+    }
+    let color = min(sky_color(normalize(ray)), vec3<f32>(MAX_RADIANCE));
+    return vec4<f32>(color, 1.0 - clear);
 }

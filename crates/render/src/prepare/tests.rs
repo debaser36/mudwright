@@ -413,6 +413,7 @@ fn particle_batches_submitted_last_are_dropped_beyond_the_limit() {
         .map(|_| {
             scene.submit_particles(ParticleBatch {
                 particles: vec![p; 10_000],
+                material: None,
             })
         })
         .collect();

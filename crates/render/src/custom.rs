@@ -18,6 +18,10 @@
 //! standard material. A pixel that `material_normal` discards must also be one that
 //! `material_color` isn't asked for; the engine keeps the prepass's depth for shading.
 //!
+//! A blended material's shader draws in the transparent pass instead, where `material_color`
+//! gives its color and the alpha of its standard base color, factor times texture, its
+//! opacity; `material_normal` isn't called for it (see [`crate::opaque`]).
+//!
 //! The engine keeps the vertex shader, so sway and motion vectors work as for the standard
 //! material. A shader that fails to compile is reported with its file, line, and column
 //! ([`ShaderError`]); on reload the previous version stays (ENG-REN-068).

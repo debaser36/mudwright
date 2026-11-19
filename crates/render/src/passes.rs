@@ -450,6 +450,7 @@ impl Passes {
                 &targets.image.texture,
                 &targets.depth.texture,
             );
+            self.opaque.record_transparent(&mut encoder, &frame_targets);
             self.exposure
                 .record(gpu, &mut encoder, &targets.histogram, stats.image);
             if taa_on {
@@ -650,6 +651,12 @@ impl Passes {
     /// The 3D image, before post-processing.
     pub(crate) fn image(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.image.texture)
+    }
+
+    /// The reactive mask of the last frame drawn with the world.
+    #[cfg(test)]
+    pub(crate) fn reactive(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.reactive.texture)
     }
 
     /// The motion vector target of the prepass.

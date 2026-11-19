@@ -519,7 +519,7 @@ impl OpaquePass {
             for m in [Mat4::from(model), Mat4::from(model), normal] {
                 push(&mut draws, &m.to_cols_array());
             }
-            push_material(&mut draws, r.material, r.cutoff);
+            push_material(&mut draws, r.material, r.cutoff, false);
             recorded.push(r.recorded);
         }
         for r in &recorded {
@@ -636,8 +636,8 @@ fn face_frame(volume: &InteriorVolume, face: usize, far: f32, lights: u32) -> Ve
     let side = CUBE_SIZE as f32;
     push(&mut bytes, &[NEAR, far, side, side]);
     push_u32(&mut bytes, &[lights, 1, 0, 0]);
-    // No wind, no previous wind, no jitter.
-    push(&mut bytes, &[0.0; 12]);
+    // No wind, no previous wind, no jitter, no fog.
+    push(&mut bytes, &[0.0; 16]);
     bytes
 }
 

@@ -5,11 +5,14 @@
 //! sequence's first offset, on a camera cut, after a skipped frame, when the 3D image changes
 //! size, and in the first frame drawn with TAA after one drawn without it (ENG-REN-054). An
 //! instance teleported this frame resets it only where the reactive mask marks it (see
-//! [`crate::opaque`]).
+//! [`crate::opaque`]). The resolve also reads the previous frame's reactive mask where the
+//! history comes from, so a transparent surface or particle that has moved on doesn't leave its
+//! color in the history behind it (ENG-REN-053).
 
 use mudwright_core::math::Vec2;
 
 use crate::gpu::{Gpu, GpuBuffer, GpuTexture};
+use crate::opaque::REACTIVE_FORMAT;
 use crate::passes::{IMAGE_FORMAT, create_2d, fullscreen_pass, fullscreen_pipeline};
 
 /// The jitter offsets that repeat, from the Halton sequence in bases 2 and 3.
@@ -56,6 +59,8 @@ pub(crate) struct TaaPass {
     sampler: wgpu::Sampler,
     params: GpuBuffer,
     history: Option<[GpuTexture; 2]>,
+    /// The reactive mask of the frame the history last resolved.
+    previous_reactive: Option<GpuTexture>,
     /// The history texture this frame writes; the other holds the last frame's.
     write: usize,
     /// Whether the history holds the frame before this one.
@@ -109,6 +114,7 @@ impl TaaPass {
                     },
                     count: None,
                 },
+                texture(7, float),
             ],
         });
         let pipeline = fullscreen_pipeline(device, "taa", SHADER, "resolve", &layout, IMAGE_FORMAT);
@@ -124,6 +130,7 @@ impl TaaPass {
             sampler,
             params,
             history: None,
+            previous_reactive: None,
             write: 0,
             valid: false,
             frame: 0,
@@ -160,11 +167,22 @@ impl TaaPass {
                     gpu.release_texture(t);
                 }
             }
+            if let Some(old) = self.previous_reactive.take() {
+                gpu.release_texture(old);
+            }
             let usage =
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             self.history = Some(std::array::from_fn(|_| {
                 create_2d(gpu, "taa history", size, IMAGE_FORMAT, usage)
             }));
+            let usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING;
+            self.previous_reactive = Some(create_2d(
+                gpu,
+                "taa previous reactive mask",
+                size,
+                REACTIVE_FORMAT,
+                usage,
+            ));
             self.valid = false;
         }
         if cut {
@@ -190,6 +208,7 @@ impl TaaPass {
         inputs: &Inputs<'_>,
     ) -> Option<&wgpu::Texture> {
         let history = self.history.as_ref()?;
+        let previous_reactive = self.previous_reactive.as_ref()?;
         let (read, write) = (&history[1 - self.write], &history[self.write]);
         let mut params = [0u8; 16];
         params[0..4].copy_from_slice(&inputs.exposure.to_le_bytes());
@@ -205,6 +224,7 @@ impl TaaPass {
             view(inputs.depth),
             view(inputs.reactive),
         ];
+        let previous = view(&previous_reactive.texture);
         let mut entries: Vec<_> = (0..)
             .zip(&views)
             .map(|(binding, v)| wgpu::BindGroupEntry {
@@ -220,12 +240,21 @@ impl TaaPass {
             binding: 6,
             resource: self.params.buffer.as_entire_binding(),
         });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 7,
+            resource: wgpu::BindingResource::TextureView(&previous),
+        });
         let bind_group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("taa"),
             layout: &self.layout,
             entries: &entries,
         });
         fullscreen_pass(encoder, "taa resolve", write, &self.pipeline, &bind_group);
+        encoder.copy_texture_to_texture(
+            inputs.reactive.as_image_copy(),
+            previous_reactive.texture.as_image_copy(),
+            inputs.reactive.size(),
+        );
         self.valid = true;
         let written = self.write;
         self.write = 1 - self.write;

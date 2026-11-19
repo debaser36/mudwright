@@ -266,9 +266,10 @@ fn masked_surfaces_are_drawn_where_alpha_reaches_the_cutoff() {
     assert!(!drawn(0.3, mask));
     assert!(drawn(0.3, AlphaMode::Opaque), "opaque ignores alpha");
     assert!(
-        !drawn(1.0, AlphaMode::Blend),
-        "blended surfaces wait for the transparent pass"
+        drawn(1.0, AlphaMode::Blend),
+        "the transparent pass draws blended surfaces"
     );
+    assert!(!drawn(0.0, AlphaMode::Blend), "alpha 0 shows nothing");
     assert!(scene.instance(h).is_some());
     assert_no_gpu_errors(&gpu);
 }

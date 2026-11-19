@@ -2,7 +2,8 @@
 // earlier frames, reprojected by the motion vector of the nearest surface around the pixel, so
 // background just uncovered by a moving surface finds its own history. The history is clipped to the colors
 // around the pixel, rejected where its depth lies outside the depths around the pixel, so a
-// surface that moved away leaves no trail, and weighed down by the reactive mask.
+// surface that moved away leaves no trail, and weighed down by the reactive mask, this frame's
+// and the history's.
 
 // The current frame's weight where nothing lowers the history's.
 const BLEND: f32 = 0.1;
@@ -28,6 +29,8 @@ struct Params {
 @group(0) @binding(4) var reactive: texture_2d<f32>;
 @group(0) @binding(5) var history_sampler: sampler;
 @group(0) @binding(6) var<uniform> params: Params;
+// The reactive mask of the frame the history comes from.
+@group(0) @binding(7) var previous_reactive: texture_2d<f32>;
 
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -109,7 +112,10 @@ fn resolve(in: Fullscreen) -> @location(0) vec4<f32> {
     }
     let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(size);
     let previous = uv + textureLoad(motion, nearest, 0).xy;
-    var weight = max(BLEND, textureLoad(reactive, p, 0).r);
+    // Where a transparent surface or particle is, or was when the history was resolved, the
+    // history holds less of what lies there now.
+    let was = textureSampleLevel(previous_reactive, history_sampler, previous, 0.0).r;
+    var weight = max(BLEND, max(textureLoad(reactive, p, 0).r, was));
     let old = textureSampleLevel(history, history_sampler, previous, 0.0);
     let outside = any(previous < vec2<f32>(0.0)) || any(previous > vec2<f32>(1.0));
     let moved = old.a < near * (1.0 - DEPTH_TOLERANCE) || old.a > far * (1.0 + DEPTH_TOLERANCE);

@@ -1,9 +1,9 @@
 // The main view's prepass and opaque shading (ENG-REN, Frame and passes, Materials, Lighting).
 // Both passes share one vertex shader, whose position is invariant, so opaque shading finds
 // exactly the depth the prepass wrote. The cluster constants match crate::cluster. sway.wgsl
-// comes before this file. A custom material's source and custom.wgsl come after it; the
-// interface they use is MaterialInput, StandardSurface, standard_surface, and light_surface
-// (crate::custom).
+// comes before this file, and transparent.wgsl after it. A custom material's source and
+// custom.wgsl follow; the interface they use is MaterialInput, StandardSurface,
+// standard_surface, and light_surface (crate::custom).
 
 const PI: f32 = 3.14159265;
 const TILES_X: u32 = 16u;
@@ -53,6 +53,9 @@ struct Frame {
     // xy: TAA's sub-pixel jitter in normalized device coordinates, which view_proj includes
     // and motion vectors leave out.
     jitter: vec4<f32>,
+    // x: the view distance in meters, 0 without one; y: the fog density per meter, as the fog
+    // pass takes them (sky.wgsl), for the transparent pass, which fogs in its own shader.
+    fog: vec4<f32>,
 }
 
 struct DrawData {
@@ -67,7 +70,8 @@ struct DrawData {
     // x: roughness, y: alpha cutoff (negative for opaque), z: the normal texture's scale,
     // w: 1 when it receives decals.
     params: vec4<f32>,
-    // x: the occlusion texture's strength.
+    // x: the occlusion texture's strength; y: 1 for a transparent draw, which SSAO's occlusion
+    // of the opaque surface behind it doesn't darken.
     maps: vec4<f32>,
     // A custom material's parameters.
     custom: array<vec4<f32>, 4>,
@@ -609,7 +613,10 @@ fn light_surface(m: MaterialInput, s: StandardSurface) -> vec3<f32> {
     let roughness = clamp(glossy, 0.03, 1.0);
     let n = surface.n;
 
-    let occlusion = textureLoad(ao_map, vec2<i32>(m.pixel.xy), 0).r;
+    var occlusion = 1.0;
+    if draws[m.draw].maps.y < 0.5 {
+        occlusion = textureLoad(ao_map, vec2<i32>(m.pixel.xy), 0).r;
+    }
     let ambient = (frame.ambient.rgb * inside.sky + inside.ambient) * occlusion * s.occlusion;
 
     var color = s.emissive;

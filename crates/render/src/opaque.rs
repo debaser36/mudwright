@@ -29,9 +29,9 @@
 //! texture tilts the normal in the tangent frame that the position's and texture
 //! coordinates' screen-space derivatives give, as the Khronos sample viewer does for a mesh
 //! without tangents. Until the sky's ambient model exists, sky ambient is a fixed share of
-//! the directional light. Blended materials
-//! wait for the transparent pass, and skinned instances draw in their
-//! bind pose until these passes draw the skinning pass's output.
+//! the directional light. Blended materials draw in the transparent pass instead (see
+//! [`transparent`]), and skinned instances draw in their bind pose until these passes draw the
+//! skinning pass's output.
 
 use std::collections::HashMap;
 
@@ -53,6 +53,7 @@ use crate::sky::cube::SkyCube;
 use crate::texture::TextureData;
 use crate::view::Camera;
 use probe::Probes;
+use transparent::TransparentPass;
 
 /// The directional light's illuminance in lux with the sun at full strength.
 pub const SUN_ILLUMINANCE: f32 = 100_000.0;
@@ -70,9 +71,10 @@ pub(crate) const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8U
 /// The engine's shading code, which custom material shaders build on.
 pub(crate) const SHADER: &str = concat!(
     include_str!("shaders/sway.wgsl"),
-    include_str!("shaders/opaque.wgsl")
+    include_str!("shaders/opaque.wgsl"),
+    include_str!("shaders/transparent.wgsl")
 );
-const FRAME_BYTES: u64 = 3 * 64 + 9 * 16;
+const FRAME_BYTES: u64 = 3 * 64 + 10 * 16;
 const DRAW_BYTES: u64 = 3 * 64 + (4 + CUSTOM_PARAMS as u64) * 16;
 const LIGHT_BYTES: u64 = 64;
 const VOLUME_BYTES: u64 = 64;
@@ -123,10 +125,11 @@ pub(crate) struct Recorded {
     pub(crate) textures: TextureSet,
 }
 
-/// A material's pipelines for the prepass and opaque shading.
+/// A material's pipelines for the prepass, opaque shading, and the transparent pass.
 struct MaterialPipelines {
     prepass: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
+    transparent: wgpu::RenderPipeline,
 }
 
 /// A registered custom material shader: its current source and pipelines.
@@ -182,6 +185,7 @@ pub(crate) struct OpaquePass {
     bind_group: Option<wgpu::BindGroup>,
     all_lights: bool,
     probes: Probes,
+    transparent: TransparentPass,
 }
 
 impl std::fmt::Debug for OpaquePass {
@@ -314,9 +318,12 @@ impl OpaquePass {
             bind_group_layouts: &[Some(&layout), Some(maps.layout())],
             immediate_size: 0,
         });
+        let transparent = TransparentPass::new(gpu, &layout, maps.layout(), &module);
+        let device = gpu.device();
         let standard = MaterialPipelines {
             prepass: prepass_pipeline(device, &pipeline_layout, &module, "prepass", "prepass"),
             shade: shade_pipeline(device, &pipeline_layout, &module, "opaque shading", "shade"),
+            transparent: transparent.surface_pipeline(device, &module, "transparent"),
         };
         let probes = Probes::new(gpu, &pipeline_layout, &module);
         let device = gpu.device();
@@ -349,6 +356,7 @@ impl OpaquePass {
             bind_group: None,
             all_lights: false,
             probes,
+            transparent,
         }
     }
 
@@ -410,6 +418,9 @@ impl OpaquePass {
         Ok(MaterialPipelines {
             prepass: prepass_pipeline(device, layout, &module, "custom prepass", "custom_prepass"),
             shade: shade_pipeline(device, layout, &module, "custom shading", "custom_shade"),
+            transparent: self
+                .transparent
+                .surface_pipeline(device, &module, "custom_transparent"),
         })
     }
 
@@ -513,10 +524,15 @@ impl OpaquePass {
         };
         self.previous_wind = Some(wind);
 
-        let draws = self.gather_draws(scene, prepared);
+        let mut draws = self.gather_draws(scene, prepared);
+        self.gather_transparent(scene, prepared, &mut draws);
         for r in &self.recorded {
             self.maps.prepare(gpu.device(), &r.textures);
         }
+        for run in &self.transparent.runs {
+            self.maps.prepare(gpu.device(), run.textures());
+        }
+        self.transparent.upload(gpu);
         self.maps.prepare(gpu.device(), &DEFAULT_SET);
         let needed = (draws.len() as u64).max(DRAW_BYTES);
         if self.draws.buffer.size() < needed {
@@ -557,6 +573,12 @@ impl OpaquePass {
         push(&mut frame, &wind);
         push(&mut frame, &previous_wind);
         push(&mut frame, &[jitter.x, jitter.y, 0.0, 0.0]);
+        let edge = if scene.view_distance.is_finite() {
+            scene.view_distance.max(0.0)
+        } else {
+            0.0
+        };
+        push(&mut frame, &[edge, prepared.weather.fog_density, 0.0, 0.0]);
         gpu.queue().write_buffer(&self.frame.buffer, 0, &frame);
 
         let own = [&self.frame, &self.draws, &self.lights].map(|b| &b.buffer);
@@ -666,7 +688,7 @@ impl OpaquePass {
         encoder: &mut wgpu::CommandEncoder,
         targets: &Targets<'_>,
     ) {
-        let Some(bind_group) = self.bind_group.take() else {
+        let Some(bind_group) = self.bind_group.as_ref() else {
             return;
         };
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
@@ -694,7 +716,7 @@ impl OpaquePass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        self.draw_all(&mut pass, &bind_group, Stage::Shade);
+        self.draw_all(&mut pass, bind_group, Stage::Shade);
     }
 
     /// The main view's draws issued in the last frame.
@@ -759,6 +781,13 @@ impl OpaquePass {
 
     /// What a draw draws, or `None` when its mesh isn't uploaded or its material is blended.
     pub(crate) fn resolve<'a>(&self, scene: &'a Scene, d: &Draw) -> Option<Resolved<'a>> {
+        self.resolve_any(scene, d)
+            .and_then(|(r, blended)| (!blended).then_some(r))
+    }
+
+    /// What a draw draws, and whether its material is blended; `None` when its mesh isn't
+    /// uploaded.
+    fn resolve_any<'a>(&self, scene: &'a Scene, d: &Draw) -> Option<(Resolved<'a>, bool)> {
         let desc = &scene.instances.get(d.instance)?.desc;
         let (node, levels) = self
             .meshes
@@ -771,12 +800,12 @@ impl OpaquePass {
             .and_then(|m| m.custom)
             .filter(|c| usize::from(c.shader.0) < self.custom.len())
             .map_or(0, |c| c.shader.0 + 1);
-        let cutoff = match material.map(|m| m.alpha) {
-            Some(AlphaMode::Blend) => return None,
-            Some(AlphaMode::Mask { cutoff }) => cutoff,
-            Some(AlphaMode::Opaque) | None => -1.0,
+        let (cutoff, blended) = match material.map(|m| m.alpha) {
+            Some(AlphaMode::Blend) => (-1.0, true),
+            Some(AlphaMode::Mask { cutoff }) => (cutoff, false),
+            Some(AlphaMode::Opaque) | None => (-1.0, false),
         };
-        Some(Resolved {
+        let resolved = Resolved {
             recorded: Recorded {
                 mesh: desc.mesh,
                 range,
@@ -787,7 +816,8 @@ impl OpaquePass {
             node: *node,
             material,
             cutoff,
-        })
+        };
+        Some((resolved, blended))
     }
 
     /// Collects the main view's opaque and masked draws whose meshes are uploaded, grouped by
@@ -843,7 +873,7 @@ impl OpaquePass {
             for m in [Mat4::from(model), Mat4::from(previous), normal] {
                 push(&mut bytes, &m.to_cols_array());
             }
-            push_material(&mut bytes, material, cutoff);
+            push_material(&mut bytes, material, cutoff, false);
             self.recorded.push(recorded);
         }
         self.previous = current;
@@ -938,6 +968,15 @@ fn shade_pipeline(
     )
 }
 
+/// A mesh's vertex buffer as the shared vertex shader reads it.
+pub(crate) const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: VERTEX_BYTES,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![
+        0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32
+    ],
+};
+
 /// A pipeline of the shared vertex shader and fragment entry point `entry.1`. `depth` writes
 /// depth with a greater test, tests it for equality without writing, or, `None`, leaves depth
 /// and culling off. With culling, `front_face` is the winding of front faces on screen.
@@ -956,13 +995,7 @@ pub(crate) fn render_pipeline(
             module,
             entry_point: Some("vertex"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: VERTEX_BYTES,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![
-                    0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32
-                ],
-            })],
+            buffers: &[Some(VERTEX_LAYOUT)],
         },
         primitive: wgpu::PrimitiveState {
             front_face,
@@ -1001,15 +1034,17 @@ pub(crate) struct Shared<'a> {
     pub(crate) ao: &'a wgpu::Texture,
 }
 
-/// A draw's material values, after its matrices in the draw buffer.
-fn push_material(bytes: &mut Vec<u8>, material: Option<&Material>, cutoff: f32) {
+/// A draw's material values, after its matrices in the draw buffer. SSAO doesn't darken a
+/// `transparent` draw.
+fn push_material(bytes: &mut Vec<u8>, material: Option<&Material>, cutoff: f32, transparent: bool) {
+    let transparent = if transparent { 1.0 } else { 0.0 };
     match material {
         Some(m) => {
             push(bytes, &m.base_color.to_array());
             push(bytes, &m.emissive.extend(m.metallic).to_array());
             let decals = if m.receives_decals { 1.0 } else { 0.0 };
             push(bytes, &[m.roughness, cutoff, m.normal_scale, decals]);
-            push(bytes, &[m.occlusion_strength, 0.0, 0.0, 0.0]);
+            push(bytes, &[m.occlusion_strength, transparent, 0.0, 0.0]);
             match m.custom {
                 Some(c) => {
                     for p in c.params {
@@ -1023,7 +1058,7 @@ fn push_material(bytes: &mut Vec<u8>, material: Option<&Material>, cutoff: f32) 
             push(bytes, &[1.0; 4]);
             push(bytes, &[0.0; 4]);
             push(bytes, &[1.0, cutoff, 1.0, 1.0]);
-            push(bytes, &[1.0, 0.0, 0.0, 0.0]);
+            push(bytes, &[1.0, transparent, 0.0, 0.0]);
             push(bytes, &[0.0; 4 * CUSTOM_PARAMS]);
         }
     }
@@ -1178,6 +1213,9 @@ mod probe_tests;
 mod reflection_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+mod transparent;
+#[cfg(test)]
+mod transparent_tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]

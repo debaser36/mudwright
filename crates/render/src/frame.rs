@@ -3,6 +3,7 @@
 
 use mudwright_core::math::{Affine3A, Vec3, Vec4};
 
+use crate::material::MaterialHandle;
 use crate::scene::{InstanceHandle, MeshHandle, Scene};
 use crate::view::Camera;
 
@@ -17,14 +18,14 @@ pub const MAX_PREVIEW_INSTANCES: usize = 32;
 /// The largest preview view, in pixels per side.
 pub const MAX_PREVIEW_SIZE: u32 = 512;
 
-/// One particle.
+/// One particle: a square facing the camera, which its batch's material covers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Particle {
-    /// The position in world space.
+    /// The center in world space.
     pub position: Vec3,
-    /// The size in meters.
+    /// The side in meters.
     pub size: f32,
-    /// The linear color with alpha.
+    /// The linear color with alpha, which multiplies the material's base color and emissive.
     pub color: Vec4,
 }
 
@@ -33,6 +34,8 @@ pub struct Particle {
 pub struct ParticleBatch {
     /// Its particles.
     pub particles: Vec<Particle>,
+    /// The material they draw with; `None` or a stale handle draws the placeholder material.
+    pub material: Option<MaterialHandle>,
 }
 
 /// One point of a ribbon strip.

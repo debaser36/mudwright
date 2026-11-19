@@ -283,21 +283,26 @@ fn three_placed_torches_light_three_spots_with_their_lights_color_and_range() {
     }
 }
 
-// Groundwork for ENG-REN-051: tagged once the decal pass draws the block's decal.
+// req: ENG-REN-051
 #[test]
 #[ignore = "device: GPU"]
-fn a_blocks_light_and_volume_show_while_its_area_is_loaded() {
+fn a_blocks_light_decal_and_volume_show_while_its_area_is_loaded() {
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
     let (mut scene, _) = floor_scene(&mut gpu, &mut passes, 60.0, 60.0, 10.0);
     let lamp = Vec3::new(5.0, 0.0, 0.0);
     let room = Vec3::new(-5.0, 0.0, 0.0);
+    // The decal lies at the origin, projecting down onto the floor, under a light that isn't
+    // part of the block, so the floor shows it once the area has loaded and shows the plain
+    // floor again once it has unloaded.
+    scene.add_light(point(Vec3::Y, Vec3::ONE, 40.0, 3.0));
     let block = SceneryBlock {
         lights: vec![point(lamp + Vec3::Y, Vec3::ONE, 40.0, 3.0)],
         decals: vec![Decal {
             position: Vec3::ZERO,
-            rotation: Quat::IDENTITY,
+            rotation: Quat::from_rotation_x(-FRAC_PI_2),
             size: Vec3::ONE,
+            base_color: Vec4::new(0.05, 0.05, 0.05, 1.0),
             ..Decal::default()
         }],
         volumes: vec![volume(room, Vec3::new(6.0, 4.0, 6.0), RED, false)],
@@ -311,6 +316,7 @@ fn a_blocks_light_and_volume_show_while_its_area_is_loaded() {
     assert_no_gpu_errors(&gpu);
 
     let (lit, red) = (at(&scene, lamp.x, lamp.z), at(&scene, room.x, room.z));
+    let decal = at(&scene, 0.0, 0.0);
     assert!(
         loaded[lit][0] > 0.0,
         "the light shines once the area has loaded"
@@ -320,8 +326,22 @@ fn a_blocks_light_and_volume_show_while_its_area_is_loaded() {
         "the volume's red ambient applies: {:?}",
         loaded[red]
     );
+    let plain = luminance(unloaded[decal]);
+    assert!(plain > 0.0, "the floor under the decal is lit");
+    assert!(
+        luminance(loaded[decal]) < 0.5 * plain,
+        "the decal darkens the floor once the area has loaded: {:?} against {:?}",
+        loaded[decal],
+        unloaded[decal]
+    );
     for image in [&unloaded, &again] {
         assert_eq!(image[lit], [0.0; 3]);
         assert_eq!(image[red], [0.0; 3]);
     }
+    assert!(
+        (luminance(again[decal]) - plain).abs() <= 1e-3 * plain,
+        "the plain floor returns once the area has unloaded: {:?} against {:?}",
+        again[decal],
+        unloaded[decal]
+    );
 }

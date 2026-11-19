@@ -183,7 +183,7 @@ fn a_cluster_with_an_unknown_mesh_is_never_culled_whole() {
     assert_eq!(prepare(&mut scene).stats.clusters_culled, 0);
 }
 
-// Groundwork for ENG-REN-051: tagged once the decal pass draws the block's decal.
+// req: ENG-REN-051
 #[test]
 fn a_blocks_lights_decals_and_volumes_come_and_go_with_it() {
     let mut scene = Scene::new();

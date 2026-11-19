@@ -205,7 +205,7 @@ fn head_on(base: f32, roughness: f32, intensity: f32, distance: f32) -> f32 {
     (diffuse + f0 * distribution * 0.25) * intensity / (distance * distance)
 }
 
-// Groundwork for ENG-REN-001: tagged once its sample-model comparison runs.
+// req: ENG-REN-001
 #[test]
 #[ignore = "device: GPU"]
 fn a_point_light_shades_a_dielectric_as_gltf_brdf_gives() {
@@ -239,7 +239,7 @@ fn center_drawn(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> bool {
     image[((OUTPUT.1 / 2) * OUTPUT.0 + OUTPUT.0 / 2) as usize][0] > 128
 }
 
-// Groundwork for ENG-REN-001's alpha modes: tagged once its sample-model comparison runs.
+// req: ENG-REN-001
 #[test]
 #[ignore = "device: GPU"]
 fn masked_surfaces_are_drawn_where_alpha_reaches_the_cutoff() {

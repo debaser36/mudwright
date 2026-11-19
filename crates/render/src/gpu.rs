@@ -169,8 +169,14 @@ pub(crate) fn minimum_limits() -> wgpu::Limits {
     wgpu::Limits::default()
 }
 
+/// Render's minimum features: block-compressed textures (ENG-REN, Asset kinds), which the
+/// reference GPU has.
+pub(crate) fn minimum_features() -> wgpu::Features {
+    wgpu::Features::TEXTURE_COMPRESSION_BC
+}
+
 impl Gpu {
-    /// Creates the device on the Vulkan backend, with render's minimum limits.
+    /// Creates the device on the Vulkan backend, with render's minimum features and limits.
     pub fn new(options: GpuOptions) -> Result<Self, GpuError> {
         if options.fail_adapter {
             return Err(GpuError::NoAdapter(
@@ -195,7 +201,7 @@ impl Gpu {
         let adapter_name = adapter.get_info().name;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("render"),
-            required_features: wgpu::Features::empty(),
+            required_features: minimum_features(),
             required_limits: minimum_limits(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,

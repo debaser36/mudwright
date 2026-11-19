@@ -43,6 +43,8 @@ pub enum TextureUsage {
     Normal,
     /// A single channel, the source's red: BC4.
     Mask,
+    /// Packed linear channels, such as glTF's metallic-roughness: BC7 without sRGB.
+    Data,
     /// A UI image: uncompressed sRGB RGBA.
     Ui,
 }
@@ -54,6 +56,7 @@ impl TextureUsage {
             "color" => Self::Color,
             "normal" => Self::Normal,
             "mask" => Self::Mask,
+            "data" => Self::Data,
             "ui" => Self::Ui,
             _ => return None,
         })
@@ -65,6 +68,7 @@ impl TextureUsage {
             Self::Color => TextureFormat::Bc7Srgb,
             Self::Normal => TextureFormat::Bc5,
             Self::Mask => TextureFormat::Bc4,
+            Self::Data => TextureFormat::Bc7,
             Self::Ui => TextureFormat::Rgba8Srgb,
         }
     }
@@ -79,12 +83,20 @@ pub enum TextureFormat {
     Bc5,
     /// BC4, one linear channel.
     Bc4,
+    /// BC7, linear.
+    Bc7,
     /// Uncompressed RGBA8, sRGB.
     Rgba8Srgb,
 }
 
 impl TextureFormat {
-    const ALL: [Self; 4] = [Self::Bc7Srgb, Self::Bc5, Self::Bc4, Self::Rgba8Srgb];
+    const ALL: [Self; 5] = [
+        Self::Bc7Srgb,
+        Self::Bc5,
+        Self::Bc4,
+        Self::Rgba8Srgb,
+        Self::Bc7,
+    ];
 
     /// The wgpu format.
     pub fn wgpu(self) -> wgpu::TextureFormat {
@@ -92,6 +104,7 @@ impl TextureFormat {
             Self::Bc7Srgb => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
             Self::Bc5 => wgpu::TextureFormat::Bc5RgUnorm,
             Self::Bc4 => wgpu::TextureFormat::Bc4RUnorm,
+            Self::Bc7 => wgpu::TextureFormat::Bc7RgbaUnorm,
             Self::Rgba8Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
         }
     }
@@ -107,7 +120,7 @@ impl TextureFormat {
         match self {
             Self::Rgba8Srgb => w * h * 4,
             Self::Bc4 => w.div_ceil(4) * h.div_ceil(4) * 8,
-            Self::Bc7Srgb | Self::Bc5 => w.div_ceil(4) * h.div_ceil(4) * 16,
+            Self::Bc7Srgb | Self::Bc7 | Self::Bc5 => w.div_ceil(4) * h.div_ceil(4) * 16,
         }
     }
 
@@ -117,6 +130,7 @@ impl TextureFormat {
             Self::Bc5 => 1,
             Self::Bc4 => 2,
             Self::Rgba8Srgb => 3,
+            Self::Bc7 => 4,
         }
     }
 
@@ -128,7 +142,7 @@ impl TextureFormat {
     fn encode(self, image: &Image) -> Vec<u8> {
         let (t, w, h) = (&image.texels, image.width, image.height);
         match self {
-            Self::Bc7Srgb => bc::bc7(t, w, h),
+            Self::Bc7Srgb | Self::Bc7 => bc::bc7(t, w, h),
             Self::Bc5 => bc::bc5(t, w, h),
             Self::Bc4 => bc::bc4(t, w, h),
             Self::Rgba8Srgb => t.iter().flatten().copied().collect(),
@@ -404,7 +418,7 @@ pub fn texture_kind() -> AssetKind {
         let usage = match input.settings.get(USAGE_SETTING) {
             None => TextureUsage::Color,
             Some(v) => v.as_str().and_then(TextureUsage::parse).ok_or(
-                "the `usage` import setting must be \"color\", \"normal\", \"mask\", or \"ui\"",
+                "the `usage` import setting must be \"color\", \"normal\", \"mask\", \"data\", or \"ui\"",
             )?,
         };
         let max_size = match input.settings.get(MAX_SIZE_SETTING) {

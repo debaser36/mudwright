@@ -20,7 +20,11 @@
 //! interior volumes like their ambient. Vegetation sways in the vertex shader, which both passes
 //! and the shadow maps share (`shaders/sway.wgsl`). A material with a custom material shader
 //! draws with that shader's two pipelines, which share the vertex shader and call the same
-//! lighting function (see [`crate::custom`]); draws are grouped by pipeline. Until the sky's ambient model exists, sky ambient is a fixed share of
+//! lighting function (see [`crate::custom`]); draws are grouped by pipeline, and within a
+//! pipeline by the set of textures their material binds (see [`crate::maps`]). A normal
+//! texture tilts the normal in the tangent frame that the position's and texture
+//! coordinates' screen-space derivatives give, as the Khronos sample viewer does for a mesh
+//! without tangents. Until the sky's ambient model exists, sky ambient is a fixed share of
 //! the directional light. Blended materials
 //! wait for the transparent pass, and skinned instances draw in their
 //! bind pose until these passes draw the skinning pass's output.
@@ -33,12 +37,15 @@ use crate::cluster::ClusterPass;
 use crate::custom::{self, CustomMaterialId, MaterialShader, ShaderError};
 use crate::gpu::{Gpu, GpuBuffer};
 use crate::interior::ranks;
+use crate::maps::{DEFAULT_SET, MaterialMaps, TextureSet, texture_set};
 use crate::material::{AlphaMode, CUSTOM_PARAMS, Material};
 use crate::mesh::{MeshData, Vertex};
 use crate::prepare::{Draw, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_VOLUMES_IN_VIEW, Prepared};
+use crate::residency::TextureHandle;
 use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
 use crate::shadow::pass::ShadowPass;
 use crate::sky::Body;
+use crate::texture::TextureData;
 use crate::view::Camera;
 
 /// The directional light's illuminance in lux with the sun at full strength.
@@ -60,7 +67,7 @@ pub(crate) const SHADER: &str = concat!(
     include_str!("shaders/opaque.wgsl")
 );
 const FRAME_BYTES: u64 = 3 * 64 + 9 * 16;
-const DRAW_BYTES: u64 = 3 * 64 + (3 + CUSTOM_PARAMS as u64) * 16;
+const DRAW_BYTES: u64 = 3 * 64 + (4 + CUSTOM_PARAMS as u64) * 16;
 const LIGHT_BYTES: u64 = 64;
 const VOLUME_BYTES: u64 = 64;
 const DECAL_BYTES: u64 = 64 + 5 * 16;
@@ -106,6 +113,8 @@ pub(crate) struct Recorded {
     /// The material pipelines it draws with: 0 for the standard material's, `n + 1` for
     /// custom material shader `n`'s.
     pub(crate) pipelines: u16,
+    /// The textures its material binds.
+    pub(crate) textures: TextureSet,
 }
 
 /// A material's pipelines for the prepass and opaque shading.
@@ -154,6 +163,7 @@ pub(crate) struct OpaquePass {
     volumes: GpuBuffer,
     decals: GpuBuffer,
     meshes: HashMap<MeshHandle, GpuMesh>,
+    maps: MaterialMaps,
     /// The transforms instances were drawn with last frame.
     previous: HashMap<InstanceHandle, Affine3A>,
     previous_view_proj: Option<Mat4>,
@@ -243,6 +253,7 @@ impl OpaquePass {
             MAX_DECALS_IN_VIEW as u64 * DECAL_BYTES,
             storage,
         );
+        let maps = MaterialMaps::new(gpu);
         let device = gpu.device();
         let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -289,7 +300,7 @@ impl OpaquePass {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("opaque"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(maps.layout())],
             immediate_size: 0,
         });
         let standard = MaterialPipelines {
@@ -316,6 +327,7 @@ impl OpaquePass {
             volumes,
             decals,
             meshes: HashMap::new(),
+            maps,
             previous: HashMap::new(),
             previous_view_proj: None,
             previous_wind: None,
@@ -440,6 +452,17 @@ impl OpaquePass {
         }
     }
 
+    /// Uploads a texture's base part for materials to draw with, replacing an earlier upload
+    /// under the same handle.
+    pub(crate) fn upload_texture(&mut self, gpu: &mut Gpu, h: TextureHandle, data: &TextureData) {
+        self.maps.upload(gpu, h, data);
+    }
+
+    /// Frees a texture once the frames in flight that use it have finished.
+    pub(crate) fn remove_texture(&mut self, gpu: &mut Gpu, h: TextureHandle) {
+        self.maps.remove(gpu, h);
+    }
+
     /// Uploads the frame's draws and lights and records the prepass and the teleported
     /// instances' reactive mask, binding the cluster assignment and the shadow maps for
     /// shading. `jitter` is TAA's sub-pixel offset in normalized device coordinates.
@@ -476,6 +499,10 @@ impl OpaquePass {
         self.previous_wind = Some(wind);
 
         let draws = self.gather_draws(scene, prepared);
+        for r in &self.recorded {
+            self.maps.prepare(gpu.device(), &r.textures);
+        }
+        self.maps.prepare(gpu.device(), &DEFAULT_SET);
         let needed = (draws.len() as u64).max(DRAW_BYTES);
         if self.draws.buffer.size() < needed {
             let size = needed.next_power_of_two().max(FIRST_DRAWS * DRAW_BYTES);
@@ -591,6 +618,7 @@ impl OpaquePass {
         });
         pass.set_pipeline(&self.reset);
         pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(1, self.maps.group(&DEFAULT_SET), &[]);
         let first = u32::try_from(self.recorded.len()).unwrap_or(u32::MAX);
         self.draw_list(&mut pass, &self.resets, first);
         drop(pass);
@@ -639,8 +667,8 @@ impl OpaquePass {
         self.recorded.len()
     }
 
-    /// Draws the frame's draws, each run of draws with the same material pipelines after
-    /// setting them.
+    /// Draws the frame's draws, each run of draws with the same material pipelines and
+    /// textures after setting them.
     fn draw_all(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -654,14 +682,21 @@ impl OpaquePass {
                 None => Some(&self.standard),
                 Some(n) => self.custom.get(usize::from(n)).map(|c| &c.pipelines),
             };
-            if let Some(p) = pipelines {
-                pass.set_pipeline(match stage {
-                    Stage::Prepass => &p.prepass,
-                    Stage::Shade => &p.shade,
-                });
-                self.draw_list(pass, run, first);
+            let Some(p) = pipelines else {
+                first += u32::try_from(run.len()).unwrap_or(u32::MAX);
+                continue;
+            };
+            pass.set_pipeline(match stage {
+                Stage::Prepass => &p.prepass,
+                Stage::Shade => &p.shade,
+            });
+            for set in run.chunk_by(|a, b| a.textures == b.textures) {
+                if let Some(group) = self.maps.group(&set[0].textures) {
+                    pass.set_bind_group(1, group, &[]);
+                    self.draw_list(pass, set, first);
+                }
+                first += u32::try_from(set.len()).unwrap_or(u32::MAX);
             }
-            first += u32::try_from(run.len()).unwrap_or(u32::MAX);
         }
     }
 
@@ -711,6 +746,7 @@ impl OpaquePass {
                 mesh: desc.mesh,
                 range,
                 pipelines,
+                textures: texture_set(material),
             },
             transform: desc.transform,
             node: *node,
@@ -720,7 +756,8 @@ impl OpaquePass {
     }
 
     /// Collects the main view's opaque and masked draws whose meshes are uploaded, grouped by
-    /// their material pipelines, and returns their draw buffer contents.
+    /// their material pipelines and then their textures, and returns their draw buffer
+    /// contents.
     fn gather_draws(&mut self, scene: &Scene, prepared: &Prepared) -> Vec<u8> {
         self.recorded.clear();
         self.resets.clear();
@@ -732,7 +769,12 @@ impl OpaquePass {
             .iter()
             .filter_map(|d| Some((d, self.resolve(scene, d)?)))
             .collect();
-        resolved.sort_by_key(|(_, r)| r.recorded.pipelines);
+        let mut sets: HashMap<TextureSet, usize> = HashMap::new();
+        resolved.sort_by_cached_key(|(_, r)| {
+            let n = sets.len();
+            let set = *sets.entry(r.recorded.textures).or_insert(n);
+            (r.recorded.pipelines, set)
+        });
         for (d, r) in resolved {
             let Resolved {
                 recorded,
@@ -754,6 +796,7 @@ impl OpaquePass {
                     // Base color, emissive, and the parameters: no cutoff.
                     push(&mut reset_bytes, &[0.0; 8]);
                     push(&mut reset_bytes, &[0.0, -1.0, 0.0, 0.0]);
+                    push(&mut reset_bytes, &[0.0; 4]);
                     push(&mut reset_bytes, &[0.0; 4 * CUSTOM_PARAMS]);
                     self.resets.push(recorded);
                 }
@@ -770,7 +813,8 @@ impl OpaquePass {
                     push(&mut bytes, &m.base_color.to_array());
                     push(&mut bytes, &m.emissive.extend(m.metallic).to_array());
                     let decals = if m.receives_decals { 1.0 } else { 0.0 };
-                    push(&mut bytes, &[m.roughness, cutoff, 0.0, decals]);
+                    push(&mut bytes, &[m.roughness, cutoff, m.normal_scale, decals]);
+                    push(&mut bytes, &[m.occlusion_strength, 0.0, 0.0, 0.0]);
                     match m.custom {
                         Some(c) => {
                             for p in c.params {
@@ -784,6 +828,7 @@ impl OpaquePass {
                     push(&mut bytes, &[1.0; 4]);
                     push(&mut bytes, &[0.0; 4]);
                     push(&mut bytes, &[1.0, cutoff, 1.0, 1.0]);
+                    push(&mut bytes, &[1.0, 0.0, 0.0, 0.0]);
                     push(&mut bytes, &[0.0; 4 * CUSTOM_PARAMS]);
                 }
             }

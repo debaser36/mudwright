@@ -16,6 +16,7 @@ pub mod frame;
 pub mod gpu;
 pub mod interior;
 pub mod lod;
+mod maps;
 pub mod material;
 pub mod mesh;
 pub mod opaque;
@@ -60,6 +61,7 @@ pub use interior::{INTERIOR_MARGIN, InteriorBlend, blend_at, volume_weight};
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
 pub use material::{
     AlphaMode, CUSTOM_PARAMS, CustomMaterial, Material, MaterialHandle, MaterialKind,
+    MaterialTextures,
 };
 pub use mesh::gltf::LIGHT_CUTOFF;
 pub use mesh::{

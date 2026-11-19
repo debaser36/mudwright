@@ -240,6 +240,35 @@ fn normal_maps_cook_to_bc5_and_masks_to_bc4() {
 }
 
 #[test]
+fn data_textures_cook_to_linear_bc7_and_average_their_mips_as_stored() {
+    // Half the texels at 0 and half at 200 in every channel: in linear light the mip would
+    // be brighter than 100; as data it is the plain mean.
+    let texels: Vec<[u8; 4]> = (0..16 * 16)
+        .map(|i| {
+            if (i % 16 + i / 16) % 2 == 0 {
+                [0; 4]
+            } else {
+                [200; 4]
+            }
+        })
+        .collect();
+    let out = cook(
+        &png(16, 16, &texels),
+        &[(USAGE_SETTING, Setting::String("data".into()))],
+    )
+    .unwrap();
+    let base = TextureData::decode(&out.assets[0].parts[0]).unwrap();
+    assert_eq!(base.format, TextureFormat::Bc7);
+    assert_eq!(base.format.wgpu(), wgpu::TextureFormat::Bc7RgbaUnorm);
+    assert_eq!(base.levels[0].len(), 4 * 4 * 16);
+    let decoded = decode_level::<16>(&base.levels[0], 16, 16, decode_bc7);
+    assert!(mean_error(&decoded, &texels, 4) < 2.0);
+    // Level 1 is 8×8 of the mean.
+    let mip = decode_level::<16>(&base.levels[1], 8, 8, decode_bc7);
+    assert!(mean_error(&mip, &[[100; 4]; 64], 4) < 2.0);
+}
+
+#[test]
 fn max_size_halves_a_texture_until_it_fits_and_odd_sides_are_resampled_to_whole_blocks() {
     let out = cook(
         &png(1024, 512, &gradient(1024, 512)),

@@ -129,7 +129,7 @@ fn an_updated_mesh_keeps_its_handle_and_instances_and_a_removed_one_goes_stale()
     );
 }
 
-// Mesh part of ENG-REN-033; tagged once the texture and material kinds draw their placeholders.
+// req: ENG-REN-033
 #[test]
 #[ignore = "device: GPU"]
 fn a_mesh_that_fails_to_load_is_drawn_as_the_placeholder_cube() {

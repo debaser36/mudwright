@@ -1,7 +1,9 @@
 //! Materials of the retained scene: glTF 2.0's metallic-roughness model (ENG-REN, Materials).
 //!
-//! A material holds glTF's core factors and alpha mode. Textures join it once render uploads
-//! them; until then a material is its factors only. A material can instead draw with a custom
+//! A material holds glTF's core factors, textures, and alpha mode. Each texture multiplies its
+//! factor, as glTF defines; a material without a texture in a slot uses the factor alone. A
+//! texture that isn't uploaded, or whose handle is stale, draws as the checkerboard
+//! placeholder (ENG-REN, Asset kinds). A material can instead draw with a custom
 //! material shader that a game registered (see [`crate::custom`]); it keeps the standard
 //! factors, which that shader can start from.
 
@@ -9,6 +11,7 @@ use mudwright_core::Handle;
 use mudwright_core::math::{Vec3, Vec4};
 
 use crate::custom::CustomMaterialId;
+use crate::residency::TextureHandle;
 use crate::scene::Scene;
 
 /// How many parameters, each four floats, a custom material passes to its shader.
@@ -47,10 +50,32 @@ pub struct Material {
     pub emissive: Vec3,
     /// The alpha mode.
     pub alpha: AlphaMode,
+    /// The textures that multiply the factors.
+    pub textures: MaterialTextures,
+    /// glTF's `normalTexture.scale`: how strongly the normal texture tilts the normal.
+    pub normal_scale: f32,
+    /// glTF's `occlusionTexture.strength`: how much the occlusion texture darkens ambient light.
+    pub occlusion_strength: f32,
     /// Whether decals change it; skin, for example, opts out (ENG-REN, Decals).
     pub receives_decals: bool,
     /// The custom material shader it draws with, or `None` for the standard material.
     pub custom: Option<CustomMaterial>,
+}
+
+/// A material's textures, each in glTF's meaning and sampled with the mesh's texture
+/// coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MaterialTextures {
+    /// Base color and alpha, in sRGB (usage `color`).
+    pub base_color: Option<TextureHandle>,
+    /// Roughness in green, metallic in blue, linear (usage `data`).
+    pub metallic_roughness: Option<TextureHandle>,
+    /// The tangent-space normal (usage `normal`).
+    pub normal: Option<TextureHandle>,
+    /// Ambient occlusion in red, linear (usage `mask` or `data`).
+    pub occlusion: Option<TextureHandle>,
+    /// Emitted radiance, in sRGB (usage `color`).
+    pub emissive: Option<TextureHandle>,
 }
 
 /// A material's custom material shader and the parameters it passes to it.
@@ -70,6 +95,9 @@ impl Default for Material {
             roughness: 1.0,
             emissive: Vec3::ZERO,
             alpha: AlphaMode::Opaque,
+            textures: MaterialTextures::default(),
+            normal_scale: 1.0,
+            occlusion_strength: 1.0,
             receives_decals: true,
             custom: None,
         }

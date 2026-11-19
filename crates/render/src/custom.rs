@@ -11,7 +11,8 @@
 //! The source is placed after the engine's shading code, so it can use the engine's types and
 //! functions, and must not reuse their names. `MaterialInput` holds the pixel, its world
 //! position, normal, texture coordinates, and the material's [`CUSTOM_PARAMS`] parameters.
-//! `standard_surface(m)` gives the surface the material's standard factors describe, and
+//! `standard_surface(m)` gives the surface the material's standard factors and textures
+//! describe (a `StandardSurface` built by hand must set its `occlusion`, 1 for none), and
 //! `light_surface(m, surface)` is the engine's lighting function: it applies decals, interior
 //! volumes, wetness, the directional light with its shadows, and the local lights, as for the
 //! standard material. A pixel that `material_normal` discards must also be one that

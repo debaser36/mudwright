@@ -61,9 +61,11 @@ struct DrawData {
     base_color: vec4<f32>,
     // rgb: emissive, w: metallic.
     emissive: vec4<f32>,
-    // x: roughness, y: alpha cutoff (negative for opaque), z: 1 for the placeholder material,
+    // x: roughness, y: alpha cutoff (negative for opaque), z: the normal texture's scale,
     // w: 1 when it receives decals.
     params: vec4<f32>,
+    // x: the occlusion texture's strength.
+    maps: vec4<f32>,
     // A custom material's parameters.
     custom: array<vec4<f32>, 4>,
 }
@@ -142,6 +144,14 @@ struct Header {
 // SSAO's occlusion of ambient light, 1 where nothing occludes it.
 @group(0) @binding(12) var ao_map: texture_2d<f32>;
 
+// The material's textures (crate::maps): white, or a flat normal, where it has none.
+@group(1) @binding(0) var base_color_map: texture_2d<f32>;
+@group(1) @binding(1) var metallic_roughness_map: texture_2d<f32>;
+@group(1) @binding(2) var normal_map: texture_2d<f32>;
+@group(1) @binding(3) var occlusion_map: texture_2d<f32>;
+@group(1) @binding(4) var emissive_map: texture_2d<f32>;
+@group(1) @binding(5) var material_sampler: sampler;
+
 struct Varyings {
     @invariant @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
@@ -176,16 +186,29 @@ fn vertex(
     return out;
 }
 
-// The base color, with the placeholder material's magenta and black checkerboard.
+// The base color: its factor times its texture.
 fn base_color(d: DrawData, uv: vec2<f32>) -> vec4<f32> {
-    if d.params.z > 0.5 {
-        let cell = vec2<i32>(floor(uv * 8.0));
-        if ((cell.x + cell.y) & 1) == 0 {
-            return vec4<f32>(1.0, 0.0, 1.0, 1.0);
-        }
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    return d.base_color * textureSample(base_color_map, material_sampler, uv);
+}
+
+// The normal tilted by the normal texture, whose X and Y are stored and whose Z is rebuilt,
+// in the tangent frame of the screen-space derivatives of `world` and `uv` (the Khronos
+// sample viewer's frame for a mesh without tangents). `n` is the normalized surface normal.
+fn mapped_normal(n: vec3<f32>, world: vec3<f32>, uv: vec2<f32>, scale: f32) -> vec3<f32> {
+    let stored = textureSample(normal_map, material_sampler, uv).xy * 2.0 - 1.0;
+    let z = sqrt(max(1.0 - dot(stored, stored), 0.0));
+    let local = normalize(vec3<f32>(stored * scale, z));
+    let uv_dx = dpdx(uv);
+    let uv_dy = dpdy(uv);
+    let det = uv_dx.x * uv_dy.y - uv_dy.x * uv_dx.y;
+    let t_raw = (uv_dy.y * dpdx(world) - uv_dx.y * dpdy(world)) / det;
+    let t_flat = t_raw - n * dot(n, t_raw);
+    if abs(det) < 1e-12 || dot(t_flat, t_flat) < 1e-12 {
+        return n;
     }
-    return d.base_color;
+    let t = normalize(t_flat);
+    let b = cross(n, t);
+    return normalize(t * local.x + b * local.y + n * local.z);
 }
 
 // What a material's shader gets for a pixel.
@@ -213,6 +236,8 @@ struct StandardSurface {
     normal: vec3<f32>,
     // Whether decals change it.
     receives_decals: bool,
+    // How much of the ambient light reaches it, from the occlusion texture: 1 for all.
+    occlusion: f32,
 }
 
 fn material_input(in: Varyings) -> MaterialInput {
@@ -229,13 +254,17 @@ fn material_input(in: Varyings) -> MaterialInput {
 // The surface the material's standard factors describe at this pixel.
 fn standard_surface(m: MaterialInput) -> StandardSurface {
     let d = draws[m.draw];
+    let mr = textureSample(metallic_roughness_map, material_sampler, m.uv);
+    let ao = textureSample(occlusion_map, material_sampler, m.uv).r;
+    let emitted = textureSample(emissive_map, material_sampler, m.uv).rgb;
     var s: StandardSurface;
     s.base_color = base_color(d, m.uv);
-    s.metallic = clamp(d.emissive.w, 0.0, 1.0);
-    s.roughness = d.params.x;
-    s.emissive = d.emissive.rgb;
-    s.normal = m.normal;
+    s.metallic = clamp(d.emissive.w * mr.b, 0.0, 1.0);
+    s.roughness = d.params.x * mr.g;
+    s.emissive = d.emissive.rgb * emitted;
+    s.normal = mapped_normal(m.normal, m.world, m.uv, d.params.z);
     s.receives_decals = d.params.w > 0.5;
+    s.occlusion = 1.0 + d.maps.x * (ao - 1.0);
     return s;
 }
 
@@ -259,10 +288,12 @@ fn prepass_output(in: Varyings, n: vec3<f32>) -> Prepass {
 @fragment
 fn prepass(in: Varyings) -> Prepass {
     let d = draws[in.draw];
-    if base_color(d, in.uv).a < d.params.y {
+    let alpha = base_color(d, in.uv).a;
+    let n = mapped_normal(normalize(in.normal), in.world, in.uv, d.params.z);
+    if alpha < d.params.y {
         discard;
     }
-    return prepass_output(in, normalize(in.normal));
+    return prepass_output(in, n);
 }
 
 // Marks where a teleported instance was or is in the reactive mask, so TAA's resolve uses no
@@ -523,7 +554,7 @@ fn light_surface(m: MaterialInput, s: StandardSurface) -> vec3<f32> {
     let n = surface.n;
 
     let occlusion = textureLoad(ao_map, vec2<i32>(m.pixel.xy), 0).r;
-    let ambient = (frame.ambient.rgb * inside.sky + inside.ambient) * occlusion;
+    let ambient = (frame.ambient.rgb * inside.sky + inside.ambient) * occlusion * s.occlusion;
 
     var color = s.emissive;
     color += mix(base, vec3<f32>(0.0), metallic) * ambient / PI;

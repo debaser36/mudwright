@@ -20,8 +20,8 @@
 //! same way (ENG-REN-009).
 //!
 //! The scaling filters bilinearly for now; FSR 1's sharpening (ENG-REN, Presentation) replaces
-//! it in a later unit. Only the engine's neutral grading table exists until render uploads
-//! textures, so a game's tables apply from then.
+//! it in a later unit. Only the engine's neutral grading table exists until the sky's grading
+//! tables are textures, so a game's tables apply from then.
 
 use crate::bloom::{BLOOM_STRENGTH, BloomPass, BloomTargets};
 use crate::cluster::{ClusterInputs, ClusterPass};
@@ -36,6 +36,7 @@ use crate::opaque::{
 };
 use crate::prepare::Prepared;
 use crate::present::OUTPUT_TEXTURES;
+use crate::residency::TextureHandle;
 use crate::scene::{MeshHandle, Scene};
 use crate::settings::{AntiAliasing, GraphicsSettings};
 use crate::shadow::pass::ShadowPass;
@@ -43,6 +44,7 @@ use crate::sky::pass::SkyPass;
 use crate::smaa::{SmaaPass, SmaaTargets};
 use crate::ssao::{SsaoPass, SsaoTargets};
 use crate::taa::{self, TaaPass};
+use crate::texture::TextureData;
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
 pub const GRADING_SIZE: u32 = 32;
@@ -255,6 +257,20 @@ impl Passes {
     /// Frees a mesh's geometry once the frames in flight that draw it have finished.
     pub fn remove_mesh(&mut self, gpu: &mut Gpu, mesh: MeshHandle) {
         self.opaque.remove_mesh(gpu, mesh);
+    }
+
+    /// Uploads a texture's base part for materials to draw with, replacing an earlier upload
+    /// under the same handle; the old texture is freed once the frames in flight have
+    /// finished. A failed texture uploads its kind's placeholder, which the assets crate gives
+    /// in its place (ENG-REN-033).
+    pub fn upload_texture(&mut self, gpu: &mut Gpu, texture: TextureHandle, data: &TextureData) {
+        self.opaque.upload_texture(gpu, texture, data);
+    }
+
+    /// Frees a texture once the frames in flight that use it have finished; materials still
+    /// using it draw the placeholder in its slot.
+    pub fn remove_texture(&mut self, gpu: &mut Gpu, texture: TextureHandle) {
+        self.opaque.remove_texture(gpu, texture);
     }
 
     /// Registers a custom material shader at startup and creates its pipelines (ENG-REN-008).

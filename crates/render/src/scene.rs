@@ -9,6 +9,7 @@ use mudwright_core::{Handle, HandleAllocator};
 
 use crate::frame::FrameInputs;
 use crate::material::{Material, MaterialHandle, MaterialKind};
+use crate::residency::{TextureHandle, TextureInfo, TextureKind};
 use crate::scenery::{BlockState, ClusterHandle, ClusterKind, ClusterState, SceneryKind};
 use crate::skin::{Skeleton, TickPoses};
 use crate::sky::{SkyParams, TimeOfDay, Weather};
@@ -330,6 +331,7 @@ pub struct Scene {
     pub(crate) scenery: Slots<SceneryKind, BlockState>,
     pub(crate) skeletons: HashMap<MeshHandle, Skeleton>,
     pub(crate) materials: Slots<MaterialKind, Material>,
+    pub(crate) textures: Slots<TextureKind, TextureInfo>,
     pub(crate) next_spawn: u64,
     /// The main view's camera.
     pub camera: Camera,
@@ -380,6 +382,7 @@ impl Scene {
             scenery: Slots::new(),
             skeletons: HashMap::new(),
             materials: Slots::new(),
+            textures: Slots::new(),
             next_spawn: 0,
             camera: Camera::default(),
             view_distance: f32::INFINITY,
@@ -415,6 +418,29 @@ impl Scene {
     pub fn remove_mesh(&mut self, h: MeshHandle) -> bool {
         self.skeletons.remove(&h);
         self.meshes.remove(h).is_some()
+    }
+
+    /// Registers a texture with its mip levels; materials refer to it by the handle.
+    pub fn add_texture(&mut self, info: TextureInfo) -> TextureHandle {
+        self.textures.insert(info)
+    }
+
+    /// Updates a hot-reloaded texture in place: its handle stays valid, and every material
+    /// using it draws the new version once [`crate::Passes::upload_texture`] has its data.
+    /// False for a stale handle.
+    pub fn update_texture(&mut self, h: TextureHandle, info: TextureInfo) -> bool {
+        self.textures.get_mut(h).map(|t| *t = info).is_some()
+    }
+
+    /// Removes a texture: materials still using it draw the placeholder in its slot. Its GPU
+    /// data goes with [`crate::Passes::remove_texture`]. False for a stale handle.
+    pub fn remove_texture(&mut self, h: TextureHandle) -> bool {
+        self.textures.remove(h).is_some()
+    }
+
+    /// The texture's mip levels, or `None` for a stale handle.
+    pub fn texture(&self, h: TextureHandle) -> Option<&TextureInfo> {
+        self.textures.get(h)
     }
 
     /// Sets a skinned mesh's skeleton, which its instances' poses and worn meshes' bones refer

@@ -72,7 +72,9 @@ fn average(texels: &[[u8; 4]], usage: TextureUsage) -> [u8; 4] {
             let [x, y, z] = v.map(|x| byte((x + 1.0) * 127.5));
             [x, y, z, byte(sum(&|t| f32::from(t[3])))]
         }
-        TextureUsage::Mask => std::array::from_fn(|c| byte(sum(&|t| f32::from(t[c])))),
+        TextureUsage::Mask | TextureUsage::Data => {
+            std::array::from_fn(|c| byte(sum(&|t| f32::from(t[c]))))
+        }
     }
 }
 

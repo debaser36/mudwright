@@ -9,6 +9,10 @@
 //! and can switch the directional light off, by the rules of [`crate::interior`]. Depth is
 //! reversed: 1 at the near plane, 0 at the far plane.
 //!
+//! With TAA, both passes draw with the frame's sub-pixel jitter, which the motion vectors
+//! leave out. An instance teleported this frame writes no motion vectors; the reactive mask
+//! marks where it was and where it is, so TAA's resolve uses no history there (ENG-REN-054).
+//!
 //! Shading darkens the directional light and the shadowed local lights by their shadow maps
 //! (see [`crate::shadow::pass`]). Before lighting, it applies the decals of the pixel's
 //! cluster to the surface's base color, normal, and roughness, unless its material opts out
@@ -21,7 +25,7 @@
 
 use std::collections::HashMap;
 
-use mudwright_core::math::{Affine3A, Mat4, Vec3, Vec4};
+use mudwright_core::math::{Affine3A, Mat4, Vec2, Vec3, Vec4};
 
 use crate::cluster::ClusterPass;
 use crate::gpu::{Gpu, GpuBuffer};
@@ -44,12 +48,14 @@ const AMBIENT_SHARE: f32 = 0.1;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+/// The reactive mask's format: 1 uses no history, 0 the full history weight.
+pub(crate) const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 const SHADER: &str = concat!(
     include_str!("shaders/sway.wgsl"),
     include_str!("shaders/opaque.wgsl")
 );
-const FRAME_BYTES: u64 = 4 * 64 + 8 * 16;
+const FRAME_BYTES: u64 = 3 * 64 + 9 * 16;
 const DRAW_BYTES: u64 = 3 * 64 + 3 * 16;
 const LIGHT_BYTES: u64 = 64;
 const VOLUME_BYTES: u64 = 64;
@@ -81,6 +87,7 @@ pub(crate) struct Targets<'a> {
     pub(crate) depth: &'a wgpu::Texture,
     pub(crate) normals: &'a wgpu::Texture,
     pub(crate) motion: &'a wgpu::Texture,
+    pub(crate) reactive: &'a wgpu::Texture,
     pub(crate) image: &'a wgpu::Texture,
 }
 
@@ -111,6 +118,7 @@ pub(crate) struct OpaquePass {
     layout: wgpu::BindGroupLayout,
     prepass: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
+    reset: wgpu::RenderPipeline,
     frame: GpuBuffer,
     draws: GpuBuffer,
     lights: GpuBuffer,
@@ -123,6 +131,9 @@ pub(crate) struct OpaquePass {
     /// The wind vegetation swayed in last frame.
     previous_wind: Option<[f32; 4]>,
     recorded: Vec<Recorded>,
+    /// Teleported instances at their old and new transforms, after the recorded draws in the
+    /// draw buffer.
+    resets: Vec<Recorded>,
     bind_group: Option<wgpu::BindGroup>,
     all_lights: bool,
 }
@@ -242,48 +253,49 @@ impl OpaquePass {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |label, fragment, targets: &[Option<wgpu::ColorTargetState>], write| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vertex"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: VERTEX_BYTES,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32
-                        ],
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: Some(wgpu::Face::Back),
-                    ..wgpu::PrimitiveState::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(write),
-                    depth_compare: Some(if write {
-                        wgpu::CompareFunction::Greater
-                    } else {
-                        wgpu::CompareFunction::Equal
+        let pipeline =
+            |label, fragment, targets: &[Option<wgpu::ColorTargetState>], depth: Option<bool>| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("vertex"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: VERTEX_BYTES,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![
+                                0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32
+                            ],
+                        })],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: depth.map(|_| wgpu::Face::Back),
+                        ..wgpu::PrimitiveState::default()
+                    },
+                    depth_stencil: depth.map(|write| wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(write),
+                        depth_compare: Some(if write {
+                            wgpu::CompareFunction::Greater
+                        } else {
+                            wgpu::CompareFunction::Equal
+                        }),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
                     }),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(fragment),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some(fragment),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets,
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
         let target = |format| {
             Some(wgpu::ColorTargetState {
                 format,
@@ -295,18 +307,20 @@ impl OpaquePass {
             "prepass",
             "prepass",
             &[target(NORMAL_FORMAT), target(MOTION_FORMAT)],
-            true,
+            Some(true),
         );
         let shade = pipeline(
             "opaque shading",
             "shade",
             &[target(crate::passes::IMAGE_FORMAT)],
-            false,
+            Some(false),
         );
+        let reset = pipeline("teleport reset", "reset", &[target(REACTIVE_FORMAT)], None);
         Self {
             layout,
             prepass,
             shade,
+            reset,
             frame,
             draws,
             lights,
@@ -317,6 +331,7 @@ impl OpaquePass {
             previous_view_proj: None,
             previous_wind: None,
             recorded: Vec::new(),
+            resets: Vec::new(),
             bind_group: None,
             all_lights: false,
         }
@@ -375,8 +390,9 @@ impl OpaquePass {
         }
     }
 
-    /// Uploads the frame's draws and lights and records the prepass, binding the cluster
-    /// assignment and the shadow maps for shading.
+    /// Uploads the frame's draws and lights and records the prepass and the teleported
+    /// instances' reactive mask, binding the cluster assignment and the shadow maps for
+    /// shading. `jitter` is TAA's sub-pixel offset in normalized device coordinates.
     #[expect(
         clippy::too_many_arguments,
         reason = "the frame's passes, each by reference"
@@ -390,11 +406,13 @@ impl OpaquePass {
         clusters: &ClusterPass,
         shadows: &ShadowPass,
         targets: &Targets<'_>,
+        jitter: Vec2,
     ) {
         let (width, height) = (targets.image.width(), targets.image.height());
         let aspect = width as f32 / height.max(1) as f32;
         let camera = &scene.camera;
         let view_proj = view_proj(camera, aspect);
+        let jittered = Mat4::from_translation(jitter.extend(0.0)) * view_proj;
         let previous_view_proj = match self.previous_view_proj {
             Some(m) if !camera.cut => m,
             _ => view_proj,
@@ -408,7 +426,7 @@ impl OpaquePass {
         self.previous_wind = Some(wind);
 
         let draws = self.gather_draws(scene, prepared);
-        let needed = (draws.len() as u64).max(1) * DRAW_BYTES;
+        let needed = (draws.len() as u64).max(DRAW_BYTES);
         if self.draws.buffer.size() < needed {
             let size = needed.next_power_of_two().max(FIRST_DRAWS * DRAW_BYTES);
             let old = std::mem::replace(
@@ -433,7 +451,7 @@ impl OpaquePass {
         if !decals.is_empty() {
             gpu.queue().write_buffer(&self.decals.buffer, 0, &decals);
         }
-        let frame = self.frame_data(scene, prepared, view_proj, previous_view_proj, targets);
+        let frame = self.frame_data(scene, prepared, jittered, previous_view_proj, targets);
         let mut frame = frame;
         push_u32(
             &mut frame,
@@ -446,6 +464,7 @@ impl OpaquePass {
         );
         push(&mut frame, &wind);
         push(&mut frame, &previous_wind);
+        push(&mut frame, &[jitter.x, jitter.y, 0.0, 0.0]);
         gpu.queue().write_buffer(&self.frame.buffer, 0, &frame);
 
         let (headers, indices) = clusters.assignment();
@@ -503,6 +522,21 @@ impl OpaquePass {
         });
         pass.set_pipeline(&self.prepass);
         self.draw_all(&mut pass, &bind_group);
+        drop(pass);
+
+        let reactive = view(targets.reactive);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("teleport reset"),
+            color_attachments: &[color(&reactive)],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.reset);
+        pass.set_bind_group(0, &bind_group, &[]);
+        let first = u32::try_from(self.recorded.len()).unwrap_or(u32::MAX);
+        self.draw_list(&mut pass, &self.resets, first);
         drop(pass);
         self.bind_group = Some(bind_group);
     }
@@ -608,7 +642,9 @@ impl OpaquePass {
     /// their draw buffer contents.
     fn gather_draws(&mut self, scene: &Scene, prepared: &Prepared) -> Vec<u8> {
         self.recorded.clear();
+        self.resets.clear();
         let mut bytes = Vec::new();
+        let mut reset_bytes = Vec::new();
         let mut current = HashMap::with_capacity(self.previous.len());
         for d in &prepared.main {
             let Some(Resolved {
@@ -622,9 +658,25 @@ impl OpaquePass {
                 continue;
             };
             let model = transform * node;
-            let previous = *self.previous.get(&d.instance).unwrap_or(&transform) * node;
+            let before = self.previous.get(&d.instance).copied();
             current.insert(d.instance, transform);
             let normal = Mat4::from_mat3a(model.matrix3.inverse().transpose());
+            if prepared.teleported.contains(&d.instance) {
+                for t in [before.unwrap_or(transform), transform] {
+                    let m = Mat4::from(t * node);
+                    for m in [m, m, normal] {
+                        push(&mut reset_bytes, &m.to_cols_array());
+                    }
+                    // Base color, emissive, and the parameters: no cutoff.
+                    push(&mut reset_bytes, &[0.0; 8]);
+                    push(&mut reset_bytes, &[0.0, -1.0, 0.0, 0.0]);
+                    self.resets.push(recorded);
+                }
+            }
+            let previous = match before {
+                Some(b) if !prepared.teleported.contains(&d.instance) => b * node,
+                _ => model,
+            };
             for m in [Mat4::from(model), Mat4::from(previous), normal] {
                 push(&mut bytes, &m.to_cols_array());
             }
@@ -644,6 +696,7 @@ impl OpaquePass {
             self.recorded.push(recorded);
         }
         self.previous = current;
+        bytes.extend_from_slice(&reset_bytes);
         bytes
     }
 
@@ -823,7 +876,7 @@ fn gather_volumes(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]

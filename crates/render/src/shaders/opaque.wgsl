@@ -45,6 +45,9 @@ struct Frame {
     // The wind that vegetation sways in, as sway() takes it, this frame and the previous one.
     wind: vec4<f32>,
     previous_wind: vec4<f32>,
+    // xy: TAA's sub-pixel jitter in normalized device coordinates, which view_proj includes
+    // and motion vectors leave out.
+    jitter: vec4<f32>,
 }
 
 struct DrawData {
@@ -161,7 +164,7 @@ fn vertex(
     out.world = world.xyz;
     out.normal = (d.normal * vec4<f32>(normal, 0.0)).xyz;
     out.uv = uv;
-    out.current = out.clip;
+    out.current = out.clip - vec4<f32>(frame.jitter.xy * out.clip.w, 0.0, 0.0);
     out.previous = frame.previous_view_proj * vec4<f32>(previous, 1.0);
     out.draw = draw;
     return out;
@@ -198,6 +201,13 @@ fn prepass(in: Varyings) -> Prepass {
     let previous = in.previous.xy / in.previous.w;
     out.motion = (previous - current) * vec2<f32>(0.5, -0.5);
     return out;
+}
+
+// Marks where a teleported instance was or is in the reactive mask, so TAA's resolve uses no
+// history there (ENG-REN-054).
+@fragment
+fn reset() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0);
 }
 
 // glTF 2.0's metallic-roughness BRDF (its specification's Appendix B) times n·l: Lambert

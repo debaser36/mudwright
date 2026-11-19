@@ -10,21 +10,29 @@
 //! sRGB-encoded values. That image is then scaled to one of the [`OUTPUT_TEXTURES`] at the
 //! output size, which the present thread shows.
 //!
+//! With TAA, the jittered 3D image is first resolved against its history (see [`crate::taa`]),
+//! and post-processing reads the resolved image. SMAA draws like Off until it is built.
+//!
 //! The scaling filters bilinearly for now; FSR 1's sharpening (ENG-REN, Presentation) replaces
 //! it in a later unit. Only the engine's neutral grading table exists until render uploads
 //! textures, so a game's tables apply from then.
 
 use crate::cluster::{ClusterInputs, ClusterPass};
 use crate::exposure::pass::ExposurePass;
+use mudwright_core::math::Vec2;
+
 use crate::gpu::{Gpu, GpuBuffer, GpuTexture};
 use crate::mesh::MeshData;
-use crate::opaque::{self, DEPTH_FORMAT, MOTION_FORMAT, NORMAL_FORMAT, OpaquePass};
+use crate::opaque::{
+    self, DEPTH_FORMAT, MOTION_FORMAT, NORMAL_FORMAT, OpaquePass, REACTIVE_FORMAT,
+};
 use crate::prepare::Prepared;
 use crate::present::OUTPUT_TEXTURES;
 use crate::scene::{MeshHandle, Scene};
-use crate::settings::GraphicsSettings;
+use crate::settings::{AntiAliasing, GraphicsSettings};
 use crate::shadow::pass::ShadowPass;
 use crate::sky::pass::SkyPass;
+use crate::taa::{self, TaaPass};
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
 pub const GRADING_SIZE: u32 = 32;
@@ -58,6 +66,7 @@ struct Targets {
     depth: GpuTexture,
     normals: GpuTexture,
     motion: GpuTexture,
+    reactive: GpuTexture,
     graded: GpuTexture,
     outputs: [GpuTexture; OUTPUT_TEXTURES],
     post: wgpu::BindGroup,
@@ -85,6 +94,7 @@ pub struct Passes {
     exposure: ExposurePass,
     shadows: ShadowPass,
     sky: SkyPass,
+    taa: TaaPass,
 }
 
 impl std::fmt::Debug for Passes {
@@ -152,6 +162,7 @@ impl Passes {
             POST_SHADER,
             "tone_map_and_grade",
             &post_layout,
+            OUTPUT_FORMAT,
         );
         let upscale = fullscreen_pipeline(
             device,
@@ -159,6 +170,7 @@ impl Passes {
             UPSCALE_SHADER,
             "upscale",
             &upscale_layout,
+            OUTPUT_FORMAT,
         );
         let clamped = |label| wgpu::SamplerDescriptor {
             label: Some(label),
@@ -186,7 +198,14 @@ impl Passes {
             exposure: ExposurePass::new(gpu),
             shadows: ShadowPass::new(gpu),
             sky: SkyPass::new(gpu),
+            taa: TaaPass::new(gpu),
         }
+    }
+
+    /// Discards TAA's history after a frame that render skipped (ENG-REN, Presentation): call
+    /// it for each skipped frame, before the next drawn one.
+    pub fn skip_frame(&mut self) {
+        self.taa.discard();
     }
 
     /// The sizes of the last frame drawn; zero before the first.
@@ -297,11 +316,21 @@ impl Passes {
         if let Some(slow) = &self.slow {
             slow.record(&mut encoder);
         }
+        let taa_on = world.is_some() && settings.anti_aliasing == AntiAliasing::Taa;
+        let jitter = match world {
+            Some((scene, _)) if taa_on => self.taa.begin(gpu, stats.image, scene.camera.cut),
+            _ => {
+                self.taa.discard();
+                Vec2::ZERO
+            }
+        };
+        let mut post = None;
         if let Some((scene, prepared)) = world {
             let frame_targets = opaque::Targets {
                 depth: &targets.depth.texture,
                 normals: &targets.normals.texture,
                 motion: &targets.motion.texture,
+                reactive: &targets.reactive.texture,
                 image: &targets.image.texture,
             };
             self.shadows
@@ -314,6 +343,7 @@ impl Passes {
                 &self.clusters,
                 &self.shadows,
                 &frame_targets,
+                jitter,
             );
             let aspect = stats.image.0 as f32 / stats.image.1 as f32;
             let inputs = ClusterInputs::gather(scene, prepared, aspect);
@@ -329,13 +359,34 @@ impl Passes {
             );
             self.exposure
                 .record(gpu, &mut encoder, &targets.histogram, stats.image);
+            if taa_on {
+                let inputs = taa::Inputs {
+                    image: &targets.image.texture,
+                    motion: &targets.motion.texture,
+                    depth: &targets.depth.texture,
+                    reactive: &targets.reactive.texture,
+                    exposure,
+                    near: scene.camera.near,
+                    far: scene.camera.far,
+                };
+                if let Some(resolved) = self.taa.record(gpu, &mut encoder, &inputs) {
+                    post = Some(post_bind_group(
+                        gpu.device(),
+                        &self.post_layout,
+                        &self.neutral,
+                        &self.lut_sampler,
+                        &self.params,
+                        resolved,
+                    ));
+                }
+            }
         }
         fullscreen_pass(
             &mut encoder,
             "post",
             &targets.graded,
             &self.post,
-            &targets.post,
+            post.as_ref().unwrap_or(&targets.post),
         );
         fullscreen_pass(
             &mut encoder,
@@ -356,6 +407,7 @@ impl Passes {
             gpu.release_texture(old.depth);
             gpu.release_texture(old.normals);
             gpu.release_texture(old.motion);
+            gpu.release_texture(old.reactive);
             gpu.release_texture(old.graded);
             for output in old.outputs {
                 gpu.release_texture(output);
@@ -374,6 +426,7 @@ impl Passes {
         let depth = create_2d(gpu, "depth", stats.image, DEPTH_FORMAT, prepass);
         let normals = create_2d(gpu, "normals", stats.image, NORMAL_FORMAT, prepass);
         let motion = create_2d(gpu, "motion vectors", stats.image, MOTION_FORMAT, prepass);
+        let reactive = create_2d(gpu, "reactive mask", stats.image, REACTIVE_FORMAT, prepass);
         let graded = create_2d(
             gpu,
             "post-processed image",
@@ -395,33 +448,14 @@ impl Passes {
             t.texture
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let neutral = view(&self.neutral);
-        let post = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post"),
-            layout: &self.post_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view(&image)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&neutral),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&neutral),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.lut_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: self.params.buffer.as_entire_binding(),
-                },
-            ],
-        });
+        let post = post_bind_group(
+            device,
+            &self.post_layout,
+            &self.neutral,
+            &self.lut_sampler,
+            &self.params,
+            &image.texture,
+        );
         let upscale = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("upscale"),
             layout: &self.upscale_layout,
@@ -443,6 +477,7 @@ impl Passes {
             depth,
             normals,
             motion,
+            reactive,
             graded,
             outputs,
             post,
@@ -464,6 +499,12 @@ impl Passes {
     #[cfg(test)]
     pub(crate) fn slow_gpu(&mut self, gpu: &mut Gpu, iterations: u32) {
         self.slow = Some(crate::testing::Slow::new(gpu, iterations));
+    }
+
+    /// TAA's resolve.
+    #[cfg(test)]
+    pub(crate) fn taa(&mut self) -> &mut TaaPass {
+        &mut self.taa
     }
 
     /// The exposure multiplier of the last frame drawn.
@@ -496,7 +537,48 @@ impl Passes {
     }
 }
 
-fn create_2d(
+/// Post-processing's bind group, reading `image` with the neutral grading table.
+fn post_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    neutral: &GpuTexture,
+    lut_sampler: &wgpu::Sampler,
+    params: &GpuBuffer,
+    image: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    let image = image.create_view(&wgpu::TextureViewDescriptor::default());
+    let neutral = neutral
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("post"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&image),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&neutral),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&neutral),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(lut_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: params.buffer.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+pub(crate) fn create_2d(
     gpu: &mut Gpu,
     label: &str,
     size: (u32, u32),
@@ -562,12 +644,13 @@ fn neutral_table(gpu: &mut Gpu) -> GpuTexture {
     table
 }
 
-fn fullscreen_pipeline(
+pub(crate) fn fullscreen_pipeline(
     device: &wgpu::Device,
     label: &str,
     source: &str,
     fragment: &str,
     layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -595,7 +678,7 @@ fn fullscreen_pipeline(
             entry_point: Some(fragment),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format: OUTPUT_FORMAT,
+                format,
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -606,7 +689,7 @@ fn fullscreen_pipeline(
 }
 
 /// Records a pass that draws one full-screen triangle into `target`.
-fn fullscreen_pass(
+pub(crate) fn fullscreen_pass(
     encoder: &mut wgpu::CommandEncoder,
     label: &str,
     target: &GpuTexture,

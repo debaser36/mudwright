@@ -1,9 +1,9 @@
-//! Per-frame inputs: particle and ribbon batches and preview views, with their limits
-//! (ENG-REN, Render API). They are collected until [`Scene::prepare`] takes them.
+//! Per-frame inputs: particle and ribbon batches, preview views, with their limits
+//! (ENG-REN, Render API), and the instances teleported this frame (ENG-REN, Anti-aliasing). They are collected until [`Scene::prepare`] takes them.
 
 use mudwright_core::math::{Affine3A, Vec3, Vec4};
 
-use crate::scene::{MeshHandle, Scene};
+use crate::scene::{InstanceHandle, MeshHandle, Scene};
 use crate::view::Camera;
 
 /// Particles drawn per frame at most (ENG-REN-075).
@@ -120,10 +120,21 @@ pub(crate) struct FrameInputs {
     pub(crate) ribbons_full: bool,
     pub(crate) ribbons_dropped: u32,
     pub(crate) previews: Vec<PreviewView>,
+    pub(crate) teleported: Vec<InstanceHandle>,
     pub(crate) warnings: Vec<String>,
 }
 
 impl Scene {
+    /// Marks an instance as teleported in this frame: it writes no motion vectors, and TAA's
+    /// history is reset where it was and where it is (ENG-REN-054). False for a stale handle.
+    pub fn teleport_instance(&mut self, h: InstanceHandle) -> bool {
+        if self.instances.get(h).is_none() {
+            return false;
+        }
+        self.frame.teleported.push(h);
+        true
+    }
+
     /// Submits a particle batch for this frame. Once a batch doesn't fit in
     /// [`MAX_PARTICLES`], it and every later batch of the frame are dropped (ENG-REN-075).
     /// Returns whether the batch will be drawn.

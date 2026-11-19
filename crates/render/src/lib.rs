@@ -26,6 +26,7 @@ pub mod settings;
 pub mod shadow;
 pub mod skin;
 pub mod sky;
+pub mod taa;
 pub mod view;
 mod warn;
 
@@ -92,4 +93,5 @@ pub use sky::{
     Body, ColorGrading, DirectionalLight, LIGHT_FADE, SkyParams, SkyState, SunSide, TimeOfDay,
     Weather,
 };
+pub use taa::{JITTER_SAMPLES, jitter_offset};
 pub use view::{Camera, Frustum, Sphere};

@@ -198,7 +198,7 @@ Off, SMAA, and TAA are required. MSAA is optional (ENG-REN-064): it may be built
 
 TAA is the default, so the GPU budget is measured with it. A world of foliage, fences, and shiny highlights needs aliasing smoothed inside surfaces too, and TAA costs less than MSAA with forward shading. Every player sees its ghosting, so tuning it is part of meeting this spec.
 
-TAA needs **motion vectors**: the screen-space movement of every pixel since the previous frame. Every opaque and alpha-masked surface writes them in the prepass, including skinned meshes, vegetation, and custom materials. Transparent surfaces and particles can't, because they blend over what lies behind them; they write a **reactive mask** instead, which lowers the weight of the history where they are, so a moving particle leaves no trail. Camera cuts and entities marked as teleported (ENG-ARCH, Main loop and timing) write no motion vectors and reset the history where they are, so a teleport leaves no ghost.
+TAA needs **motion vectors**: the screen-space movement of every pixel since the previous frame. Every opaque and alpha-masked surface writes them in the prepass, including skinned meshes, vegetation, and custom materials. Transparent surfaces and particles can't, because they blend over what lies behind them; they write a **reactive mask** instead, which lowers the weight of the history where they are, so a moving particle leaves no trail. Camera cuts and entities marked as teleported (ENG-ARCH, Main loop and timing) write no motion vectors and reset the history where they were and where they are, so a teleport leaves no ghost.
 
 TAA's history is discarded for the whole image, and the next frame starts fresh, when the camera's cut flag is set, after a frame that render skipped (see Presentation), when the 3D image changes size, through a resize or a render scale change, and when the anti-aliasing mode changes.
 
@@ -409,7 +409,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-006** (MUST): The player can choose anti-aliasing from Off, SMAA, and TAA, and the choice takes effect without a restart.
   - Accept: In the test game, switching through the three modes in the settings changes the image within 2 frames of each switch. In an image test of a black edge on white, rotated 5° from horizontal, the number of pixels along the edge whose value differs from the edge's exact pixel coverage by more than 25 % is lower in every mode than with Off, measured after 16 frames with a still camera.
 - **ENG-REN-007** (MUST): Opaque and alpha-masked surfaces, including skinned meshes and vegetation, write motion vectors.
-  - Accept: With TAA, a skinned test character walking at 3 m/s crosses a high-contrast background. In each of the 10 frames after it passes, the pixels it covered 3 frames earlier and no longer covers differ from a render of the background alone, with anti-aliasing Off, by under 2 % in mean luminance.
+  - Accept: With TAA, a skinned test character walking at 3 m/s crosses a high-contrast background. In each of the 10 frames after it passes, the pixels it covered 3 frames earlier and no longer covers in any part differ from a render of the background alone, with anti-aliasing Off, by under 2 % in mean luminance.
 - **ENG-REN-008** (MUST): A game can register a custom material shader that is lit, shadowed, fogged, and anti-aliased like the standard material.
   - Accept: A test custom material that outputs the standard material's result through the engine's lighting function renders identically to the standard material, within a mean absolute error of 0.5 % per pixel, under local lights, shadows, an interior volume, fog, and each anti-aliasing mode.
 - **ENG-REN-009** (MUST): Bloom and SSAO are graphics settings that take effect without a restart.
@@ -507,7 +507,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-052** (SHOULD): Render-extract and submission each stay within their main-thread budgets.
   - Accept: In the benchmark scene on the reference machine, the per-phase timers show a mean per frame of at most 1.2 ms for render-extract, 0.3 ms for wanted mip levels, and 2.5 ms for culling, sorting, and recording GPU commands.
 - **ENG-REN-053** (MUST): Transparent surfaces and particles write the reactive mask.
-  - Accept: With TAA, a test particle emitter moving at 3 m/s crosses a high-contrast background. In each of the 10 frames after it passes, the pixels its particles covered 3 frames earlier and no longer cover differ from a render of the background alone, with anti-aliasing Off, by under 2 % in mean luminance.
+  - Accept: With TAA, a test particle emitter moving at 3 m/s crosses a high-contrast background. In each of the 10 frames after it passes, the pixels its particles covered 3 frames earlier and no longer cover in any part differ from a render of the background alone, with anti-aliasing Off, by under 2 % in mean luminance.
 - **ENG-REN-054** (MUST): TAA's history is discarded on a camera cut, a teleport where the teleported entity is, a skipped frame, a change of the 3D image's size, and a change of anti-aliasing mode.
   - Accept: For each of the five events, the first frame after it differs from a render of the same scene with a fresh history by under 1 % in mean luminance, over the whole image, or for a teleport, at the entity's old position.
 - **ENG-REN-055** (MUST): No pass draws an object beyond its maximum draw distance, scaled by the draw distance setting.
@@ -550,7 +550,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
   - Accept: Submitting 9,000 test ribbon points in 9 batches of 1,000 draws the first 8 batches, drops the 9th, and logs one warning in a development build.
   - Refs: ADR-0022
 - **ENG-REN-080** (MUST): Ribbons are drawn in the transparent pass, sorted with transparent surfaces and particles, and write the reactive mask.
-  - Accept: With TAA, a test ribbon trailing a socket moving at 3 m/s crosses a high-contrast background. In each of the 10 frames after it passes, the pixels it covered 3 frames earlier and no longer covers differ from a render of the background alone, with anti-aliasing Off, by under 2 % in mean luminance.
+  - Accept: With TAA, a test ribbon trailing a socket moving at 3 m/s crosses a high-contrast background. In each of the 10 frames after it passes, the pixels it covered 3 frames earlier and no longer covers in any part differ from a render of the background alone, with anti-aliasing Off, by under 2 % in mean luminance.
   - Refs: ADR-0022
 - **ENG-REN-076** (MUST): A mesh instance's hidden parts aren't drawn.
   - Accept: A test character instance with its forearm primitive in the hidden parts list draws no forearm in any pass, shadows included.

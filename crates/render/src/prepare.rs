@@ -121,6 +121,8 @@ pub struct Prepared {
     pub ribbons: Vec<RibbonBatch>,
     /// Preview views, in request order.
     pub previews: Vec<PreviewView>,
+    /// Instances teleported this frame (ENG-REN-054).
+    pub teleported: Vec<InstanceHandle>,
     /// The sky and directional light at the scene's time.
     pub sky: SkyState,
     /// The weather parameters.
@@ -219,6 +221,7 @@ impl Scene {
             particles: frame.particles,
             ribbons: frame.ribbons,
             previews: frame.previews,
+            teleported: frame.teleported,
             warnings: frame.warnings,
             sky: self.sky.state(self.time),
             weather: self.weather,

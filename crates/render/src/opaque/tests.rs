@@ -10,21 +10,23 @@ use crate::prepare::Prepared;
 use crate::scene::{
     Decal, InstanceHandle, LightShape, LocalLight, MeshHandle, MeshInstance, Scene,
 };
-use crate::settings::GraphicsSettings;
+use crate::settings::{AntiAliasing, GraphicsSettings};
 use crate::testing::{assert_no_gpu_errors, gpu, read_f16, read_rgba8};
 
-pub(super) const OUTPUT: (u32, u32) = (320, 180);
-pub(super) const ASPECT: f32 = 320.0 / 180.0;
+pub(crate) const OUTPUT: (u32, u32) = (320, 180);
+pub(crate) const ASPECT: f32 = 320.0 / 180.0;
 
-pub(super) fn settings() -> GraphicsSettings {
+/// Full render scale and no anti-aliasing, so frames compare pixel by pixel.
+pub(crate) fn settings() -> GraphicsSettings {
     GraphicsSettings {
         render_scale: 100,
+        anti_aliasing: AntiAliasing::Off,
         ..GraphicsSettings::default()
     }
 }
 
 /// A rectangle of `width` × `height` meters in the XY plane, facing +Z.
-pub(super) fn quad(width: f32, height: f32) -> MeshData {
+pub(crate) fn quad(width: f32, height: f32) -> MeshData {
     let (w, h) = (width * 0.5, height * 0.5);
     let corner = |x: f32, y: f32, u: f32, v: f32| Vertex {
         position: Vec3::new(x, y, 0.0),
@@ -61,7 +63,7 @@ pub(super) fn quad(width: f32, height: f32) -> MeshData {
 }
 
 /// A scene with the default camera, its mesh uploaded to `passes`.
-pub(super) fn with_mesh(
+pub(crate) fn with_mesh(
     gpu: &mut Gpu,
     passes: &mut Passes,
     data: &MeshData,
@@ -72,7 +74,7 @@ pub(super) fn with_mesh(
     (scene, mesh)
 }
 
-pub(super) fn instance(mesh: MeshHandle, at: Vec3, material: MaterialHandle) -> MeshInstance {
+pub(crate) fn instance(mesh: MeshHandle, at: Vec3, material: MaterialHandle) -> MeshInstance {
     MeshInstance {
         mesh,
         transform: Affine3A::from_translation(at),

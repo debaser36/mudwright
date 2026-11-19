@@ -5,8 +5,11 @@
 //! normal target, and the motion vector target. Opaque shading draws them again with an equal
 //! depth test, so each pixel is shaded once, by glTF 2.0's metallic-roughness BRDF under the
 //! directional light, the ambient light, and the local lights of the pixel's cluster
-//! (ADR-0017). The interior volumes of the pixel's cluster replace sky ambient with their own
-//! and can switch the directional light off, by the rules of [`crate::interior`]. Depth is
+//! (ADR-0017). Glossy and metallic surfaces reflect the sky cubemap (see [`crate::sky::cube`])
+//! by the split-sum approximation, with Karis's analytic fit of its BRDF integral. The interior
+//! volumes of the pixel's cluster replace sky ambient with their own and can switch the
+//! directional light off, by the rules of [`crate::interior`]; until volumes capture reflection
+//! probes, a volume dims sky reflections by its ambient as a share of sky ambient's. Depth is
 //! reversed: 1 at the near plane, 0 at the far plane.
 //!
 //! With TAA, both passes draw with the frame's sub-pixel jitter, which the motion vectors
@@ -45,6 +48,7 @@ use crate::residency::TextureHandle;
 use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
 use crate::shadow::pass::ShadowPass;
 use crate::sky::Body;
+use crate::sky::cube::SkyCube;
 use crate::texture::TextureData;
 use crate::view::Camera;
 
@@ -267,6 +271,7 @@ impl OpaquePass {
             count: None,
         };
         let read = wgpu::BufferBindingType::Storage { read_only: true };
+        let cube = SkyCube::layout_entries(13);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("opaque"),
             entries: &[
@@ -292,6 +297,8 @@ impl OpaquePass {
                     },
                     count: None,
                 },
+                cube[0],
+                cube[1],
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -478,6 +485,7 @@ impl OpaquePass {
         prepared: &Prepared,
         clusters: &ClusterPass,
         shadows: &ShadowPass,
+        sky: &SkyCube,
         targets: &Targets<'_>,
         jitter: Vec2,
     ) {
@@ -567,6 +575,7 @@ impl OpaquePass {
             binding: 12,
             resource: wgpu::BindingResource::TextureView(&ao),
         });
+        entries.extend(sky.bindings(13));
         let bind_group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("opaque"),
             layout: &self.layout,
@@ -1113,6 +1122,8 @@ fn gather_volumes(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
     bytes
 }
 
+#[cfg(test)]
+mod reflection_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]

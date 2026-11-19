@@ -302,6 +302,7 @@ impl Default for Weather {
     }
 }
 
+pub(crate) mod cube;
 pub(crate) mod pass;
 #[cfg(test)]
 mod tests;

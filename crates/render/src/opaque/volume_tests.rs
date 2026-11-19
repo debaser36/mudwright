@@ -254,30 +254,33 @@ fn three_placed_torches_light_three_spots_with_their_lights_color_and_range() {
         block.lights.extend(data.placed_lights(transform, &area));
     }
     block.clusters.push(objects);
+    // The floor before the torches are placed, which reflects the night sky.
+    let before = draw(&mut gpu, &mut passes, &mut scene, false);
     scene.add_scenery(block);
     let image = draw(&mut gpu, &mut passes, &mut scene, false);
     assert_no_gpu_errors(&gpu);
+    let lit = |p: usize| Vec3::from(image[p]) - Vec3::from(before[p]);
 
     let light = torch_light();
     for place in places {
-        let spot = image[at(&scene, place.x, place.z)];
-        assert!(spot[0] > 0.0, "a lit spot under the torch at {place}");
+        let spot = lit(at(&scene, place.x, place.z));
+        assert!(spot.x > 0.0, "a lit spot under the torch at {place}");
         // A grey dielectric floor reflects the light's color unchanged.
-        let ratio = Vec3::from(spot) / spot[0];
+        let ratio = spot / spot.x;
         assert!(
             (ratio - light.color).abs().max_element() < 0.02,
             "{spot:?} at {place}"
         );
         // Lit within the range, 1 m below the flame, and dark beyond it.
-        let near = image[at(&scene, place.x, 5.0)];
-        assert!(near[0] > 0.0, "{near:?} 5 m from {place}");
-        let far = image[at(&scene, place.x, 6.5)];
-        assert_eq!(far, [0.0; 3], "6.5 m from {place}");
+        let near = lit(at(&scene, place.x, 5.0));
+        assert!(near.x > 0.0, "{near:?} 5 m from {place}");
+        let far = lit(at(&scene, place.x, 6.5));
+        assert_eq!(far, Vec3::ZERO, "6.5 m from {place}");
     }
     for x in [-7.0, 7.0] {
         assert_eq!(
-            image[at(&scene, x, 0.0)],
-            [0.0; 3],
+            lit(at(&scene, x, 0.0)),
+            Vec3::ZERO,
             "between torches, at {x}"
         );
     }
@@ -334,9 +337,10 @@ fn a_blocks_light_decal_and_volume_show_while_its_area_is_loaded() {
         loaded[decal],
         unloaded[decal]
     );
+    // Without the block, those spots show only the night sky's faint reflection.
     for image in [&unloaded, &again] {
-        assert_eq!(image[lit], [0.0; 3]);
-        assert_eq!(image[red], [0.0; 3]);
+        assert!(luminance(image[lit]) < 1e-3, "{:?}", image[lit]);
+        assert!(luminance(image[red]) < 1e-3, "{:?}", image[red]);
     }
     assert!(
         (luminance(again[decal]) - plain).abs() <= 1e-3 * plain,

@@ -21,6 +21,9 @@ const DECALS_AT: u32 = 64u;
 // to at most (ENG-REN, Sky and weather).
 const WET_DARKENING: f32 = 0.4;
 const WET_ROUGHNESS: f32 = 0.2;
+// The sky cubemap's mip levels; level i is prefiltered for roughness i / (levels - 1)
+// (crate::sky::cube).
+const CUBE_LEVELS: f32 = 8.0;
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -143,6 +146,9 @@ struct Header {
 @group(0) @binding(11) var<storage, read> decals: array<Decal>;
 // SSAO's occlusion of ambient light, 1 where nothing occludes it.
 @group(0) @binding(12) var ao_map: texture_2d<f32>;
+// The sky cubemap of sky reflections, prefiltered for roughness by mip level.
+@group(0) @binding(13) var sky_cube: texture_cube<f32>;
+@group(0) @binding(14) var cube_sampler: sampler;
 
 // The material's textures (crate::maps): white, or a flat normal, where it has none.
 @group(1) @binding(0) var base_color_map: texture_2d<f32>;
@@ -450,12 +456,38 @@ fn volume_weight(v: Volume, p: vec3<f32>) -> f32 {
 struct Interior {
     // The weight of sky ambient.
     sky: f32,
+    // The factor on sky reflections per channel: the sky's weight, plus each volume's weight
+    // times its fallback dimming, since no volume has a captured reflection probe yet.
+    reflections: vec3<f32>,
     // The volumes' ambient irradiance.
     ambient: vec3<f32>,
     // The factor on the directional light.
     directional: f32,
     // How dry surfaces stay: 1 inside a volume.
     dryness: f32,
+}
+
+// How much a volume without a complete reflection probe dims sky reflections, per channel:
+// its ambient as a share of sky ambient's, at most 1, and 0 where sky ambient is 0
+// (ENG-REN, Lighting).
+fn dimming(ambient: vec3<f32>) -> vec3<f32> {
+    let sky = frame.ambient.rgb;
+    return select(vec3<f32>(0.0), clamp(ambient / max(sky, vec3<f32>(1e-30)), vec3<f32>(0.0),
+        vec3<f32>(1.0)), sky > vec3<f32>(0.0));
+}
+
+// The share of reflected light that the split-sum approximation's BRDF integral gives, for a
+// surface of reflectance f0 at normal incidence: Karis's analytic fit ("Physically Based
+// Shading on Mobile", 2014).
+fn environment_brdf(f0: vec3<f32>, roughness: f32, n_v: f32) -> vec3<f32> {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * n_v)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    // Surfaces that reflect almost nothing at normal incidence get no bias term, which the fit
+    // would make slightly negative there.
+    return f0 * ab.x + ab.y * clamp(50.0 * f0.g, 0.0, 1.0);
 }
 
 // The blend of the cluster's volumes at a point: the volumes containing it apply by rising
@@ -482,12 +514,13 @@ fn interior(cluster: u32, p: vec3<f32>) -> Interior {
         weight[at] = w;
         found += 1u;
     }
-    var out = Interior(1.0, vec3<f32>(0.0), 1.0, 0.0);
+    var out = Interior(1.0, vec3<f32>(1.0), vec3<f32>(0.0), 1.0, 0.0);
     for (var i = 0u; i < found; i++) {
         let v = volumes[index[i]];
         let w = weight[i];
         let keep = 1.0 - w;
         out.sky *= keep;
+        out.reflections = out.reflections * keep + dimming(v.ambient.rgb) * w;
         out.ambient = out.ambient * keep + v.ambient.rgb * w;
         out.directional = out.directional * keep + v.half.w * w;
         out.dryness = out.dryness * keep + w;
@@ -558,6 +591,13 @@ fn light_surface(m: MaterialInput, s: StandardSurface) -> vec3<f32> {
 
     var color = s.emissive;
     color += mix(base, vec3<f32>(0.0), metallic) * ambient / PI;
+    // Sky reflections, faded by the interior volumes and occluded like ambient light.
+    let n_v = max(dot(n, v), 1e-4);
+    let r = reflect(-v, n);
+    let reflected = textureSampleLevel(sky_cube, cube_sampler, r, roughness * (CUBE_LEVELS - 1.0)).rgb;
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    color += reflected * environment_brdf(f0, roughness, n_v) * inside.reflections * occlusion
+        * s.occlusion;
     let sun = frame.sun.rgb * inside.directional;
     if dot(n, frame.sun_toward.xyz) > 0.0 && any(sun > vec3<f32>(0.0)) {
         let lit = sun_visibility(world, n, depth);

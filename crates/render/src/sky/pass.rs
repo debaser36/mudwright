@@ -13,13 +13,16 @@
 //! The sun's illuminance is [`SUN_ILLUMINANCE`] wherever it is, so the sky follows the sun's
 //! position continuously through twilight; the directional light's fade around crossings
 //! doesn't apply to it. The haze scales the Mie density, from 1 at no haze to
-//! [`HAZE_MIE_SCALE`] at full haze. Clouds, stars, and the sky's share of ambient and
-//! reflections come in later units.
+//! [`HAZE_MIE_SCALE`] at full haze. The tables are computed in the reflections pass, before
+//! shadows, so that the sky cubemap (see [`super::cube`]) is filled from this frame's sky;
+//! drawing the sky and the fog waits for opaque shading. Clouds, stars, and the sky's share of
+//! ambient come in later units.
 //!
 //! [`SkyParams`]: crate::sky::SkyParams
 
 use mudwright_core::math::Vec3;
 
+use super::cube::SkyCube;
 use crate::gpu::{Gpu, GpuBuffer, GpuTexture};
 use crate::opaque::{DEPTH_FORMAT, MOON_ILLUMINANCE, SUN_ILLUMINANCE};
 use crate::passes::IMAGE_FORMAT;
@@ -60,6 +63,7 @@ pub(crate) struct SkyPass {
     draw_group: wgpu::BindGroup,
     around: wgpu::Sampler,
     sky_view: wgpu::TextureView,
+    cube: SkyCube,
     /// The haze the transmittance table was computed with.
     haze: Option<f32>,
 }
@@ -244,6 +248,7 @@ impl SkyPass {
                 (6, wgpu::BindingResource::Sampler(&around)),
             ],
         );
+        let cube = SkyCube::new(gpu, &module, &uniform.buffer, &sky_view, &around);
         Self {
             uniform,
             transmittance,
@@ -257,40 +262,56 @@ impl SkyPass {
             draw_group,
             around,
             sky_view,
+            cube,
             haze: None,
         }
     }
 
-    /// Computes the tables and draws the sky into `image` where `depth` holds no geometry.
-    pub(crate) fn record(
+    /// The reflections pass's part: computes the tables for the frame, for an `image` of the
+    /// 3D image's size, and fills the sky cubemap from them.
+    pub(crate) fn record_tables(
         &mut self,
         gpu: &mut Gpu,
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
         prepared: &Prepared,
         image: &wgpu::Texture,
-        depth: &wgpu::Texture,
     ) {
         let haze = prepared.weather.haze.clamp(0.0, 1.0);
         gpu.queue()
             .write_buffer(&self.uniform.buffer, 0, &uniform(scene, prepared, image));
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("sky tables"),
-                timestamp_writes: None,
-            });
-            if self.haze != Some(haze) {
-                pass.set_pipeline(&self.transmittance_pipeline);
-                pass.set_bind_group(0, &self.transmittance_group, &[]);
-                let (w, h) = TRANSMITTANCE_SIZE;
-                pass.dispatch_workgroups(w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP), 1);
-                self.haze = Some(haze);
-            }
-            pass.set_pipeline(&self.view_pipeline);
-            pass.set_bind_group(0, &self.view_group, &[]);
-            let (w, h) = VIEW_SIZE;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("reflections"),
+            timestamp_writes: None,
+        });
+        if self.haze != Some(haze) {
+            pass.set_pipeline(&self.transmittance_pipeline);
+            pass.set_bind_group(0, &self.transmittance_group, &[]);
+            let (w, h) = TRANSMITTANCE_SIZE;
             pass.dispatch_workgroups(w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP), 1);
+            self.haze = Some(haze);
         }
+        pass.set_pipeline(&self.view_pipeline);
+        pass.set_bind_group(0, &self.view_group, &[]);
+        let (w, h) = VIEW_SIZE;
+        pass.dispatch_workgroups(w.div_ceil(WORKGROUP), h.div_ceil(WORKGROUP), 1);
+        self.cube.record(gpu, &mut pass);
+    }
+
+    /// The sky cubemap.
+    pub(crate) fn cube(&self) -> &SkyCube {
+        &self.cube
+    }
+
+    /// Draws the sky into `image` where `depth` holds no geometry, then the fog, from the
+    /// tables [`SkyPass::record_tables`] computed this frame.
+    pub(crate) fn record(
+        &mut self,
+        gpu: &mut Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &wgpu::Texture,
+        depth: &wgpu::Texture,
+    ) {
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let (image, depth) = (view(image), view(depth));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

@@ -411,6 +411,8 @@ impl Passes {
                 image: &targets.image.texture,
                 ao: &targets.ssao.ao.texture,
             };
+            self.sky
+                .record_tables(gpu, &mut encoder, scene, prepared, &targets.image.texture);
             self.shadows
                 .record(gpu, &mut encoder, scene, prepared, &self.opaque, settings);
             self.opaque.record_prepass(
@@ -420,6 +422,7 @@ impl Passes {
                 prepared,
                 &self.clusters,
                 &self.shadows,
+                self.sky.cube(),
                 &frame_targets,
                 jitter,
             );
@@ -437,8 +440,6 @@ impl Passes {
             self.sky.record(
                 gpu,
                 &mut encoder,
-                scene,
-                prepared,
                 &targets.image.texture,
                 &targets.depth.texture,
             );

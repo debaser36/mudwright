@@ -93,6 +93,8 @@ pub(crate) struct Targets<'a> {
     pub(crate) motion: &'a wgpu::Texture,
     pub(crate) reactive: &'a wgpu::Texture,
     pub(crate) image: &'a wgpu::Texture,
+    /// SSAO's occlusion, which shading reads (see [`crate::ssao`]).
+    pub(crate) ao: &'a wgpu::Texture,
 }
 
 /// A primitive drawn this frame: the mesh and level range; its index in the list is its
@@ -269,6 +271,16 @@ impl OpaquePass {
                 ShadowPass::sampler_entry(9),
                 entry(10, read),
                 entry(11, read),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -519,8 +531,15 @@ impl OpaquePass {
             binding,
             resource: b.as_entire_binding(),
         });
+        let ao = targets
+            .ao
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let mut entries = buffers.to_vec();
         entries.extend(shadows.bindings(5));
+        entries.push(wgpu::BindGroupEntry {
+            binding: 12,
+            resource: wgpu::BindingResource::TextureView(&ao),
+        });
         let bind_group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("opaque"),
             layout: &self.layout,

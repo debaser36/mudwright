@@ -15,10 +15,15 @@
 //! smoothed (see [`crate::smaa`]) before the scaling. Each frame follows the anti-aliasing mode
 //! of its settings, so a change takes effect in the next frame drawn (ENG-REN-006).
 //!
+//! SSAO runs between the prepass and opaque shading (see [`crate::ssao`]), and bloom between
+//! TAA's resolve and post-processing (see [`crate::bloom`]); both follow their settings in the
+//! same way (ENG-REN-009).
+//!
 //! The scaling filters bilinearly for now; FSR 1's sharpening (ENG-REN, Presentation) replaces
 //! it in a later unit. Only the engine's neutral grading table exists until render uploads
 //! textures, so a game's tables apply from then.
 
+use crate::bloom::{BLOOM_STRENGTH, BloomPass, BloomTargets};
 use crate::cluster::{ClusterInputs, ClusterPass};
 use crate::custom::{CustomMaterialId, MaterialShader, ShaderError};
 use crate::exposure::pass::ExposurePass;
@@ -36,6 +41,7 @@ use crate::settings::{AntiAliasing, GraphicsSettings};
 use crate::shadow::pass::ShadowPass;
 use crate::sky::pass::SkyPass;
 use crate::smaa::{SmaaPass, SmaaTargets};
+use crate::ssao::{SsaoPass, SsaoTargets};
 use crate::taa::{self, TaaPass};
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
@@ -73,6 +79,8 @@ struct Targets {
     reactive: GpuTexture,
     graded: GpuTexture,
     smaa: SmaaTargets,
+    ssao: SsaoTargets,
+    bloom: BloomTargets,
     outputs: [GpuTexture; OUTPUT_TEXTURES],
     post: wgpu::BindGroup,
     upscale: wgpu::BindGroup,
@@ -103,6 +111,8 @@ pub struct Passes {
     sky: SkyPass,
     taa: TaaPass,
     smaa: SmaaPass,
+    ssao: SsaoPass,
+    bloom: BloomPass,
 }
 
 impl std::fmt::Debug for Passes {
@@ -158,6 +168,7 @@ impl Passes {
                     },
                     count: None,
                 },
+                texture(5, wgpu::TextureViewDimension::D2),
             ],
         });
         let upscale_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -208,6 +219,8 @@ impl Passes {
             sky: SkyPass::new(gpu),
             taa: TaaPass::new(gpu),
             smaa: SmaaPass::new(gpu),
+            ssao: SsaoPass::new(gpu),
+            bloom: BloomPass::new(gpu),
         }
     }
 
@@ -341,9 +354,16 @@ impl Passes {
                 .adapt(scene.frame_seconds, scene.camera_exposure_bias()),
             None => self.exposure.current(),
         };
+        let bloom_on = world.is_some() && settings.bloom;
+        let bloom = if bloom_on {
+            BLOOM_STRENGTH / targets.bloom.count() as f32
+        } else {
+            0.0
+        };
         let mut params = [0u8; 16];
         params[0..4].copy_from_slice(&exposure.to_le_bytes());
         params[8..12].copy_from_slice(&u32::from(!self.skip_grading).to_le_bytes());
+        params[12..16].copy_from_slice(&bloom.to_le_bytes());
         gpu.queue().write_buffer(&self.params.buffer, 0, &params);
 
         let mut encoder = gpu
@@ -365,6 +385,7 @@ impl Passes {
             }
         };
         let mut post = None;
+        let mut post_source = &targets.image.texture;
         if let Some((scene, prepared)) = world {
             let frame_targets = opaque::Targets {
                 depth: &targets.depth.texture,
@@ -372,6 +393,7 @@ impl Passes {
                 motion: &targets.motion.texture,
                 reactive: &targets.reactive.texture,
                 image: &targets.image.texture,
+                ao: &targets.ssao.ao.texture,
             };
             self.shadows
                 .record(gpu, &mut encoder, scene, prepared, &self.opaque, settings);
@@ -384,6 +406,13 @@ impl Passes {
                 &self.shadows,
                 &frame_targets,
                 jitter,
+            );
+            self.ssao.record(
+                gpu,
+                &mut encoder,
+                &targets.ssao,
+                &scene.camera,
+                settings.ssao,
             );
             let aspect = stats.image.0 as f32 / stats.image.1 as f32;
             let inputs = ClusterInputs::gather(scene, prepared, aspect);
@@ -417,9 +446,15 @@ impl Passes {
                         &self.lut_sampler,
                         &self.params,
                         resolved,
+                        targets.bloom.result(),
                     ));
+                    post_source = resolved;
                 }
             }
+        }
+        if bloom_on {
+            self.bloom
+                .record(gpu.device(), &mut encoder, &targets.bloom, post_source);
         }
         fullscreen_pass(
             &mut encoder,
@@ -456,6 +491,8 @@ impl Passes {
             gpu.release_texture(old.reactive);
             gpu.release_texture(old.graded);
             old.smaa.release(gpu);
+            old.ssao.release(gpu);
+            old.bloom.release(gpu);
             for output in old.outputs {
                 gpu.release_texture(output);
             }
@@ -491,6 +528,10 @@ impl Passes {
             )
         });
         let smaa = self.smaa.targets(gpu, &graded, stats.image);
+        let ssao = self
+            .ssao
+            .targets(gpu, &depth.texture, &normals.texture, stats.image);
+        let bloom = self.bloom.targets(gpu, stats.image);
         let device = gpu.device();
         let post = post_bind_group(
             device,
@@ -499,6 +540,7 @@ impl Passes {
             &self.lut_sampler,
             &self.params,
             &image.texture,
+            bloom.result(),
         );
         let upscale = self.upscale_bind_group(device, &graded);
         let upscale_smoothed = self.upscale_bind_group(device, &smaa.smoothed);
@@ -512,6 +554,8 @@ impl Passes {
             reactive,
             graded,
             smaa,
+            ssao,
+            bloom,
             outputs,
             post,
             upscale,
@@ -568,6 +612,12 @@ impl Passes {
         self.exposure.current()
     }
 
+    /// SSAO's occlusion in the last frame drawn with the world.
+    #[cfg(test)]
+    pub(crate) fn ambient_occlusion(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.ssao.ao.texture)
+    }
+
     /// The prepass's depth.
     pub(crate) fn depth(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.depth.texture)
@@ -592,7 +642,8 @@ impl Passes {
     }
 }
 
-/// Post-processing's bind group, reading `image` with the neutral grading table.
+/// Post-processing's bind group, reading `image` and `bloom`'s blur with the neutral grading
+/// table.
 fn post_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -600,6 +651,7 @@ fn post_bind_group(
     lut_sampler: &wgpu::Sampler,
     params: &GpuBuffer,
     image: &wgpu::Texture,
+    bloom: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     let image = image.create_view(&wgpu::TextureViewDescriptor::default());
     let neutral = neutral
@@ -628,6 +680,10 @@ fn post_bind_group(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: params.buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(bloom),
             },
         ],
     })
@@ -707,6 +763,19 @@ pub(crate) fn fullscreen_pipeline(
     layout: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    fullscreen_pipeline_blended(device, label, source, fragment, layout, format, None)
+}
+
+/// A full-screen pipeline whose output is blended into its target with `blend`.
+pub(crate) fn fullscreen_pipeline_blended(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    fragment: &str,
+    layout: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -734,7 +803,7 @@ pub(crate) fn fullscreen_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
+                blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),

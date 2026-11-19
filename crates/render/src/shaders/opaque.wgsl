@@ -139,6 +139,8 @@ struct Header {
 @group(0) @binding(9) var shadow_sampler: sampler_comparison;
 @group(0) @binding(10) var<storage, read> volumes: array<Volume>;
 @group(0) @binding(11) var<storage, read> decals: array<Decal>;
+// SSAO's occlusion of ambient light, 1 where nothing occludes it.
+@group(0) @binding(12) var ao_map: texture_2d<f32>;
 
 struct Varyings {
     @invariant @builtin(position) clip: vec4<f32>,
@@ -520,7 +522,8 @@ fn light_surface(m: MaterialInput, s: StandardSurface) -> vec3<f32> {
     let roughness = clamp(glossy, 0.03, 1.0);
     let n = surface.n;
 
-    let ambient = frame.ambient.rgb * inside.sky + inside.ambient;
+    let occlusion = textureLoad(ao_map, vec2<i32>(m.pixel.xy), 0).r;
+    let ambient = (frame.ambient.rgb * inside.sky + inside.ambient) * occlusion;
 
     var color = s.emissive;
     color += mix(base, vec3<f32>(0.0), metallic) * ambient / PI;

@@ -1,5 +1,5 @@
-// Post-processing at render scale (ENG-REN, Post-processing): tone mapping, then color
-// grading, into an 8-bit image that holds sRGB-encoded values.
+// Post-processing at render scale (ENG-REN, Post-processing): bloom's blend, tone mapping,
+// then color grading, into an 8-bit image that holds sRGB-encoded values.
 
 // The side of a color grading table, in texels.
 const LUT_SIZE: f32 = 32.0;
@@ -11,7 +11,8 @@ struct Params {
     blend: f32,
     // 0 skips grading (test hook of ENG-REN-040).
     grade: u32,
-    _pad: u32,
+    // The share of the image that bloom's blur replaces; 0 with bloom off.
+    bloom: f32,
 }
 
 @group(0) @binding(0) var image: texture_2d<f32>;
@@ -19,6 +20,8 @@ struct Params {
 @group(0) @binding(2) var lut_to: texture_3d<f32>;
 @group(0) @binding(3) var lut_sampler: sampler;
 @group(0) @binding(4) var<uniform> params: Params;
+// Bloom's blur at half the render size.
+@group(0) @binding(5) var bloom: texture_2d<f32>;
 
 // Khronos PBR Neutral: keeps base colors as authored up to 0.76 and compresses highlights
 // toward white without reaching it.
@@ -60,7 +63,11 @@ fn grade(color: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn tone_map_and_grade(in: Fullscreen) -> @location(0) vec4<f32> {
-    let hdr = textureLoad(image, vec2<i32>(in.position.xy), 0).rgb;
+    var hdr = textureLoad(image, vec2<i32>(in.position.xy), 0).rgb;
+    if params.bloom > 0.0 {
+        let glow = textureSampleLevel(bloom, lut_sampler, in.uv, 0.0).rgb;
+        hdr = mix(hdr, glow, params.bloom);
+    }
     var color = encode_srgb(tone_map(max(hdr * params.exposure, vec3<f32>(0.0))));
     if params.grade != 0u {
         color = grade(color);

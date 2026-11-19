@@ -8,6 +8,7 @@
 //! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, and custom
 //! material shaders.
 
+pub mod bloom;
 pub mod cluster;
 pub mod custom;
 pub mod exposure;
@@ -29,6 +30,7 @@ pub mod shadow;
 pub mod skin;
 pub mod sky;
 mod smaa;
+pub mod ssao;
 pub mod taa;
 pub mod view;
 mod warn;
@@ -36,6 +38,7 @@ mod warn;
 #[cfg(test)]
 mod testing;
 
+pub use bloom::{BLOOM_LEVELS, BLOOM_STRENGTH};
 pub use cluster::{
     CLUSTER_SLICES, CLUSTER_TILES_X, CLUSTER_TILES_Y, CLUSTERS, ClusterGrid, ClusterId,
     ClusterOverflow, MAX_DECALS_PER_CLUSTER, MAX_LIGHTS_PER_CLUSTER, MAX_VOLUMES_PER_CLUSTER,
@@ -99,5 +102,6 @@ pub use sky::{
     Body, ColorGrading, DirectionalLight, LIGHT_FADE, SkyParams, SkyState, SunSide, TimeOfDay,
     Weather,
 };
+pub use ssao::SSAO_RADIUS;
 pub use taa::{JITTER_SAMPLES, jitter_offset};
 pub use view::{Camera, Frustum, Sphere};

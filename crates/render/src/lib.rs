@@ -26,6 +26,7 @@ pub mod settings;
 pub mod shadow;
 pub mod skin;
 pub mod sky;
+mod smaa;
 pub mod taa;
 pub mod view;
 mod warn;

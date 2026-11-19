@@ -10,13 +10,13 @@ use crate::settings::{AntiAliasing, GraphicsSettings};
 use crate::testing::{assert_no_gpu_errors, gpu, read_rgba8, read_texels};
 
 /// The output size.
-const OUTPUT: (u32, u32) = (640, 360);
+pub(crate) const OUTPUT: (u32, u32) = (640, 360);
 /// The frame rate the moving surfaces are drawn at.
 const FPS: f32 = 60.0;
 /// The moving surfaces' speed in meters per second.
 const SPEED: f32 = 3.0;
 /// The checkerboard's distance from the camera, and the moving surface's.
-const BACKGROUND: f32 = 10.0;
+pub(crate) const BACKGROUND: f32 = 10.0;
 const MOVER: f32 = 2.5;
 /// Where the grey tile starts: the pixels it leaves in the 10 checked frames of
 /// [`a_moving_surface_leaves_no_trail_with_taa`] lie inside one column of the checkerboard,
@@ -56,7 +56,7 @@ fn glowing(level: f32) -> Material {
     }
 }
 
-fn emissive(scene: &mut Scene, level: f32) -> MaterialHandle {
+pub(crate) fn emissive(scene: &mut Scene, level: f32) -> MaterialHandle {
     scene.add_material(glowing(level))
 }
 
@@ -177,7 +177,7 @@ fn new_passes(gpu: &mut Gpu, meshes: &Meshes) -> Passes {
 }
 
 /// Draws a frame without the directional light and returns the output image.
-fn draw(
+pub(crate) fn draw(
     gpu: &mut Gpu,
     passes: &mut Passes,
     scene: &mut Scene,
@@ -216,7 +216,7 @@ fn tile_coverage(gpu: &mut Gpu, meshes: &Meshes, at: Vec3) -> Vec<bool> {
     covered(gpu, &passes)
 }
 
-fn luminance(p: [u8; 4]) -> f64 {
+pub(crate) fn luminance(p: [u8; 4]) -> f64 {
     let linear = |c: u8| {
         let c = f64::from(c) / 255.0;
         if c <= 0.04045 {
@@ -385,76 +385,4 @@ fn a_moving_surface_leaves_no_trail_with_taa() {
         }
     }
     assert_no_gpu_errors(&gpu);
-}
-
-/// Pixels along a black edge on white, rotated 5° from horizontal, whose share of white
-/// differs from the edge's exact coverage by more than 25 %, after 16 still frames.
-fn edge_errors(aa: AntiAliasing) -> usize {
-    let mut gpu = gpu();
-    let mut scene = Scene::new();
-    let data = quad(30.0, 30.0);
-    let mesh = scene.add_mesh(data.info());
-    let mut passes = Passes::new(&mut gpu);
-    passes.fix_exposure(Some(1.0));
-    passes.upload_mesh(&mut gpu, mesh, &data);
-    let (white, black) = (emissive(&mut scene, 1.0), emissive(&mut scene, 0.0));
-    scene.add_instance(instance(
-        mesh,
-        Vec3::new(0.0, 0.0, -BACKGROUND - 0.01),
-        white,
-    ));
-    let angle = 5f32.to_radians();
-    // A black square whose top edge runs through the view's center at the angle.
-    let mut desc = instance(mesh, Vec3::ZERO, black);
-    let rotation = mudwright_core::math::Quat::from_rotation_z(angle);
-    desc.transform =
-        mudwright_core::math::Affine3A::from_rotation_translation(
-            rotation,
-            Vec3::new(0.0, 0.0, -BACKGROUND),
-        ) * mudwright_core::math::Affine3A::from_translation(Vec3::new(0.0, -15.0, 0.0));
-    scene.add_instance(desc);
-    let mut image = Vec::new();
-    for _ in 0..16 {
-        image = draw(&mut gpu, &mut passes, &mut scene, aa, OUTPUT);
-    }
-    let white_level = luminance(image[0]);
-    let (w, h) = (OUTPUT.0 as usize, OUTPUT.1 as usize);
-    let slope = angle.tan();
-    let mut errors = 0;
-    for y in 0..h {
-        for x in 0..w {
-            // The exact share of white: above the edge, which rises to the right on screen.
-            let n = 16;
-            let mut above = 0;
-            for sy in 0..n {
-                for sx in 0..n {
-                    let px = x as f32 + (sx as f32 + 0.5) / n as f32 - w as f32 / 2.0;
-                    let py = y as f32 + (sy as f32 + 0.5) / n as f32 - h as f32 / 2.0;
-                    if -py > slope * px {
-                        above += 1;
-                    }
-                }
-            }
-            let exact = f64::from(above) / f64::from(n * n);
-            if exact > 0.0 && exact < 1.0 {
-                let shown = luminance(image[y * w + x]) / white_level;
-                if (shown - exact).abs() > 0.25 {
-                    errors += 1;
-                }
-            }
-        }
-    }
-    assert_no_gpu_errors(&gpu);
-    errors
-}
-
-// The TAA part of ENG-REN-006; tagged with SMAA.
-#[test]
-#[ignore = "device: GPU"]
-fn taa_smooths_a_slanted_edge() {
-    let (off, taa) = (
-        edge_errors(AntiAliasing::Off),
-        edge_errors(AntiAliasing::Taa),
-    );
-    assert!(taa < off, "TAA {taa} pixels, Off {off}");
 }

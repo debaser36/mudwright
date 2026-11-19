@@ -11,7 +11,9 @@
 //! output size, which the present thread shows.
 //!
 //! With TAA, the jittered 3D image is first resolved against its history (see [`crate::taa`]),
-//! and post-processing reads the resolved image. SMAA draws like Off until it is built.
+//! and post-processing reads the resolved image. With SMAA, the post-processed image is
+//! smoothed (see [`crate::smaa`]) before the scaling. Each frame follows the anti-aliasing mode
+//! of its settings, so a change takes effect in the next frame drawn (ENG-REN-006).
 //!
 //! The scaling filters bilinearly for now; FSR 1's sharpening (ENG-REN, Presentation) replaces
 //! it in a later unit. Only the engine's neutral grading table exists until render uploads
@@ -32,6 +34,7 @@ use crate::scene::{MeshHandle, Scene};
 use crate::settings::{AntiAliasing, GraphicsSettings};
 use crate::shadow::pass::ShadowPass;
 use crate::sky::pass::SkyPass;
+use crate::smaa::{SmaaPass, SmaaTargets};
 use crate::taa::{self, TaaPass};
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
@@ -40,7 +43,7 @@ pub const GRADING_SIZE: u32 = 32;
 /// The format of the 3D image before post-processing.
 pub(crate) const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The format of the post-processed image and the output textures: sRGB-encoded values.
-const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+pub(crate) const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 const POST_SHADER: &str = concat!(
     include_str!("shaders/fullscreen.wgsl"),
@@ -68,9 +71,12 @@ struct Targets {
     motion: GpuTexture,
     reactive: GpuTexture,
     graded: GpuTexture,
+    smaa: SmaaTargets,
     outputs: [GpuTexture; OUTPUT_TEXTURES],
     post: wgpu::BindGroup,
     upscale: wgpu::BindGroup,
+    /// Upscaling SMAA's smoothed image.
+    upscale_smoothed: wgpu::BindGroup,
     histogram: wgpu::BindGroup,
     stats: FrameStats,
 }
@@ -95,6 +101,7 @@ pub struct Passes {
     shadows: ShadowPass,
     sky: SkyPass,
     taa: TaaPass,
+    smaa: SmaaPass,
 }
 
 impl std::fmt::Debug for Passes {
@@ -199,6 +206,7 @@ impl Passes {
             shadows: ShadowPass::new(gpu),
             sky: SkyPass::new(gpu),
             taa: TaaPass::new(gpu),
+            smaa: SmaaPass::new(gpu),
         }
     }
 
@@ -317,6 +325,7 @@ impl Passes {
             slow.record(&mut encoder);
         }
         let taa_on = world.is_some() && settings.anti_aliasing == AntiAliasing::Taa;
+        let smaa_on = world.is_some() && settings.anti_aliasing == AntiAliasing::Smaa;
         let jitter = match world {
             Some((scene, _)) if taa_on => self.taa.begin(gpu, stats.image, scene.camera.cut),
             _ => {
@@ -388,12 +397,18 @@ impl Passes {
             &self.post,
             post.as_ref().unwrap_or(&targets.post),
         );
+        let upscale = if smaa_on {
+            self.smaa.record(&mut encoder, &targets.smaa);
+            &targets.upscale_smoothed
+        } else {
+            &targets.upscale
+        };
         fullscreen_pass(
             &mut encoder,
             "upscale",
             &targets.outputs[texture],
             &self.upscale,
-            &targets.upscale,
+            upscale,
         );
         gpu.submit_frame([encoder.finish()]);
         stats
@@ -409,6 +424,7 @@ impl Passes {
             gpu.release_texture(old.motion);
             gpu.release_texture(old.reactive);
             gpu.release_texture(old.graded);
+            old.smaa.release(gpu);
             for output in old.outputs {
                 gpu.release_texture(output);
             }
@@ -443,11 +459,8 @@ impl Passes {
                 attachment | wgpu::TextureUsages::COPY_SRC,
             )
         });
+        let smaa = self.smaa.targets(gpu, &graded, stats.image);
         let device = gpu.device();
-        let view = |t: &GpuTexture| {
-            t.texture
-                .create_view(&wgpu::TextureViewDescriptor::default())
-        };
         let post = post_bind_group(
             device,
             &self.post_layout,
@@ -456,20 +469,8 @@ impl Passes {
             &self.params,
             &image.texture,
         );
-        let upscale = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("upscale"),
-            layout: &self.upscale_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view(&graded)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.linear),
-                },
-            ],
-        });
+        let upscale = self.upscale_bind_group(device, &graded);
+        let upscale_smoothed = self.upscale_bind_group(device, &smaa.smoothed);
         let histogram = self.exposure.bind_group(gpu, &image);
         self.targets = Some(Targets {
             histogram,
@@ -479,11 +480,34 @@ impl Passes {
             motion,
             reactive,
             graded,
+            smaa,
             outputs,
             post,
             upscale,
+            upscale_smoothed,
             stats,
         });
+    }
+
+    /// Upscaling's bind group, reading `source`.
+    fn upscale_bind_group(&self, device: &wgpu::Device, source: &GpuTexture) -> wgpu::BindGroup {
+        let view = source
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("upscale"),
+            layout: &self.upscale_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.linear),
+                },
+            ],
+        })
     }
 }
 

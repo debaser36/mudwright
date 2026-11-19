@@ -21,6 +21,7 @@ mudwright-world = { path = "crates/world" }
 mudwright-render = { path = "crates/render" }
 glam = "=0.34.1"
 meshopt-pure = "=1.3.0"
+png = "=0.18.1"
 jiff = "=0.2.39"
 log = "=0.4.35"
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }

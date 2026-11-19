@@ -5,8 +5,8 @@
 //! count and frames in flight, the mesh asset kind with its glTF import, the frame targets
 //! with post-processing, scenery blocks with their clusters, the assignment of lights,
 //! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
-//! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, and custom
-//! material shaders.
+//! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, custom
+//! material shaders, and the texture asset kind with its block-compressing cook.
 
 pub mod bloom;
 pub mod cluster;
@@ -32,6 +32,7 @@ pub mod sky;
 mod smaa;
 pub mod ssao;
 pub mod taa;
+pub mod texture;
 pub mod view;
 mod warn;
 
@@ -104,4 +105,10 @@ pub use sky::{
 };
 pub use ssao::SSAO_RADIUS;
 pub use taa::{JITTER_SAMPLES, jitter_offset};
+pub use texture::{
+    DEFAULT_MAX_SIZE, Image, MAX_SIZE_SETTING, PLACEHOLDER_MAGENTA, PLACEHOLDER_SQUARE,
+    PLACEHOLDER_TEXELS, TEXTURE_COOK_VERSION, TEXTURE_KIND, TextureData, TextureFormat,
+    TextureLevel, TextureUsage, USAGE_SETTING, base_level, cook_texture, detail_part, level_count,
+    level_side, texture_kind,
+};
 pub use view::{Camera, Frustum, Sphere};

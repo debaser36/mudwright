@@ -5,9 +5,11 @@
 //! count and frames in flight, the mesh asset kind with its glTF import, the frame targets
 //! with post-processing, scenery blocks with their clusters, the assignment of lights,
 //! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
-//! point, exposure adaptation, the skinning pass with worn meshes, and the sky pass.
+//! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, and custom
+//! material shaders.
 
 pub mod cluster;
+pub mod custom;
 pub mod exposure;
 pub mod frame;
 pub mod gpu;
@@ -38,6 +40,7 @@ pub use cluster::{
     CLUSTER_SLICES, CLUSTER_TILES_X, CLUSTER_TILES_Y, CLUSTERS, ClusterGrid, ClusterId,
     ClusterOverflow, MAX_DECALS_PER_CLUSTER, MAX_LIGHTS_PER_CLUSTER, MAX_VOLUMES_PER_CLUSTER,
 };
+pub use custom::{CustomMaterialId, MaterialShader, ShaderError};
 pub use exposure::{
     ADAPTATION_LOG2_MAX, ADAPTATION_LOG2_MIN, BRIGHTER_SECONDS, DARKER_SECONDS, EXPOSURE_KEY,
     Exposure, HISTOGRAM_BINS, HISTOGRAM_IGNORED, HISTOGRAM_LOG2_MAX, HISTOGRAM_LOG2_MIN,
@@ -51,7 +54,9 @@ pub use frame::{
 pub use gpu::{FRAMES_IN_FLIGHT, Gpu, GpuError, GpuFailure, GpuMemory, GpuOptions};
 pub use interior::{INTERIOR_MARGIN, InteriorBlend, blend_at, volume_weight};
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
-pub use material::{AlphaMode, Material, MaterialHandle, MaterialKind};
+pub use material::{
+    AlphaMode, CUSTOM_PARAMS, CustomMaterial, Material, MaterialHandle, MaterialKind,
+};
 pub use mesh::gltf::LIGHT_CUTOFF;
 pub use mesh::{
     Bone, LEVEL_SHARES, Level, MAX_BONES, MAX_INFLUENCES, MAX_LEVEL_STEP, MESH_COOK_VERSION,

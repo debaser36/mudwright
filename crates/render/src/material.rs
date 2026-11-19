@@ -1,12 +1,18 @@
 //! Materials of the retained scene: glTF 2.0's metallic-roughness model (ENG-REN, Materials).
 //!
 //! A material holds glTF's core factors and alpha mode. Textures join it once render uploads
-//! them; until then a material is its factors only.
+//! them; until then a material is its factors only. A material can instead draw with a custom
+//! material shader that a game registered (see [`crate::custom`]); it keeps the standard
+//! factors, which that shader can start from.
 
 use mudwright_core::Handle;
 use mudwright_core::math::{Vec3, Vec4};
 
+use crate::custom::CustomMaterialId;
 use crate::scene::Scene;
+
+/// How many parameters, each four floats, a custom material passes to its shader.
+pub const CUSTOM_PARAMS: usize = 4;
 
 /// Kind marker of [`MaterialHandle`].
 pub enum MaterialKind {}
@@ -43,6 +49,17 @@ pub struct Material {
     pub alpha: AlphaMode,
     /// Whether decals change it; skin, for example, opts out (ENG-REN, Decals).
     pub receives_decals: bool,
+    /// The custom material shader it draws with, or `None` for the standard material.
+    pub custom: Option<CustomMaterial>,
+}
+
+/// A material's custom material shader and the parameters it passes to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CustomMaterial {
+    /// The registered shader.
+    pub shader: CustomMaterialId,
+    /// The shader's `MaterialInput.params`.
+    pub params: [Vec4; CUSTOM_PARAMS],
 }
 
 impl Default for Material {
@@ -54,6 +71,7 @@ impl Default for Material {
             emissive: Vec3::ZERO,
             alpha: AlphaMode::Opaque,
             receives_decals: true,
+            custom: None,
         }
     }
 }

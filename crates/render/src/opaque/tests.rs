@@ -112,7 +112,7 @@ fn draw_hdr(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> Vec<f32> {
     read_f16(gpu, &image, 4)
 }
 
-pub(super) fn point(at: Vec3, color: Vec3, intensity: f32, range: f32) -> LocalLight {
+pub(crate) fn point(at: Vec3, color: Vec3, intensity: f32, range: f32) -> LocalLight {
     LocalLight {
         position: at,
         shape: LightShape::Point,
@@ -415,9 +415,6 @@ fn lit_across(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> Vec<Vec<
     out
 }
 
-// The Accept's custom-material test object joins this test with custom materials
-// (ENG-REN-008), which receive decals through the engine's lighting function; until then
-// ENG-REN-035 stays open (`after:ENG-REN-008` in impl/deferred.toml).
 // req: ENG-REN-035
 #[test]
 #[ignore = "device: GPU"]
@@ -433,12 +430,22 @@ fn a_decal_changes_the_surface_which_is_then_lit_like_it() {
     let plain = lit_across(&mut gpu, &mut passes, &mut scene);
     scene.add_decal(dark_decal());
     let decaled = lit_across(&mut gpu, &mut passes, &mut scene);
+    // A custom-material wall, which receives decals through the engine's lighting function.
+    let mirror = passes
+        .register_material_shader(&mut gpu, &crate::custom::tests::mirror_shader())
+        .unwrap();
+    let custom = crate::custom::tests::mirrored(mirror, grey(0.8, 0.6));
+    let (mut scene, _) = decal_wall(&mut gpu, &mut passes, custom);
+    scene.add_decal(dark_decal());
+    let custom_decaled = lit_across(&mut gpu, &mut passes, &mut scene);
     assert_no_gpu_errors(&gpu);
-    for ((got, want), before) in decaled.iter().zip(&reference).zip(&plain) {
-        let error = worst_relative(got, want);
-        assert!(error < 0.01, "worst per-pixel error {error}");
-        let (sum_got, sum_before): (f32, f32) = (got.iter().sum(), before.iter().sum());
-        assert!(sum_got < 0.5 * sum_before, "{sum_got} against {sum_before}");
+    for decaled in [decaled, custom_decaled] {
+        for ((got, want), before) in decaled.iter().zip(&reference).zip(&plain) {
+            let error = worst_relative(got, want);
+            assert!(error < 0.01, "worst per-pixel error {error}");
+            let (sum_got, sum_before): (f32, f32) = (got.iter().sum(), before.iter().sum());
+            assert!(sum_got < 0.5 * sum_before, "{sum_got} against {sum_before}");
+        }
     }
 
     // A material that opts out shows no change.

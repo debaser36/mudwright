@@ -18,7 +18,9 @@
 //! cluster to the surface's base color, normal, and roughness, unless its material opts out
 //! (ENG-REN, Decals). The weather's wetness then darkens and glosses it, faded out by the
 //! interior volumes like their ambient. Vegetation sways in the vertex shader, which both passes
-//! and the shadow maps share (`shaders/sway.wgsl`). Until the sky's ambient model exists, sky ambient is a fixed share of
+//! and the shadow maps share (`shaders/sway.wgsl`). A material with a custom material shader
+//! draws with that shader's two pipelines, which share the vertex shader and call the same
+//! lighting function (see [`crate::custom`]); draws are grouped by pipeline. Until the sky's ambient model exists, sky ambient is a fixed share of
 //! the directional light. Blended materials
 //! wait for the transparent pass, and skinned instances draw in their
 //! bind pose until these passes draw the skinning pass's output.
@@ -28,9 +30,10 @@ use std::collections::HashMap;
 use mudwright_core::math::{Affine3A, Mat4, Vec2, Vec3, Vec4};
 
 use crate::cluster::ClusterPass;
+use crate::custom::{self, CustomMaterialId, MaterialShader, ShaderError};
 use crate::gpu::{Gpu, GpuBuffer};
 use crate::interior::ranks;
-use crate::material::{AlphaMode, Material};
+use crate::material::{AlphaMode, CUSTOM_PARAMS, Material};
 use crate::mesh::{MeshData, Vertex};
 use crate::prepare::{Draw, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_VOLUMES_IN_VIEW, Prepared};
 use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
@@ -51,12 +54,13 @@ pub(crate) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16F
 /// The reactive mask's format: 1 uses no history, 0 the full history weight.
 pub(crate) const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
-const SHADER: &str = concat!(
+/// The engine's shading code, which custom material shaders build on.
+pub(crate) const SHADER: &str = concat!(
     include_str!("shaders/sway.wgsl"),
     include_str!("shaders/opaque.wgsl")
 );
 const FRAME_BYTES: u64 = 3 * 64 + 9 * 16;
-const DRAW_BYTES: u64 = 3 * 64 + 3 * 16;
+const DRAW_BYTES: u64 = 3 * 64 + (3 + CUSTOM_PARAMS as u64) * 16;
 const LIGHT_BYTES: u64 = 64;
 const VOLUME_BYTES: u64 = 64;
 const DECAL_BYTES: u64 = 64 + 5 * 16;
@@ -97,6 +101,28 @@ pub(crate) struct Targets<'a> {
 pub(crate) struct Recorded {
     pub(crate) mesh: MeshHandle,
     pub(crate) range: Range,
+    /// The material pipelines it draws with: 0 for the standard material's, `n + 1` for
+    /// custom material shader `n`'s.
+    pub(crate) pipelines: u16,
+}
+
+/// A material's pipelines for the prepass and opaque shading.
+struct MaterialPipelines {
+    prepass: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
+}
+
+/// A registered custom material shader: its current source and pipelines.
+struct CustomPipelines {
+    shader: MaterialShader,
+    pipelines: MaterialPipelines,
+}
+
+/// Which of a material's pipelines a pass draws with.
+#[derive(Clone, Copy)]
+enum Stage {
+    Prepass,
+    Shade,
 }
 
 /// A draw resolved to the mesh level it draws and the values its material gives it.
@@ -116,8 +142,9 @@ pub(crate) struct Resolved<'a> {
 /// The prepass, opaque shading, and the GPU meshes.
 pub(crate) struct OpaquePass {
     layout: wgpu::BindGroupLayout,
-    prepass: wgpu::RenderPipeline,
-    shade: wgpu::RenderPipeline,
+    pipeline_layout: wgpu::PipelineLayout,
+    standard: MaterialPipelines,
+    custom: Vec<CustomPipelines>,
     reset: wgpu::RenderPipeline,
     frame: GpuBuffer,
     draws: GpuBuffer,
@@ -253,73 +280,23 @@ impl OpaquePass {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline =
-            |label, fragment, targets: &[Option<wgpu::ColorTargetState>], depth: Option<bool>| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some("vertex"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        buffers: &[Some(wgpu::VertexBufferLayout {
-                            array_stride: VERTEX_BYTES,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![
-                                0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32
-                            ],
-                        })],
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        cull_mode: depth.map(|_| wgpu::Face::Back),
-                        ..wgpu::PrimitiveState::default()
-                    },
-                    depth_stencil: depth.map(|write| wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(write),
-                        depth_compare: Some(if write {
-                            wgpu::CompareFunction::Greater
-                        } else {
-                            wgpu::CompareFunction::Equal
-                        }),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
-                    }),
-                    multisample: wgpu::MultisampleState::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some(fragment),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        targets,
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-        let target = |format| {
-            Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })
+        let standard = MaterialPipelines {
+            prepass: prepass_pipeline(device, &pipeline_layout, &module, "prepass", "prepass"),
+            shade: shade_pipeline(device, &pipeline_layout, &module, "opaque shading", "shade"),
         };
-        let prepass = pipeline(
-            "prepass",
-            "prepass",
-            &[target(NORMAL_FORMAT), target(MOTION_FORMAT)],
-            Some(true),
+        let reset = render_pipeline(
+            device,
+            &pipeline_layout,
+            &module,
+            ("teleport reset", "reset"),
+            &[target(REACTIVE_FORMAT)],
+            None,
         );
-        let shade = pipeline(
-            "opaque shading",
-            "shade",
-            &[target(crate::passes::IMAGE_FORMAT)],
-            Some(false),
-        );
-        let reset = pipeline("teleport reset", "reset", &[target(REACTIVE_FORMAT)], None);
         Self {
             layout,
-            prepass,
-            shade,
+            pipeline_layout,
+            standard,
+            custom: Vec::new(),
             reset,
             frame,
             draws,
@@ -335,6 +312,67 @@ impl OpaquePass {
             bind_group: None,
             all_lights: false,
         }
+    }
+
+    /// Registers a custom material shader and creates its pipelines.
+    pub(crate) fn register_custom(
+        &mut self,
+        gpu: &mut Gpu,
+        shader: &MaterialShader,
+    ) -> Result<CustomMaterialId, ShaderError> {
+        let Ok(id) = u16::try_from(self.custom.len()) else {
+            return Err(ShaderError {
+                file: shader.file.clone(),
+                line: 1,
+                column: 1,
+                message: "too many custom material shaders".into(),
+            });
+        };
+        let pipelines = self.custom_pipelines(gpu, shader)?;
+        self.custom.push(CustomPipelines {
+            shader: shader.clone(),
+            pipelines,
+        });
+        Ok(CustomMaterialId(id))
+    }
+
+    /// Recompiles a custom material shader from new source and replaces its pipelines. On an
+    /// error, the previous version stays. `None` for an unknown shader.
+    pub(crate) fn reload_custom(
+        &mut self,
+        gpu: &mut Gpu,
+        id: CustomMaterialId,
+        source: &str,
+    ) -> Option<Result<(), ShaderError>> {
+        let file = self.custom.get(usize::from(id.0))?.shader.file.clone();
+        let shader = MaterialShader {
+            file,
+            source: source.to_owned(),
+        };
+        Some(self.custom_pipelines(gpu, &shader).map(|pipelines| {
+            if let Some(c) = self.custom.get_mut(usize::from(id.0)) {
+                *c = CustomPipelines { shader, pipelines };
+            }
+        }))
+    }
+
+    /// Checks a custom material shader and creates its pipelines.
+    fn custom_pipelines(
+        &self,
+        gpu: &Gpu,
+        shader: &MaterialShader,
+    ) -> Result<MaterialPipelines, ShaderError> {
+        custom::validate(SHADER, shader)?;
+        let device = gpu.device();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(&shader.file),
+            source: wgpu::ShaderSource::Wgsl(custom::compose(SHADER, &shader.source).into()),
+        });
+        let layout = &self.pipeline_layout;
+        Ok(MaterialPipelines {
+            prepass: prepass_pipeline(device, layout, &module, "custom prepass", "custom_prepass"),
+            shade: shade_pipeline(device, layout, &module, "custom shading", "custom_shade"),
+        })
     }
 
     /// Test hook for ENG-REN-002: shades with every light in view instead of the cluster's.
@@ -520,8 +558,7 @@ impl OpaquePass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.prepass);
-        self.draw_all(&mut pass, &bind_group);
+        self.draw_all(&mut pass, &bind_group, Stage::Prepass);
         drop(pass);
 
         let reactive = view(targets.reactive);
@@ -575,8 +612,7 @@ impl OpaquePass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.shade);
-        self.draw_all(&mut pass, &bind_group);
+        self.draw_all(&mut pass, &bind_group, Stage::Shade);
     }
 
     /// The main view's draws issued in the last frame.
@@ -584,9 +620,30 @@ impl OpaquePass {
         self.recorded.len()
     }
 
-    fn draw_all(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup) {
+    /// Draws the frame's draws, each run of draws with the same material pipelines after
+    /// setting them.
+    fn draw_all(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        bind_group: &wgpu::BindGroup,
+        stage: Stage,
+    ) {
         pass.set_bind_group(0, bind_group, &[]);
-        self.draw_list(pass, &self.recorded, 0);
+        let mut first = 0;
+        for run in self.recorded.chunk_by(|a, b| a.pipelines == b.pipelines) {
+            let pipelines = match run[0].pipelines.checked_sub(1) {
+                None => Some(&self.standard),
+                Some(n) => self.custom.get(usize::from(n)).map(|c| &c.pipelines),
+            };
+            if let Some(p) = pipelines {
+                pass.set_pipeline(match stage {
+                    Stage::Prepass => &p.prepass,
+                    Stage::Shade => &p.shade,
+                });
+                self.draw_list(pass, run, first);
+            }
+            first += u32::try_from(run.len()).unwrap_or(u32::MAX);
+        }
     }
 
     /// Draws mesh levels, the n-th with instance index `first + n`, which shaders use to find
@@ -621,6 +678,10 @@ impl OpaquePass {
             .get(usize::from(d.part))?;
         let range = *levels.get(usize::from(d.lod)).or_else(|| levels.last())?;
         let material = scene.material_of(&desc.materials, d.part);
+        let pipelines = material
+            .and_then(|m| m.custom)
+            .filter(|c| usize::from(c.shader.0) < self.custom.len())
+            .map_or(0, |c| c.shader.0 + 1);
         let cutoff = match material.map(|m| m.alpha) {
             Some(AlphaMode::Blend) => return None,
             Some(AlphaMode::Mask { cutoff }) => cutoff,
@@ -630,6 +691,7 @@ impl OpaquePass {
             recorded: Recorded {
                 mesh: desc.mesh,
                 range,
+                pipelines,
             },
             transform: desc.transform,
             node: *node,
@@ -638,25 +700,28 @@ impl OpaquePass {
         })
     }
 
-    /// Collects the main view's opaque and masked draws whose meshes are uploaded, and returns
-    /// their draw buffer contents.
+    /// Collects the main view's opaque and masked draws whose meshes are uploaded, grouped by
+    /// their material pipelines, and returns their draw buffer contents.
     fn gather_draws(&mut self, scene: &Scene, prepared: &Prepared) -> Vec<u8> {
         self.recorded.clear();
         self.resets.clear();
         let mut bytes = Vec::new();
         let mut reset_bytes = Vec::new();
         let mut current = HashMap::with_capacity(self.previous.len());
-        for d in &prepared.main {
-            let Some(Resolved {
+        let mut resolved: Vec<_> = prepared
+            .main
+            .iter()
+            .filter_map(|d| Some((d, self.resolve(scene, d)?)))
+            .collect();
+        resolved.sort_by_key(|(_, r)| r.recorded.pipelines);
+        for (d, r) in resolved {
+            let Resolved {
                 recorded,
                 transform,
                 node,
                 material,
                 cutoff,
-            }) = self.resolve(scene, d)
-            else {
-                continue;
-            };
+            } = r;
             let model = transform * node;
             let before = self.previous.get(&d.instance).copied();
             current.insert(d.instance, transform);
@@ -670,6 +735,7 @@ impl OpaquePass {
                     // Base color, emissive, and the parameters: no cutoff.
                     push(&mut reset_bytes, &[0.0; 8]);
                     push(&mut reset_bytes, &[0.0, -1.0, 0.0, 0.0]);
+                    push(&mut reset_bytes, &[0.0; 4 * CUSTOM_PARAMS]);
                     self.resets.push(recorded);
                 }
             }
@@ -686,11 +752,20 @@ impl OpaquePass {
                     push(&mut bytes, &m.emissive.extend(m.metallic).to_array());
                     let decals = if m.receives_decals { 1.0 } else { 0.0 };
                     push(&mut bytes, &[m.roughness, cutoff, 0.0, decals]);
+                    match m.custom {
+                        Some(c) => {
+                            for p in c.params {
+                                push(&mut bytes, &p.to_array());
+                            }
+                        }
+                        None => push(&mut bytes, &[0.0; 4 * CUSTOM_PARAMS]),
+                    }
                 }
                 None => {
                     push(&mut bytes, &[1.0; 4]);
                     push(&mut bytes, &[0.0; 4]);
                     push(&mut bytes, &[1.0, cutoff, 1.0, 1.0]);
+                    push(&mut bytes, &[0.0; 4 * CUSTOM_PARAMS]);
                 }
             }
             self.recorded.push(recorded);
@@ -739,6 +814,105 @@ impl OpaquePass {
         );
         bytes
     }
+}
+
+fn target(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
+    Some(wgpu::ColorTargetState {
+        format,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    })
+}
+
+/// A prepass pipeline with fragment entry point `fragment` of `module`.
+fn prepass_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    label: &str,
+    fragment: &str,
+) -> wgpu::RenderPipeline {
+    let targets = [target(NORMAL_FORMAT), target(MOTION_FORMAT)];
+    render_pipeline(
+        device,
+        layout,
+        module,
+        (label, fragment),
+        &targets,
+        Some(true),
+    )
+}
+
+/// An opaque shading pipeline with fragment entry point `fragment` of `module`.
+fn shade_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    label: &str,
+    fragment: &str,
+) -> wgpu::RenderPipeline {
+    let targets = [target(crate::passes::IMAGE_FORMAT)];
+    render_pipeline(
+        device,
+        layout,
+        module,
+        (label, fragment),
+        &targets,
+        Some(false),
+    )
+}
+
+/// A pipeline of the shared vertex shader and fragment entry point `entry.1`. `depth` writes
+/// depth with a greater test, tests it for equality without writing, or, `None`, leaves depth
+/// and culling off.
+fn render_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    (label, fragment): (&str, &str),
+    targets: &[Option<wgpu::ColorTargetState>],
+    depth: Option<bool>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vertex"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX_BYTES,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32
+                ],
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            cull_mode: depth.map(|_| wgpu::Face::Back),
+            ..wgpu::PrimitiveState::default()
+        },
+        depth_stencil: depth.map(|write| wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(write),
+            depth_compare: Some(if write {
+                wgpu::CompareFunction::Greater
+            } else {
+                wgpu::CompareFunction::Equal
+            }),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fragment),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn release_mesh(gpu: &mut Gpu, mesh: GpuMesh) {

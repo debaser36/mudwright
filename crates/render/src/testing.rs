@@ -47,6 +47,14 @@ pub(crate) fn gpu() -> Gpu {
     .unwrap()
 }
 
+/// Removes and returns the captured error lines whose log target starts with `target`.
+pub(crate) fn take_errors(target: &str) -> Vec<String> {
+    let mut errors = GPU_ERRORS.lock().unwrap();
+    let (taken, kept) = errors.drain(..).partition(|e| e.starts_with(target));
+    *errors = kept;
+    taken
+}
+
 pub(crate) fn assert_no_gpu_errors(gpu: &Gpu) {
     assert_eq!(gpu.validation_errors(), 0);
     assert_eq!(gpu.failure(), None);

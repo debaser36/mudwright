@@ -1,7 +1,9 @@
 // The main view's prepass and opaque shading (ENG-REN, Frame and passes, Materials, Lighting).
 // Both passes share one vertex shader, whose position is invariant, so opaque shading finds
 // exactly the depth the prepass wrote. The cluster constants match crate::cluster. sway.wgsl
-// comes before this file.
+// comes before this file. A custom material's source and custom.wgsl come after it; the
+// interface they use is MaterialInput, StandardSurface, standard_surface, and light_surface
+// (crate::custom).
 
 const PI: f32 = 3.14159265;
 const TILES_X: u32 = 16u;
@@ -62,6 +64,8 @@ struct DrawData {
     // x: roughness, y: alpha cutoff (negative for opaque), z: 1 for the placeholder material,
     // w: 1 when it receives decals.
     params: vec4<f32>,
+    // A custom material's parameters.
+    custom: array<vec4<f32>, 4>,
 }
 
 struct Light {
@@ -182,11 +186,72 @@ fn base_color(d: DrawData, uv: vec2<f32>) -> vec4<f32> {
     return d.base_color;
 }
 
+// What a material's shader gets for a pixel.
+struct MaterialInput {
+    // The pixel's framebuffer position, as @builtin(position) gives it.
+    pixel: vec4<f32>,
+    world: vec3<f32>,
+    // The interpolated world-space normal, normalized.
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    // A custom material's parameters.
+    params: array<vec4<f32>, 4>,
+    // The draw's index in the draw buffer.
+    draw: u32,
+}
+
+// A surface as the lighting function takes it.
+struct StandardSurface {
+    // rgb: the linear base color; a: its alpha, which lighting ignores.
+    base_color: vec4<f32>,
+    metallic: f32,
+    roughness: f32,
+    emissive: vec3<f32>,
+    // The world-space normal.
+    normal: vec3<f32>,
+    // Whether decals change it.
+    receives_decals: bool,
+}
+
+fn material_input(in: Varyings) -> MaterialInput {
+    var m: MaterialInput;
+    m.pixel = in.clip;
+    m.world = in.world;
+    m.normal = normalize(in.normal);
+    m.uv = in.uv;
+    m.params = draws[in.draw].custom;
+    m.draw = in.draw;
+    return m;
+}
+
+// The surface the material's standard factors describe at this pixel.
+fn standard_surface(m: MaterialInput) -> StandardSurface {
+    let d = draws[m.draw];
+    var s: StandardSurface;
+    s.base_color = base_color(d, m.uv);
+    s.metallic = clamp(d.emissive.w, 0.0, 1.0);
+    s.roughness = d.params.x;
+    s.emissive = d.emissive.rgb;
+    s.normal = m.normal;
+    s.receives_decals = d.params.w > 0.5;
+    return s;
+}
+
 struct Prepass {
     // xyz: the view-space normal.
     @location(0) normal: vec4<f32>,
     // From this pixel to where its surface was in the previous frame, in UV units.
     @location(1) motion: vec2<f32>,
+}
+
+// The prepass's output for a pixel with world-space normal `n`.
+fn prepass_output(in: Varyings, n: vec3<f32>) -> Prepass {
+    var out: Prepass;
+    out.normal = vec4<f32>(normalize((frame.view * vec4<f32>(n, 0.0)).xyz), 0.0);
+    let current = in.current.xy / in.current.w;
+    let previous = in.previous.xy / in.previous.w;
+    out.motion = (previous - current) * vec2<f32>(0.5, -0.5);
+    return out;
 }
 
 @fragment
@@ -195,12 +260,7 @@ fn prepass(in: Varyings) -> Prepass {
     if base_color(d, in.uv).a < d.params.y {
         discard;
     }
-    var out: Prepass;
-    out.normal = vec4<f32>(normalize((frame.view * vec4<f32>(normalize(in.normal), 0.0)).xyz), 0.0);
-    let current = in.current.xy / in.current.w;
-    let previous = in.previous.xy / in.previous.w;
-    out.motion = (previous - current) * vec2<f32>(0.5, -0.5);
-    return out;
+    return prepass_output(in, normalize(in.normal));
 }
 
 // Marks where a teleported instance was or is in the reactive mask, so TAA's resolve uses no
@@ -433,25 +493,27 @@ fn apply_decal(i: u32, p: vec3<f32>, s: Surface) -> Surface {
     return out;
 }
 
-@fragment
-fn shade(in: Varyings) -> @location(0) vec4<f32> {
-    let d = draws[in.draw];
-    let metallic = clamp(d.emissive.w, 0.0, 1.0);
-    let v = normalize(frame.camera.xyz - in.world);
-    let depth = -(frame.view * vec4<f32>(in.world, 1.0)).z;
-    let cluster = cluster_at(in.clip.xy, depth);
+// The engine's lighting function: the HDR color of surface `s` at the pixel `m` describes,
+// after decals, interior volumes, and wetness, under the directional light with its shadows,
+// ambient light, and the local lights. Every material's shading calls it.
+fn light_surface(m: MaterialInput, s: StandardSurface) -> vec3<f32> {
+    let metallic = clamp(s.metallic, 0.0, 1.0);
+    let world = m.world;
+    let v = normalize(frame.camera.xyz - world);
+    let depth = -(frame.view * vec4<f32>(world, 1.0)).z;
+    let cluster = cluster_at(m.pixel.xy, depth);
 
     var surface: Surface;
-    surface.base = base_color(d, in.uv).rgb;
-    surface.roughness = d.params.x;
-    surface.n = normalize(in.normal);
-    if d.params.w > 0.5 {
+    surface.base = s.base_color.rgb;
+    surface.roughness = s.roughness;
+    surface.n = s.normal;
+    if s.receives_decals {
         let count = headers[cluster].counts.y;
         for (var i = 0u; i < count; i++) {
-            surface = apply_decal(indices[cluster * STRIDE + DECALS_AT + i], in.world, surface);
+            surface = apply_decal(indices[cluster * STRIDE + DECALS_AT + i], world, surface);
         }
     }
-    let inside = interior(cluster, in.world);
+    let inside = interior(cluster, world);
     let wet = clamp(frame.wetness, 0.0, 1.0) * (1.0 - inside.dryness);
     let base = surface.base * (1.0 - WET_DARKENING * wet * (1.0 - metallic));
     let glossy = mix(surface.roughness, min(surface.roughness, WET_ROUGHNESS), wet);
@@ -460,23 +522,29 @@ fn shade(in: Varyings) -> @location(0) vec4<f32> {
 
     let ambient = frame.ambient.rgb * inside.sky + inside.ambient;
 
-    var color = d.emissive.rgb;
+    var color = s.emissive;
     color += mix(base, vec3<f32>(0.0), metallic) * ambient / PI;
     let sun = frame.sun.rgb * inside.directional;
     if dot(n, frame.sun_toward.xyz) > 0.0 && any(sun > vec3<f32>(0.0)) {
-        let lit = sun_visibility(in.world, n, depth);
+        let lit = sun_visibility(world, n, depth);
         color += brdf(n, v, frame.sun_toward.xyz, base, metallic, roughness) * sun * lit;
     }
     if frame.all_lights != 0u {
         for (var i = 0u; i < frame.lights; i++) {
-            color += local_light(i, in.world, n, v, base, metallic, roughness);
+            color += local_light(i, world, n, v, base, metallic, roughness);
         }
     } else {
         let count = headers[cluster].counts.x;
         for (var i = 0u; i < count; i++) {
             let light = indices[cluster * STRIDE + i];
-            color += local_light(light, in.world, n, v, base, metallic, roughness);
+            color += local_light(light, world, n, v, base, metallic, roughness);
         }
     }
-    return vec4<f32>(color, 1.0);
+    return color;
+}
+
+@fragment
+fn shade(in: Varyings) -> @location(0) vec4<f32> {
+    let m = material_input(in);
+    return vec4<f32>(light_surface(m, standard_surface(m)), 1.0);
 }

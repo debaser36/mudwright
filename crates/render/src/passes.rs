@@ -20,6 +20,7 @@
 //! textures, so a game's tables apply from then.
 
 use crate::cluster::{ClusterInputs, ClusterPass};
+use crate::custom::{CustomMaterialId, MaterialShader, ShaderError};
 use crate::exposure::pass::ExposurePass;
 use mudwright_core::math::Vec2;
 
@@ -241,6 +242,36 @@ impl Passes {
     /// Frees a mesh's geometry once the frames in flight that draw it have finished.
     pub fn remove_mesh(&mut self, gpu: &mut Gpu, mesh: MeshHandle) {
         self.opaque.remove_mesh(gpu, mesh);
+    }
+
+    /// Registers a custom material shader at startup and creates its pipelines (ENG-REN-008).
+    /// A material uses it through [`crate::CustomMaterial`].
+    pub fn register_material_shader(
+        &mut self,
+        gpu: &mut Gpu,
+        shader: &MaterialShader,
+    ) -> Result<CustomMaterialId, ShaderError> {
+        self.opaque.register_custom(gpu, shader)
+    }
+
+    /// Recompiles a changed custom material shader in a development build, so the next frame
+    /// draws with it (ENG-REN-032). A shader that fails to compile keeps its previous version,
+    /// and the error, naming the file, line, and column, is logged and returned (ENG-REN-068).
+    /// False for an unknown shader.
+    pub fn reload_material_shader(
+        &mut self,
+        gpu: &mut Gpu,
+        id: CustomMaterialId,
+        source: &str,
+    ) -> Result<bool, ShaderError> {
+        match self.opaque.reload_custom(gpu, id, source) {
+            None => Ok(false),
+            Some(Ok(())) => Ok(true),
+            Some(Err(e)) => {
+                log::error!("{e}");
+                Err(e)
+            }
+        }
     }
 
     /// The main view's primitive draws issued in the last frame drawn with the world.

@@ -22,6 +22,7 @@ Do one work unit from start to finish, and never ask the user anything: nobody m
 
 - From the open list, take 5–15 requirements that belong together: one design subsection of one spec, one crate, buildable on the code that exists. Start where the list starts, unless those requirements need something not built yet.
 - A requirement that needs a crate or capability from a later milestone: defer it now as `later:M<n>`, naming that milestone, and pick others.
+- A requirement whose Accept also needs another open requirement of this milestone: test what runs and defer the rest as `after:<ID>`, naming that requirement; it stays open, so the milestone can't close without it. Pick a requirement listed with `[after:<ID>: …]` together with `<ID>`, or once `<ID>` is covered.
 - Keep the diff to about 1,000 lines. Split a bigger unit and do the first part.
 - In a slot, `just claim <IDs>` before loading context. If units in other slots hold some of them, pick again without those. `just trace next`'s `Claimed` line lists what other slots are building, which isn't on main yet: pick work that doesn't need it.
 
@@ -42,7 +43,7 @@ Do one work unit from start to finish, and never ask the user anything: nobody m
 ## 5. Commit
 
 - `just gate` must pass. The commit hook runs it again and blocks a commit that fails it.
-- Add one line to `impl/veto.md` for each spec edit, accepted ADR, new third-party dependency, change to `impl/plan.md`, and MUST requirement deferred for any reason but `later:`.
+- Add one line to `impl/veto.md` for each spec edit, accepted ADR, new third-party dependency, change to `impl/plan.md`, and MUST requirement deferred for any reason but `later:` or `after:`.
 - `git add` the unit's files and commit with this message format. Include only the trailer lines that apply:
 
 ```text

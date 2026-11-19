@@ -20,9 +20,11 @@ Usage:
 Status of a requirement (retired ones are ignored):
   covered   a test carries its tag, and it has no deferral
   partial   a test carries its tag, and a deferral names what can't be checked yet
-  deferred  no test yet, and a deferral that isn't `later:` (blocked, ref-machine, windows, hardware,
-            optional)
-  open      everything else, including `later:M<n>` deferrals, which move it to milestone M<n>
+  deferred  no test yet, and a deferral that isn't `later:` or `after:` (blocked, ref-machine,
+            windows, hardware, optional)
+  open      everything else, including `later:M<n>` deferrals, which move it to milestone M<n>, and
+            `after:<ID>` deferrals, which keep it open in its milestone until it is finished with or
+            after requirement <ID>
 """
 
 from __future__ import annotations
@@ -47,7 +49,10 @@ REQ_ID = r"(?:ENG|GAME)-[A-Z]{2,5}-\d{3}"
 TAG_RE = re.compile(rf"\breq:\s*({REQ_ID}(?:\s*,\s*{REQ_ID})*)")
 MILESTONE_RE = re.compile(r"^## (M\d+): (\S.*)$")
 LIST_RE = re.compile(r"^(Specs|Requirements):\s*(.*)$")
-REASON_RE = re.compile(r"^(later:M\d+|blocked:Q-\d{3}|ref-machine|windows|hardware|optional)$")
+REASON_RE = re.compile(
+    r"^(later:M\d+|after:[A-Z]+(?:-[A-Z]+)*-\d{3}|blocked:Q-\d{3}|ref-machine|windows|hardware|optional)$"
+)
+OPEN_REASONS = ("later:", "after:")  # deferrals that leave a requirement open
 TEXT_WIDTH = 110
 NEXT_LIMIT = 80
 
@@ -217,7 +222,7 @@ class Trace:
     def status(self, rid: str) -> str:
         d = self.deferred.get(rid)
         tagged = rid in self.tags
-        if d and not d.reason.startswith("later:"):
+        if d and not d.reason.startswith(OPEN_REASONS):
             return "partial" if tagged else "deferred"
         if d or not tagged:
             return "open"
@@ -352,7 +357,7 @@ def cmd_spec(t: Trace, doc_id: str) -> None:
 def cmd_deferred(t: Trace, reason: str | None) -> None:
     groups: dict[str, list[str]] = {}
     for rid, d in sorted(t.deferred.items()):
-        if rid in t.reqs and not d.reason.startswith("later:"):
+        if rid in t.reqs and not d.reason.startswith(OPEN_REASONS):
             key = d.reason.split(":")[0] if d.reason.startswith("blocked:") else d.reason
             groups.setdefault(key, []).append(rid)
     for key in sorted(groups):
@@ -389,6 +394,14 @@ def cmd_check(t: Trace) -> None:
                 err(where, f"unknown milestone {target}")
             elif rid in t.base and milestone_index[target] <= milestone_index[t.base[rid]]:
                 err(where, f"{target} is not after {t.base[rid]}, where the plan puts it")
+        elif d.reason.startswith("after:"):
+            other = d.reason.removeprefix("after:")
+            if other == rid or other not in t.reqs:
+                err(where, f"{other} is not another requirement in force")
+            else:
+                mine, theirs = t.home.get(rid), t.home.get(other)
+                if milestone_index.get(theirs, -1) > milestone_index.get(mine, len(t.order)):
+                    err(where, f"{other} is built in {theirs}, after {mine}: use later:{theirs}")
         elif d.reason.startswith("blocked:") and d.reason.removeprefix("blocked:") not in questions:
             err(where, f"question {d.reason.removeprefix('blocked:')} is not in docs/open-questions.md")
         elif d.reason == "optional" and t.reqs[rid].keyword != "MAY":

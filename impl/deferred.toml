@@ -3,6 +3,8 @@
 # here counts as partly covered: the test checks what runs today, the note says what is missing.
 #
 # reason:  later:M<n>     built or finished in milestone M<n> (moves the requirement there)
+#          after:<ID>     finished with or after requirement <ID> of the same or an earlier
+#                         milestone (stays open in its own milestone, so it can't close)
 #          blocked:Q-NNN  waits on an open question in docs/open-questions.md
 #          ref-machine    needs a measurement on the reference machine
 #          windows        needs a real Windows install beyond the CI runner (e.g. a fresh install)
@@ -146,6 +148,7 @@ ENG-REN-022 = { reason = "later:M22", note = "tested: a haze change through the 
 ENG-REN-025 = { reason = "later:M22", note = "tested: with a present target that never returns surface images, every frame ends within 52 ms of its start and drawing resumes once the queued frame is taken; the 60 s in-game clock run in the test game with the withholding hook remains" }
 ENG-REN-026 = { reason = "later:M22", note = "tested: the first frame drawn at a new output size, from a resize or a 1.5 scale factor, has a 3D image of that size at 100 %; resizing the test game's window and moving it to a display with scale factor 1.5 needs render joined to the test game (M22)" }
 ENG-REN-028 = { reason = "later:M14", note = "tested: the skinning pass deforms a worn coat, its bones in another order than the wearer's, within 1 mm of skinning it as part of the wearer with the blended pose, in each of 150 frames of a scripted walk at 144 fps; missing: the pass fed from the frame's prepared instances (scene passes, later in M11) and the coat equipped on a test character playing a walk animation (M14)" }
+ENG-REN-035 = { reason = "after:ENG-REN-008", note = "tested: a decal over a wall darkens it like a wall of the decal's base color and roughness within 1 % per pixel under a local light moved across it, and a material that opts out shows no change; missing: the custom-material test object under the same decal, which needs custom materials (ENG-REN-008)" }
 ENG-REN-038 = { reason = "later:M17", note = "tested: the default is High with the table values and TAA, choosing Low applies its values, and changing one setting makes Custom; the test game fresh install and its settings screen need the settings file and screens (M17)" }
 ENG-REN-040 = { reason = "later:M17", note = "tested: graphics settings hold no grading option, and the neutral table changes no pixel by more than 0.5 % against grading skipped; the test game's settings screen needs screens (M17)" }
 ENG-REN-047 = { reason = "later:M22", note = "tested: a worn helmet instance with a bone its wearer's skeleton lacks is in no pass's draws and logs one error naming the helmet's mesh and the bone; missing: equipping it on the test character through the world's render-extract (M22)" }

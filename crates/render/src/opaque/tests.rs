@@ -414,7 +414,8 @@ fn lit_across(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> Vec<Vec<
 }
 
 // The Accept's custom-material test object joins this test with custom materials
-// (ENG-REN-008), which receive decals through the engine's lighting function.
+// (ENG-REN-008), which receive decals through the engine's lighting function; until then
+// ENG-REN-035 stays open (`after:ENG-REN-008` in impl/deferred.toml).
 // req: ENG-REN-035
 #[test]
 #[ignore = "device: GPU"]

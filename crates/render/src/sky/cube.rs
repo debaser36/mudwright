@@ -16,9 +16,9 @@ pub(crate) const CUBE_SIZE: u32 = 128;
 /// The mip levels, down to a texel per face.
 pub(crate) const CUBE_LEVELS: u32 = 8;
 /// The GGX samples per texel of the prefiltered levels.
-const SAMPLES: u32 = 64;
+pub(crate) const SAMPLES: u32 = 64;
 /// The stride between the levels' uniforms, the largest uniform offset alignment allowed.
-const LEVEL_STRIDE: u64 = 256;
+pub(crate) const LEVEL_STRIDE: u64 = 256;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const WORKGROUP: u32 = 8;
 

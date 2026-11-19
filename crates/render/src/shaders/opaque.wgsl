@@ -123,7 +123,8 @@ struct Volume {
     center: vec4<f32>,
     // xyz: half the box's size; w: the directional light's factor inside, 0 or 1.
     half: vec4<f32>,
-    // rgb: the ambient irradiance.
+    // rgb: the ambient irradiance; w: the layer of its complete reflection probe in the probe
+    // array, negative without one.
     ambient: vec4<f32>,
 }
 
@@ -149,6 +150,8 @@ struct Header {
 // The sky cubemap of sky reflections, prefiltered for roughness by mip level.
 @group(0) @binding(13) var sky_cube: texture_cube<f32>;
 @group(0) @binding(14) var cube_sampler: sampler;
+// The interior volumes' reflection probes, prefiltered like the sky cubemap (crate::opaque::probe).
+@group(0) @binding(15) var probes: texture_cube_array<f32>;
 
 // The material's textures (crate::maps): white, or a flat normal, where it has none.
 @group(1) @binding(0) var base_color_map: texture_2d<f32>;
@@ -456,9 +459,10 @@ fn volume_weight(v: Volume, p: vec3<f32>) -> f32 {
 struct Interior {
     // The weight of sky ambient.
     sky: f32,
-    // The factor on sky reflections per channel: the sky's weight, plus each volume's weight
-    // times its fallback dimming, since no volume has a captured reflection probe yet.
-    reflections: vec3<f32>,
+    // The volumes containing the point, by rising rank, and their weights there.
+    found: u32,
+    index: array<u32, MAX_VOLUMES>,
+    weight: array<f32, MAX_VOLUMES>,
     // The volumes' ambient irradiance.
     ambient: vec3<f32>,
     // The factor on the directional light.
@@ -474,6 +478,26 @@ fn dimming(ambient: vec3<f32>) -> vec3<f32> {
     let sky = frame.ambient.rgb;
     return select(vec3<f32>(0.0), clamp(ambient / max(sky, vec3<f32>(1e-30)), vec3<f32>(0.0),
         vec3<f32>(1.0)), sky > vec3<f32>(0.0));
+}
+
+// The specular indirect light along r, at the mip level for the surface's roughness: the sky
+// cubemap's, which each volume containing the point fades by its weight, in rank order, toward
+// its reflection probe, or, until that probe is complete, toward the sky's reflections dimmed
+// by its ambient.
+fn reflections(inside: Interior, r: vec3<f32>, level: f32) -> vec3<f32> {
+    let sky = textureSampleLevel(sky_cube, cube_sampler, r, level).rgb;
+    var out = sky;
+    for (var i = 0u; i < inside.found; i++) {
+        let v = volumes[inside.index[i]];
+        let w = inside.weight[i];
+        var own = sky * dimming(v.ambient.rgb);
+        let layer = i32(v.ambient.w);
+        if layer >= 0 {
+            own = textureSampleLevel(probes, cube_sampler, r, layer, level).rgb;
+        }
+        out = out * (1.0 - w) + own * w;
+    }
+    return out;
 }
 
 // The share of reflected light that the split-sum approximation's BRDF integral gives, for a
@@ -514,13 +538,12 @@ fn interior(cluster: u32, p: vec3<f32>) -> Interior {
         weight[at] = w;
         found += 1u;
     }
-    var out = Interior(1.0, vec3<f32>(1.0), vec3<f32>(0.0), 1.0, 0.0);
+    var out = Interior(1.0, found, index, weight, vec3<f32>(0.0), 1.0, 0.0);
     for (var i = 0u; i < found; i++) {
         let v = volumes[index[i]];
         let w = weight[i];
         let keep = 1.0 - w;
         out.sky *= keep;
-        out.reflections = out.reflections * keep + dimming(v.ambient.rgb) * w;
         out.ambient = out.ambient * keep + v.ambient.rgb * w;
         out.directional = out.directional * keep + v.half.w * w;
         out.dryness = out.dryness * keep + w;
@@ -591,13 +614,11 @@ fn light_surface(m: MaterialInput, s: StandardSurface) -> vec3<f32> {
 
     var color = s.emissive;
     color += mix(base, vec3<f32>(0.0), metallic) * ambient / PI;
-    // Sky reflections, faded by the interior volumes and occluded like ambient light.
+    // Sky reflections and the volumes' probes, occluded like ambient light.
     let n_v = max(dot(n, v), 1e-4);
-    let r = reflect(-v, n);
-    let reflected = textureSampleLevel(sky_cube, cube_sampler, r, roughness * (CUBE_LEVELS - 1.0)).rgb;
+    let reflected = reflections(inside, reflect(-v, n), roughness * (CUBE_LEVELS - 1.0));
     let f0 = mix(vec3<f32>(0.04), base, metallic);
-    color += reflected * environment_brdf(f0, roughness, n_v) * inside.reflections * occlusion
-        * s.occlusion;
+    color += reflected * environment_brdf(f0, roughness, n_v) * occlusion * s.occlusion;
     let sun = frame.sun.rgb * inside.directional;
     if dot(n, frame.sun_toward.xyz) > 0.0 && any(sun > vec3<f32>(0.0)) {
         let lit = sun_visibility(world, n, depth);
@@ -615,6 +636,27 @@ fn light_surface(m: MaterialInput, s: StandardSurface) -> vec3<f32> {
         }
     }
     return color;
+}
+
+// A face of a reflection probe's capture (crate::opaque::probe): the surface under the
+// volume's ambient, which frame.ambient holds there, and the local lights in the probe's list,
+// without shadows, decals, reflections, or the directional light.
+@fragment
+fn probe_shade(in: Varyings) -> @location(0) vec4<f32> {
+    let m = material_input(in);
+    let s = standard_surface(m);
+    if s.base_color.a < draws[m.draw].params.y {
+        discard;
+    }
+    let metallic = clamp(s.metallic, 0.0, 1.0);
+    let roughness = clamp(s.roughness, 0.03, 1.0);
+    let base = s.base_color.rgb;
+    let v = normalize(frame.camera.xyz - m.world);
+    var color = s.emissive + mix(base, vec3<f32>(0.0), metallic) * frame.ambient.rgb * s.occlusion / PI;
+    for (var i = 0u; i < frame.lights; i++) {
+        color += local_light(i, m.world, s.normal, v, base, metallic, roughness);
+    }
+    return vec4<f32>(color, 1.0);
 }
 
 @fragment

@@ -329,23 +329,9 @@ fn fog_pass(in: Fullscreen) -> @location(0) vec4<f32> {
 // x: the first face the dispatch fills, y: the level's roughness, z: the samples per texel.
 @group(0) @binding(9) var<uniform> cube_level: vec4<f32>;
 
-// The direction through a point of a cube face, uv in [0, 1] from the face's top left, by the
-// face order and orientation that texture_cube samples with.
-fn cube_direction(face: u32, uv: vec2<f32>) -> vec3<f32> {
-    let s = uv.x * 2.0 - 1.0;
-    let t = uv.y * 2.0 - 1.0;
-    switch face {
-        case 0u: { return normalize(vec3<f32>(1.0, -t, -s)); }
-        case 1u: { return normalize(vec3<f32>(-1.0, -t, s)); }
-        case 2u: { return normalize(vec3<f32>(s, 1.0, t)); }
-        case 3u: { return normalize(vec3<f32>(s, -1.0, -t)); }
-        case 4u: { return normalize(vec3<f32>(s, -t, 1.0)); }
-        default: { return normalize(vec3<f32>(-s, -t, -1.0)); }
-    }
-}
-
-fn hammersley(i: u32, n: u32) -> vec2<f32> {
-    return vec2<f32>(f32(i) / f32(n), f32(reverseBits(i)) * 2.3283064365386963e-10);
+// The radiance the sky cubemap is filled with in direction d (cube.wgsl).
+fn cube_source(d: vec3<f32>) -> vec3<f32> {
+    return sky_color(d);
 }
 
 @compute @workgroup_size(8, 8)
@@ -356,34 +342,6 @@ fn sky_cube(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let face = u32(cube_level.x) + id.z;
     let n = cube_direction(face, (vec2<f32>(id.xy) + 0.5) / vec2<f32>(size));
-    let samples = u32(cube_level.z);
-    var color = vec3<f32>(0.0);
-    if samples <= 1u {
-        color = sky_color(n);
-    } else {
-        let alpha = cube_level.y * cube_level.y;
-        let a2 = alpha * alpha;
-        var up = vec3<f32>(0.0, 0.0, 1.0);
-        if abs(n.z) > 0.999 {
-            up = vec3<f32>(1.0, 0.0, 0.0);
-        }
-        let tx = normalize(cross(up, n));
-        let ty = cross(n, tx);
-        var weight = 0.0;
-        for (var i = 0u; i < samples; i++) {
-            let xi = hammersley(i, samples);
-            let phi = 2.0 * PI * xi.x;
-            let cos_t = sqrt((1.0 - xi.y) / (1.0 + (a2 - 1.0) * xi.y));
-            let sin_t = sqrt(max(1.0 - cos_t * cos_t, 0.0));
-            let h = (tx * cos(phi) + ty * sin(phi)) * sin_t + n * cos_t;
-            let l = 2.0 * dot(n, h) * h - n;
-            let n_l = dot(n, l);
-            if n_l > 0.0 {
-                color += sky_color(l) * n_l;
-                weight += n_l;
-            }
-        }
-        color /= max(weight, 1e-4);
-    }
+    let color = prefiltered(n, cube_level.y, u32(cube_level.z));
     textureStore(cube_out, vec2<i32>(id.xy), i32(face), vec4<f32>(min(color, vec3<f32>(MAX_RADIANCE)), 1.0));
 }

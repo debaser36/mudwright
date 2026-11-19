@@ -31,7 +31,8 @@ use crate::scene::Scene;
 
 const SHADER: &str = concat!(
     include_str!("../shaders/fullscreen.wgsl"),
-    include_str!("../shaders/sky.wgsl")
+    include_str!("../shaders/sky.wgsl"),
+    include_str!("../shaders/cube.wgsl")
 );
 /// The Mie density scale at full haze.
 pub(crate) const HAZE_MIE_SCALE: f32 = 10.0;

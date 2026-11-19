@@ -7,10 +7,11 @@
 //! directional light, the ambient light, and the local lights of the pixel's cluster
 //! (ADR-0017). Glossy and metallic surfaces reflect the sky cubemap (see [`crate::sky::cube`])
 //! by the split-sum approximation, with Karis's analytic fit of its BRDF integral. The interior
-//! volumes of the pixel's cluster replace sky ambient with their own and can switch the
-//! directional light off, by the rules of [`crate::interior`]; until volumes capture reflection
-//! probes, a volume dims sky reflections by its ambient as a share of sky ambient's. Depth is
-//! reversed: 1 at the near plane, 0 at the far plane.
+//! volumes of the pixel's cluster replace sky ambient with their own and sky reflections with
+//! their reflection probes (see [`probe`]), and can switch the directional light off, by the
+//! rules of [`crate::interior`]; until its probe is complete, a volume dims sky reflections by
+//! its ambient as a share of sky ambient's. Depth is reversed: 1 at the near plane, 0 at the
+//! far plane.
 //!
 //! With TAA, both passes draw with the frame's sub-pixel jitter, which the motion vectors
 //! leave out. An instance teleported this frame writes no motion vectors; the reactive mask
@@ -51,6 +52,7 @@ use crate::sky::Body;
 use crate::sky::cube::SkyCube;
 use crate::texture::TextureData;
 use crate::view::Camera;
+use probe::Probes;
 
 /// The directional light's illuminance in lux with the sun at full strength.
 pub const SUN_ILLUMINANCE: f32 = 100_000.0;
@@ -179,6 +181,7 @@ pub(crate) struct OpaquePass {
     resets: Vec<Recorded>,
     bind_group: Option<wgpu::BindGroup>,
     all_lights: bool,
+    probes: Probes,
 }
 
 impl std::fmt::Debug for OpaquePass {
@@ -258,7 +261,6 @@ impl OpaquePass {
             storage,
         );
         let maps = MaterialMaps::new(gpu);
-        let device = gpu.device();
         let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -272,6 +274,7 @@ impl OpaquePass {
         };
         let read = wgpu::BufferBindingType::Storage { read_only: true };
         let cube = SkyCube::layout_entries(13);
+        let device = gpu.device();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("opaque"),
             entries: &[
@@ -299,6 +302,7 @@ impl OpaquePass {
                 },
                 cube[0],
                 cube[1],
+                Probes::layout_entry(15),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -314,13 +318,15 @@ impl OpaquePass {
             prepass: prepass_pipeline(device, &pipeline_layout, &module, "prepass", "prepass"),
             shade: shade_pipeline(device, &pipeline_layout, &module, "opaque shading", "shade"),
         };
+        let probes = Probes::new(gpu, &pipeline_layout, &module);
+        let device = gpu.device();
         let reset = render_pipeline(
             device,
             &pipeline_layout,
             &module,
             ("teleport reset", "reset"),
             &[target(REACTIVE_FORMAT)],
-            None,
+            (None, wgpu::FrontFace::Ccw),
         );
         Self {
             layout,
@@ -342,6 +348,7 @@ impl OpaquePass {
             resets: Vec::new(),
             bind_group: None,
             all_lights: false,
+            probes,
         }
     }
 
@@ -528,7 +535,7 @@ impl OpaquePass {
         if !lights.is_empty() {
             gpu.queue().write_buffer(&self.lights.buffer, 0, &lights);
         }
-        let volumes = gather_volumes(scene, prepared);
+        let volumes = gather_volumes(scene, prepared, &self.probes);
         if !volumes.is_empty() {
             gpu.queue().write_buffer(&self.volumes.buffer, 0, &volumes);
         }
@@ -552,35 +559,14 @@ impl OpaquePass {
         push(&mut frame, &[jitter.x, jitter.y, 0.0, 0.0]);
         gpu.queue().write_buffer(&self.frame.buffer, 0, &frame);
 
-        let (headers, indices) = clusters.assignment();
-        let buffers = [
-            (0, &self.frame.buffer),
-            (1, &self.draws.buffer),
-            (2, &self.lights.buffer),
-            (3, headers),
-            (4, indices),
-            (10, &self.volumes.buffer),
-            (11, &self.decals.buffer),
-        ]
-        .map(|(binding, b)| wgpu::BindGroupEntry {
-            binding,
-            resource: b.as_entire_binding(),
-        });
-        let ao = targets
-            .ao
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut entries = buffers.to_vec();
-        entries.extend(shadows.bindings(5));
-        entries.push(wgpu::BindGroupEntry {
-            binding: 12,
-            resource: wgpu::BindingResource::TextureView(&ao),
-        });
-        entries.extend(sky.bindings(13));
-        let bind_group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("opaque"),
-            layout: &self.layout,
-            entries: &entries,
-        });
+        let own = [&self.frame, &self.draws, &self.lights].map(|b| &b.buffer);
+        let shared = Shared {
+            clusters,
+            shadows,
+            sky,
+            ao: targets.ao,
+        };
+        let bind_group = self.bind_group(gpu, "opaque", own, &shared);
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
         let (normals, motion, depth) = (
             view(targets.normals),
@@ -632,6 +618,46 @@ impl OpaquePass {
         self.draw_list(&mut pass, &self.resets, first);
         drop(pass);
         self.bind_group = Some(bind_group);
+    }
+
+    /// The bind group of a view's draws: `own` are its frame uniform, draws, and lights.
+    fn bind_group(
+        &self,
+        gpu: &Gpu,
+        label: &str,
+        own: [&wgpu::Buffer; 3],
+        shared: &Shared<'_>,
+    ) -> wgpu::BindGroup {
+        let (headers, indices) = shared.clusters.assignment();
+        let buffers = [
+            (0, own[0]),
+            (1, own[1]),
+            (2, own[2]),
+            (3, headers),
+            (4, indices),
+            (10, &self.volumes.buffer),
+            (11, &self.decals.buffer),
+        ]
+        .map(|(binding, b)| wgpu::BindGroupEntry {
+            binding,
+            resource: b.as_entire_binding(),
+        });
+        let ao = shared
+            .ao
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut entries = buffers.to_vec();
+        entries.extend(shared.shadows.bindings(5));
+        entries.push(wgpu::BindGroupEntry {
+            binding: 12,
+            resource: wgpu::BindingResource::TextureView(&ao),
+        });
+        entries.extend(shared.sky.bindings(13));
+        entries.push(self.probes.binding(15));
+        gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &self.layout,
+            entries: &entries,
+        })
     }
 
     /// Records opaque shading into the 3D image, after the prepass and the cluster assignment.
@@ -817,30 +843,7 @@ impl OpaquePass {
             for m in [Mat4::from(model), Mat4::from(previous), normal] {
                 push(&mut bytes, &m.to_cols_array());
             }
-            match material {
-                Some(m) => {
-                    push(&mut bytes, &m.base_color.to_array());
-                    push(&mut bytes, &m.emissive.extend(m.metallic).to_array());
-                    let decals = if m.receives_decals { 1.0 } else { 0.0 };
-                    push(&mut bytes, &[m.roughness, cutoff, m.normal_scale, decals]);
-                    push(&mut bytes, &[m.occlusion_strength, 0.0, 0.0, 0.0]);
-                    match m.custom {
-                        Some(c) => {
-                            for p in c.params {
-                                push(&mut bytes, &p.to_array());
-                            }
-                        }
-                        None => push(&mut bytes, &[0.0; 4 * CUSTOM_PARAMS]),
-                    }
-                }
-                None => {
-                    push(&mut bytes, &[1.0; 4]);
-                    push(&mut bytes, &[0.0; 4]);
-                    push(&mut bytes, &[1.0, cutoff, 1.0, 1.0]);
-                    push(&mut bytes, &[1.0, 0.0, 0.0, 0.0]);
-                    push(&mut bytes, &[0.0; 4 * CUSTOM_PARAMS]);
-                }
-            }
+            push_material(&mut bytes, material, cutoff);
             self.recorded.push(recorded);
         }
         self.previous = current;
@@ -912,7 +915,7 @@ fn prepass_pipeline(
         module,
         (label, fragment),
         &targets,
-        Some(true),
+        (Some(true), wgpu::FrontFace::Ccw),
     )
 }
 
@@ -931,20 +934,20 @@ fn shade_pipeline(
         module,
         (label, fragment),
         &targets,
-        Some(false),
+        (Some(false), wgpu::FrontFace::Ccw),
     )
 }
 
 /// A pipeline of the shared vertex shader and fragment entry point `entry.1`. `depth` writes
 /// depth with a greater test, tests it for equality without writing, or, `None`, leaves depth
-/// and culling off.
-fn render_pipeline(
+/// and culling off. With culling, `front_face` is the winding of front faces on screen.
+pub(crate) fn render_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     (label, fragment): (&str, &str),
     targets: &[Option<wgpu::ColorTargetState>],
-    depth: Option<bool>,
+    (depth, front_face): (Option<bool>, wgpu::FrontFace),
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -962,6 +965,7 @@ fn render_pipeline(
             })],
         },
         primitive: wgpu::PrimitiveState {
+            front_face,
             cull_mode: depth.map(|_| wgpu::Face::Back),
             ..wgpu::PrimitiveState::default()
         },
@@ -986,6 +990,43 @@ fn render_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// The frame's resources that every view's bind group shares.
+pub(crate) struct Shared<'a> {
+    pub(crate) clusters: &'a ClusterPass,
+    pub(crate) shadows: &'a ShadowPass,
+    pub(crate) sky: &'a SkyCube,
+    /// SSAO's occlusion.
+    pub(crate) ao: &'a wgpu::Texture,
+}
+
+/// A draw's material values, after its matrices in the draw buffer.
+fn push_material(bytes: &mut Vec<u8>, material: Option<&Material>, cutoff: f32) {
+    match material {
+        Some(m) => {
+            push(bytes, &m.base_color.to_array());
+            push(bytes, &m.emissive.extend(m.metallic).to_array());
+            let decals = if m.receives_decals { 1.0 } else { 0.0 };
+            push(bytes, &[m.roughness, cutoff, m.normal_scale, decals]);
+            push(bytes, &[m.occlusion_strength, 0.0, 0.0, 0.0]);
+            match m.custom {
+                Some(c) => {
+                    for p in c.params {
+                        push(bytes, &p.to_array());
+                    }
+                }
+                None => push(bytes, &[0.0; 4 * CUSTOM_PARAMS]),
+            }
+        }
+        None => {
+            push(bytes, &[1.0; 4]);
+            push(bytes, &[0.0; 4]);
+            push(bytes, &[1.0, cutoff, 1.0, 1.0]);
+            push(bytes, &[1.0, 0.0, 0.0, 0.0]);
+            push(bytes, &[0.0; 4 * CUSTOM_PARAMS]);
+        }
+    }
 }
 
 fn release_mesh(gpu: &mut Gpu, mesh: GpuMesh) {
@@ -1069,7 +1110,15 @@ fn gather_lights(
             .iter()
             .position(|&s| s == h)
             .map_or(-1.0, |s| s as f32);
-        push(&mut bytes, &light.position.extend(light.range).to_array());
+        push_light(&mut bytes, light, slot);
+    }
+    bytes
+}
+
+/// A light as shading reads it, with its shadow slot, negative without one.
+fn push_light(bytes: &mut Vec<u8>, light: &crate::scene::LocalLight, slot: f32) {
+    {
+        push(bytes, &light.position.extend(light.range).to_array());
         let (spot, direction, scale, offset) = match light.shape {
             LightShape::Point => (0.0, Vec3::NEG_Z, 0.0, 1.0),
             LightShape::Spot {
@@ -1087,27 +1136,27 @@ fn gather_lights(
             }
         };
         push(
-            &mut bytes,
+            bytes,
             &(light.color * light.intensity).extend(spot).to_array(),
         );
-        push(&mut bytes, &direction.extend(scale).to_array());
-        push(&mut bytes, &[offset, slot, 0.0, 0.0]);
+        push(bytes, &direction.extend(scale).to_array());
+        push(bytes, &[offset, slot, 0.0, 0.0]);
     }
-    bytes
 }
 
 /// The interior volumes in view, in the order of the cluster assignment's inputs, as shading
 /// reads them: the box's inverse rotation, its center and rank (see [`ranks`]), its half size
-/// and the directional light's factor inside, and its ambient irradiance.
-fn gather_volumes(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
-    let volumes: Vec<_> = prepared
+/// and the directional light's factor inside, and its ambient irradiance with the layer of its
+/// complete reflection probe.
+fn gather_volumes(scene: &Scene, prepared: &Prepared, probes: &Probes) -> Vec<u8> {
+    let (handles, volumes): (Vec<_>, Vec<_>) = prepared
         .volumes
         .iter()
-        .filter_map(|&h| scene.volumes.get(h))
+        .filter_map(|&h| Some((h, scene.volumes.get(h)?)))
         .take(MAX_VOLUMES_IN_VIEW)
-        .collect();
+        .unzip();
     let mut bytes = Vec::with_capacity(volumes.len() * VOLUME_BYTES as usize);
-    for (v, rank) in volumes.iter().zip(ranks(&volumes)) {
+    for ((v, rank), h) in volumes.iter().zip(ranks(&volumes)).zip(handles) {
         push(&mut bytes, &v.rotation.inverse().normalize().to_array());
         push(&mut bytes, &v.position.extend(rank as f32).to_array());
         let directional = if v.directional_off { 0.0 } else { 1.0 };
@@ -1115,13 +1164,16 @@ fn gather_volumes(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
         push(
             &mut bytes,
             &(v.ambient_color * v.ambient_intensity)
-                .extend(0.0)
+                .extend(probes.layer(h).map_or(-1.0, |l| l as f32))
                 .to_array(),
         );
     }
     bytes
 }
 
+mod probe;
+#[cfg(test)]
+mod probe_tests;
 #[cfg(test)]
 mod reflection_tests;
 #[cfg(test)]

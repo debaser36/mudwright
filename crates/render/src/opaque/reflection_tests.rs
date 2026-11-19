@@ -17,12 +17,12 @@ use crate::sky::TimeOfDay;
 use crate::testing::{assert_no_gpu_errors, gpu, read_f16};
 use crate::view::Camera;
 
-const OUTPUT: (u32, u32) = (320, 180);
+pub(super) const OUTPUT: (u32, u32) = (320, 180);
 /// The side of the reference views of the sky drawn around the sphere.
 const REFERENCE: u32 = 256;
 
 /// The test settings without SSAO, so ambient occlusion doesn't darken the sphere's edge.
-fn plain() -> GraphicsSettings {
+pub(super) fn plain() -> GraphicsSettings {
     GraphicsSettings {
         ssao: false,
         ..settings()
@@ -30,7 +30,7 @@ fn plain() -> GraphicsSettings {
 }
 
 /// A UV sphere of radius `radius` around the origin, with exact normals.
-fn sphere(radius: f32) -> MeshData {
+pub(super) fn sphere(radius: f32) -> MeshData {
     let (segments, rings) = (96u32, 48u32);
     let mut vertices = Vec::new();
     for ring in 0..=rings {
@@ -81,7 +81,7 @@ fn sphere(radius: f32) -> MeshData {
 
 /// A scene at noon with a chrome sphere of `radius` at `center`, and the camera at `camera`
 /// looking along −Z.
-fn chrome_scene(
+pub(super) fn chrome_scene(
     gpu: &mut Gpu,
     passes: &mut Passes,
     radius: f32,
@@ -103,7 +103,7 @@ fn chrome_scene(
     (scene, h)
 }
 
-fn noon_scene() -> Scene {
+pub(super) fn noon_scene() -> Scene {
     let mut scene = Scene::new();
     scene.time = TimeOfDay {
         day: 0,
@@ -115,7 +115,7 @@ fn noon_scene() -> Scene {
 /// Draws one frame at `output` and returns the 3D image's RGB values before exposure, and the
 /// frame's prepared data. Without `sun`, the frame has no directional light, whose highlight
 /// would cover the reflection; the sky still follows the time of day.
-fn draw(
+pub(super) fn draw(
     gpu: &mut Gpu,
     passes: &mut Passes,
     scene: &mut Scene,
@@ -141,7 +141,7 @@ fn draw(
 }
 
 /// The unit ray through the center of pixel `(x, y)` of a `size` image seen by `camera`.
-fn pixel_ray(camera: &Camera, size: (u32, u32), x: u32, y: u32) -> Vec3 {
+pub(super) fn pixel_ray(camera: &Camera, size: (u32, u32), x: u32, y: u32) -> Vec3 {
     let ty = (camera.fov_y * 0.5).tan();
     let tx = ty * size.0 as f32 / size.1 as f32;
     let u = (x as f32 + 0.5) / size.0 as f32 * 2.0 - 1.0;
@@ -150,7 +150,7 @@ fn pixel_ray(camera: &Camera, size: (u32, u32), x: u32, y: u32) -> Vec3 {
 }
 
 /// Where a ray from `origin` along `d` meets the sphere, and the sphere's normal there.
-fn hit(origin: Vec3, d: Vec3, center: Vec3, radius: f32) -> Option<Vec3> {
+pub(super) fn hit(origin: Vec3, d: Vec3, center: Vec3, radius: f32) -> Option<Vec3> {
     let oc = origin - center;
     let b = oc.dot(d);
     let disc = b * b - (oc.length_squared() - radius * radius);
@@ -286,7 +286,7 @@ fn a_chrome_sphere_outdoors_reflects_the_sky_drawn_around_it() {
 
 /// The sphere's mean luminance in `image`, leaving out its edge and the directional light's
 /// highlight, which interior volumes leave as it is.
-fn reflected_luminance(
+pub(super) fn reflected_luminance(
     image: &[Vec3],
     camera: &Camera,
     center: Vec3,
@@ -313,6 +313,23 @@ fn reflected_luminance(
     sum / count as f32
 }
 
+/// The dome's emitted radiance in the ENG-REN-072 test.
+const DOME: f32 = 400.0;
+
+/// A mesh turned inside out: its triangles wound the other way and its normals reversed, so
+/// it is seen from inside.
+fn inward(mut data: MeshData) -> MeshData {
+    for level in data.primitives.iter_mut().flat_map(|p| &mut p.levels) {
+        for v in &mut level.vertices {
+            v.normal = -v.normal;
+        }
+        for triangle in level.indices.as_chunks_mut::<3>().0 {
+            triangle.swap(1, 2);
+        }
+    }
+    data
+}
+
 // req: ENG-REN-072
 #[test]
 #[ignore = "device: GPU"]
@@ -324,10 +341,20 @@ fn a_chrome_sphere_walked_into_a_volume_fades_its_reflections_over_the_margin() 
     let start = Vec3::new(-0.3, 1.5, 0.0);
     let (mut scene, instance) = chrome_scene(&mut gpu, &mut passes, radius, start, start + behind);
     // The volume's edge is the plane x = 0, the door the sphere walks through along +X. Its
-    // ambient is a third of sky ambient's at noon, so its fallback for the probe it doesn't
-    // have yet dims sky reflections to a third.
+    // probe, captured in the first frames while the sphere is outside, sees a glowing dome
+    // around the volume's center all around, dimmer than the sky.
+    let center = Vec3::new(5.0, 1.5, 0.0);
+    let data = inward(sphere(3.0));
+    let mesh = scene.add_mesh(data.info());
+    passes.upload_mesh(&mut gpu, mesh, &data);
+    let glow = scene.add_material(Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        emissive: Vec3::splat(DOME),
+        ..Material::default()
+    });
+    scene.add_instance(super::tests::instance(mesh, center, glow));
     scene.add_volume(InteriorVolume {
-        position: Vec3::new(5.0, 1.5, 0.0),
+        position: center,
         rotation: Quat::IDENTITY,
         size: Vec3::new(10.0, 20.0, 20.0),
         ambient_color: Vec3::ONE,
@@ -347,7 +374,8 @@ fn a_chrome_sphere_walked_into_a_volume_fades_its_reflections_over_the_margin() 
         let sun = prepared.sky.light.unwrap().toward;
         reflected_luminance(&image, &scene.camera, center, radius, sun)
     };
-    // Seven frames at the start, so the sky cubemap is filled from the noon sky.
+    // Six frames at the start, so the sky cubemap is filled from the noon sky and the
+    // volume's probe is complete.
     for _ in 0..6 {
         at(&mut scene, &mut gpu, &mut passes, start.x);
     }

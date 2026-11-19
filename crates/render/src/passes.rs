@@ -413,6 +413,13 @@ impl Passes {
             };
             self.sky
                 .record_tables(gpu, &mut encoder, scene, prepared, &targets.image.texture);
+            let shared = opaque::Shared {
+                clusters: &self.clusters,
+                shadows: &self.shadows,
+                sky: self.sky.cube(),
+                ao: &targets.ssao.ao.texture,
+            };
+            self.opaque.record_probes(gpu, &mut encoder, scene, &shared);
             self.shadows
                 .record(gpu, &mut encoder, scene, prepared, &self.opaque, settings);
             self.opaque.record_prepass(

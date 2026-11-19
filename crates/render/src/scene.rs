@@ -353,6 +353,9 @@ pub struct Scene {
     /// The simulated time in seconds since the previous frame, which run-time decals fade
     /// over: zero in frames of states that run no ticks.
     pub simulated_seconds: f32,
+    /// Whether the engine is in Edit (ENG-LOOP), where a reflection probe is captured again
+    /// when anything in its volume changes (ENG-REN-058).
+    pub edit_mode: bool,
     /// The simulated seconds vegetation has swayed for, wrapped at [`crate::WIND_PERIOD`].
     pub(crate) wind_seconds: f64,
     pub(crate) frame: FrameInputs,
@@ -393,6 +396,7 @@ impl Scene {
             exposure_bias: 0.0,
             frame_seconds: 0.0,
             simulated_seconds: 0.0,
+            edit_mode: false,
             wind_seconds: 0.0,
             frame: FrameInputs::default(),
             latches: Latches::default(),

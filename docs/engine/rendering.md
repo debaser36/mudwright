@@ -126,7 +126,7 @@ Custom materials are registered at startup like other registries (ENG-ARCH, Thre
 
 Meshes flagged as **vegetation** sway in the wind: their vertex shader bends them by a global wind direction and strength, which is a weather parameter (see Sky and weather), weighted per vertex so trunks stay still and leaves move most. Foliage uses alpha-masked materials. Dense grass scattered across the ground belongs to the terrain spec, which owns the ground.
 
-The sway weight comes from a vertex color channel, or from height above the mesh's origin when the source has none. Sway is computed in the vertex shader of every pass that draws the mesh, including the prepass and shadows, so shadows sway with the leaves, and it writes motion vectors.
+A mesh is flagged by its import setting `vegetation` (ENG-ASSET, Import settings), so one import rule can flag a whole asset pack. The sway weight comes from the red channel of the source's vertex colors, or, for a primitive without vertex colors, from its height above the mesh's origin as a share of the mesh's height. Sway is computed in the vertex shader of every pass that draws the mesh, including the prepass and shadows, so shadows sway with the leaves, and it writes motion vectors.
 
 ### Lighting
 
@@ -291,7 +291,7 @@ Render registers three asset kinds with the assets crate (ENG-ASSET, Asset kinds
 | Kind | Cooked form | Placeholder |
 | --- | --- | --- |
 | Texture | Block-compressed mip chain; the base part holds the levels of 128×128 texels and smaller, each finer level is a detail part (see Texture residency and VRAM). | A magenta and black checkerboard. |
-| Mesh | Vertex and index data per level of detail, bounds, texel density, the lights the source defines (`KHR_lights_punctual`, ADR-0018), and, for skinned meshes, bone weights and the skeleton's bind pose. | A 0.5 m checkered cube. |
+| Mesh | Vertex and index data per level of detail, with a vegetation mesh's sway weights, bounds, texel density, the lights the source defines (`KHR_lights_punctual`, ADR-0018), and, for skinned meshes, bone weights and the skeleton's bind pose. | A 0.5 m checkered cube. |
 | Material | Material type (standard or a custom material), parameters, and texture references. | The standard material with the checkerboard texture. |
 
 A glTF or GLB file cooks to one mesh, its file-level asset: the nodes of its default scene with their transforms, the triangle primitives of their meshes, its `KHR_lights_punctual` point and spot lights, and the skin its meshes use. A file whose meshes use more than one skin fails the cook. A primitive's name, which hidden parts use, is its glTF mesh's name, with `_<n>` added for the n-th primitive after the first. Primitives that aren't triangle lists, and directional lights, are left out with a warning. A light without a range gets the distance at which its reach falls to 0.1, and an imported light casts no shadows; a light that must is placed as a scenery item (ADR-0018).

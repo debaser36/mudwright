@@ -1,6 +1,7 @@
 // The main view's prepass and opaque shading (ENG-REN, Frame and passes, Materials, Lighting).
 // Both passes share one vertex shader, whose position is invariant, so opaque shading finds
-// exactly the depth the prepass wrote. The cluster constants match crate::cluster.
+// exactly the depth the prepass wrote. The cluster constants match crate::cluster. sway.wgsl
+// comes before this file.
 
 const PI: f32 = 3.14159265;
 const TILES_X: u32 = 16u;
@@ -14,6 +15,10 @@ const MAX_VOLUMES: u32 = 4u;
 const MARGIN: f32 = 1.0;
 // Where a cluster's decal indices start among its index slots.
 const DECALS_AT: u32 = 64u;
+// How much wetness 1 darkens a dielectric's base color, and the roughness it lowers a surface
+// to at most (ENG-REN, Sky and weather).
+const WET_DARKENING: f32 = 0.4;
+const WET_ROUGHNESS: f32 = 0.2;
 
 struct Frame {
     view_proj: mat4x4<f32>,
@@ -34,8 +39,12 @@ struct Frame {
     lights: u32,
     // 1 shades with every light in view instead of the cluster's (test hook of ENG-REN-002).
     all_lights: u32,
-    _pad0: u32,
-    _pad1: u32,
+    // The weather's wetness, which interior volumes keep out.
+    wetness: f32,
+    _pad: u32,
+    // The wind that vegetation sways in, as sway() takes it, this frame and the previous one.
+    wind: vec4<f32>,
+    previous_wind: vec4<f32>,
 }
 
 struct DrawData {
@@ -139,17 +148,21 @@ fn vertex(
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) weight: f32,
     @builtin(instance_index) draw: u32,
 ) -> Varyings {
     let d = draws[draw];
-    let world = d.model * vec4<f32>(position, 1.0);
+    let placed = (d.model * vec4<f32>(position, 1.0)).xyz;
+    let world = vec4<f32>(sway(placed, d.model[3].xyz, weight, frame.wind), 1.0);
+    let before = (d.previous * vec4<f32>(position, 1.0)).xyz;
+    let previous = sway(before, d.previous[3].xyz, weight, frame.previous_wind);
     var out: Varyings;
     out.clip = frame.view_proj * world;
     out.world = world.xyz;
     out.normal = (d.normal * vec4<f32>(normal, 0.0)).xyz;
     out.uv = uv;
     out.current = out.clip;
-    out.previous = frame.previous_view_proj * (d.previous * vec4<f32>(position, 1.0));
+    out.previous = frame.previous_view_proj * vec4<f32>(previous, 1.0);
     out.draw = draw;
     return out;
 }
@@ -338,6 +351,8 @@ struct Interior {
     ambient: vec3<f32>,
     // The factor on the directional light.
     directional: f32,
+    // How dry surfaces stay: 1 inside a volume.
+    dryness: f32,
 }
 
 // The blend of the cluster's volumes at a point: the volumes containing it apply by rising
@@ -364,7 +379,7 @@ fn interior(cluster: u32, p: vec3<f32>) -> Interior {
         weight[at] = w;
         found += 1u;
     }
-    var out = Interior(1.0, vec3<f32>(0.0), 1.0);
+    var out = Interior(1.0, vec3<f32>(0.0), 1.0, 0.0);
     for (var i = 0u; i < found; i++) {
         let v = volumes[index[i]];
         let w = weight[i];
@@ -372,6 +387,7 @@ fn interior(cluster: u32, p: vec3<f32>) -> Interior {
         out.sky *= keep;
         out.ambient = out.ambient * keep + v.ambient.rgb * w;
         out.directional = out.directional * keep + v.half.w * w;
+        out.dryness = out.dryness * keep + w;
     }
     return out;
 }
@@ -425,11 +441,13 @@ fn shade(in: Varyings) -> @location(0) vec4<f32> {
             surface = apply_decal(indices[cluster * STRIDE + DECALS_AT + i], in.world, surface);
         }
     }
-    let base = surface.base;
-    let roughness = clamp(surface.roughness, 0.03, 1.0);
+    let inside = interior(cluster, in.world);
+    let wet = clamp(frame.wetness, 0.0, 1.0) * (1.0 - inside.dryness);
+    let base = surface.base * (1.0 - WET_DARKENING * wet * (1.0 - metallic));
+    let glossy = mix(surface.roughness, min(surface.roughness, WET_ROUGHNESS), wet);
+    let roughness = clamp(glossy, 0.03, 1.0);
     let n = surface.n;
 
-    let inside = interior(cluster, in.world);
     let ambient = frame.ambient.rgb * inside.sky + inside.ambient;
 
     var color = d.emissive.rgb;

@@ -351,6 +351,8 @@ pub struct Scene {
     /// The simulated time in seconds since the previous frame, which run-time decals fade
     /// over: zero in frames of states that run no ticks.
     pub simulated_seconds: f32,
+    /// The simulated seconds vegetation has swayed for, wrapped at [`crate::WIND_PERIOD`].
+    pub(crate) wind_seconds: f64,
     pub(crate) frame: FrameInputs,
     pub(crate) latches: Latches,
     /// Areas already warned about for too many lights in view (ENG-REN-044).
@@ -388,6 +390,7 @@ impl Scene {
             exposure_bias: 0.0,
             frame_seconds: 0.0,
             simulated_seconds: 0.0,
+            wind_seconds: 0.0,
             frame: FrameInputs::default(),
             latches: Latches::default(),
             light_areas_warned: Vec::new(),

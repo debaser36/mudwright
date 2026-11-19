@@ -29,6 +29,9 @@ const UNIFORM_TOLERANCE: f32 = 1e-5;
 pub struct Imported {
     /// The mesh.
     pub mesh: MeshData,
+    /// Per primitive of the mesh, whether its source has vertex colors, whose red channel is
+    /// in its vertices' sway weights.
+    pub colored: Vec<bool>,
     /// The external buffer files it read, relative to the content root.
     pub other_files: Vec<PathBuf>,
     /// Warnings about the source.
@@ -71,7 +74,7 @@ pub fn import(
         buffers.push(data);
     }
     let g = Gltf { doc: &doc, buffers };
-    Importer::new(&g, &mut out.warnings)?.run(&mut out.mesh)?;
+    out.colored = Importer::new(&g, &mut out.warnings)?.run(&mut out.mesh)?;
     Ok(out)
 }
 
@@ -236,6 +239,8 @@ struct Importer<'a, 'w> {
     levels: BTreeMap<usize, Vec<usize>>,
     /// The skin the mesh uses, and its joints' new bone indices.
     skin: Option<(usize, BTreeMap<usize, u16>)>,
+    /// Per primitive added, whether its source has vertex colors.
+    colored: Vec<bool>,
 }
 
 impl<'a, 'w> Importer<'a, 'w> {
@@ -272,6 +277,7 @@ impl<'a, 'w> Importer<'a, 'w> {
             coarser: BTreeMap::new(),
             levels: BTreeMap::new(),
             skin: None,
+            colored: Vec::new(),
         };
         importer.find_levels()?;
         Ok(importer)
@@ -322,7 +328,8 @@ impl<'a, 'w> Importer<'a, 'w> {
         Ok(())
     }
 
-    fn run(mut self, mesh: &mut MeshData) -> Result<(), String> {
+    /// Imports the mesh and returns, per primitive, whether its source has vertex colors.
+    fn run(mut self, mesh: &mut MeshData) -> Result<Vec<bool>, String> {
         let doc = self.g.doc;
         let nodes = array(doc, "nodes");
         let roots: Vec<usize> =
@@ -387,7 +394,7 @@ impl<'a, 'w> Importer<'a, 'w> {
         self.bones(mesh)?;
         super::simplify::generate_levels(mesh, self.warnings);
         bounds_and_density(mesh);
-        Ok(())
+        Ok(self.colored)
     }
 
     /// Finds the one skin the scene's mesh nodes use and orders its joints parents first.
@@ -555,6 +562,11 @@ impl<'a, 'w> Importer<'a, 'w> {
                 "" => name(node),
                 n => n,
             };
+            self.colored.push(
+                prim.get("attributes")
+                    .and_then(|a| a.get("COLOR_0"))
+                    .is_some(),
+            );
             mesh.primitives.push(Primitive {
                 name: if k == 0 {
                     mesh_name.to_owned()
@@ -641,6 +653,14 @@ impl<'a, 'w> Importer<'a, 'w> {
             short(&uv, 2, "TEXCOORD_0")?;
             for (v, out) in vertices.iter_mut().enumerate() {
                 out.uv = Vec2::new(uv[v * 2] as f32, uv[v * 2 + 1] as f32);
+            }
+        }
+        if let Some(a) = attr("COLOR_0") {
+            let (c, comps) = self.g.accessor(a)?;
+            let comps = comps.max(1);
+            short(&c, comps, "COLOR_0")?;
+            for (v, out) in vertices.iter_mut().enumerate() {
+                out.sway = (c[v * comps] as f32).clamp(0.0, 1.0);
             }
         }
         if skinned {

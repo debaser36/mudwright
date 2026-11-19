@@ -711,3 +711,87 @@ fn a_300_triangle_mesh_gets_no_generated_levels() {
     assert_eq!(triangles.len(), 3, "{triangles:?}");
     assert_eq!(triangles[0], 500);
 }
+
+/// A tree: a trunk strip from the ground to 4 m without vertex colors, and leaves from 3 m to
+/// 5 m whose vertex colors' red channel rises from 0.25 to 1.
+fn tree() -> Builder {
+    let mut b = Builder::new();
+    let trunk_at = [0.0, 0.0, 4.0, 4.0].map(|y| Vec3::new(0.0, y, 0.0));
+    let trunk_at = [
+        trunk_at[0] + Vec3::X * -0.1,
+        trunk_at[1] + Vec3::X * 0.1,
+        trunk_at[2] + Vec3::X * 0.1,
+        trunk_at[3] + Vec3::X * -0.1,
+    ];
+    let trunk = b.primitive(&trunk_at, &[0, 1, 2, 0, 2, 3]);
+    let leaves_at = [
+        Vec3::new(-1.0, 3.0, 0.0),
+        Vec3::new(1.0, 3.0, 0.0),
+        Vec3::new(1.0, 5.0, 0.0),
+        Vec3::new(-1.0, 5.0, 0.0),
+    ];
+    let mut leaves = b.primitive(&leaves_at, &[0, 1, 2, 0, 2, 3]);
+    let colors: Vec<f32> = [0.25, 0.5, 1.0, 0.75]
+        .iter()
+        .flat_map(|&r| [r, 0.0, 0.0, 1.0])
+        .collect();
+    leaves["attributes"]["COLOR_0"] = json!(b.floats(&colors, "VEC4", 4));
+    let m = b.mesh("Tree", vec![trunk, leaves]);
+    b.node(json!({"name": "Tree", "mesh": m}), true);
+    b
+}
+
+/// The sway weights of a cooked mesh's primitive.
+fn sway_of(mesh: &MeshData, primitive: usize) -> Vec<f32> {
+    mesh.primitives[primitive].levels[0]
+        .vertices
+        .iter()
+        .map(|v| v.sway)
+        .collect()
+}
+
+// req: ENG-REN-037
+#[test]
+fn a_vegetation_mesh_sways_by_its_vertex_colors_or_else_by_height() {
+    let dir = Dir::new();
+    let b = tree();
+    dir.write("models/tree.gltf", &b.gltf("tree.bin"));
+    dir.write("models/tree.bin", &b.bin);
+
+    // Not flagged: nothing sways, vertex colors or not.
+    let report = dir.cook();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let still = cooked(&report, "tree.gltf");
+    assert!(
+        still
+            .primitives
+            .iter()
+            .all(|p| p.levels[0].vertices.iter().all(|v| v.sway == 0.0))
+    );
+
+    // Flagged by an import rule: the leaves sway by their colors' red channel, the trunk by
+    // its height as a share of the tree's 5 m, so its base stays still.
+    dir.write(
+        "models/import-rules.toml",
+        b"[[rule]]\nfiles = \"tree.*\"\nvegetation = true\n",
+    );
+    let report = dir.cook();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let tree = cooked(&report, "tree.gltf");
+    assert_eq!(sway_of(&tree, 0), vec![0.0, 0.0, 0.8, 0.8]);
+    assert_eq!(sway_of(&tree, 1), vec![0.25, 0.5, 1.0, 0.75]);
+    assert_eq!(MeshData::decode(&tree.encode()).unwrap(), tree);
+
+    // A value that isn't true or false fails the cook.
+    dir.write(
+        "models/import-rules.toml",
+        b"[[rule]]\nfiles = \"tree.*\"\nvegetation = \"yes\"\n",
+    );
+    let report = dir.cook();
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    assert!(
+        report.errors[0].contains("vegetation"),
+        "{:?}",
+        report.errors
+    );
+}

@@ -12,7 +12,9 @@
 //! Shading darkens the directional light and the shadowed local lights by their shadow maps
 //! (see [`crate::shadow::pass`]). Before lighting, it applies the decals of the pixel's
 //! cluster to the surface's base color, normal, and roughness, unless its material opts out
-//! (ENG-REN, Decals). Until the sky's ambient model exists, sky ambient is a fixed share of
+//! (ENG-REN, Decals). The weather's wetness then darkens and glosses it, faded out by the
+//! interior volumes like their ambient. Vegetation sways in the vertex shader, which both passes
+//! and the shadow maps share (`shaders/sway.wgsl`). Until the sky's ambient model exists, sky ambient is a fixed share of
 //! the directional light. Blended materials
 //! wait for the transparent pass, and skinned instances draw in their
 //! bind pose until these passes draw the skinning pass's output.
@@ -43,13 +45,17 @@ pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth3
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
-const SHADER: &str = include_str!("shaders/opaque.wgsl");
-const FRAME_BYTES: u64 = 4 * 64 + 6 * 16;
+const SHADER: &str = concat!(
+    include_str!("shaders/sway.wgsl"),
+    include_str!("shaders/opaque.wgsl")
+);
+const FRAME_BYTES: u64 = 4 * 64 + 8 * 16;
 const DRAW_BYTES: u64 = 3 * 64 + 3 * 16;
 const LIGHT_BYTES: u64 = 64;
 const VOLUME_BYTES: u64 = 64;
 const DECAL_BYTES: u64 = 64 + 5 * 16;
-const VERTEX_BYTES: u64 = 32;
+/// A vertex in a mesh's vertex buffer: position, normal, texture coordinates, sway weight.
+pub(crate) const VERTEX_BYTES: u64 = 36;
 /// The draw buffer's first capacity, in draws; it doubles when a frame needs more.
 const FIRST_DRAWS: u64 = 1024;
 
@@ -114,6 +120,8 @@ pub(crate) struct OpaquePass {
     /// The transforms instances were drawn with last frame.
     previous: HashMap<InstanceHandle, Affine3A>,
     previous_view_proj: Option<Mat4>,
+    /// The wind vegetation swayed in last frame.
+    previous_wind: Option<[f32; 4]>,
     recorded: Vec<Recorded>,
     bind_group: Option<wgpu::BindGroup>,
     all_lights: bool,
@@ -246,7 +254,7 @@ impl OpaquePass {
                         array_stride: VERTEX_BYTES,
                         step_mode: wgpu::VertexStepMode::Vertex,
                         attributes: &wgpu::vertex_attr_array![
-                            0 => Float32x3, 1 => Float32x3, 2 => Float32x2
+                            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32
                         ],
                     })],
                 },
@@ -307,6 +315,7 @@ impl OpaquePass {
             meshes: HashMap::new(),
             previous: HashMap::new(),
             previous_view_proj: None,
+            previous_wind: None,
             recorded: Vec::new(),
             bind_group: None,
             all_lights: false,
@@ -391,6 +400,12 @@ impl OpaquePass {
             _ => view_proj,
         };
         self.previous_view_proj = Some(view_proj);
+        let wind = wind(prepared);
+        let previous_wind = match self.previous_wind {
+            Some(w) if !camera.cut => w,
+            _ => wind,
+        };
+        self.previous_wind = Some(wind);
 
         let draws = self.gather_draws(scene, prepared);
         let needed = (draws.len() as u64).max(1) * DRAW_BYTES;
@@ -425,10 +440,12 @@ impl OpaquePass {
             &[
                 u32::try_from(light_count).unwrap_or(0),
                 u32::from(self.all_lights),
-                0,
+                prepared.weather.wetness.to_bits(),
                 0,
             ],
         );
+        push(&mut frame, &wind);
+        push(&mut frame, &previous_wind);
         gpu.queue().write_buffer(&self.frame.buffer, 0, &frame);
 
         let (headers, indices) = clusters.assignment();
@@ -680,6 +697,20 @@ fn push_vertex(out: &mut Vec<u8>, v: &Vertex) {
     push(out, &v.position.to_array());
     push(out, &v.normal.to_array());
     push(out, &v.uv.to_array());
+    push(out, &[v.sway]);
+}
+
+/// The wind as the sway shader takes it: the horizontal direction as world x and z, the
+/// strength, and the sway clock (`shaders/sway.wgsl`).
+pub(crate) fn wind(prepared: &Prepared) -> [f32; 4] {
+    let w = &prepared.weather;
+    let direction = Vec3::new(w.wind_direction.x, 0.0, w.wind_direction.z).normalize_or_zero();
+    [
+        direction.x,
+        direction.z,
+        w.wind_strength.max(0.0),
+        prepared.wind_seconds,
+    ]
 }
 
 /// The decals in view, in the order of the cluster assignment's inputs, as shading reads them:
@@ -795,3 +826,5 @@ fn gather_volumes(scene: &Scene, prepared: &Prepared) -> Vec<u8> {
 mod tests;
 #[cfg(test)]
 mod volume_tests;
+#[cfg(test)]
+mod weather_tests;

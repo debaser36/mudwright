@@ -142,7 +142,7 @@ fn a_volume_can_switch_the_directional_light_off() {
     assert_eq!(scene.interior_at(Vec3::new(9.0, 0.0, 0.0)).directional, 1.0);
 }
 
-// Groundwork for ENG-REN-077: tagged once the GPU passes draw it.
+// req: ENG-REN-077
 #[test]
 fn surfaces_inside_a_volume_stay_dry_at_any_wetness() {
     let mut scene = Scene::new();

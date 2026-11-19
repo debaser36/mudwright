@@ -33,6 +33,9 @@ pub const MAX_SKINNED: usize = 256;
 pub const DEFAULT_DRAW_RADII: f32 = 150.0;
 /// The default maximum draw distance's lower bound in meters (ENG-REN-086).
 pub const MIN_DEFAULT_DRAW_DISTANCE: f32 = 30.0;
+/// The period in seconds after which vegetation's sway repeats and its clock wraps; its
+/// oscillations complete whole cycles in it (`shaders/sway.wgsl`).
+pub const WIND_PERIOD: f64 = 400.0;
 
 /// An object's maximum draw distance: its own or the default for its bounding radius, scaled
 /// by the draw distance setting, and never beyond the region's view distance (ENG-REN-055,
@@ -122,6 +125,9 @@ pub struct Prepared {
     pub sky: SkyState,
     /// The weather parameters.
     pub weather: Weather,
+    /// The simulated seconds vegetation has swayed for, wrapped at [`WIND_PERIOD`], so a
+    /// paused game's vegetation holds still.
+    pub wind_seconds: f32,
     /// Skinned instances some pass draws skinned, in the scene's order.
     pub skinned: Vec<SkinnedInstance>,
     /// The frame's interpolation factor, which blends the skinned instances' tick poses.
@@ -207,6 +213,8 @@ impl Scene {
     /// frame's per-frame inputs.
     pub fn prepare(&mut self, aspect: f32, settings: &GraphicsSettings) -> Prepared {
         let frame = std::mem::take(&mut self.frame);
+        self.wind_seconds =
+            (self.wind_seconds + f64::from(self.simulated_seconds.max(0.0))) % WIND_PERIOD;
         let mut out = Prepared {
             particles: frame.particles,
             ribbons: frame.ribbons,
@@ -214,6 +222,7 @@ impl Scene {
             warnings: frame.warnings,
             sky: self.sky.state(self.time),
             weather: self.weather,
+            wind_seconds: self.wind_seconds as f32,
             interpolation: self.interpolation,
             ..Prepared::default()
         };

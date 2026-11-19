@@ -23,13 +23,16 @@ pub use simplify::{LEVEL_SHARES, MAX_LEVEL_STEP, MIN_LEVEL_TRIANGLES, MIN_SOURCE
 /// The asset kind's name.
 pub const MESH_KIND: &str = "mesh";
 /// The cook function's version: bumped when the cooked form or the import changes.
-pub const MESH_COOK_VERSION: u32 = 2;
+pub const MESH_COOK_VERSION: u32 = 3;
 /// The most bones a skeleton has (ENG-REN-056).
 pub const MAX_BONES: usize = 256;
 /// The most bones that influence a vertex (ENG-REN-048).
 pub const MAX_INFLUENCES: usize = 4;
 /// The edge length of the placeholder cube in meters (ENG-REN, Asset kinds).
 pub const PLACEHOLDER_SIDE: f32 = 0.5;
+/// The mesh import setting that flags a mesh as vegetation, which sways in the wind
+/// (ENG-REN, Materials).
+pub const VEGETATION_SETTING: &str = "vegetation";
 
 /// One vertex of a level of detail, in its node's space.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -44,6 +47,9 @@ pub struct Vertex {
     pub joints: [u16; MAX_INFLUENCES],
     /// Their weights, strongest first, summing to 1 in a skinned mesh; unused slots are 0.
     pub weights: [f32; MAX_INFLUENCES],
+    /// How far it sways in the wind, in `[0, 1]`: 0 for a mesh that isn't vegetation
+    /// (ENG-REN, Materials).
+    pub sway: f32,
 }
 
 /// One level of detail of a primitive: an indexed triangle list.
@@ -214,6 +220,42 @@ impl MeshData {
             .collect()
     }
 
+    /// Makes the mesh vegetation: a primitive whose source has vertex colors keeps their red
+    /// channel as its sway weights, and the others get their height above the mesh's origin
+    /// as a share of the mesh's top, so a trunk standing on the origin stays still at its base.
+    /// `colored` tells, per primitive, whether its source has vertex colors. Needs the bounds.
+    pub fn make_vegetation(&mut self, colored: &[bool]) {
+        let top = self.bounds_max.y;
+        for (i, p) in self.primitives.iter_mut().enumerate() {
+            if colored.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let mut transform = Affine3A::IDENTITY;
+            let mut at = (!p.skinned).then_some(p.node);
+            while let Some(n) = at.and_then(|n| self.nodes.get(n as usize)) {
+                transform = n.local() * transform;
+                at = n.parent;
+            }
+            for v in p.levels.iter_mut().flat_map(|l| &mut l.vertices) {
+                let height = transform.transform_point3(v.position).y;
+                v.sway = if top > 0.0 {
+                    (height / top).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+        }
+    }
+
+    /// Makes every vertex stay still in the wind.
+    pub fn clear_sway(&mut self) {
+        for p in &mut self.primitives {
+            for v in p.levels.iter_mut().flat_map(|l| &mut l.vertices) {
+                v.sway = 0.0;
+            }
+        }
+    }
+
     /// The cooked bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer(Vec::new());
@@ -244,6 +286,7 @@ impl MeshData {
                     for x in v.weights {
                         w.f32(x);
                     }
+                    w.f32(v.sway);
                 }
                 w.len(level.indices.len());
                 for &i in &level.indices {
@@ -376,6 +419,7 @@ impl MeshData {
                         uv,
                         joints,
                         weights,
+                        sway: r.f32()?,
                     });
                 }
                 for _ in 0..r.len()? {
@@ -446,7 +490,18 @@ impl MeshData {
 /// crate. A failed mesh has a placeholder (ENG-REN, Asset kinds).
 pub fn mesh_kind() -> AssetKind {
     let cook: CookFn = Box::new(|input, read| {
-        let imported = gltf::import(input.bytes, input.file, read)?;
+        let vegetation = match input.settings.get(VEGETATION_SETTING) {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or("the `vegetation` import setting must be true or false")?,
+        };
+        let mut imported = gltf::import(input.bytes, input.file, read)?;
+        if vegetation {
+            imported.mesh.make_vegetation(&imported.colored);
+        } else {
+            imported.mesh.clear_sway();
+        }
         Ok(CookOutput {
             assets: vec![CookedPart {
                 sub_asset: None,
@@ -465,7 +520,11 @@ pub fn mesh_kind() -> AssetKind {
         name: MESH_KIND.to_owned(),
         extensions: vec!["gltf".to_owned(), "glb".to_owned()],
         cook_version: MESH_COOK_VERSION,
-        settings: Default::default(),
+        settings: [(
+            VEGETATION_SETTING.to_owned(),
+            mudwright_assets::Setting::Boolean(false),
+        )]
+        .into(),
         cook,
         load: Some(load),
         placeholder: true,

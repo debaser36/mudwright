@@ -34,13 +34,17 @@ const NEAR: f32 = 0.05;
 const MAX_SPOT_FOV: f32 = 170.0 * std::f32::consts::PI / 180.0;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SHADER: &str = include_str!("../shaders/shadow.wgsl");
-const DRAW_BYTES: u64 = 2 * 64 + 16;
+const SHADER: &str = concat!(
+    include_str!("../shaders/sway.wgsl"),
+    include_str!("../shaders/shadow.wgsl")
+);
+const DRAW_BYTES: u64 = 2 * 64 + 2 * 16;
 const LOCAL_MATRICES: usize = 6 * MAX_SHADOWED_LIGHTS as usize;
 /// The uniform that shading reads: 4 cascade and 24 local matrices, then 4 vectors.
 const UNIFORM_BYTES: u64 = (4 + LOCAL_MATRICES as u64) * 64 + 4 * 16;
 const FIRST_DRAWS: u64 = 1024;
-const VERTEX_BYTES: u64 = 32;
+/// Where a vertex's sway weight sits in a mesh's vertex buffer.
+const SWAY_OFFSET: u64 = 32;
 
 /// The view direction and up vector of each cube face, in the order shading picks them:
 /// +X, -X, +Y, -Y, +Z, -Z.
@@ -138,6 +142,8 @@ pub(crate) struct ShadowPass {
     slots: Vec<LightHandle>,
     records: Vec<Recorded>,
     views: Vec<View>,
+    /// The wind vegetation sways in this frame, as the sway shader takes it.
+    wind: [f32; 4],
 }
 
 impl std::fmt::Debug for ShadowPass {
@@ -269,13 +275,20 @@ impl ShadowPass {
                 entry_point: Some("vertex"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: VERTEX_BYTES,
+                    array_stride: crate::opaque::VERTEX_BYTES,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[wgpu::VertexAttribute {
-                        format: wgpu::VertexFormat::Float32x3,
-                        offset: 0,
-                        shader_location: 0,
-                    }],
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32,
+                            offset: SWAY_OFFSET,
+                            shader_location: 1,
+                        },
+                    ],
                 })],
             },
             primitive: wgpu::PrimitiveState::default(),
@@ -319,6 +332,7 @@ impl ShadowPass {
             slots: Vec::new(),
             records: Vec::new(),
             views: Vec::new(),
+            wind: [0.0; 4],
         }
     }
 
@@ -398,6 +412,7 @@ impl ShadowPass {
         opaque: &OpaquePass,
         settings: &GraphicsSettings,
     ) {
+        self.wind = crate::opaque::wind(prepared);
         let cascade_count = settings.shadow_cascades.clamp(1, 4);
         let local = settings.shadowed_local_lights.min(MAX_SHADOWED_LIGHTS);
         let local_size = |size| if local == 0 { 1 } else { size };
@@ -559,6 +574,7 @@ impl ShadowPass {
             push(bytes, &Mat4::from(r.transform * r.node).to_cols_array());
             push(bytes, &view_proj.to_cols_array());
             push(bytes, &[alpha, r.cutoff, 0.0, 0.0]);
+            push(bytes, &self.wind);
             self.records.push(r.recorded);
         }
         let end = u32::try_from(self.records.len()).unwrap_or(u32::MAX);

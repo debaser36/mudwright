@@ -200,6 +200,7 @@ fn coat(character: &[Bone]) -> (Vec<Bone>, Vec<Vertex>) {
                 uv: Vec2::ZERO,
                 joints: [a, b, 0, 0],
                 weights: [1.0 - 0.5 * f, 0.5 * f, 0.0, 0.0],
+                sway: 0.0,
             });
         }
     }

@@ -6,11 +6,13 @@
 //! with post-processing, scenery blocks with their clusters, the assignment of lights,
 //! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
 //! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, custom
-//! material shaders, and the texture asset kind with its block-compressing cook.
+//! material shaders, the texture asset kind with its block-compressing cook, and the 2D pass
+//! with its draw lists and 2D images.
 
 pub mod bloom;
 pub mod cluster;
 pub mod custom;
+pub mod draw2d;
 pub mod exposure;
 pub mod frame;
 pub mod gpu;
@@ -46,6 +48,7 @@ pub use cluster::{
     ClusterOverflow, MAX_DECALS_PER_CLUSTER, MAX_LIGHTS_PER_CLUSTER, MAX_VOLUMES_PER_CLUSTER,
 };
 pub use custom::{CustomMaterialId, MaterialShader, ShaderError};
+pub use draw2d::{DrawList2d, Image2dFormat, Image2dHandle, Rect2d, Texture2d, Vertex2d};
 pub use exposure::{
     ADAPTATION_LOG2_MAX, ADAPTATION_LOG2_MIN, BRIGHTER_SECONDS, DARKER_SECONDS, EXPOSURE_KEY,
     Exposure, HISTOGRAM_BINS, HISTOGRAM_IGNORED, HISTOGRAM_LOG2_MAX, HISTOGRAM_LOG2_MIN,

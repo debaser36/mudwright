@@ -488,6 +488,11 @@ impl OpaquePass {
         self.maps.remove(gpu, h);
     }
 
+    /// The view of an uploaded texture, or of the checkerboard placeholder.
+    pub(crate) fn texture_view(&self, h: TextureHandle) -> &wgpu::TextureView {
+        self.maps.view(h)
+    }
+
     /// Uploads the frame's draws and lights and records the prepass and the teleported
     /// instances' reactive mask, binding the cluster assignment and the shadow maps for
     /// shading. `jitter` is TAA's sub-pixel offset in normalized device coordinates.

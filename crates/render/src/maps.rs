@@ -296,6 +296,13 @@ impl MaterialMaps {
         self.groups.insert(*set, group);
     }
 
+    /// The view of an uploaded texture, or of the checkerboard placeholder.
+    pub(crate) fn view(&self, h: TextureHandle) -> &wgpu::TextureView {
+        self.textures
+            .get(&h)
+            .map_or(&self.placeholder.view, |t| &t.view)
+    }
+
     /// The bind group of `set`, once prepared.
     pub(crate) fn group(&self, set: &TextureSet) -> Option<&wgpu::BindGroup> {
         self.groups.get(set)

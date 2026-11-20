@@ -48,7 +48,7 @@ Render keeps a retained scene: objects that persist between frames behind render
 | Particle batch | Per frame | Particles to draw this frame, with positions, sizes, colors, and a material. |
 | Ribbon batch | Per frame | Connected strips to draw this frame, such as trails, each a list of points with a width and a color per point, and a material (ADR-0022). |
 | Preview view | Per frame | A camera, a light setup, and up to 32 instances it shows. A request beyond the fourth in a frame is refused and logged as a warning; instances beyond the 32nd are dropped, the last submitted first, and a size above 512×512 is clamped to it, each with a warning. |
-| 2D draw list | Per frame | Textured quads, clip rectangles, and the textures they use. |
+| 2D draw list | Per frame | Textured triangles with vertex colors, such as quads and egui's meshes (ADR-0029), clip rectangles, and the textures they use: texture assets, preview views, and 2D images that their owner creates and updates in place, such as glyph atlas pages. |
 | Debug drawing | Per frame | Lines, boxes, spheres, and text in world space, for development tools. |
 
 Each frame, render-extract sends the interpolated world transforms of the instances that moved, and an instance marked as teleported is drawn at its current transform (ENG-ARCH-021) and writes no motion vectors. A carried entity has no world presence (ENG-ENT, Inventories and carrying), so its instances are removed like any other.

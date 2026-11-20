@@ -19,6 +19,10 @@
 //! TAA's resolve and post-processing (see [`crate::bloom`]); both follow their settings in the
 //! same way (ENG-REN-009).
 //!
+//! The 2D pass then draws the frame's 2D draw lists over the output texture, at the output
+//! size whatever the render scale (see [`crate::draw2d`]); a frame drawn without the world
+//! draws them too, over black.
+//!
 //! The scaling filters bilinearly for now; FSR 1's sharpening (ENG-REN, Presentation) replaces
 //! it in a later unit. Only the engine's neutral grading table exists until the sky's grading
 //! tables are textures, so a game's tables apply from then.
@@ -26,6 +30,8 @@
 use crate::bloom::{BLOOM_STRENGTH, BloomPass, BloomTargets};
 use crate::cluster::{ClusterInputs, ClusterPass};
 use crate::custom::{CustomMaterialId, MaterialShader, ShaderError};
+use crate::draw2d::pass::Pass2d;
+use crate::draw2d::{DrawList2d, Image2dFormat, Image2dHandle};
 use crate::exposure::pass::ExposurePass;
 use mudwright_core::math::Vec2;
 
@@ -115,6 +121,7 @@ pub struct Passes {
     smaa: SmaaPass,
     ssao: SsaoPass,
     bloom: BloomPass,
+    draw2d: Pass2d,
 }
 
 impl std::fmt::Debug for Passes {
@@ -223,6 +230,7 @@ impl Passes {
             smaa: SmaaPass::new(gpu),
             ssao: SsaoPass::new(gpu),
             bloom: BloomPass::new(gpu),
+            draw2d: Pass2d::new(gpu),
         }
     }
 
@@ -230,6 +238,7 @@ impl Passes {
     /// it for each skipped frame, before the next drawn one.
     pub fn skip_frame(&mut self) {
         self.taa.discard();
+        self.draw2d.clear();
     }
 
     /// The sizes of the last frame drawn; zero before the first.
@@ -265,12 +274,52 @@ impl Passes {
     /// in its place (ENG-REN-033).
     pub fn upload_texture(&mut self, gpu: &mut Gpu, texture: TextureHandle, data: &TextureData) {
         self.opaque.upload_texture(gpu, texture, data);
+        self.draw2d.forget_texture(texture);
     }
 
     /// Frees a texture once the frames in flight that use it have finished; materials still
     /// using it draw the placeholder in its slot.
     pub fn remove_texture(&mut self, gpu: &mut Gpu, texture: TextureHandle) {
         self.opaque.remove_texture(gpu, texture);
+        self.draw2d.forget_texture(texture);
+    }
+
+    /// Adds a 2D draw list to the next frame drawn, over the lists submitted before it. A
+    /// skipped frame drops its lists.
+    pub fn submit_2d(&mut self, list: DrawList2d) {
+        self.draw2d.submit(list);
+    }
+
+    /// Creates a 2D image of `width` by `height` texels, all zero, for 2D draw lists to
+    /// sample; `None` for a side of 0 or above the device's limit.
+    pub fn create_image_2d(
+        &mut self,
+        gpu: &mut Gpu,
+        width: u32,
+        height: u32,
+        format: Image2dFormat,
+    ) -> Option<Image2dHandle> {
+        self.draw2d.create_image(gpu, (width, height), format)
+    }
+
+    /// Writes `texels`, rows top to bottom in the image's format, into the part of a 2D image
+    /// at `origin` of `size`, from the next frame drawn. False, writing nothing, for a removed
+    /// image, a part outside it, or texels of the wrong length.
+    pub fn write_image_2d(
+        &mut self,
+        gpu: &mut Gpu,
+        image: Image2dHandle,
+        origin: (u32, u32),
+        size: (u32, u32),
+        texels: &[u8],
+    ) -> bool {
+        self.draw2d.write_image(gpu, image, origin, size, texels)
+    }
+
+    /// Frees a 2D image once the frames in flight that draw it have finished; later draws of
+    /// it draw nothing. False for a removed image.
+    pub fn remove_image_2d(&mut self, gpu: &mut Gpu, image: Image2dHandle) -> bool {
+        self.draw2d.remove_image(gpu, image)
     }
 
     /// Registers a custom material shader at startup and creates its pipelines (ENG-REN-008).
@@ -350,6 +399,7 @@ impl Passes {
         texture: usize,
     ) -> FrameStats {
         if output.0 == 0 || output.1 == 0 || texture >= OUTPUT_TEXTURES {
+            self.draw2d.clear();
             return self.stats();
         }
         let stats = FrameStats {
@@ -360,6 +410,7 @@ impl Passes {
             self.resize(gpu, stats);
         }
         let Some(targets) = &self.targets else {
+            self.draw2d.clear();
             return stats;
         };
 
@@ -501,6 +552,8 @@ impl Passes {
             &self.upscale,
             upscale,
         );
+        self.draw2d
+            .record(gpu, &mut encoder, &targets.outputs[texture], &self.opaque);
         gpu.submit_frame([encoder.finish()]);
         stats
     }
@@ -892,6 +945,8 @@ pub(crate) fn f16_bits(value: f32) -> u16 {
     sign | (((exponent as u32) << 10) + (mantissa >> 13)).min(0x7c00) as u16
 }
 
+#[cfg(test)]
+mod draw2d_tests;
 #[cfg(test)]
 mod lifetime_tests;
 #[cfg(test)]

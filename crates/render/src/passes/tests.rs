@@ -9,7 +9,7 @@ fn settings(render_scale: u8) -> GraphicsSettings {
 }
 
 /// Fills the 3D image with HDR colors from `color(x, y)`.
-fn fill_image(gpu: &Gpu, passes: &Passes, color: impl Fn(u32, u32) -> [f32; 3]) {
+pub(super) fn fill_image(gpu: &Gpu, passes: &Passes, color: impl Fn(u32, u32) -> [f32; 3]) {
     let image = passes.image().unwrap();
     let (width, height) = (image.width(), image.height());
     let mut data = Vec::with_capacity((width * height * 8) as usize);

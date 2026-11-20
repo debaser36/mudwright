@@ -951,7 +951,7 @@ fn target(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
 
 /// A prepass pipeline with fragment entry point `fragment` of `module`.
 fn prepass_pipeline(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     label: &str,
@@ -970,7 +970,7 @@ fn prepass_pipeline(
 
 /// An opaque shading pipeline with fragment entry point `fragment` of `module`.
 fn shade_pipeline(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     label: &str,
@@ -1000,7 +1000,7 @@ pub(crate) const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::Vertex
 /// depth with a greater test, tests it for equality without writing, or, `None`, leaves depth
 /// and culling off. With culling, `front_face` is the winding of front faces on screen.
 pub(crate) fn render_pipeline(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     (label, fragment): (&str, &str),

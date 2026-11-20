@@ -12,21 +12,31 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+pub(crate) use pipelines::Device;
+pub use pipelines::PipelineCacheState;
+
+mod pipelines;
 
 /// The most frames the GPU works on at once while the CPU prepares the next.
 pub const FRAMES_IN_FLIGHT: usize = 2;
 
 /// How render creates its GPU device.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuOptions {
     /// Turns on wgpu's and Vulkan's validation; for development builds and tests.
     pub validation: bool,
     /// Test hook: adapter selection fails as if no Vulkan device were present.
     pub fail_adapter: bool,
+    /// The directory of the pipeline cache file, in the cache directory (ADR-0016); `None`
+    /// runs without a pipeline cache.
+    pub pipeline_cache: Option<PathBuf>,
 }
 
 /// Why render has no GPU device: a fatal environment error (ENG-REN, Failures).
@@ -133,7 +143,7 @@ impl Shared {
 
 /// Render's GPU device, its memory count, and its frames in flight.
 pub struct Gpu {
-    device: wgpu::Device,
+    device: Device,
     queue: wgpu::Queue,
     adapter_name: String,
     shared: Arc<Shared>,
@@ -198,10 +208,13 @@ impl Gpu {
             apply_limit_buckets: false,
         }))
         .map_err(|e| GpuError::NoAdapter(e.to_string()))?;
-        let adapter_name = adapter.get_info().name;
+        let info = adapter.get_info();
+        let adapter_name = info.name.clone();
+        // The pipeline cache isn't required: without it, Boot compiles every pipeline.
+        let cache = adapter.features() & wgpu::Features::PIPELINE_CACHE;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("render"),
-            required_features: minimum_features(),
+            required_features: minimum_features() | cache,
             required_limits: minimum_limits(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
@@ -235,7 +248,7 @@ impl Gpu {
         }));
 
         Ok(Self {
-            device,
+            device: Device::new(device, &info, options.pipeline_cache.as_deref()),
             queue,
             adapter_name,
             shared,
@@ -284,6 +297,30 @@ impl Gpu {
     /// Resources released and not yet destroyed.
     pub fn pending_releases(&self) -> usize {
         self.released.len()
+    }
+
+    /// The pipelines render has created so far: at Boot, and for each reloaded shader
+    /// (ENG-REN-030).
+    pub fn pipelines_created(&self) -> u64 {
+        self.device.pipelines_created()
+    }
+
+    /// The time spent so far creating pipelines and compiling their shaders; read at the end
+    /// of Boot, it is Boot's pipeline creation time (ENG-REN-031).
+    pub fn pipeline_time(&self) -> Duration {
+        self.device.pipeline_time()
+    }
+
+    /// What became of the pipeline cache file when the device was created.
+    pub fn pipeline_cache(&self) -> PipelineCacheState {
+        self.device.cache_state()
+    }
+
+    /// Writes the pipeline cache to its file, for the next launch's Boot; call once Boot has
+    /// created every pipeline. False, with a warning logged, if there is no cache or writing
+    /// failed.
+    pub fn save_pipeline_cache(&self) -> bool {
+        self.device.save_cache()
     }
 
     /// Test hook for ENG-REN-034 and ENG-REN-069: loses the device.
@@ -370,7 +407,7 @@ impl Gpu {
     }
 
     /// The device, for recording commands and creating views, samplers, and pipelines.
-    pub(crate) fn device(&self) -> &wgpu::Device {
+    pub(crate) fn device(&self) -> &Device {
         &self.device
     }
 

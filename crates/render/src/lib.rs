@@ -59,7 +59,9 @@ pub use frame::{
     Particle, ParticleBatch, PreviewInstance, PreviewLight, PreviewRefused, PreviewView,
     RibbonBatch, RibbonPoint,
 };
-pub use gpu::{FRAMES_IN_FLIGHT, Gpu, GpuError, GpuFailure, GpuMemory, GpuOptions};
+pub use gpu::{
+    FRAMES_IN_FLIGHT, Gpu, GpuError, GpuFailure, GpuMemory, GpuOptions, PipelineCacheState,
+};
 pub use interior::{INTERIOR_MARGIN, InteriorBlend, blend_at, volume_weight};
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
 pub use material::{

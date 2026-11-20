@@ -139,7 +139,7 @@ impl SsaoPass {
 
     fn bind_group(
         &self,
-        device: &wgpu::Device,
+        device: &crate::gpu::Device,
         depth: &wgpu::Texture,
         input: &wgpu::Texture,
     ) -> wgpu::BindGroup {

@@ -39,12 +39,16 @@ fn capture_errors() {
 
 /// A device with validation on, its error lines captured.
 pub(crate) fn gpu() -> Gpu {
-    capture_errors();
-    Gpu::new(GpuOptions {
+    gpu_with(GpuOptions {
         validation: true,
         ..GpuOptions::default()
     })
-    .unwrap()
+}
+
+/// A device created with `options`, its error lines captured.
+pub(crate) fn gpu_with(options: GpuOptions) -> Gpu {
+    capture_errors();
+    Gpu::new(options).unwrap()
 }
 
 /// Removes and returns the captured error lines whose log target starts with `target`.

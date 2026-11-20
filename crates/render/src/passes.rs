@@ -665,7 +665,11 @@ impl Passes {
     }
 
     /// Upscaling's bind group, reading `source`.
-    fn upscale_bind_group(&self, device: &wgpu::Device, source: &GpuTexture) -> wgpu::BindGroup {
+    fn upscale_bind_group(
+        &self,
+        device: &crate::gpu::Device,
+        source: &GpuTexture,
+    ) -> wgpu::BindGroup {
         let view = source
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -757,7 +761,7 @@ impl Passes {
 /// Post-processing's bind group, reading `image` and `bloom`'s blur with the neutral grading
 /// table.
 fn post_bind_group(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     layout: &wgpu::BindGroupLayout,
     neutral: &GpuTexture,
     lut_sampler: &wgpu::Sampler,
@@ -868,7 +872,7 @@ fn neutral_table(gpu: &mut Gpu) -> GpuTexture {
 }
 
 pub(crate) fn fullscreen_pipeline(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     label: &str,
     source: &str,
     fragment: &str,
@@ -880,7 +884,7 @@ pub(crate) fn fullscreen_pipeline(
 
 /// A full-screen pipeline whose output is blended into its target with `blend`.
 pub(crate) fn fullscreen_pipeline_blended(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     label: &str,
     source: &str,
     fragment: &str,
@@ -977,5 +981,7 @@ pub(crate) fn f16_bits(value: f32) -> u16 {
 mod draw2d_tests;
 #[cfg(test)]
 mod lifetime_tests;
+#[cfg(test)]
+mod pipeline_tests;
 #[cfg(test)]
 mod tests;

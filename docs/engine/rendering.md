@@ -302,11 +302,11 @@ Color textures use BC7, normal maps BC5, and single-channel textures BC4; UI tex
 
 ### Shaders and pipelines
 
-Every pipeline (a compiled shader plus its fixed GPU state) that the engine's passes and the game's custom materials can need is created at Boot, on worker threads. The set is finite because the pass sequence and the material types are fixed after startup, so play never waits on a pipeline. It grows with every material type, alpha mode, and, if MSAA is built, sample count, which is why Boot creates the pipelines in parallel and the pipeline cache matters. The pipeline cache is stored in the cache directory (ADR-0016), so Boot after the first launch reads compiled pipelines instead of compiling them.
+Every pipeline (a compiled shader plus its fixed GPU state) that the engine's passes and the game's custom materials can need is created at Boot. The set is finite because the pass sequence and the material types are fixed after startup, so play never waits on a pipeline. It grows with every material type, alpha mode, and, if MSAA is built, sample count, which is why the pipeline cache matters; if creating them on one thread misses ENG-REN-031, Boot creates them in parallel on worker threads. Render counts the pipelines it creates and times their creation, shader compilation included; the time at the end of Boot is Boot's pipeline creation time. The pipeline cache is stored in the cache directory (ADR-0016), so Boot after the first launch reads compiled pipelines instead of compiling them.
 
 In development builds, a changed engine shader or custom material shader is recompiled and its pipelines recreated while running. A shader that fails to compile keeps its previous version and reports an error naming the file, line, and column (ENG-GOAL, Tooling goals). In release builds, shaders are compiled into the executable, and one that fails to compile is a bug.
 
-The pipeline cache is keyed by the GPU, driver version, and build, and a cache that doesn't match or fails to load is discarded and rebuilt.
+The pipeline cache is keyed by the GPU, driver version, and build (the engine's version and build profile), and a cache that doesn't match or fails to load is discarded and rebuilt. Render writes it once Boot has created every pipeline.
 
 ### Presentation
 
@@ -461,7 +461,7 @@ The message uses SDL's native message box (ENG-PLAT), since render can't draw. T
 - **ENG-REN-030** (MUST): After Boot, render creates no pipeline except when a shader is hot-reloaded.
   - Accept: Over the ENG-GOAL-003 run, render's pipeline-creation counter doesn't change after Boot ends.
 - **ENG-REN-031** (SHOULD): With the pipeline cache filled by an earlier run, creating all pipelines at Boot takes at most 1 s.
-  - Accept: On the reference machine, the per-phase timer for pipeline creation at Boot, after one earlier launch, reads at most 1 s on both OSes.
+  - Accept: On the reference machine, render's pipeline creation time at Boot (see Shaders and pipelines), after one earlier launch, reads at most 1 s on both OSes.
 - **ENG-REN-032** (MUST): In development builds, a changed shader is applied while running.
   - Accept: Editing a test custom material's shader changes the image within 2 s of saving the file.
 - **ENG-REN-068** (MUST): In development builds, a changed shader that fails to compile keeps its previous version and reports an error naming the file, line, and column.

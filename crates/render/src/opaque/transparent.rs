@@ -272,7 +272,7 @@ impl TransparentPass {
     /// A blended surface's pipeline with fragment entry point `fragment` of `module`.
     pub(super) fn surface_pipeline(
         &self,
-        device: &wgpu::Device,
+        device: &crate::gpu::Device,
         module: &wgpu::ShaderModule,
         fragment: &str,
     ) -> wgpu::RenderPipeline {
@@ -299,7 +299,7 @@ impl TransparentPass {
 }
 
 fn stream_group(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     layout: &wgpu::BindGroupLayout,
     streams: [&Stream; 2],
 ) -> wgpu::BindGroup {
@@ -324,7 +324,7 @@ fn stream_group(
 /// the 3D image, and keeps the greatest value in the reactive mask. A `mesh` pipeline reads the
 /// mesh's vertex buffer and culls back faces; a particle or ribbon pipeline reads neither.
 fn pipeline(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     (label, vertex, fragment): (&str, &str, &str),

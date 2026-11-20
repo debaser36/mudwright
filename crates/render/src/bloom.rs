@@ -175,7 +175,11 @@ impl BloomPass {
         }
     }
 
-    fn bind_group(&self, device: &wgpu::Device, source: &wgpu::TextureView) -> wgpu::BindGroup {
+    fn bind_group(
+        &self,
+        device: &crate::gpu::Device,
+        source: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bloom"),
             layout: &self.layout,
@@ -195,7 +199,7 @@ impl BloomPass {
     /// Records the chain down from `image`, the 3D image post-processing reads, and back up.
     pub(crate) fn record(
         &self,
-        device: &wgpu::Device,
+        device: &crate::gpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         targets: &BloomTargets,
         image: &wgpu::Texture,

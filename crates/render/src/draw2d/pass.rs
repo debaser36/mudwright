@@ -433,7 +433,7 @@ impl Pass2d {
 }
 
 fn texture_group(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
     view: &wgpu::TextureView,
@@ -456,7 +456,7 @@ fn texture_group(
 
 /// A pipeline blending premultiplied colors over the output, with fragment entry `fragment`.
 fn pipeline(
-    device: &wgpu::Device,
+    device: &crate::gpu::Device,
     layout: &wgpu::PipelineLayout,
     module: &wgpu::ShaderModule,
     fragment: &str,

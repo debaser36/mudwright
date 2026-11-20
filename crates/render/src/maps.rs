@@ -260,7 +260,7 @@ impl MaterialMaps {
     }
 
     /// Creates the bind group of `set` unless it exists.
-    pub(crate) fn prepare(&mut self, device: &wgpu::Device, set: &TextureSet) {
+    pub(crate) fn prepare(&mut self, device: &crate::gpu::Device, set: &TextureSet) {
         if self.groups.contains_key(set) {
             return;
         }

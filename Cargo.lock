@@ -536,6 +536,7 @@ dependencies = [
  "mudwright-core",
  "png",
  "serde_json",
+ "twox-hash",
  "wgpu",
 ]
 

@@ -1603,6 +1603,133 @@ mod saves {
         let shown = g.shown.borrow().clone().unwrap_or_default();
         assert!(shown.contains("`home`"), "{shown}");
     }
+
+    /// What render reports for its device-loss test hook (ENG-REN-034).
+    fn device_lost() -> String {
+        mudwright_render::GpuFailure::DeviceLost("test hook".to_owned()).to_string()
+    }
+
+    fn save_count(dir: &Dir) -> usize {
+        SaveStore::new(&dir.0, build(), 3).list().len()
+    }
+
+    /// The GPU fails in the harness's current state; returns the files written by then.
+    fn lose_device(h: &mut Harness, dir: &Dir) -> usize {
+        let exit = h
+            .session
+            .borrow_mut()
+            .gpu_failed(&device_lost(), &h.runner.states);
+        assert_eq!(exit.target(), Target::State(StateId::EXIT));
+        settle_writes(h);
+        save_count(dir)
+    }
+
+    // req: ENG-REN-034
+    #[test]
+    fn a_lost_device_in_play_writes_an_autosave_of_that_moment() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        let player = |h: &Harness| {
+            h.session
+                .borrow()
+                .regions()
+                .unwrap()
+                .streaming()
+                .player_entity()
+                .unwrap()
+        };
+        let at = Vec3::new(5.0, 0.0, 2.0);
+        let p = player(&h);
+        h.session
+            .borrow_mut()
+            .world
+            .teleport(p, Transform::from_translation(at));
+        h.frame();
+        let exit = h
+            .session
+            .borrow_mut()
+            .gpu_failed(&device_lost(), &h.runner.states);
+        assert_eq!(exit.target(), Target::State(StateId::EXIT));
+        // The world moves on after the loss; the autosave holds the moment of the loss.
+        h.session
+            .borrow_mut()
+            .world
+            .teleport(p, Transform::from_translation(Vec3::new(9.0, 0.0, 0.0)));
+        let outcomes = settle_writes(&mut h);
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        assert_eq!(outcomes[0].slot, Slot::Auto);
+        let path = outcomes[0].result.clone().unwrap();
+        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        h.frame();
+        h.runner.request(Request::to(StateId::MAIN_MENU, "test").0);
+        h.until(StateId::MAIN_MENU, 200);
+        load(&mut h, &path);
+        assert_eq!(h.session.borrow().focus_position(), at);
+        // Paused entered from Play writes one too.
+        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        h.frame();
+        assert_eq!(h.state(), StateId::PAUSED);
+        let before = save_count(&dir);
+        assert_eq!(lose_device(&mut h, &dir), before + 1);
+    }
+
+    // req: ENG-REN-034
+    #[test]
+    fn a_lost_device_outside_play_writes_no_save() {
+        let dir = Dir::new();
+        // Main menu.
+        let mut h = Harness::with_read_delay(&content(), 0.0, &[], &[], Duration::from_millis(30));
+        enable(&h, &dir);
+        assert_eq!(h.state(), StateId::MAIN_MENU);
+        assert_eq!(lose_device(&mut h, &dir), 0);
+        // Loading.
+        h.runner.request(
+            Request::to(StateId::LOADING, "test")
+                .0
+                .with_payload(crate::states::LoadTarget::NewGame),
+        );
+        h.frame();
+        assert_eq!(h.state(), StateId::LOADING);
+        let exit = h
+            .session
+            .borrow_mut()
+            .gpu_failed(&device_lost(), &h.runner.states);
+        assert_eq!(exit.target(), Target::State(StateId::EXIT));
+        assert!(!h.session.borrow().saves_pending());
+        assert!(h.session.borrow_mut().take_save_outcomes().is_empty());
+        h.until(StateId::PLAY, 500);
+        // A save from Play stands; Hold and Paused entered from Hold write none.
+        request(&h, Slot::Quick).unwrap();
+        settle_writes(&mut h);
+        assert_eq!(save_count(&dir), 1);
+        h.session
+            .borrow_mut()
+            .assets
+            .set_read_delay(Duration::from_secs(2));
+        h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
+        h.frame();
+        h.frame();
+        assert_eq!(h.state(), StateId::HOLD);
+        let exit = h
+            .session
+            .borrow_mut()
+            .gpu_failed(&device_lost(), &h.runner.states);
+        assert_eq!(exit.target(), Target::State(StateId::EXIT));
+        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        h.frame();
+        assert_eq!(h.state(), StateId::PAUSED);
+        assert_eq!(h.runner.states.resume_target(), Some(StateId::HOLD));
+        let exit = h
+            .session
+            .borrow_mut()
+            .gpu_failed(&device_lost(), &h.runner.states);
+        assert_eq!(exit.target(), Target::State(StateId::EXIT));
+        assert!(!h.session.borrow().saves_pending());
+        assert!(h.session.borrow_mut().take_save_outcomes().is_empty());
+        assert_eq!(save_count(&dir), 1);
+    }
 }
 
 mod exit_with_saves {
@@ -1665,6 +1792,64 @@ mod exit_with_saves {
             }
         }
         (exit, steps)
+    }
+
+    /// Applies a GPU failure's Exit request and runs Exit as the app does: Exit's fatal
+    /// errors are the ones its requests carried.
+    fn exit_after_gpu_failure(h: &mut Harness, problem: &str) -> (ExitLifecycle, Vec<ExitStep>) {
+        let request = h.session.borrow_mut().gpu_failed(problem, &h.runner.states);
+        h.runner.request(request);
+        h.frame();
+        assert_eq!(h.state(), StateId::EXIT);
+        let fatal: Vec<String> = h
+            .runner
+            .states
+            .exit_errors()
+            .iter()
+            .map(|e| e.0.clone())
+            .collect();
+        let mut exit = ExitLifecycle::enter(Instant::now(), fatal);
+        let mut steps = Vec::new();
+        for _ in 0..500 {
+            let pending = h.session.borrow().saves_pending();
+            let step = exit.step(pending, false);
+            steps.push(step.clone());
+            match step {
+                ExitStep::Done(_) => break,
+                ExitStep::Show(_) => exit.confirm(),
+                ExitStep::Wait => {}
+            }
+            h.frame();
+            if h.session.borrow().pool.pending() > 0 {
+                h.session.borrow_mut().pool.wait_for_results(1);
+            }
+        }
+        (exit, steps)
+    }
+
+    // req: ENG-REN-069, ENG-ARCH-027
+    #[test]
+    fn a_lost_device_shows_the_problem_and_exits_non_zero() {
+        let problem = mudwright_render::GpuFailure::DeviceLost("test hook".to_owned()).to_string();
+        // In Play, after the autosave is written; and in the main menu.
+        let dir = Dir::new();
+        let h = game(&dir);
+        let in_menu = Harness::new(&place("home", 0.0, "", "tex/a", ""), 0.0, &[], &[]);
+        for mut h in [h, in_menu] {
+            let (exit, steps) = exit_after_gpu_failure(&mut h, &problem);
+            let shown: Vec<_> = steps
+                .iter()
+                .filter_map(|s| match s {
+                    ExitStep::Show(r) => Some(r.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shown, [vec![ExitReport::Fatal(problem.clone())]]);
+            assert!(problem.contains("the GPU device was lost"));
+            assert!(!h.session.borrow().saves_pending());
+            assert!(matches!(steps.last(), Some(ExitStep::Done(c)) if *c != 0));
+            assert_ne!(exit.exit_code(), 0);
+        }
     }
 
     fn game(dir: &Dir) -> Harness {

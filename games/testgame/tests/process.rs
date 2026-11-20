@@ -138,7 +138,7 @@ fn a_clean_quit_leaves_every_line_in_the_log_file_once() {
     );
 }
 
-// req: ENG-CORE-053, ENG-PLAT-046
+// req: ENG-CORE-053, ENG-PLAT-046, ENG-ARCH-027
 #[test]
 fn a_failed_window_is_fatal_named_on_stderr_and_logged() {
     let dir = Dir::new("window");
@@ -302,7 +302,7 @@ fn exits_on_exit_hook_runs_before_the_engines_shutdown() {
     assert!(at("shutting down the platform") < at("shutting down the worker pool"));
 }
 
-// req: ENG-LOOP-048, ENG-ASSET-050
+// req: ENG-LOOP-048, ENG-ASSET-050, ENG-ARCH-027
 #[test]
 fn a_missing_required_package_is_fatal_naming_it() {
     let dir = Dir::new("package");

@@ -69,6 +69,7 @@ fn texture_bytes_count_every_level_layer_and_sample() {
 }
 
 // The adapter hook fails before any device exists, with a message naming the problem.
+// req: ENG-ARCH-027
 #[test]
 fn failed_adapter_selection_names_the_problem() {
     let err = Gpu::new(GpuOptions {

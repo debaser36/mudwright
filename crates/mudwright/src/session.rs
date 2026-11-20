@@ -361,6 +361,27 @@ impl Session {
         Ok(())
     }
 
+    /// A GPU failure render reported: a lost device, or a failed allocation other than for a
+    /// texture detail part (ENG-REN, Failures). In Play, and in Paused entered from Play, an
+    /// autosave of the current state is serialized now; in every other state none is, and the
+    /// last save stands. Returns the request that enters Exit with `problem` as its fatal
+    /// error; Exit waits for the autosave's write (ENG-LOOP, Exit).
+    pub fn gpu_failed(&mut self, problem: &str, states: &States) -> Request {
+        log::error!("{problem}");
+        let state = states.current();
+        let in_play = state == StateId::PLAY
+            || (state == StateId::PAUSED && states.resume_target() == Some(StateId::PLAY));
+        if in_play && self.regions.is_some() && !self.pending_load && !self.exiting {
+            // Pending saves are serialized first, so the autosave is the newest.
+            for slot in std::mem::take(&mut self.pending) {
+                self.serialize(slot);
+            }
+            self.serialize(Slot::Auto);
+            self.pump_writes();
+        }
+        crate::app::fatal(problem)
+    }
+
     /// Saves requested and not yet serialized.
     pub fn pending_saves(&self) -> &[Slot] {
         &self.pending

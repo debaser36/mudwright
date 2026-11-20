@@ -19,6 +19,8 @@ use crate::place::PLACE_KIND;
 pub const CHARACTER_KIND: &str = "character";
 /// The item kind's name.
 pub const ITEM_KIND: &str = "item";
+/// The field naming the mesh that a defining kind's entities draw.
+const MESH_FIELDS: [(&str, &str); 2] = [(CHARACTER_KIND, "body"), (ITEM_KIND, "mesh")];
 /// The slot kind's name.
 pub const SLOT_KIND: &str = "slot";
 /// Names that logic binds, which no unique entry may take as its ID (ENG-ENT, Entity
@@ -545,6 +547,16 @@ impl EntityKinds {
                 })
                 .unwrap_or_default();
             out.assets.insert((e.kind.clone(), e.id.clone()), paths);
+            // The mesh its entities draw (ENG-WORLD, Run-time spawns).
+            if let Some(mesh) = MESH_FIELDS
+                .iter()
+                .find(|(k, _)| *k == e.kind)
+                .and_then(|(_, f)| e.fields.get(f))
+                .and_then(Content::as_str)
+            {
+                out.meshes
+                    .insert((e.kind.clone(), e.id.clone()), mesh.to_owned());
+            }
             out.by_id
                 .entry(e.id.clone())
                 .or_default()
@@ -602,6 +614,8 @@ pub struct Definitions {
     uses: BTreeMap<String, Arc<ItemUse>>,
     /// Each defining entry's own asset paths.
     assets: BTreeMap<(String, String), Vec<String>>,
+    /// Each defining entry's mesh, by kind and ID.
+    meshes: BTreeMap<(String, String), String>,
     /// Each character entry's routine.
     routines: BTreeMap<String, Arc<crate::routine::Routine>>,
 }
@@ -662,6 +676,13 @@ impl Definitions {
         self.assets
             .get(&(entry.kind.clone(), entry.id.clone()))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// The mesh a defining entry's entities draw: an item's `mesh`, a character's `body`.
+    pub fn mesh_of(&self, entry: &EntryRef) -> Option<&str> {
+        self.meshes
+            .get(&(entry.kind.clone(), entry.id.clone()))
+            .map(String::as_str)
     }
 
     /// A character entry's routine.

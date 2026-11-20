@@ -120,6 +120,11 @@ impl Scene {
         self.materials.get_mut(h).map(|m| *m = material).is_some()
     }
 
+    /// The material, or `None` for a stale handle.
+    pub fn material(&self, h: MaterialHandle) -> Option<&Material> {
+        self.materials.get(h)
+    }
+
     /// Removes a material; instances still using it draw the placeholder material. False for a
     /// stale handle.
     pub fn remove_material(&mut self, h: MaterialHandle) -> bool {

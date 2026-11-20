@@ -1,0 +1,399 @@
+use std::time::{Duration, Instant};
+
+use log::Level;
+use mudwright_assets::{CookedAsset, KindId, step2};
+use mudwright_core::math::Vec3;
+use mudwright_core::serial::EntryRef;
+use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, add_transform_propagation};
+use mudwright_render::{GraphicsSettings, MaterialAsset, MeshInstance, Preset};
+
+use super::*;
+use crate::extract::{Extracted, add_extract_systems};
+use crate::stream::{AreaStage, EntityState, Resolved, Slice};
+use crate::testkit::*;
+
+/// A rendered fixture with the world layer's models and render-extract, run frame by frame.
+struct Kit {
+    f: Fixture,
+    models: Models,
+    s: Schedule,
+}
+
+impl Kit {
+    fn new(content: &str, extra: Vec<CookedAsset>) -> Self {
+        let mut f = Fixture::rendered_with(content, extra);
+        let mut b = ScheduleBuilder::new();
+        add_transform_propagation(&mut b);
+        add_extract_systems(&mut b);
+        let s = b.build(&mut f.world);
+        Self {
+            f,
+            models: Models::new(),
+            s,
+        }
+    }
+
+    /// One frame's step 2 within `slice`, then render-extract.
+    fn frame_in(&mut self, slice: Slice) {
+        step2(&mut self.f.pool, &mut self.f.assets);
+        self.f
+            .streaming
+            .step(&mut self.f.world, &self.f.assets, slice);
+        self.models
+            .step(&mut self.f.world, &mut self.f.assets, &self.f.streaming);
+        self.s.run_phase(&mut self.f.world, Phase::RenderExtract);
+    }
+
+    fn frame(&mut self) {
+        self.frame_in(Slice::Unlimited);
+    }
+
+    /// Frames until no load is pending.
+    fn settle(&mut self) {
+        for _ in 0..10_000 {
+            self.frame();
+            if self.f.pool.pending() == 0 && self.models.loading.is_empty() {
+                self.frame();
+                return;
+            }
+            if self.f.pool.pending() > 0 {
+                self.f.pool.wait_for_results(1);
+            }
+        }
+        panic!("loads never settled");
+    }
+
+    /// Spawns an item entry's entity during play at `x`.
+    fn spawn(&mut self, id: u64, item: &str, x: f32) -> Entity {
+        self.f
+            .streaming
+            .spawn_defined(
+                &mut self.f.world,
+                &mut || id,
+                &EntryRef {
+                    kind: "item".to_owned(),
+                    id: item.to_owned(),
+                },
+                Transform::from_translation(Vec3::new(x, 0.0, 0.0)),
+            )
+            .unwrap()
+            .1
+    }
+
+    /// The mesh instance of an entity, if the main view draws it with the camera 3 m in front
+    /// of it.
+    fn drawn(&self, e: Entity) -> Option<MeshInstance> {
+        let h = self.f.world.resource::<Extracted>().instance(e)?;
+        let mut scene = self.f.world.resource_mut::<Scene>();
+        let at = Vec3::from(scene.instance(h)?.transform.translation);
+        scene.camera.position = at + Vec3::new(0.0, 0.0, 3.0);
+        let prepared = scene.prepare(1.0, &GraphicsSettings::preset_values(Preset::High, false));
+        prepared
+            .main
+            .iter()
+            .any(|d| d.instance == h)
+            .then(|| scene.instance(h).cloned())
+            .flatten()
+    }
+
+    fn material(&self, h: MaterialHandle) -> Material {
+        *self.f.world.resource::<Scene>().material(h).unwrap()
+    }
+
+    fn placeholders(&self) -> Placeholders {
+        self.models.placeholders.unwrap()
+    }
+}
+
+fn asset(name: &str, kind: &str, part: Vec<u8>, deps: &[&str]) -> CookedAsset {
+    CookedAsset {
+        id: AssetRef::parse(name).unwrap().id(),
+        name: name.to_owned(),
+        kind: KindId::of(kind),
+        parts: vec![part],
+        dependencies: deps
+            .iter()
+            .map(|d| AssetRef::parse(d).unwrap().id())
+            .collect(),
+        sub_assets: Vec::new(),
+        file_level: !name.contains('#'),
+    }
+}
+
+/// A cooked mesh, the placeholder cube's geometry, whose one primitive uses `material`.
+fn mesh(name: &str, material: &str) -> CookedAsset {
+    let mut m = MeshData::placeholder();
+    m.materials = vec![AssetRef::parse(material).unwrap()];
+    m.primitives[0].material = Some(0);
+    let mut a = asset(name, "mesh", m.encode(), &[material]);
+    a.sub_assets = vec![AssetRef::parse(material).unwrap().id()];
+    a
+}
+
+/// A cooked material whose base color texture is `texture`.
+fn material(name: &str, texture: &str) -> CookedAsset {
+    let mut textures: [Option<AssetRef>; 5] = Default::default();
+    textures[TextureSlot::BaseColor as usize] = Some(AssetRef::parse(texture).unwrap());
+    let m = MaterialAsset {
+        material: Material {
+            metallic: 0.0,
+            ..Material::default()
+        },
+        textures,
+    };
+    asset(name, "material", m.encode(), &[texture])
+}
+
+fn texture(name: &str) -> CookedAsset {
+    asset(name, "texture", TextureData::placeholder().encode(), &[])
+}
+
+fn corrupt(name: &str, kind: &str) -> CookedAsset {
+    asset(name, kind, vec![0xde, 0xad, 0xbe, 0xef], &[])
+}
+
+/// A good item: its mesh, material, and texture load.
+fn good() -> Vec<CookedAsset> {
+    vec![
+        texture("tex/good"),
+        material("items/good#mat", "tex/good"),
+        mesh("items/good", "items/good#mat"),
+    ]
+}
+
+fn item(id: &str) -> String {
+    format!("[[item]]\nid = \"{id}\"\nname = \"{id}\"\nmesh = \"items/{id}\"\n\n")
+}
+
+fn content() -> String {
+    format!(
+        "{}{}{}{}{}",
+        item("good"),
+        item("badtex"),
+        item("badmat"),
+        item("badmesh"),
+        place("yard", 0.0, "load_distance = 50\n", "", "tex/other"),
+    )
+}
+
+// req: ENG-REN-033, ENG-ASSET-021, ENG-ASSET-017
+#[test]
+fn a_texture_mesh_or_material_that_fails_to_load_is_drawn_with_its_placeholder() {
+    logs::start();
+    let mut list = good();
+    list.extend([
+        corrupt("tex/bad", "texture"),
+        material("items/badtex#mat", "tex/bad"),
+        mesh("items/badtex", "items/badtex#mat"),
+        corrupt("items/badmat#mat", "material"),
+        mesh("items/badmat", "items/badmat#mat"),
+        corrupt("items/badmesh", "mesh"),
+    ]);
+    let mut k = Kit::new(&content(), list);
+    k.f.update(0.0);
+    k.settle();
+    let good = k.spawn(1, "good", 0.0);
+    let badtex = k.spawn(2, "badtex", 10.0);
+    let badmat = k.spawn(3, "badmat", 20.0);
+    let badmesh = k.spawn(4, "badmesh", 30.0);
+    k.settle();
+    let p = k.placeholders();
+
+    // The good item draws its own mesh, material, and texture.
+    let g = k.drawn(good).expect("the good item is drawn");
+    assert_ne!(g.mesh, p.mesh);
+    assert_ne!(g.materials[0], p.material);
+    let texture = k.material(g.materials[0]).textures.base_color;
+    assert!(texture.is_some() && texture != Some(p.texture));
+    // A corrupt texture: its material and mesh are ready and draw the checkerboard texture.
+    let t = k
+        .drawn(badtex)
+        .expect("the item with a corrupt texture is drawn");
+    assert_ne!(t.mesh, p.mesh);
+    assert_ne!(t.materials[0], p.material);
+    assert_eq!(
+        k.material(t.materials[0]).textures.base_color,
+        Some(p.texture)
+    );
+    // A corrupt material: the checkerboard material, the standard one with the checkerboard.
+    let m = k
+        .drawn(badmat)
+        .expect("the item with a corrupt material is drawn");
+    assert_ne!(m.mesh, p.mesh);
+    assert_eq!(m.materials[0], p.material);
+    let checkerboard = k.material(p.material);
+    assert_eq!(checkerboard.textures.base_color, Some(p.texture));
+    assert!(checkerboard.custom.is_none());
+    // A corrupt mesh: the checkered cube.
+    let c = k
+        .drawn(badmesh)
+        .expect("the item with a corrupt mesh is drawn");
+    assert_eq!(c.mesh, p.mesh);
+    assert_eq!(&*c.materials, &[p.material]);
+    // The checkerboard and the cube are uploaded with the rest.
+    assert!(k.models.pending_uploads() >= 2 + 2 + 2);
+
+    // One error per failed asset, naming it.
+    let errors = logs::at(Level::Error);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    for name in ["`tex/bad`", "`items/badmat#mat`", "`items/badmesh`"] {
+        assert_eq!(
+            errors.iter().filter(|e| e.contains(name)).count(),
+            1,
+            "{name}: {errors:?}"
+        );
+    }
+    // The game keeps running.
+    k.frame();
+    assert!(k.drawn(good).is_some());
+}
+
+// req: ENG-WORLD-044
+#[test]
+fn a_run_time_spawn_exists_at_once_and_its_mesh_is_drawn_once_read() {
+    let mut k = Kit::new(&content(), good());
+    k.f.update(0.0);
+    k.settle();
+    k.f.assets.set_read_delay(Duration::from_millis(500));
+    let start = Instant::now();
+    let e = k.spawn(7, "good", 0.0);
+    k.frame();
+    // In the next tick a condition sees it: `exists` is the query its condition calls.
+    let seen = crate::access::lend(&mut k.f.world, &mut k.f.streaming, |w| {
+        crate::access::exists(w, 7)
+    });
+    assert!(seen);
+    assert!(k.drawn(e).is_none(), "its mesh is still being read");
+    assert!(!k.f.world.has::<Model>(e));
+    k.settle();
+    assert!(start.elapsed() >= Duration::from_millis(500));
+    let drawn = k.drawn(e).expect("drawn once the read completes");
+    assert_ne!(drawn.mesh, k.placeholders().mesh);
+}
+
+// req: ENG-WORLD-043
+#[test]
+fn a_stored_npc_from_another_area_is_drawn_in_the_first_frame_it_spawns() {
+    let text = format!(
+        "[[character]]\nid = \"wolf\"\nname = \"Wolf\"\nbody = \"bodies/wolf\"\n\n{}{}",
+        place(
+            "den",
+            0.0,
+            "load_distance = 50\n",
+            "{ id = \"rock\", position = [0, 0, 0] }",
+            "tex/other"
+        ),
+        place(
+            "hut",
+            300.0,
+            "load_distance = 50\n",
+            "{ id = \"post\", position = [300, 0, 0] }",
+            "tex/other"
+        ),
+    );
+    let mut k = Kit::new(&text, Vec::new());
+    k.f.update(300.0);
+    k.settle();
+    // A wolf follows into the hut's area and is stored there when it unloads.
+    let wolf =
+        k.f.streaming
+            .spawn_defined(
+                &mut k.f.world,
+                &mut || 50,
+                &EntryRef {
+                    kind: "character".to_owned(),
+                    id: "wolf".to_owned(),
+                },
+                Transform::from_translation(Vec3::new(300.0, 0.0, 0.0)),
+            )
+            .unwrap()
+            .0;
+    k.frame();
+    k.f.streaming.check_holders(&mut k.f.world);
+    k.f.update(1000.0);
+    k.settle();
+    assert!(matches!(
+        k.f.streaming.state_of(wolf),
+        Some(EntityState::Stored { holder, .. }) if holder == "hut"
+    ));
+    let body = AssetRef::parse("bodies/wolf").unwrap().id();
+    assert!(!k.f.assets.is_loaded(body), "released with the wolf");
+    assert_eq!(k.models.mesh_count(), 0);
+    // The area loads again, spawning in slices: the wolf is drawn in its first frame.
+    k.f.update(300.0);
+    let mut first = None;
+    for frame in 0..10_000 {
+        k.frame_in(Slice::Budget(Duration::from_micros(200)));
+        if let Resolved::Live(e) = k.f.streaming.resolve(wolf) {
+            first = Some((frame, k.drawn(e)));
+            break;
+        }
+        if k.f.pool.pending() > 0 {
+            k.f.pool.wait_for_results(1);
+        }
+    }
+    let (_, drawn) = first.expect("the wolf spawns");
+    let drawn = drawn.expect("drawn in the frame it spawns");
+    assert_ne!(drawn.mesh, k.placeholders().mesh);
+    k.settle();
+    assert_eq!(k.f.stage("hut"), Some(AreaStage::Loaded));
+}
+
+// req: ENG-ENT-024
+#[test]
+fn a_carried_item_draws_nothing_and_a_mesh_no_one_draws_is_released() {
+    let text = format!(
+        "[[character]]\nid = \"porter\"\nname = \"porter\"\nbody = \"bodies/porter\"\ncomponents = {{ carrier = {{}} }}\n\n{}",
+        content()
+    );
+    let mut k = Kit::new(&text, good());
+    k.f.update(0.0);
+    k.settle();
+    let porter =
+        k.f.streaming
+            .spawn_defined(
+                &mut k.f.world,
+                &mut || 8,
+                &EntryRef {
+                    kind: "character".to_owned(),
+                    id: "porter".to_owned(),
+                },
+                Transform::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+            )
+            .unwrap()
+            .0;
+    let e = k.spawn(9, "good", 0.0);
+    k.settle();
+    assert!(k.drawn(e).is_some());
+    let mesh = AssetRef::parse("items/good").unwrap().id();
+    // Picked up, it draws nothing; dropped, it is drawn again.
+    let mut ids = || 100;
+    k.f.streaming
+        .transfer(
+            &mut k.f.world,
+            &mut ids,
+            9,
+            crate::inventory::Dest::Carrier(porter),
+            1,
+        )
+        .unwrap();
+    k.settle();
+    assert!(k.drawn(e).is_none(), "carried");
+    assert!(!k.f.world.has::<Model>(e));
+    assert!(!k.f.assets.is_loaded(mesh), "no one draws it");
+    k.f.streaming
+        .transfer(&mut k.f.world, &mut ids, 9, crate::inventory::Dest::Drop, 1)
+        .unwrap();
+    k.settle();
+    let Resolved::Live(e) = k.f.streaming.resolve(9) else {
+        panic!("dropped into the world")
+    };
+    assert!(k.drawn(e).is_some(), "dropped");
+    // Despawned, its mesh and texture are released, and removed from the GPU too.
+    let uploads = k.models.pending_uploads();
+    k.f.world.despawn(e);
+    k.settle();
+    assert_eq!(k.models.mesh_count(), 1, "only the porter's body");
+    assert!(!k.f.assets.is_loaded(mesh));
+    assert_eq!(k.models.pending_uploads(), uploads + 2);
+}

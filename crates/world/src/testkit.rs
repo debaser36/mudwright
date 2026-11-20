@@ -43,21 +43,36 @@ impl Drop for Dir {
     }
 }
 
+/// A test asset kind whose value is its bytes.
+fn test_kind(name: &str, placeholder: bool) -> AssetKind {
+    AssetKind {
+        name: name.to_owned(),
+        extensions: vec![name.to_owned()],
+        cook_version: 1,
+        settings: Default::default(),
+        cook: Box::new(|_, _| Ok(CookOutput::default())),
+        load: Some(Arc::new(|_, bytes| {
+            Ok(Arc::new(bytes) as mudwright_assets::Value)
+        })),
+        placeholder,
+    }
+}
+
 pub(crate) fn asset_kinds() -> AssetKinds {
     let mut kinds = AssetKinds::new();
     for (name, placeholder) in [("texture", true), ("collision", false)] {
-        kinds.register(AssetKind {
-            name: name.to_owned(),
-            extensions: vec![name.to_owned()],
-            cook_version: 1,
-            settings: Default::default(),
-            cook: Box::new(|_, _| Ok(CookOutput::default())),
-            load: Some(Arc::new(|_, bytes| {
-                Ok(Arc::new(bytes) as mudwright_assets::Value)
-            })),
-            placeholder,
-        });
+        kinds.register(test_kind(name, placeholder));
     }
+    kinds
+}
+
+/// Render's texture, mesh, and material kinds, with the test collision kind.
+pub(crate) fn render_kinds() -> AssetKinds {
+    let mut kinds = AssetKinds::new();
+    kinds.register(mudwright_render::texture_kind());
+    kinds.register(mudwright_render::mesh_kind());
+    kinds.register(mudwright_render::material_kind());
+    kinds.register(test_kind("collision", false));
     kinds
 }
 
@@ -109,9 +124,42 @@ impl Fixture {
         register: impl FnOnce(&mut World),
         logic: &LogicRegistry,
     ) -> Self {
+        Self::build(places, register, logic, None)
+    }
+
+    /// A fixture with render's asset kinds and scene: the entries' meshes and bodies are real
+    /// meshes, the textures real textures, and the world has render-extract's resources.
+    pub(crate) fn rendered(places: &str) -> Self {
+        Self::rendered_with(places, Vec::new())
+    }
+
+    /// As [`Self::rendered`], with cooked assets that replace or join the fixture's own.
+    pub(crate) fn rendered_with(places: &str, extra: Vec<CookedAsset>) -> Self {
+        Self::build(places, |_| {}, &LogicRegistry::new(), Some(extra))
+    }
+
+    /// A fixture as [`Self::new_full`]; with `extra`, as [`Self::rendered_with`].
+    pub(crate) fn build(
+        places: &str,
+        register: impl FnOnce(&mut World),
+        logic: &LogicRegistry,
+        extra: Option<Vec<CookedAsset>>,
+    ) -> Self {
+        let rendered = extra.is_some();
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
-        let mut list: Vec<CookedAsset> = ASSETS.iter().map(|(n, k)| cooked(n, k)).collect();
+        let cook = |n: &str, k: &str| match (rendered, k) {
+            (true, "texture") => CookedAsset {
+                parts: vec![mudwright_render::TextureData::placeholder().encode()],
+                ..cooked(n, k)
+            },
+            (true, "mesh") => CookedAsset {
+                parts: vec![mudwright_render::MeshData::placeholder().encode()],
+                ..cooked(n, k)
+            },
+            _ => cooked(n, k),
+        };
+        let mut list: Vec<CookedAsset> = ASSETS.iter().map(|(n, k)| cook(n, k)).collect();
         // The meshes and bodies the test content's entries name, as textures.
         let mut named: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for prefix in ["\"items/", "\"bodies/"] {
@@ -122,14 +170,27 @@ impl Fixture {
                 }
             }
         }
-        list.extend(named.into_iter().map(|n| cooked(n, "texture")));
+        let kind = if rendered { "mesh" } else { "texture" };
+        list.extend(named.into_iter().map(|n| cook(n, kind)));
+        if let Some(extra) = extra {
+            list.retain(|a| extra.iter().all(|x| x.id != a.id));
+            list.extend(extra);
+        }
         write_package(&path, &list).unwrap();
         let mut stack = PackageStack::new();
         stack.push(Package::open(&path).unwrap());
         let stack = Arc::new(stack);
-        let assets = Assets::new(Arc::new(asset_kinds()), stack.clone());
+        let kinds = if rendered {
+            render_kinds()
+        } else {
+            asset_kinds()
+        };
+        let assets = Assets::new(Arc::new(kinds), stack.clone());
         let mut world = World::new();
         register_components(&mut world);
+        if rendered {
+            crate::extract::register_extract(&mut world);
+        }
         register(&mut world);
         world.end_startup();
         let (v, definitions) = validated(&world, places, logic);

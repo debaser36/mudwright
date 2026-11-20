@@ -19,6 +19,7 @@ pub mod ids;
 pub mod inventory;
 pub mod item_use;
 pub mod items;
+pub mod models;
 pub mod npc;
 pub mod place;
 pub mod quest;
@@ -81,6 +82,7 @@ pub use item_use::{ItemUsed, use_item};
 pub use items::{
     Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
 };
+pub use models::{MODEL_PRIORITY, ModelAsset, Models, USER_CHECKS};
 pub use npc::{
     Candidate, Engaged, FullySimulated, Inert, Npc, RoutineState, SimSettings, SimState, Suspended,
     derived_now, disengage, engage, register_npc_components, register_npc_logic,

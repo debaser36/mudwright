@@ -26,6 +26,7 @@ pub struct Persistent(pub u64);
 /// Registers the world layer's components; call before the world's startup ends.
 pub fn register_components(world: &mut World) {
     world.register_transient::<Persistent>("persistent");
+    world.register_transient::<crate::models::ModelAsset>("model_asset");
     crate::items::register_item_components(world);
     crate::equipment::register_equipment(world);
     crate::npc::register_npc_components(world);
@@ -473,12 +474,18 @@ impl Streaming {
                 log::warn!("{id:#x}: {err}");
             }
         }
+        let entry = self.entry_of(id);
+        // The mesh it draws, which the world layer's models attach once loaded.
+        if let Some(mesh) = entry
+            .as_ref()
+            .and_then(|e| self.definitions.mesh_of(e))
+            .and_then(|m| AssetRef::parse(m).ok())
+        {
+            world.insert(e, crate::models::ModelAsset(mesh));
+        }
         // An entity from a character entry, other than the player, is an NPC; a placed one
         // with a routine follows it.
-        if self.player != Some(id)
-            && self
-                .entry_of(id)
-                .is_some_and(|e| e.kind == crate::define::CHARACTER_KIND)
+        if self.player != Some(id) && entry.is_some_and(|e| e.kind == crate::define::CHARACTER_KIND)
         {
             world.insert(e, crate::npc::Npc);
             if self.table.sim.npcs.contains_key(&id) {

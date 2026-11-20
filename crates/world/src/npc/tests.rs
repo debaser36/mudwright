@@ -147,6 +147,16 @@ impl Sim {
         content: &str,
         systems: impl FnOnce(&mut mudwright_ecs::World, &mut ScheduleBuilder),
     ) -> Self {
+        Self::with_assets(content, systems, None)
+    }
+
+    /// As [`Self::with`]; with `extra`, over render's asset kinds and scene, as
+    /// [`Fixture::rendered_with`].
+    pub(crate) fn with_assets(
+        content: &str,
+        systems: impl FnOnce(&mut mudwright_ecs::World, &mut ScheduleBuilder),
+        extra: Option<Vec<mudwright_assets::CookedAsset>>,
+    ) -> Self {
         let mut logic = LogicRegistry::new();
         let mut fns = LogicFns::default();
         register_clock_logic(&mut logic, &mut fns);
@@ -187,7 +197,7 @@ impl Sim {
         let fns = Rc::new(fns);
         let shared = SharedLogic(fns.clone());
         let mut b = ScheduleBuilder::new();
-        let mut f = Fixture::new_full(
+        let mut f = Fixture::build(
             content,
             |w| {
                 register_clock(w, &mut b, ClockSettings::default());
@@ -209,6 +219,7 @@ impl Sim {
                 systems(w, &mut b);
             },
             &logic,
+            extra,
         );
         let schedule = b.build(&mut f.world);
         crate::quest::set_quests(
@@ -1015,6 +1026,40 @@ mod unloaded {
         assert!(later.x > at.x && later.x < 399.0, "{at:?} -> {later:?}");
         let state = s.f.world.get::<RoutineState>(s.live(g)).unwrap().clone();
         assert!(!state.at_rest);
+    }
+
+    // req: ENG-SIM-045
+    #[test]
+    fn an_arriving_npc_spawns_with_its_mesh_and_reads_nothing() {
+        // The guard is on its way to work, which the player is at; its body is on the work
+        // area's visitor list, so it loaded with the area.
+        let mut s = Sim::with_assets(&region(GUARD, ROLES, ""), |_, _| {}, Some(Vec::new()));
+        s.set_time(6, 45);
+        visit(&mut s, 400.0);
+        let g = guard_id();
+        assert!(!is_live(&s, g));
+        let mut models = crate::models::Models::new();
+        models.step(&mut s.f.world, &mut s.f.assets, &s.f.streaming);
+        let read = s.f.bytes_read();
+        let mut arrived = None;
+        for _ in 0..2000 {
+            s.tick();
+            models.step(&mut s.f.world, &mut s.f.assets, &s.f.streaming);
+            if let Resolved::Live(e) = s.f.streaming.resolve(g) {
+                arrived = Some(e);
+                break;
+            }
+        }
+        let e = arrived.expect("it arrives");
+        // It has its model in the step it spawns, its own mesh rather than the placeholder.
+        let model =
+            s.f.world
+                .get::<crate::extract::Model>(e)
+                .expect("its model")
+                .clone();
+        assert_ne!(Some(model.mesh), models.placeholder_mesh());
+        assert_eq!(s.f.bytes_read(), read, "no read after the area loaded");
+        assert_eq!(s.f.pool.pending(), 0);
     }
 
     // req: ENG-SIM-026

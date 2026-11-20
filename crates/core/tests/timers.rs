@@ -39,7 +39,19 @@ fn timers(root: impl AsRef<std::path::Path>) -> Timers {
 /// physics system and engine work, step 5 has a visual-effects system, a save point when
 /// asked, and step 2 applies the pool's results.
 fn frame(t: &mut Timers, pool: &mut WorkerPool<()>, ticks: u32, save: bool) {
+    frame_with(t, pool, ticks, save, |_| {});
+}
+
+/// [`frame`], with `during` run after the frame starts.
+fn frame_with(
+    t: &mut Timers,
+    pool: &mut WorkerPool<()>,
+    ticks: u32,
+    save: bool,
+    during: impl FnOnce(&mut Timers),
+) {
     t.begin_frame();
+    during(t);
     for step in 0..8 {
         if step == 3 {
             for _ in 0..ticks {
@@ -306,4 +318,59 @@ fn timer_cost_fits_its_budget() {
     let per_frame = median.as_secs_f64() * 1_000.0 * pairs_per_frame;
     println!("median pair {median:?}, {per_frame:.4} ms per frame");
     assert!(per_frame <= 0.05, "{per_frame} ms per frame");
+}
+
+#[test]
+fn detail_timers_add_columns_after_the_fixed_ones_and_count_toward_no_row() {
+    let root = dir("details");
+    let mut t = timers(&root);
+    let mut pool = WorkerPool::new();
+    let gpu = t.register_detail("gpu_shadows").unwrap();
+    let extract = t.register_detail("render_extract").unwrap();
+    assert_eq!(
+        t.register_detail("gpu_shadows"),
+        Some(gpu),
+        "same column, same timer"
+    );
+    assert_eq!(t.detail_columns(), ["gpu_shadows", "render_extract"]);
+    assert!(t.start_capture(3));
+    assert_eq!(
+        t.register_detail("late"),
+        None,
+        "refused while a capture runs"
+    );
+    for _ in 0..3 {
+        frame_with(&mut t, &mut pool, 1, false, |t| {
+            t.add_detail(gpu, Duration::from_micros(2_500));
+            t.add_detail(extract, Duration::from_micros(700));
+            t.add_detail(extract, Duration::from_micros(300));
+        });
+    }
+    let last = *t.last();
+    assert_eq!(last.detail(extract), Duration::from_millis(1));
+    let without = {
+        let mut u = timers(dir("details-none"));
+        frame(&mut u, &mut pool, 1, false);
+        *u.last()
+    };
+    assert_eq!(last.rows, without.rows, "details count toward no row");
+    assert_eq!(last.main_thread, without.main_thread);
+
+    let (header, rows) = csv_rows(&newest(&root.join("captures")));
+    assert_eq!(
+        header,
+        format!("{},gpu_shadows,render_extract", capture_header())
+    );
+    for row in &rows {
+        assert_eq!(row.len(), 27);
+        assert_eq!(row[25], "2.500");
+        assert_eq!(row[26], "1.000");
+    }
+
+    let mut full = timers(dir("details-full"));
+    let names: Vec<&'static str> = (0..=mudwright_core::timers::MAX_DETAILS)
+        .map(|i| &*format!("d{i}").leak())
+        .collect();
+    let registered = names.iter().filter(|n| full.register_detail(n).is_some());
+    assert_eq!(registered.count(), mudwright_core::timers::MAX_DETAILS);
 }

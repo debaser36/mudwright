@@ -1,0 +1,406 @@
+//! Render's timers (ENG-REN, GPU budget): per-pass GPU times from timestamp queries, read
+//! back without waiting, and the columns render adds to the per-phase timers, one per row of
+//! both budget tables.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use mudwright_core::{DetailTimer, Timers};
+
+use crate::gpu::{FRAMES_IN_FLIGHT, Gpu, GpuBuffer};
+
+/// The rows of the GPU budget table, the passes per-pass GPU times are measured for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GpuPass {
+    /// Uploads and skinning.
+    Uploads,
+    /// Shadows.
+    Shadows,
+    /// Prepass.
+    Prepass,
+    /// Clusters.
+    Clusters,
+    /// SSAO.
+    Ssao,
+    /// Opaque shading.
+    OpaqueShading,
+    /// Sky.
+    Sky,
+    /// Transparent, particles, and ribbons.
+    Transparent,
+    /// Post-processing, including TAA and exposure.
+    Post,
+    /// Reflections.
+    Reflections,
+    /// 2D.
+    TwoD,
+    /// Preview views.
+    Previews,
+}
+
+/// The number of [`GpuPass`] rows.
+pub const GPU_PASSES: usize = 12;
+
+impl GpuPass {
+    /// Every pass, in the GPU budget table's order.
+    pub const ALL: [Self; GPU_PASSES] = [
+        Self::Uploads,
+        Self::Shadows,
+        Self::Prepass,
+        Self::Clusters,
+        Self::Ssao,
+        Self::OpaqueShading,
+        Self::Sky,
+        Self::Transparent,
+        Self::Post,
+        Self::Reflections,
+        Self::TwoD,
+        Self::Previews,
+    ];
+
+    /// The pass's place in [`Self::ALL`].
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The pass's column in the per-phase timers.
+    pub fn column(self) -> &'static str {
+        match self {
+            Self::Uploads => "gpu_uploads",
+            Self::Shadows => "gpu_shadows",
+            Self::Prepass => "gpu_prepass",
+            Self::Clusters => "gpu_clusters",
+            Self::Ssao => "gpu_ssao",
+            Self::OpaqueShading => "gpu_opaque",
+            Self::Sky => "gpu_sky",
+            Self::Transparent => "gpu_transparent",
+            Self::Post => "gpu_post",
+            Self::Reflections => "gpu_reflections",
+            Self::TwoD => "gpu_2d",
+            Self::Previews => "gpu_previews",
+        }
+    }
+
+    /// The pass's GPU budget at High, 1080p.
+    pub fn budget(self) -> Duration {
+        let micros = match self {
+            Self::Uploads => 500,
+            Self::Shadows => 2_500,
+            Self::Prepass => 1_000,
+            Self::Clusters | Self::Sky => 200,
+            Self::Ssao => 800,
+            Self::OpaqueShading => 4_500,
+            Self::Transparent => 1_700,
+            Self::Post => 1_200,
+            Self::Reflections | Self::TwoD | Self::Previews => 300,
+        };
+        Duration::from_micros(micros)
+    }
+}
+
+/// One frame's GPU time per pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuTimes {
+    /// The frame measured, as [`Gpu::frame`] numbered it.
+    pub frame: u64,
+    times: [Duration; GPU_PASSES],
+}
+
+impl GpuTimes {
+    /// The GPU time of one pass.
+    pub fn pass(&self, pass: GpuPass) -> Duration {
+        self.times[pass.index()]
+    }
+
+    /// The GPU time of every pass together.
+    pub fn total(&self) -> Duration {
+        self.times.iter().sum()
+    }
+}
+
+/// Frames whose timestamps can be in flight or waiting to be read: one more than the frames in
+/// flight, so a slot is free again before it is needed.
+const SLOTS: usize = FRAMES_IN_FLIGHT + 2;
+/// The most timestamps one frame writes.
+const MAX_MARKS: u32 = 32;
+const BUFFER_BYTES: u64 = MAX_MARKS as u64 * wgpu::QUERY_SIZE as u64;
+
+/// A slot's readback, shared with its map callback.
+#[derive(Default)]
+enum Readback {
+    /// Nothing to read: the slot is free.
+    #[default]
+    Idle,
+    /// Mapping; the callback hasn't run.
+    Mapping,
+    /// The callback ran: the timestamps, or none when mapping failed.
+    Done(Option<Vec<u64>>),
+}
+
+struct Slot {
+    queries: wgpu::QuerySet,
+    resolve: GpuBuffer,
+    readback: wgpu::Buffer,
+    /// The frame recorded into the slot.
+    frame: u64,
+    /// The pass of each interval: interval `i` runs from timestamp `i` to `i + 1`.
+    passes: Vec<GpuPass>,
+    state: Arc<Mutex<Readback>>,
+}
+
+impl Slot {
+    fn state(&self) -> std::sync::MutexGuard<'_, Readback> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Writes a timestamp at each pass boundary of a frame's commands and reads the results back
+/// in a later frame, without waiting for the GPU.
+pub(crate) struct GpuTimer {
+    /// Empty when the device has no timestamp queries.
+    slots: Vec<Slot>,
+    next: usize,
+    /// The slot the frame being recorded writes, if it is timed.
+    recording: Option<usize>,
+    /// Nanoseconds per timestamp tick.
+    period: f64,
+    latest: Option<GpuTimes>,
+}
+
+impl GpuTimer {
+    pub(crate) fn new(gpu: &mut Gpu) -> Self {
+        let period = f64::from(gpu.queue().get_timestamp_period());
+        let slots = if gpu.has_timestamps() {
+            (0..SLOTS)
+                .map(|_| Slot {
+                    queries: gpu.device().create_query_set(&wgpu::QuerySetDescriptor {
+                        label: Some("pass timestamps"),
+                        ty: wgpu::QueryType::Timestamp,
+                        count: MAX_MARKS,
+                    }),
+                    resolve: gpu.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("pass timestamps"),
+                        size: BUFFER_BYTES,
+                        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                        mapped_at_creation: false,
+                    }),
+                    // Host-visible memory for the readback: not VRAM.
+                    readback: gpu.device().create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("pass timestamps readback"),
+                        size: BUFFER_BYTES,
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    }),
+                    frame: 0,
+                    passes: Vec::with_capacity(MAX_MARKS as usize),
+                    state: Arc::default(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            slots,
+            next: 0,
+            recording: None,
+            period,
+            latest: None,
+        }
+    }
+
+    /// The GPU times of the newest frame read back.
+    pub(crate) fn latest(&self) -> Option<GpuTimes> {
+        self.latest
+    }
+
+    /// Reads the slots whose readback finished, then starts timing frame `frame` in the next
+    /// slot; a frame finds that slot still busy only when readbacks lag, and isn't timed.
+    pub(crate) fn begin(&mut self, frame: u64) {
+        self.collect();
+        self.recording = None;
+        let Some(slot) = self.slots.get_mut(self.next) else {
+            return;
+        };
+        if !matches!(*slot.state(), Readback::Idle) {
+            return;
+        }
+        slot.frame = frame;
+        slot.passes.clear();
+        self.recording = Some(self.next);
+        self.next = (self.next + 1) % SLOTS;
+    }
+
+    /// Writes a timestamp: the GPU time up to the next one counts toward `pass`.
+    pub(crate) fn mark(&mut self, encoder: &mut wgpu::CommandEncoder, pass: GpuPass) {
+        let Some(slot) = self.recording.and_then(|i| self.slots.get_mut(i)) else {
+            return;
+        };
+        // One timestamp stays free for the frame's end.
+        let index = slot.passes.len() as u32;
+        if index + 1 >= MAX_MARKS {
+            return;
+        }
+        if slot.passes.last() == Some(&pass) {
+            return;
+        }
+        encoder.write_timestamp(&slot.queries, index);
+        slot.passes.push(pass);
+    }
+
+    /// Writes the frame's last timestamp and copies the frame's timestamps for reading;
+    /// returns whether [`Self::start_readback`] has something to read once it is submitted.
+    pub(crate) fn finish(&mut self, encoder: &mut wgpu::CommandEncoder) -> bool {
+        let Some(slot) = self.recording.and_then(|i| self.slots.get_mut(i)) else {
+            return false;
+        };
+        if slot.passes.is_empty() {
+            self.recording = None;
+            return false;
+        }
+        let marks = slot.passes.len() as u32 + 1;
+        encoder.write_timestamp(&slot.queries, marks - 1);
+        encoder.resolve_query_set(&slot.queries, 0..marks, &slot.resolve.buffer, 0);
+        encoder.copy_buffer_to_buffer(
+            &slot.resolve.buffer,
+            0,
+            &slot.readback,
+            0,
+            u64::from(marks) * u64::from(wgpu::QUERY_SIZE),
+        );
+        true
+    }
+
+    /// Maps the recorded slot's readback without waiting: the callback runs in a later
+    /// frame's [`Gpu::begin_frame`].
+    pub(crate) fn start_readback(&mut self) {
+        let Some(slot) = self.recording.take().and_then(|i| self.slots.get_mut(i)) else {
+            return;
+        };
+        let marks = slot.passes.len() + 1;
+        *slot.state() = Readback::Mapping;
+        let state = Arc::clone(&slot.state);
+        let mapped = slot.readback.clone();
+        slot.readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let ticks = result.ok().and_then(|()| {
+                    let view = mapped.slice(..).get_mapped_range().ok()?;
+                    let ticks = view
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .take(marks)
+                        .map(|b| u64::from_le_bytes(*b))
+                        .collect();
+                    drop(view);
+                    mapped.unmap();
+                    Some(ticks)
+                });
+                *state.lock().unwrap_or_else(PoisonError::into_inner) = Readback::Done(ticks);
+            });
+    }
+
+    /// Turns finished readbacks into GPU times and frees their slots.
+    fn collect(&mut self) {
+        for slot in &mut self.slots {
+            let ticks = {
+                let mut state = slot.state();
+                match std::mem::take(&mut *state) {
+                    Readback::Done(ticks) => ticks,
+                    other => {
+                        *state = other;
+                        continue;
+                    }
+                }
+            };
+            let Some(ticks) = ticks else { continue };
+            let mut times = GpuTimes {
+                frame: slot.frame,
+                ..GpuTimes::default()
+            };
+            for (pass, pair) in slot.passes.iter().zip(ticks.windows(2)) {
+                let nanos = pair[1].saturating_sub(pair[0]) as f64 * self.period;
+                times.times[pass.index()] += Duration::from_nanos(nanos as u64);
+            }
+            if self.latest.is_none_or(|l| l.frame < times.frame) {
+                self.latest = Some(times);
+            }
+        }
+    }
+}
+
+/// Render's main-thread work, the rows of the main-thread budget table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainPart {
+    /// Render-extract.
+    Extract,
+    /// Wanted mip levels.
+    WantedLevels,
+    /// Culling, sorting, and recording GPU commands.
+    Submit,
+}
+
+impl MainPart {
+    /// Every part, in the main-thread budget table's order.
+    pub const ALL: [Self; 3] = [Self::Extract, Self::WantedLevels, Self::Submit];
+
+    /// The part's column in the per-phase timers.
+    pub fn column(self) -> &'static str {
+        match self {
+            Self::Extract => "render_extract",
+            Self::WantedLevels => "wanted_levels",
+            Self::Submit => "render_submit",
+        }
+    }
+
+    /// The part's main-thread budget per frame.
+    pub fn budget(self) -> Duration {
+        Duration::from_micros(match self {
+            Self::Extract => 1_200,
+            Self::WantedLevels => 300,
+            Self::Submit => 2_500,
+        })
+    }
+}
+
+/// Render's columns in the per-phase timers: one per GPU pass, then one per main-thread part.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderTimers {
+    gpu: [DetailTimer; GPU_PASSES],
+    main: [DetailTimer; 3],
+}
+
+impl RenderTimers {
+    /// Registers render's columns; `None` when the timers refuse one (a capture is running, or
+    /// too many detail timers exist).
+    pub fn register(timers: &mut Timers) -> Option<Self> {
+        let gpu: Vec<DetailTimer> = GpuPass::ALL
+            .iter()
+            .map(|p| timers.register_detail(p.column()))
+            .collect::<Option<_>>()?;
+        let main: Vec<DetailTimer> = MainPart::ALL
+            .iter()
+            .map(|p| timers.register_detail(p.column()))
+            .collect::<Option<_>>()?;
+        Some(Self {
+            gpu: gpu.try_into().ok()?,
+            main: main.try_into().ok()?,
+        })
+    }
+
+    /// Adds main-thread time of `part` to the running frame.
+    pub fn add(&self, timers: &mut Timers, part: MainPart, time: Duration) {
+        timers.add_detail(self.main[part as usize], time);
+    }
+
+    /// Sets the running frame's GPU columns to `times`, the newest GPU times read back (see
+    /// [`crate::Passes::gpu_times`]).
+    pub fn add_gpu(&self, timers: &mut Timers, times: &GpuTimes) {
+        for pass in GpuPass::ALL {
+            timers.add_detail(self.gpu[pass.index()], times.pass(pass));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -8,7 +8,7 @@
 //! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, custom
 //! material shaders, the texture asset kind with its block-compressing cook and its streaming of
 //! detail parts, the 2D pass
-//! with its draw lists and 2D images, and save thumbnails.
+//! with its draw lists and 2D images, save thumbnails, and per-pass GPU times.
 
 pub mod bloom;
 pub mod cluster;
@@ -39,6 +39,7 @@ pub mod stream;
 pub mod taa;
 pub mod texture;
 pub mod thumbnail;
+pub mod timing;
 pub mod view;
 mod warn;
 
@@ -125,4 +126,5 @@ pub use texture::{
 pub use thumbnail::{
     THUMBNAIL_FORMAT, THUMBNAIL_SIZE, THUMBNAIL_TIMEOUT, ThumbnailRequests, ThumbnailTicket,
 };
+pub use timing::{GPU_PASSES, GpuPass, GpuTimes, MainPart, RenderTimers};
 pub use view::{Camera, Frustum, Sphere};

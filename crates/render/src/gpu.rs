@@ -172,6 +172,8 @@ pub struct Gpu {
     max_in_flight: usize,
     /// Test hook: the next fallible texture allocation fails (ENG-REN-042).
     fail_next_texture: bool,
+    /// Whether the device has timestamp queries, for per-pass GPU times.
+    timestamps: bool,
 }
 
 impl fmt::Debug for Gpu {
@@ -203,6 +205,11 @@ pub(crate) fn minimum_features() -> wgpu::Features {
     wgpu::Features::TEXTURE_COMPRESSION_BC
 }
 
+/// The features per-pass GPU times need: timestamps between passes (ENG-REN, GPU budget).
+fn timestamp_features() -> wgpu::Features {
+    wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+}
+
 impl Gpu {
     /// Creates the device on the Vulkan backend, with render's minimum features and limits.
     pub fn new(options: GpuOptions) -> Result<Self, GpuError> {
@@ -230,9 +237,20 @@ impl Gpu {
         let adapter_name = info.name.clone();
         // The pipeline cache isn't required: without it, Boot compiles every pipeline.
         let cache = adapter.features() & wgpu::Features::PIPELINE_CACHE;
+        // Nor are timestamps: without them, the per-pass GPU times stay zero.
+        let timestamps = adapter.features().contains(timestamp_features());
+        if !timestamps {
+            log::info!("{adapter_name} has no timestamp queries: per-pass GPU times stay zero");
+        }
+        let optional = cache
+            | if timestamps {
+                timestamp_features()
+            } else {
+                wgpu::Features::empty()
+            };
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("render"),
-            required_features: minimum_features() | cache,
+            required_features: minimum_features() | optional,
             required_limits: minimum_limits(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
@@ -278,6 +296,7 @@ impl Gpu {
             released: VecDeque::new(),
             max_in_flight: 0,
             fail_next_texture: false,
+            timestamps,
         })
     }
 
@@ -459,6 +478,11 @@ impl Gpu {
     /// The device, for recording commands and creating views, samplers, and pipelines.
     pub(crate) fn device(&self) -> &Device {
         &self.device
+    }
+
+    /// Whether the device has timestamp queries.
+    pub(crate) fn has_timestamps(&self) -> bool {
+        self.timestamps
     }
 
     /// The queue, for writing buffers and textures.

@@ -352,7 +352,7 @@ Low and Medium are checked informally on weaker hardware; only High has budgets.
 
 ### GPU budget
 
-ENG-ARCH gives rendering 13.5 ms of GPU time per frame, plus a 3.1 ms reserve, and 4.0 ms of main-thread time for render extraction and submission (ENG-ARCH, Frame budget). Per-pass GPU time is measured with timestamp queries (ADR-0016) and shown by the per-phase timers.
+ENG-ARCH gives rendering 13.5 ms of GPU time per frame, plus a 3.1 ms reserve, and 4.0 ms of main-thread time for render extraction and submission (ENG-ARCH, Frame budget). Per-pass GPU time is measured with timestamp queries (ADR-0016) and shown by the per-phase timers: render registers a detail timer (ENG-CORE, Per-phase timers) for each row of both tables below. Render doesn't wait for timestamps, so a frame's GPU times are those of the newest frame read back, usually two frames earlier; on a GPU without timestamp queries they stay zero.
 
 | Pass | GPU budget at High, 1080p |
 | --- | --- |

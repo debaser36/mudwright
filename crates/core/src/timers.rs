@@ -16,6 +16,20 @@ pub const STEPS: usize = 8;
 pub const CAPTURE_FRAMES: std::ops::RangeInclusive<u32> = 1..=100_000;
 /// The rows of the last frames kept for ENG-DIAG's bug report bundles.
 pub const RECENT_FRAMES: usize = 300;
+/// The most detail timers the timers keep.
+pub const MAX_DETAILS: usize = 16;
+
+/// A detail timer: a named time that breaks a budget row down or times work off the main
+/// thread (ENG-CORE, Per-phase timers), from [`Timers::register_detail`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetailTimer(usize);
+
+impl DetailTimer {
+    /// The timer's place in [`FrameTimes::details`] and among the detail columns.
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
 
 /// The row each step's time counts toward when no nested timer claims it (the table in
 /// ENG-CORE, Per-phase timers). Step 0 counts toward none.
@@ -46,6 +60,8 @@ pub struct FrameTimes {
     /// Each budget row's time, in [`BudgetRow::ALL`] order; per-tick rows summed over the
     /// frame's ticks.
     pub rows: [Duration; 12],
+    /// Each detail timer's time, in the order registered; unregistered ones stay zero.
+    pub details: [Duration; MAX_DETAILS],
 }
 
 impl FrameTimes {
@@ -53,9 +69,14 @@ impl FrameTimes {
     pub fn row(&self, row: BudgetRow) -> Duration {
         self.rows[row.index()]
     }
+
+    /// The time of one detail timer.
+    pub fn detail(&self, detail: DetailTimer) -> Duration {
+        self.details[detail.0]
+    }
 }
 
-/// The capture file's header line.
+/// The capture file's fixed columns; the detail timers' columns follow them.
 pub fn capture_header() -> String {
     let mut columns = vec!["frame".to_owned(), "ticks".into(), "dropped_ticks".into()];
     columns.extend((0..STEPS).map(|i| format!("step_{i}")));
@@ -68,13 +89,14 @@ fn ms(d: Duration) -> String {
     format!("{:.3}", d.as_secs_f64() * 1_000.0)
 }
 
-fn capture_line(frame: usize, t: &FrameTimes) -> String {
+fn capture_line(frame: usize, t: &FrameTimes, details: usize) -> String {
     let mut line = format!("{frame},{},{}", t.ticks, t.dropped_ticks);
     for d in t
         .steps
         .iter()
         .chain([&t.save_point, &t.main_thread])
         .chain(&t.rows)
+        .chain(&t.details[..details])
     {
         let _ = write!(line, ",{}", ms(*d));
     }
@@ -109,6 +131,8 @@ pub struct Timers {
     recent: VecDeque<FrameTimes>,
     capture: Option<Capture>,
     fail_writes: bool,
+    /// The detail timers' column names, in the order registered.
+    details: Vec<&'static str>,
     /// The time since a fixed point; the real clock, or a test's.
     clock: Box<dyn Fn() -> Duration>,
 }
@@ -124,6 +148,7 @@ impl Timers {
             recent: VecDeque::with_capacity(RECENT_FRAMES),
             capture: None,
             fail_writes: false,
+            details: Vec::new(),
             clock: {
                 let start = Instant::now();
                 Box::new(move || start.elapsed())
@@ -186,6 +211,35 @@ impl Timers {
     pub fn add_wait(&mut self, wait: Duration) {
         self.running.waits += wait;
         self.running.step_waits += wait;
+    }
+
+    /// Adds a detail timer whose capture column is `column`; the same column again gives the
+    /// same timer. Refused with a warning while a capture runs and past [`MAX_DETAILS`].
+    pub fn register_detail(&mut self, column: &'static str) -> Option<DetailTimer> {
+        if let Some(i) = self.details.iter().position(|c| *c == column) {
+            return Some(DetailTimer(i));
+        }
+        if self.capture.is_some() {
+            log::warn!("detail timer {column} refused: a timing capture is running");
+            return None;
+        }
+        if self.details.len() == MAX_DETAILS {
+            log::warn!("detail timer {column} refused: {MAX_DETAILS} detail timers exist");
+            return None;
+        }
+        self.details.push(column);
+        Some(DetailTimer(self.details.len() - 1))
+    }
+
+    /// The detail timers' column names, in the order registered.
+    pub fn detail_columns(&self) -> &[&'static str] {
+        &self.details
+    }
+
+    /// Adds `time` to a detail timer's time in this frame. It counts toward no budget row and
+    /// not toward the main-thread time.
+    pub fn add_detail(&mut self, detail: DetailTimer, time: Duration) {
+        self.current.details[detail.0] += time;
     }
 
     /// Counts one tick of the frame.
@@ -295,9 +349,13 @@ impl Timers {
         }
         fs::create_dir_all(&self.captures_dir)?;
         let mut text = capture_header();
+        for column in &self.details {
+            text.push(',');
+            text.push_str(column);
+        }
         text.push('\n');
         for (i, row) in capture.rows.iter().enumerate() {
-            text.push_str(&capture_line(i, row));
+            text.push_str(&capture_line(i, row, self.details.len()));
             text.push('\n');
         }
         for n in 1u32.. {

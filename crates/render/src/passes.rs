@@ -54,6 +54,7 @@ use crate::ssao::{SsaoPass, SsaoTargets};
 use crate::taa::{self, TaaPass};
 use crate::texture::{TextureData, TextureLevel};
 use crate::thumbnail::{ThumbnailPass, ThumbnailRequests};
+use crate::timing::{GpuPass, GpuTimer, GpuTimes};
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
 pub const GRADING_SIZE: u32 = 32;
@@ -127,6 +128,7 @@ pub struct Passes {
     bloom: BloomPass,
     draw2d: Pass2d,
     thumbnail: ThumbnailPass,
+    timer: GpuTimer,
 }
 
 impl std::fmt::Debug for Passes {
@@ -237,6 +239,7 @@ impl Passes {
             bloom: BloomPass::new(gpu),
             draw2d: Pass2d::new(gpu),
             thumbnail: ThumbnailPass::new(gpu),
+            timer: GpuTimer::new(gpu),
         }
     }
 
@@ -405,6 +408,12 @@ impl Passes {
         self.opaque.sum_all_lights(on);
     }
 
+    /// The GPU time of each pass in the newest frame whose timestamps were read back, usually
+    /// two frames old; `None` before the first, and on a GPU without timestamp queries.
+    pub fn gpu_times(&self) -> Option<GpuTimes> {
+        self.timer.latest()
+    }
+
     /// Draws a frame without world geometry into output texture `texture` (from
     /// [`crate::Presenter`]) at `output`, the window's size in physical pixels, and submits it;
     /// call after [`Gpu::begin_frame`]. An output without area draws and submits nothing.
@@ -489,6 +498,8 @@ impl Passes {
         if let Some(slow) = &self.slow {
             slow.record(&mut encoder);
         }
+        let timer = &mut self.timer;
+        timer.begin(gpu.frame());
         let taa_on = world.is_some() && settings.anti_aliasing == AntiAliasing::Taa;
         let smaa_on = world.is_some() && settings.anti_aliasing == AntiAliasing::Smaa;
         let jitter = match world {
@@ -510,6 +521,7 @@ impl Passes {
                 image: &targets.image.texture,
                 ao: &targets.ssao.ao.texture,
             };
+            timer.mark(&mut encoder, GpuPass::Sky);
             self.sky
                 .record_tables(gpu, &mut encoder, scene, prepared, &targets.image.texture);
             let shared = opaque::Shared {
@@ -518,9 +530,12 @@ impl Passes {
                 sky: self.sky.cube(),
                 ao: &targets.ssao.ao.texture,
             };
+            timer.mark(&mut encoder, GpuPass::Reflections);
             self.opaque.record_probes(gpu, &mut encoder, scene, &shared);
+            timer.mark(&mut encoder, GpuPass::Shadows);
             self.shadows
                 .record(gpu, &mut encoder, scene, prepared, &self.opaque, settings);
+            timer.mark(&mut encoder, GpuPass::Prepass);
             self.opaque.record_prepass(
                 gpu,
                 &mut encoder,
@@ -532,6 +547,7 @@ impl Passes {
                 &frame_targets,
                 jitter,
             );
+            timer.mark(&mut encoder, GpuPass::Ssao);
             self.ssao.record(
                 gpu,
                 &mut encoder,
@@ -541,14 +557,18 @@ impl Passes {
             );
             let aspect = stats.image.0 as f32 / stats.image.1 as f32;
             let inputs = ClusterInputs::gather(scene, prepared, aspect);
+            timer.mark(&mut encoder, GpuPass::Clusters);
             self.clusters.record(gpu, &mut encoder, &inputs);
+            timer.mark(&mut encoder, GpuPass::OpaqueShading);
             self.opaque.record_shading(&mut encoder, &frame_targets);
+            timer.mark(&mut encoder, GpuPass::Sky);
             self.sky.record(
                 gpu,
                 &mut encoder,
                 &targets.image.texture,
                 &targets.depth.texture,
             );
+            timer.mark(&mut encoder, GpuPass::Transparent);
             self.opaque.record_transparent(&mut encoder, &frame_targets);
             let shown = self.draw2d.shown_previews();
             let shared = opaque::Shared {
@@ -558,8 +578,10 @@ impl Passes {
                 ao: &targets.ssao.ao.texture,
             };
             let previews = &prepared.previews;
+            timer.mark(&mut encoder, GpuPass::Previews);
             self.opaque
                 .record_previews(gpu, &mut encoder, scene, previews, shown, &shared);
+            timer.mark(&mut encoder, GpuPass::Post);
             self.exposure
                 .record(gpu, &mut encoder, &targets.histogram, stats.image);
             if taa_on {
@@ -586,6 +608,7 @@ impl Passes {
                 }
             }
         }
+        timer.mark(&mut encoder, GpuPass::Post);
         if bloom_on {
             self.bloom
                 .record(gpu.device(), &mut encoder, &targets.bloom, post_source);
@@ -614,9 +637,14 @@ impl Passes {
         // The finished 3D image, before the 2D pass draws screens and menus over it.
         let readback = self.thumbnail.record(gpu, &mut encoder, &output.texture);
         let previews = self.opaque.preview_views();
+        timer.mark(&mut encoder, GpuPass::TwoD);
         self.draw2d
             .record(gpu, &mut encoder, output, &self.opaque, previews);
+        let timed = timer.finish(&mut encoder);
         gpu.submit_frame([encoder.finish()]);
+        if timed {
+            timer.start_readback();
+        }
         if let Some(readback) = readback {
             readback.start();
         }
@@ -745,6 +773,12 @@ impl Passes {
     #[cfg(test)]
     pub(crate) fn slow_gpu(&mut self, gpu: &mut Gpu, iterations: u32) {
         self.slow = Some(crate::testing::Slow::new(gpu, iterations));
+    }
+
+    /// The overflowing clusters of the latest frame read back.
+    #[cfg(test)]
+    pub(crate) fn cluster_overflow(&self) -> &[crate::cluster::ClusterOverflow] {
+        self.clusters.overflow()
     }
 
     /// TAA's resolve.

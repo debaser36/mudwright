@@ -6,7 +6,8 @@
 //! with post-processing, scenery blocks with their clusters, the assignment of lights,
 //! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
 //! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, custom
-//! material shaders, the texture asset kind with its block-compressing cook, and the 2D pass
+//! material shaders, the texture asset kind with its block-compressing cook and its streaming of
+//! detail parts, and the 2D pass
 //! with its draw lists and 2D images.
 
 pub mod bloom;
@@ -34,6 +35,7 @@ pub mod skin;
 pub mod sky;
 mod smaa;
 pub mod ssao;
+pub mod stream;
 pub mod taa;
 pub mod texture;
 pub mod view;
@@ -111,6 +113,7 @@ pub use sky::{
     Weather,
 };
 pub use ssao::SSAO_RADIUS;
+pub use stream::{GpuUploads, TextureStream, TextureUploads};
 pub use taa::{JITTER_SAMPLES, jitter_offset};
 pub use texture::{
     DEFAULT_MAX_SIZE, Image, MAX_SIZE_SETTING, PLACEHOLDER_MAGENTA, PLACEHOLDER_SQUARE,

@@ -52,7 +52,7 @@ use crate::sky::pass::SkyPass;
 use crate::smaa::{SmaaPass, SmaaTargets};
 use crate::ssao::{SsaoPass, SsaoTargets};
 use crate::taa::{self, TaaPass};
-use crate::texture::TextureData;
+use crate::texture::{TextureData, TextureLevel};
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
 pub const GRADING_SIZE: u32 = 32;
@@ -278,6 +278,29 @@ impl Passes {
     pub fn upload_texture(&mut self, gpu: &mut Gpu, texture: TextureHandle, data: &TextureData) {
         self.opaque.upload_texture(gpu, texture, data);
         self.draw2d.forget_texture(texture);
+    }
+
+    /// Uploads a texture with its loaded detail levels, finest first, as the texture stream
+    /// does; false, with the earlier upload kept, when the GPU allocation failed.
+    pub(crate) fn upload_texture_detail(
+        &mut self,
+        gpu: &mut Gpu,
+        texture: TextureHandle,
+        data: &TextureData,
+        details: &[&TextureLevel],
+    ) -> bool {
+        let done = self
+            .opaque
+            .upload_texture_detail(gpu, texture, data, details);
+        if done {
+            self.draw2d.forget_texture(texture);
+        }
+        done
+    }
+
+    /// The bytes of the uploaded material textures.
+    pub(crate) fn texture_bytes(&self) -> u64 {
+        self.opaque.texture_bytes()
     }
 
     /// Frees a texture once the frames in flight that use it have finished; materials still

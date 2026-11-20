@@ -172,6 +172,8 @@ impl TextureState {
 pub struct Residency {
     textures: Slots<TextureKind, TextureState>,
     budget: u64,
+    /// The budget a failed allocation lowered it to, for the rest of the run.
+    lowered: Option<u64>,
     other: u64,
     base_total: u64,
     memory: u64,
@@ -188,6 +190,7 @@ impl Residency {
         Self {
             textures: Slots::new(),
             budget: vram_budget,
+            lowered: None,
             other: 0,
             base_total: 0,
             memory: 0,
@@ -226,6 +229,12 @@ impl Residency {
         self.base_total -= t.info.base_bytes();
         self.memory -= t.memory();
         true
+    }
+
+    /// Sets the VRAM budget, as the texture quality setting does; after a failed allocation,
+    /// it stays at most what the failure lowered it to (ENG-REN-042).
+    pub fn set_vram_budget(&mut self, bytes: u64) {
+        self.budget = self.lowered.map_or(bytes, |l| l.min(bytes));
     }
 
     /// Sets the memory of every other GPU resource render counts: render targets, meshes,
@@ -312,10 +321,25 @@ impl Residency {
         true
     }
 
+    /// Forgets a detail level that arrived but couldn't be put on the GPU, without listing it
+    /// as released. False if it wasn't loaded.
+    pub fn forget_level(&mut self, h: TextureHandle, level: u8) -> bool {
+        let Some(t) = self.textures.get_mut(h) else {
+            return false;
+        };
+        if level >= t.info.base || !t.is_loaded(level) {
+            return false;
+        }
+        t.loaded &= !(1 << level);
+        self.memory -= t.info.bytes(level);
+        true
+    }
+
     /// A GPU allocation for a detail level failed: the VRAM budget drops to the memory counted
     /// now, for the rest of the run (ENG-REN-042).
     pub fn allocation_failed(&mut self) {
         self.budget = self.counted();
+        self.lowered = Some(self.budget);
         let message = format!(
             "a texture allocation failed; the VRAM budget is lowered to {} MiB",
             self.budget / MIB

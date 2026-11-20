@@ -115,6 +115,13 @@ pub(crate) struct GpuTexture {
     bytes: u64,
 }
 
+impl GpuTexture {
+    /// The bytes it counts.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
 /// A resource released while frames that may use it are in flight.
 #[derive(Debug)]
 enum Released {
@@ -154,6 +161,8 @@ pub struct Gpu {
     in_flight: VecDeque<(u64, wgpu::SubmissionIndex)>,
     released: VecDeque<(u64, Released)>,
     max_in_flight: usize,
+    /// Test hook: the next fallible texture allocation fails (ENG-REN-042).
+    fail_next_texture: bool,
 }
 
 impl fmt::Debug for Gpu {
@@ -257,6 +266,7 @@ impl Gpu {
             in_flight: VecDeque::new(),
             released: VecDeque::new(),
             max_in_flight: 0,
+            fail_next_texture: false,
         })
     }
 
@@ -326,6 +336,12 @@ impl Gpu {
     /// Test hook for ENG-REN-034 and ENG-REN-069: loses the device.
     pub fn simulate_device_loss(&self) {
         self.device.destroy();
+    }
+
+    /// Test hook for ENG-REN-042: the next allocation for a texture detail part fails as if
+    /// the GPU were out of memory.
+    pub fn fail_next_texture_allocation(&mut self) {
+        self.fail_next_texture = true;
     }
 
     /// Starts recording a frame: waits until fewer than [`FRAMES_IN_FLIGHT`] frames are in
@@ -432,6 +448,37 @@ impl Gpu {
         let bytes = texture_bytes(desc);
         self.memory.textures += bytes;
         GpuTexture { texture, bytes }
+    }
+
+    /// Creates a texture whose failed allocation isn't a GPU failure, for a texture detail
+    /// part (ENG-REN, Failures): `None` when the GPU is out of memory, and nothing is counted.
+    pub(crate) fn try_create_texture(
+        &mut self,
+        desc: &wgpu::TextureDescriptor<'_>,
+    ) -> Option<GpuTexture> {
+        if std::mem::take(&mut self.fail_next_texture) {
+            return None;
+        }
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let texture = self.device.create_texture(desc);
+        if block_on(scope.pop()).is_some() {
+            texture.destroy();
+            return None;
+        }
+        let bytes = texture_bytes(desc);
+        self.memory.textures += bytes;
+        Some(GpuTexture { texture, bytes })
+    }
+
+    /// The bytes of the released textures not yet destroyed.
+    pub(crate) fn released_texture_bytes(&self) -> u64 {
+        self.released
+            .iter()
+            .map(|(_, r)| match r {
+                Released::Texture(t) => t.bytes,
+                Released::Buffer(_) => 0,
+            })
+            .sum()
     }
 
     /// Releases a buffer: it is destroyed once the frame being recorded has finished.

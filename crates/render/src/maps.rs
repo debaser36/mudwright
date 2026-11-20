@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use crate::gpu::{Gpu, GpuTexture};
 use crate::material::Material;
 use crate::residency::TextureHandle;
-use crate::texture::TextureData;
+use crate::texture::{TextureData, TextureLevel};
 
 /// The texture slots a material binds, in [`crate::MaterialTextures`]' order.
 pub(crate) const SLOTS: usize = 5;
@@ -119,17 +119,32 @@ fn single(gpu: &mut Gpu, label: &str, format: wgpu::TextureFormat, texel: &[u8])
 
 /// Uploads a texture's base part.
 fn upload(gpu: &mut Gpu, data: &TextureData) -> Uploaded {
+    let (texture, view) = upload_levels(gpu, data, &[], false)
+        .unwrap_or_else(|| unreachable!("an infallible allocation returned none"));
+    Uploaded { texture, view }
+}
+
+/// Uploads a texture's base part with `details`, its loaded detail levels from the finest
+/// down to the base part. With `fallible`, a failed allocation returns `None` instead of
+/// being a GPU failure (ENG-REN, Failures).
+fn upload_levels(
+    gpu: &mut Gpu,
+    data: &TextureData,
+    details: &[&TextureLevel],
+    fallible: bool,
+) -> Option<(GpuTexture, wgpu::TextureView)> {
     let format = data.format.wgpu();
     let (bw, bh) = format.block_dimensions();
-    let (w, h) = data.level_size(data.base);
-    // A base level of partial blocks can't start a texture; it starts at level 0 then.
+    let finest = details.first().map_or(data.base, |d| d.level);
+    let (w, h) = data.level_size(finest);
+    // A finest level of partial blocks can't start a texture; it starts at level 0 then.
     let first = if w % bw == 0 && h % bh == 0 {
-        data.base
+        finest
     } else {
         0
     };
     let (width, height) = data.level_size(first);
-    let texture = gpu.create_texture(&wgpu::TextureDescriptor {
+    let desc = wgpu::TextureDescriptor {
         label: Some("material texture"),
         size: wgpu::Extent3d {
             width,
@@ -142,9 +157,18 @@ fn upload(gpu: &mut Gpu, data: &TextureData) -> Uploaded {
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-    });
+    };
+    let texture = if fallible {
+        gpu.try_create_texture(&desc)?
+    } else {
+        gpu.create_texture(&desc)
+    };
     let block = format.block_copy_size(None).unwrap_or(4);
-    for (level, bytes) in (data.base..).zip(&data.levels) {
+    let levels = details
+        .iter()
+        .map(|d| (d.level, &d.bytes))
+        .chain((data.base..).zip(&data.levels));
+    for (level, bytes) in levels {
         let (w, h) = data.level_size(level);
         let extent = wgpu::Extent3d {
             width: w,
@@ -169,10 +193,10 @@ fn upload(gpu: &mut Gpu, data: &TextureData) -> Uploaded {
         );
     }
     let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
-        base_mip_level: u32::from(data.base - first),
+        base_mip_level: u32::from(finest - first),
         ..Default::default()
     });
-    Uploaded { texture, view }
+    Some((texture, view))
 }
 
 impl MaterialMaps {
@@ -249,6 +273,30 @@ impl MaterialMaps {
             gpu.release_texture(old.texture);
         }
         self.groups.clear();
+    }
+
+    /// Uploads a texture under `h` with its loaded detail levels, finest first, replacing an
+    /// earlier upload. False, with the earlier upload kept, when the GPU allocation failed.
+    pub(crate) fn upload_detail(
+        &mut self,
+        gpu: &mut Gpu,
+        h: TextureHandle,
+        data: &TextureData,
+        details: &[&TextureLevel],
+    ) -> bool {
+        let Some((texture, view)) = upload_levels(gpu, data, details, true) else {
+            return false;
+        };
+        if let Some(old) = self.textures.insert(h, Uploaded { texture, view }) {
+            gpu.release_texture(old.texture);
+        }
+        self.groups.clear();
+        true
+    }
+
+    /// The bytes of the uploaded textures.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.textures.values().map(|t| t.texture.bytes()).sum()
     }
 
     /// Frees a texture once the frames in flight that use it have finished.

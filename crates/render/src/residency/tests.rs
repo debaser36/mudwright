@@ -332,8 +332,7 @@ fn texture_memory_stays_within_the_pool_over_a_60_s_flight() {
     assert!(s.texture_memory > s.pool / 10 * 9);
 }
 
-// The policy's part of ENG-REN-042; tagged once render's GPU side fails a real allocation
-// through the test hook.
+// The policy's part of ENG-REN-042; the texture stream's tests fail a real allocation.
 #[test]
 fn a_failed_detail_allocation_lowers_the_budget_to_the_count() {
     let mut f = Flight::new(1024 * MIB);
@@ -359,8 +358,8 @@ fn a_failed_detail_allocation_lowers_the_budget_to_the_count() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
 
-// The policy's part of ENG-REN-071; tagged once render's GPU side requests detail parts
-// through the assets crate, whose I/O counter the Accept reads.
+// The policy's part of ENG-REN-071; the texture stream's test reads through the assets
+// crate, whose I/O counter the Accept reads.
 #[test]
 fn a_camera_hovering_at_the_pool_limit_does_not_restream() {
     let info = tex2k();

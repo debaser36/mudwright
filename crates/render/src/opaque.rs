@@ -50,7 +50,7 @@ use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
 use crate::shadow::pass::ShadowPass;
 use crate::sky::Body;
 use crate::sky::cube::SkyCube;
-use crate::texture::TextureData;
+use crate::texture::{TextureData, TextureLevel};
 use crate::view::Camera;
 use preview::Previews;
 use probe::Probes;
@@ -486,6 +486,22 @@ impl OpaquePass {
     /// under the same handle.
     pub(crate) fn upload_texture(&mut self, gpu: &mut Gpu, h: TextureHandle, data: &TextureData) {
         self.maps.upload(gpu, h, data);
+    }
+
+    /// Uploads a texture with its loaded detail levels; false when the allocation failed.
+    pub(crate) fn upload_texture_detail(
+        &mut self,
+        gpu: &mut Gpu,
+        h: TextureHandle,
+        data: &TextureData,
+        details: &[&TextureLevel],
+    ) -> bool {
+        self.maps.upload_detail(gpu, h, data, details)
+    }
+
+    /// The bytes of the uploaded material textures.
+    pub(crate) fn texture_bytes(&self) -> u64 {
+        self.maps.bytes()
     }
 
     /// Frees a texture once the frames in flight that use it have finished.

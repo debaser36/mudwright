@@ -1,0 +1,224 @@
+//! Render-extract for mesh instances (ENG-REN, Render API): entities with a [`Model`] become
+//! mesh instances in render's retained scene, driven by change and removal detection, so an
+//! entity that doesn't change costs no extraction work (ENG-REN-027). Moving entities are
+//! drawn between their previous and current world transforms by the frame's interpolation
+//! factor; a teleported entity is drawn at its current transform (ENG-ARCH-021).
+//!
+//! Render's [`Scene`] is a world resource here; the main loop sets its interpolation factor
+//! before the render-extract phase and takes the scene for preparation after it.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use mudwright_core::math::{Affine3A, Vec3};
+use mudwright_ecs::{
+    Changed, Context, Entity, Phase, PreviousTransform, Removals, ScheduleBuilder,
+    TRANSFORM_PROPAGATION_LATE, Teleported, Transform, With, World, WorldTransform,
+};
+use mudwright_render::{InstanceHandle, MaterialHandle, MeshHandle, MeshInstance, Scene};
+
+/// The render-extract system that keeps mesh instances in step with their entities.
+pub const EXTRACT_MODELS: &str = "extract_models";
+
+/// What an entity draws: a mesh with its materials. Transient, since render's handles live
+/// only for the run; the world layer attaches it once the mesh is loaded (ENG-WORLD,
+/// Run-time spawns).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    /// The mesh it draws.
+    pub mesh: MeshHandle,
+    /// The material of each primitive, as [`MeshInstance::materials`].
+    pub materials: Arc<[MaterialHandle]>,
+    /// Its own maximum draw distance in meters, instead of the default.
+    pub max_draw_distance: Option<f32>,
+    /// Whether it casts shadows.
+    pub casts_shadows: bool,
+    /// Whether it is skinned.
+    pub skinned: bool,
+    /// The primitives of its mesh that no pass draws, by index.
+    pub hidden: Arc<[u16]>,
+}
+
+impl Model {
+    /// A model of `mesh` with its default materials, casting shadows.
+    pub fn new(mesh: MeshHandle) -> Self {
+        Self {
+            mesh,
+            materials: Arc::from([]),
+            max_draw_distance: None,
+            casts_shadows: true,
+            skinned: false,
+            hidden: Arc::from([]),
+        }
+    }
+
+    fn instance(&self, transform: Affine3A) -> MeshInstance {
+        MeshInstance {
+            mesh: self.mesh,
+            transform,
+            max_draw_distance: self.max_draw_distance,
+            casts_shadows: self.casts_shadows,
+            skinned: self.skinned,
+            wears: None,
+            hidden: self.hidden.clone(),
+            materials: self.materials.clone(),
+        }
+    }
+}
+
+/// The mesh instances render-extract keeps for entities, a world resource.
+#[derive(Debug, Default)]
+pub struct Extracted {
+    instances: HashMap<Entity, InstanceHandle>,
+    /// Entities drawn between two different transforms, extracted again every frame.
+    moving: Vec<Entity>,
+    visited: usize,
+}
+
+impl Extracted {
+    /// The entity's mesh instance.
+    pub fn instance(&self, entity: Entity) -> Option<InstanceHandle> {
+        self.instances.get(&entity).copied()
+    }
+
+    /// The number of entities the last run looked at: a test hook for ENG-REN-027.
+    pub fn visited_last(&self) -> usize {
+        self.visited
+    }
+}
+
+/// Registers [`Model`], the [`Extracted`] resource, and an empty [`Scene`] resource if the
+/// world has none.
+pub fn register_extract(world: &mut World) {
+    world.register_transient::<Model>("model");
+    world.insert_resource(Extracted::default());
+    if !world.contains_resource::<Scene>() {
+        world.insert_resource(Scene::new());
+    }
+}
+
+/// Adds [`EXTRACT_MODELS`] to the render-extract phase, after the late transform propagation.
+pub fn add_extract_systems(builder: &mut ScheduleBuilder) {
+    builder
+        .add(Phase::RenderExtract, EXTRACT_MODELS, extract_models)
+        .after(TRANSFORM_PROPAGATION_LATE)
+        .reads_removals::<Model>()
+        .reads_removals::<WorldTransform>();
+}
+
+/// `a` blended toward `b` by `t`: translations and scales linearly, rotations along the
+/// shortest arc.
+pub fn interpolate(a: &Transform, b: &Transform, t: f32) -> Transform {
+    Transform {
+        translation: a.translation.lerp(b.translation, t),
+        rotation: a.rotation.slerp(b.rotation, t),
+        scale: a.scale + (b.scale - a.scale) * t,
+    }
+}
+
+fn affine(t: &Transform) -> Affine3A {
+    Affine3A::from_scale_rotation_translation(Vec3::splat(t.scale), t.rotation, t.translation)
+}
+
+fn extract_models(world: &mut World, cx: &mut Context<'_>) {
+    let mut extracted = std::mem::take(&mut *world.resource_mut::<Extracted>());
+    let mut scene = world.resource_mut::<Scene>();
+    let factor = scene.interpolation;
+
+    // Removed models and entities without a world presence lose their instances.
+    let mut gone = Vec::new();
+    let mut overflow = false;
+    for removals in [
+        cx.removed::<Model>(world),
+        cx.removed::<WorldTransform>(world),
+    ] {
+        match removals {
+            Removals::Entities(list) => gone.extend(list),
+            Removals::Overflow => overflow = true,
+        }
+    }
+    if overflow {
+        gone.extend(extracted.instances.keys().copied());
+    }
+    for e in gone {
+        if (!world.has::<Model>(e) || !world.has::<WorldTransform>(e))
+            && let Some(h) = extracted.instances.remove(&e)
+        {
+            scene.remove_instance(h);
+        }
+    }
+
+    // The entities to extract: changed models and transforms, and those still moving.
+    let mut dirty = std::mem::take(&mut extracted.moving);
+    dirty.extend(
+        world
+            .query::<(Entity, &Model, Changed<Model>, With<WorldTransform>)>()
+            .map(|(e, ..)| e),
+    );
+    dirty.extend(
+        world
+            .query::<(
+                Entity,
+                &WorldTransform,
+                Changed<WorldTransform>,
+                With<Model>,
+            )>()
+            .map(|(e, ..)| e),
+    );
+    dirty.extend(
+        world
+            .query::<(
+                Entity,
+                &PreviousTransform,
+                Changed<PreviousTransform>,
+                With<Model>,
+            )>()
+            .map(|(e, ..)| e),
+    );
+    dirty.sort_unstable();
+    dirty.dedup();
+    extracted.visited = dirty.len();
+
+    for e in dirty {
+        let (Some(model), Some(current)) = (world.get::<Model>(e), world.get::<WorldTransform>(e))
+        else {
+            continue;
+        };
+        let current = current.get();
+        let previous = world
+            .get::<PreviousTransform>(e)
+            .map_or(current, |p| p.get());
+        let teleported = world.has::<Teleported>(e);
+        let moving = !teleported && previous != current;
+        let drawn = if moving {
+            interpolate(&previous, &current, factor)
+        } else {
+            current
+        };
+        let desc = model.instance(affine(&drawn));
+        let h = match extracted.instances.get(&e) {
+            Some(&h) => {
+                if scene.instance(h) != Some(&desc) {
+                    scene.update_instance(h, desc);
+                }
+                h
+            }
+            None => {
+                let h = scene.add_instance(desc);
+                extracted.instances.insert(e, h);
+                h
+            }
+        };
+        if teleported {
+            scene.teleport_instance(h);
+        }
+        if moving {
+            extracted.moving.push(e);
+        }
+    }
+    drop(scene);
+    *world.resource_mut::<Extracted>() = extracted;
+}
+
+#[cfg(test)]
+mod tests;

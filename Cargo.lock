@@ -470,6 +470,7 @@ dependencies = [
  "mudwright-core",
  "mudwright-ecs",
  "mudwright-platform",
+ "mudwright-render",
  "mudwright-world",
 ]
 
@@ -550,6 +551,7 @@ dependencies = [
  "mudwright-core",
  "mudwright-ecs",
  "mudwright-platform",
+ "mudwright-render",
  "ruzstd",
  "trybuild",
  "twox-hash",

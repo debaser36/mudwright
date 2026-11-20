@@ -417,7 +417,11 @@ impl World {
         };
         let previous = self.storage_mut::<PreviousTransform>();
         for (e, t) in current {
-            previous.insert(e, PreviousTransform(t), epoch);
+            // Only a transform that moved is stamped, so change detection skips still
+            // entities (ENG-REN-027).
+            if previous.peek(e).is_none_or(|p| p.0 != t) {
+                previous.insert(e, PreviousTransform(t), epoch);
+            }
         }
         let marked = self.storage::<Teleported>().entities().to_vec();
         for e in marked {

@@ -13,6 +13,7 @@ pub mod dialogue;
 pub mod effects;
 pub mod entity_logic;
 pub mod equipment;
+pub mod extract;
 pub mod holder;
 pub mod ids;
 pub mod inventory;
@@ -70,6 +71,9 @@ pub use effects::{
 };
 pub use entity_logic::{register_entity_logic, with_streaming};
 pub use equipment::{EquipChanged, Equipped, register_equipment};
+pub use extract::{
+    EXTRACT_MODELS, Extracted, Model, add_extract_systems, interpolate, register_extract,
+};
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, derived_id, placed_id};
 pub use inventory::{DROP_DISTANCE, Dest};

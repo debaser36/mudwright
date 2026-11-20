@@ -1,7 +1,7 @@
 // The main view's prepass and opaque shading (ENG-REN, Frame and passes, Materials, Lighting).
 // Both passes share one vertex shader, whose position is invariant, so opaque shading finds
 // exactly the depth the prepass wrote. The cluster constants match crate::cluster. sway.wgsl
-// comes before this file, and transparent.wgsl after it. A custom material's source and
+// and tonemap.wgsl come before this file, and transparent.wgsl after it. A custom material's source and
 // custom.wgsl follow; the interface they use is MaterialInput, StandardSurface,
 // standard_surface, and light_surface (crate::custom).
 
@@ -664,6 +664,35 @@ fn probe_shade(in: Varyings) -> @location(0) vec4<f32> {
         color += local_light(i, m.world, s.normal, v, base, metallic, roughness);
     }
     return vec4<f32>(color, 1.0);
+}
+
+// A preview view (crate::opaque::preview): the surface under the preview's own light setup,
+// the directional light and ambient that frame.sun and frame.ambient hold, with the ambient
+// reflected as a uniform environment; without shadows, decals, the sky, or local lights.
+// Tone-mapped at exposure 1 and sRGB-encoded, with premultiplied alpha, which a blended
+// material takes from its base color.
+@fragment
+fn preview_shade(in: Varyings) -> @location(0) vec4<f32> {
+    let m = material_input(in);
+    let s = standard_surface(m);
+    let d = draws[m.draw];
+    if s.base_color.a < d.params.y {
+        discard;
+    }
+    let metallic = clamp(s.metallic, 0.0, 1.0);
+    let roughness = clamp(s.roughness, 0.03, 1.0);
+    let base = s.base_color.rgb;
+    let n = s.normal;
+    let v = normalize(frame.camera.xyz - m.world);
+    let ambient = frame.ambient.rgb * s.occlusion;
+    var color = s.emissive + mix(base, vec3<f32>(0.0), metallic) * ambient / PI;
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    color += ambient / PI * environment_brdf(f0, roughness, max(dot(n, v), 1e-4));
+    if dot(n, frame.sun_toward.xyz) > 0.0 {
+        color += brdf(n, v, frame.sun_toward.xyz, base, metallic, roughness) * frame.sun.rgb;
+    }
+    let alpha = select(1.0, clamp(s.base_color.a, 0.0, 1.0), d.maps.y > 0.5);
+    return vec4<f32>(encode_srgb(tone_map(max(color, vec3<f32>(0.0)))) * alpha, alpha);
 }
 
 @fragment

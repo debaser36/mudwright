@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use crate::draw2d::{
     DrawList2d, Image2dFormat, Image2dHandle, Image2dKind, Texture2d, VERTEX_BYTES, scissor,
 };
+use crate::frame::MAX_PREVIEW_VIEWS;
 use crate::gpu::{Gpu, GpuBuffer, GpuTexture};
 use crate::opaque::OpaquePass;
 use crate::passes::{OUTPUT_FORMAT, create_2d};
@@ -300,18 +301,33 @@ impl Pass2d {
         }
     }
 
+    /// The preview views that the submitted lists show, by index.
+    pub(crate) fn shown_previews(&self) -> [bool; MAX_PREVIEW_VIEWS] {
+        let mut shown = [false; MAX_PREVIEW_VIEWS];
+        for batch in self.lists.iter().flat_map(DrawList2d::batches) {
+            if let Texture2d::Preview(i) = batch.texture
+                && let Some(s) = shown.get_mut(i)
+            {
+                *s = true;
+            }
+        }
+        shown
+    }
+
     /// Drops the lists submitted for a frame that isn't drawn.
     pub(crate) fn clear(&mut self) {
         self.lists.clear();
     }
 
     /// Records the submitted lists over `target`, in submission order, and takes them.
+    /// `previews` holds the views of the preview textures drawn this frame.
     pub(crate) fn record(
         &mut self,
         gpu: &mut Gpu,
         encoder: &mut wgpu::CommandEncoder,
         target: &GpuTexture,
         opaque: &OpaquePass,
+        previews: [Option<&wgpu::TextureView>; MAX_PREVIEW_VIEWS],
     ) {
         let lists = std::mem::take(&mut self.lists);
         if lists.is_empty() {
@@ -333,6 +349,10 @@ impl Pass2d {
                 }
             }
         }
+
+        let previews = previews.map(|view| {
+            view.map(|v| texture_group(gpu.device(), &self.texture_layout, &self.sampler, v))
+        });
 
         let mut vertex_bytes = Vec::new();
         let mut index_bytes = Vec::new();
@@ -393,6 +413,10 @@ impl Pass2d {
                     Texture2d::Texture(h) => match self.textures.get(&h) {
                         Some(group) => (Kind::Color, group),
                         None => continue,
+                    },
+                    Texture2d::Preview(i) => match previews.get(i) {
+                        Some(Some(group)) => (Kind::Rgba, group),
+                        _ => continue,
                     },
                 };
                 if bound != Some(kind) {

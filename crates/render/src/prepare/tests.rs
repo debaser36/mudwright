@@ -461,6 +461,7 @@ fn preview(mesh: MeshHandle, instances: usize, size: u32) -> PreviewView {
             .map(|i| PreviewInstance {
                 mesh,
                 transform: Affine3A::from_translation(Vec3::X * i as f32),
+                materials: Arc::from([]),
             })
             .collect(),
         size: [size, size],

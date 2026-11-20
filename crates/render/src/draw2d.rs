@@ -51,6 +51,10 @@ pub enum Texture2d {
     /// A texture asset of sRGB color with straight alpha, such as a UI image; one that isn't
     /// uploaded draws the checkerboard placeholder (ENG-REN-033).
     Texture(TextureHandle),
+    /// The preview view of this index among the frame's, as [`crate::Scene::request_preview`]
+    /// returned it: premultiplied and sRGB-encoded, transparent where it shows nothing. One
+    /// that the frame didn't request draws nothing.
+    Preview(usize),
 }
 
 /// A rectangle in output pixels, or in texture coordinates.

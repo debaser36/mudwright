@@ -21,7 +21,9 @@
 //!
 //! The 2D pass then draws the frame's 2D draw lists over the output texture, at the output
 //! size whatever the render scale (see [`crate::draw2d`]); a frame drawn without the world
-//! draws them too, over black.
+//! draws them too, over black. Before it, a frame drawn with the world draws the preview views
+//! that its lists show (see [`crate::opaque`]'s `preview` module); a frame without the world
+//! draws none.
 //!
 //! The scaling filters bilinearly for now; FSR 1's sharpening (ENG-REN, Presentation) replaces
 //! it in a later unit. Only the engine's neutral grading table exists until the sky's grading
@@ -62,6 +64,7 @@ pub(crate) const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8
 
 const POST_SHADER: &str = concat!(
     include_str!("shaders/fullscreen.wgsl"),
+    include_str!("shaders/tonemap.wgsl"),
     include_str!("shaders/post.wgsl")
 );
 const UPSCALE_SHADER: &str = concat!(
@@ -352,6 +355,12 @@ impl Passes {
         }
     }
 
+    /// The preview views drawn in the last frame drawn: those that its 2D draw lists showed
+    /// (ENG-REN-011).
+    pub fn previews_drawn(&self) -> usize {
+        self.opaque.previews_drawn()
+    }
+
     /// The main view's primitive draws issued in the last frame drawn with the world.
     pub fn main_view_draws(&self) -> usize {
         self.opaque.draws()
@@ -453,6 +462,7 @@ impl Passes {
         };
         let mut post = None;
         let mut post_source = &targets.image.texture;
+        self.opaque.clear_previews();
         if let Some((scene, prepared)) = world {
             let frame_targets = opaque::Targets {
                 depth: &targets.depth.texture,
@@ -502,6 +512,16 @@ impl Passes {
                 &targets.depth.texture,
             );
             self.opaque.record_transparent(&mut encoder, &frame_targets);
+            let shown = self.draw2d.shown_previews();
+            let shared = opaque::Shared {
+                clusters: &self.clusters,
+                shadows: &self.shadows,
+                sky: self.sky.cube(),
+                ao: &targets.ssao.ao.texture,
+            };
+            let previews = &prepared.previews;
+            self.opaque
+                .record_previews(gpu, &mut encoder, scene, previews, shown, &shared);
             self.exposure
                 .record(gpu, &mut encoder, &targets.histogram, stats.image);
             if taa_on {
@@ -552,8 +572,10 @@ impl Passes {
             &self.upscale,
             upscale,
         );
+        let previews = self.opaque.preview_views();
+        let output = &targets.outputs[texture];
         self.draw2d
-            .record(gpu, &mut encoder, &targets.outputs[texture], &self.opaque);
+            .record(gpu, &mut encoder, output, &self.opaque, previews);
         gpu.submit_frame([encoder.finish()]);
         stats
     }
@@ -715,6 +737,12 @@ impl Passes {
     /// The motion vector target of the prepass.
     pub(crate) fn motion(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.motion.texture)
+    }
+
+    /// The texture of preview view `index`, while it has one.
+    #[cfg(test)]
+    pub(crate) fn preview_texture(&self, index: usize) -> Option<&wgpu::Texture> {
+        self.opaque.preview_texture(index)
     }
 
     /// Output texture `index`.

@@ -1,6 +1,8 @@
 //! Per-frame inputs: particle and ribbon batches, preview views, with their limits
 //! (ENG-REN, Render API), and the instances teleported this frame (ENG-REN, Anti-aliasing). They are collected until [`Scene::prepare`] takes them.
 
+use std::sync::Arc;
+
 use mudwright_core::math::{Affine3A, Vec3, Vec4};
 
 use crate::material::MaterialHandle;
@@ -66,27 +68,32 @@ impl RibbonBatch {
     }
 }
 
-/// A preview view's simple light setup: one directional light and an ambient term.
+/// A preview view's simple light setup: one directional light and an ambient term. A preview
+/// is tone-mapped at exposure 1, so a light of 1 lights a white surface it faces to about
+/// white.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreviewLight {
     /// The direction the light shines in.
     pub direction: Vec3,
-    /// The light's linear color times its intensity.
+    /// The light's linear color times its intensity, as illuminance.
     pub color: Vec3,
-    /// The linear ambient color.
+    /// The linear ambient color times its intensity, as irradiance from every direction.
     pub ambient: Vec3,
 }
 
 /// One object a preview view shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PreviewInstance {
     /// Its mesh.
     pub mesh: MeshHandle,
     /// Its transform in the preview's space.
     pub transform: Affine3A,
+    /// The material of each primitive, as [`crate::MeshInstance::materials`].
+    pub materials: Arc<[MaterialHandle]>,
 }
 
-/// A small offscreen view of a few objects (ENG-REN, Cameras and views).
+/// A small offscreen view of a few objects (ENG-REN, Cameras and views), drawn into a texture
+/// that 2D draw lists show as [`crate::Texture2d::Preview`], in frames whose lists show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreviewView {
     /// Its camera.

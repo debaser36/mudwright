@@ -42,7 +42,7 @@ use crate::custom::{self, CustomMaterialId, MaterialShader, ShaderError};
 use crate::gpu::{Gpu, GpuBuffer};
 use crate::interior::ranks;
 use crate::maps::{DEFAULT_SET, MaterialMaps, TextureSet, texture_set};
-use crate::material::{AlphaMode, CUSTOM_PARAMS, Material};
+use crate::material::{AlphaMode, CUSTOM_PARAMS, Material, MaterialHandle};
 use crate::mesh::{MeshData, Vertex};
 use crate::prepare::{Draw, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_VOLUMES_IN_VIEW, Prepared};
 use crate::residency::TextureHandle;
@@ -52,6 +52,7 @@ use crate::sky::Body;
 use crate::sky::cube::SkyCube;
 use crate::texture::TextureData;
 use crate::view::Camera;
+use preview::Previews;
 use probe::Probes;
 use transparent::TransparentPass;
 
@@ -71,6 +72,7 @@ pub(crate) const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8U
 /// The engine's shading code, which custom material shaders build on.
 pub(crate) const SHADER: &str = concat!(
     include_str!("shaders/sway.wgsl"),
+    include_str!("shaders/tonemap.wgsl"),
     include_str!("shaders/opaque.wgsl"),
     include_str!("shaders/transparent.wgsl")
 );
@@ -185,6 +187,7 @@ pub(crate) struct OpaquePass {
     bind_group: Option<wgpu::BindGroup>,
     all_lights: bool,
     probes: Probes,
+    previews: Previews,
     transparent: TransparentPass,
 }
 
@@ -326,6 +329,7 @@ impl OpaquePass {
             transparent: transparent.surface_pipeline(device, &module, "transparent"),
         };
         let probes = Probes::new(gpu, &pipeline_layout, &module);
+        let previews = Previews::new(gpu, &pipeline_layout, &module);
         let device = gpu.device();
         let reset = render_pipeline(
             device,
@@ -356,6 +360,7 @@ impl OpaquePass {
             bind_group: None,
             all_lights: false,
             probes,
+            previews,
             transparent,
         }
     }
@@ -794,13 +799,22 @@ impl OpaquePass {
     /// uploaded.
     fn resolve_any<'a>(&self, scene: &'a Scene, d: &Draw) -> Option<(Resolved<'a>, bool)> {
         let desc = &scene.instances.get(d.instance)?.desc;
-        let (node, levels) = self
-            .meshes
-            .get(&desc.mesh)?
-            .primitives
-            .get(usize::from(d.part))?;
-        let range = *levels.get(usize::from(d.lod)).or_else(|| levels.last())?;
-        let material = scene.material_of(&desc.materials, d.part);
+        let what = (desc.mesh, &*desc.materials, desc.transform);
+        self.resolve_mesh(scene, what, d.part, d.lod)
+    }
+
+    /// What primitive `part` of a mesh with these materials and this transform draws at level
+    /// `lod`, and whether its material is blended; `None` when the mesh isn't uploaded.
+    fn resolve_mesh<'a>(
+        &self,
+        scene: &'a Scene,
+        (mesh, materials, transform): (MeshHandle, &[MaterialHandle], Affine3A),
+        part: u16,
+        lod: u8,
+    ) -> Option<(Resolved<'a>, bool)> {
+        let (node, levels) = self.meshes.get(&mesh)?.primitives.get(usize::from(part))?;
+        let range = *levels.get(usize::from(lod)).or_else(|| levels.last())?;
+        let material = scene.material_of(materials, part);
         let pipelines = material
             .and_then(|m| m.custom)
             .filter(|c| usize::from(c.shader.0) < self.custom.len())
@@ -812,12 +826,12 @@ impl OpaquePass {
         };
         let resolved = Resolved {
             recorded: Recorded {
-                mesh: desc.mesh,
+                mesh,
                 range,
                 pipelines,
                 textures: texture_set(material),
             },
-            transform: desc.transform,
+            transform,
             node: *node,
             material,
             cutoff,
@@ -1211,6 +1225,9 @@ fn gather_volumes(scene: &Scene, prepared: &Prepared, probes: &Probes) -> Vec<u8
     bytes
 }
 
+mod preview;
+#[cfg(test)]
+mod preview_tests;
 mod probe;
 #[cfg(test)]
 mod probe_tests;

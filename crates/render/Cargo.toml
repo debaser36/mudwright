@@ -19,5 +19,8 @@ serde_json.workspace = true
 twox-hash.workspace = true
 wgpu.workspace = true
 
+[dev-dependencies]
+mudwright-platform.workspace = true
+
 [lints]
 workspace = true

@@ -637,7 +637,7 @@ impl Passes {
             old.ssao.release(gpu);
             old.bloom.release(gpu);
             for output in old.outputs {
-                gpu.release_texture(output);
+                gpu.release_output_texture(output);
             }
         }
         let attachment =

@@ -127,6 +127,9 @@ impl GpuTexture {
 enum Released {
     Buffer(GpuBuffer),
     Texture(GpuTexture),
+    /// An output texture, which the present thread may still hold: dropped, not destroyed, so
+    /// wgpu frees it once the present thread lets go of it too.
+    Output(GpuTexture),
 }
 
 /// State that wgpu's callbacks write from whichever thread runs them.
@@ -135,6 +138,10 @@ struct Shared {
     /// One more than the number of the last frame the GPU finished; 0 before any.
     finished: AtomicU64,
     failure: Mutex<Option<GpuFailure>>,
+    /// Held around every main-thread submission and around configuring or dropping a surface,
+    /// whose wgpu call waits for the device to be idle: Vulkan needs that wait synchronized
+    /// with every use of the queue, and wgpu doesn't do it.
+    pub(crate) queue_lock: Arc<Mutex<()>>,
     validation_errors: AtomicU64,
     /// Set when render drops the device, which isn't a loss.
     closing: AtomicBool,
@@ -150,6 +157,8 @@ impl Shared {
 
 /// Render's GPU device, its memory count, and its frames in flight.
 pub struct Gpu {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     device: Device,
     queue: wgpu::Queue,
     adapter_name: String,
@@ -257,6 +266,8 @@ impl Gpu {
         }));
 
         Ok(Self {
+            instance,
+            adapter,
             device: Device::new(device, &info, options.pipeline_cache.as_deref()),
             queue,
             adapter_name,
@@ -403,6 +414,7 @@ impl Gpu {
                     t.texture.destroy();
                     self.memory.textures -= t.bytes;
                 }
+                Released::Output(t) => self.memory.textures -= t.bytes,
             }
         }
     }
@@ -411,7 +423,7 @@ impl Gpu {
 impl Gpu {
     /// Submits the frame's command buffers and moves on to the next frame.
     pub(crate) fn submit_frame(&mut self, commands: impl IntoIterator<Item = wgpu::CommandBuffer>) {
-        let index = self.queue.submit(commands);
+        let index = self.submit(commands);
         let frame = self.frame;
         let shared = Arc::clone(&self.shared);
         self.queue.on_submitted_work_done(move || {
@@ -420,6 +432,28 @@ impl Gpu {
         self.in_flight.push_back((frame, index));
         self.max_in_flight = self.max_in_flight.max(self.in_flight.len());
         self.frame += 1;
+    }
+
+    /// Submits command buffers outside a frame's own submission.
+    pub(crate) fn submit(
+        &self,
+        commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+    ) -> wgpu::SubmissionIndex {
+        let _queue = self.queue_lock();
+        self.queue.submit(commands)
+    }
+
+    /// Holds the queue against surface configuration on the present thread.
+    pub(crate) fn queue_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.shared
+            .queue_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The lock [`Self::queue_lock`] takes, for the present thread.
+    pub(crate) fn shared_queue_lock(&self) -> Arc<Mutex<()>> {
+        Arc::clone(&self.shared.queue_lock)
     }
 
     /// The device, for recording commands and creating views, samplers, and pipelines.
@@ -475,7 +509,7 @@ impl Gpu {
         self.released
             .iter()
             .map(|(_, r)| match r {
-                Released::Texture(t) => t.bytes,
+                Released::Texture(t) | Released::Output(t) => t.bytes,
                 Released::Buffer(_) => 0,
             })
             .sum()
@@ -491,6 +525,18 @@ impl Gpu {
     pub(crate) fn release_texture(&mut self, texture: GpuTexture) {
         self.released
             .push_back((self.frame, Released::Texture(texture)));
+    }
+
+    /// Releases an output texture: it stops counting once the frame being recorded has
+    /// finished, and is freed once the present thread no longer holds it either.
+    pub(crate) fn release_output_texture(&mut self, texture: GpuTexture) {
+        self.released
+            .push_back((self.frame, Released::Output(texture)));
+    }
+
+    /// The instance and adapter, for creating and configuring a surface.
+    pub(crate) fn instance_and_adapter(&self) -> (&wgpu::Instance, &wgpu::Adapter) {
+        (&self.instance, &self.adapter)
     }
 }
 
@@ -530,7 +576,7 @@ pub(crate) fn texture_bytes(desc: &wgpu::TextureDescriptor<'_>) -> u64 {
 }
 
 /// Runs a future that wgpu's native backends resolve at once or on the calling thread.
-fn block_on<F: Future>(future: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = pin!(future);
     let mut cx = Context::from_waker(Waker::noop());
     loop {

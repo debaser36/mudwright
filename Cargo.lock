@@ -535,6 +535,7 @@ dependencies = [
  "meshopt-pure",
  "mudwright-assets",
  "mudwright-core",
+ "mudwright-platform",
  "png",
  "serde_json",
  "twox-hash",

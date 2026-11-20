@@ -338,6 +338,12 @@ impl Platform {
             number(sdl::SDL_PROP_WINDOW_CREATE_Y_NUMBER, rect.y);
             boolean(sdl::SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
             boolean(sdl::SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
+            // Render creates its own Vulkan surface from the native handles (ADR-0005), so SDL
+            // attaches no graphics context of its own to the window.
+            boolean(
+                sdl::SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN,
+                true,
+            );
             let window = sdl::SDL_CreateWindowWithProperties(props);
             sdl::SDL_DestroyProperties(props);
             window

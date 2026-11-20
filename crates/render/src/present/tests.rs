@@ -39,7 +39,7 @@ fn with_presentation_withheld_every_frame_ends_within_52_ms_of_its_start() {
         let start = Instant::now();
         let wait = presenter.wait_for_output(start);
         if let Some(t) = wait.texture {
-            presenter.submit(t);
+            presenter.queue(t, true, None);
         } else {
             assert!(start.elapsed() >= PRESENT_DEADLINE);
         }
@@ -71,7 +71,7 @@ fn with_presentation_withheld_every_frame_ends_within_52_ms_of_its_start() {
     );
 }
 
-// Untagged until the wgpu surface target presents on the present thread: ENG-REN-024.
+// req: ENG-REN-024
 #[test]
 fn the_main_thread_draws_each_frame_after_the_present_thread_took_the_previous_one() {
     let (tx, rx) = mpsc::channel();
@@ -79,7 +79,7 @@ fn the_main_thread_draws_each_frame_after_the_present_thread_took_the_previous_o
     for i in 0..10_usize {
         let wait = presenter.wait_for_output(Instant::now() + Duration::from_secs(10));
         assert_eq!(wait.texture, Some(i % OUTPUT_TEXTURES));
-        presenter.submit(i % OUTPUT_TEXTURES);
+        presenter.queue(i % OUTPUT_TEXTURES, true, None);
     }
     let _ = presenter.wait_for_output(Instant::now() + Duration::from_secs(10));
     assert!(presenter.presented() >= 9);
@@ -103,7 +103,7 @@ fn an_outdated_surface_is_reported_to_the_main_thread_once() {
     let far = || Instant::now() + Duration::from_secs(10);
     for _ in 0..2 {
         let t = presenter.wait_for_output(far()).texture.unwrap();
-        presenter.submit(t);
+        presenter.queue(t, true, None);
     }
     // The second frame was taken, so the first one's outcome is recorded.
     let _ = presenter.wait_for_output(far());
@@ -111,7 +111,7 @@ fn an_outdated_surface_is_reported_to_the_main_thread_once() {
     assert!(!presenter.take_outdated());
 }
 
-// Untagged until the wgpu surface target presents on the present thread: ENG-REN-024.
+// req: ENG-REN-024
 #[test]
 fn vsync_on_uses_fifo_and_off_prefers_immediate_then_mailbox() {
     use PresentMode::{Fifo, Immediate, Mailbox};
@@ -119,4 +119,79 @@ fn vsync_on_uses_fifo_and_off_prefers_immediate_then_mailbox() {
     assert_eq!(present_mode(false, &[Fifo, Mailbox, Immediate]), Immediate);
     assert_eq!(present_mode(false, &[Fifo, Mailbox]), Mailbox);
     assert_eq!(present_mode(false, &[Fifo]), Fifo);
+}
+
+/// The platform window's handles as render takes them.
+fn surface_handles(handles: mudwright_platform::NativeHandles) -> SurfaceHandles {
+    use mudwright_platform::NativeHandles;
+    match handles {
+        NativeHandles::Xlib { display, window } => SurfaceHandles::Xlib { display, window },
+        NativeHandles::Wayland { display, surface } => SurfaceHandles::Wayland { display, surface },
+        NativeHandles::Win32 { hwnd, hinstance } => SurfaceHandles::Win32 { hwnd, hinstance },
+        NativeHandles::None => panic!("the window has no native handles"),
+    }
+}
+
+/// Opens a window on `driver`, draws 40 frames into the output textures with vsync as
+/// `vsync` gives it for each, and has the present thread show them on the window's surface.
+fn frames_reach_the_window(driver: &str, vsync: impl Fn(usize) -> bool) {
+    use crate::{GraphicsSettings, Passes, testing};
+    use mudwright_platform::{ActionRegistry, InputMapper, Platform, WindowConfig};
+
+    let mut platform = Platform::init(&WindowConfig {
+        title: "present".to_owned(),
+        video_driver: Some(driver.to_owned()),
+        ..WindowConfig::default()
+    })
+    .unwrap();
+    let mut gpu = testing::gpu();
+    let mut passes = Passes::new(&mut gpu);
+    // SAFETY: the window lives until `platform` drops, after the presenter, declared later.
+    let target = unsafe { SurfaceTarget::new(&gpu, surface_handles(platform.native_handles())) };
+    let target = target.unwrap();
+    assert!(target.offered().contains(&PresentMode::Fifo));
+    let mut presenter = Presenter::start(target).unwrap();
+    let settings = GraphicsSettings::default();
+    let size = platform.size_in_pixels();
+    let mut mapper = InputMapper::new(ActionRegistry::new());
+    let far = || Instant::now() + Duration::from_secs(10);
+    for (i, vsync) in (0..40).map(vsync).enumerate() {
+        // The frame sequence's OS event step: a Wayland window shows nothing until it has
+        // handled the compositor's configure event.
+        let _ = platform.poll(&mut mapper);
+        let texture = presenter.wait_for_output(far()).texture.unwrap();
+        assert_eq!(texture, i % OUTPUT_TEXTURES);
+        gpu.begin_frame();
+        let stats = passes.draw(&mut gpu, size, &settings, texture);
+        assert_eq!(stats.output, size);
+        presenter.submit(&passes, texture, vsync);
+    }
+    let _ = presenter.wait_for_output(far());
+    // The present thread has taken the last frame, so it presented every earlier one.
+    let presented = presenter.presented();
+    assert!(
+        (39..=40).contains(&presented),
+        "{presented} of 40 presented"
+    );
+    assert!(!presenter.take_outdated());
+    drop(presenter);
+    gpu.wait_idle();
+    testing::assert_no_gpu_errors(&gpu);
+}
+
+// req: ENG-REN-024
+#[test]
+#[ignore = "device: GPU and X11 display"]
+fn frames_drawn_on_the_main_thread_are_presented_to_an_x11_window() {
+    // On, off, and on again, which reconfigures the surface twice.
+    frames_reach_the_window("x11", |i| !(20..30).contains(&i));
+}
+
+// req: ENG-REN-024
+#[test]
+#[ignore = "device: GPU and Wayland display"]
+fn frames_drawn_on_the_main_thread_are_presented_to_a_wayland_window() {
+    // Vsync off: the simulated displays' headless Weston never releases FIFO images, so with
+    // vsync on presentation stalls there, as a compositor may (ENG-REN-025 covers that).
+    frames_reach_the_window("wayland", |_| false);
 }

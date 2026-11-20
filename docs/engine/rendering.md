@@ -320,7 +320,7 @@ Before drawing a frame, the main thread waits until the present thread has taken
 
 While the window is hidden, render draws nothing (ENG-PLAT-007). On a Wayland compositor that reports neither minimizing nor occlusion, presentation can stall instead (ENG-PLAT, OS events): the present thread stays blocked in its acquire, and the main thread meets the deadline every frame. A stalled window therefore runs frames of about 50 ms, the same rate as the hidden frame cap, and the simulation keeps real-time speed, since a 50 ms frame runs 3 ticks, below ENG-ARCH's limit of 4.
 
-The copy is a full-screen pass, since the surface's format can differ from the output texture's, and takes about 0.1 ms of GPU time at 1080p, counted in the 2D row of the GPU budget. The two output textures are counted in render's VRAM. A surface that the present thread finds outdated is reported to the main thread, which reconfigures it as below.
+The copy is a full-screen pass, since the surface's format can differ from the output texture's, and takes about 0.1 ms of GPU time at 1080p, counted in the 2D row of the GPU budget. The two output textures are counted in render's VRAM. A surface that the present thread finds outdated is reported to the main thread and reconfigured as below.
 
 A skipped frame records and submits no GPU work for the 3D image or the 2D pass. Everything else continues: changes to the retained scene are applied, deferred frees whose frames have finished are carried out, the residency policy keeps requesting and releasing levels, and uploads wait for the next frame that draws. The next drawn frame discards TAA's history (see Anti-aliasing).
 
@@ -328,7 +328,7 @@ A skipped frame records and submits no GPU work for the 3D image or the 2D pass.
 
 The thumbnail is 320 × 180 pixels, encoded as PNG by the write job. A readback not complete within 100 ms is dropped, and the save is written without a thumbnail.
 
-The upscaler is a WGSL port of AMD FSR 1 (MIT license). Vsync on uses the FIFO present mode; vsync off uses immediate presentation where the driver offers it, and mailbox otherwise. Output is standard dynamic range (SDR); HDR displays are out of scope. A surface that becomes outdated, after a resize or a change of the display's scale factor, is reconfigured at the start of the next frame's submission.
+The upscaler is a WGSL port of AMD FSR 1 (MIT license). Vsync on uses the FIFO present mode; vsync off uses immediate presentation where the driver offers it, and mailbox otherwise. Output is standard dynamic range (SDR); HDR displays are out of scope. The present thread configures the surface to each frame's output size and present mode, so a surface that becomes outdated, after a resize or a change of the display's scale factor, and a vsync change are both handled before the next acquire. Configuring waits for the GPU to go idle, which Vulkan requires to be synchronized with every submission, so the main thread's next submission waits for a reconfigure in progress.
 
 ### Graphics settings
 

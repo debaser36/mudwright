@@ -41,12 +41,16 @@ pub fn present_mode(vsync: bool, offered: &[PresentMode]) -> PresentMode {
 }
 
 /// A finished frame handed to the present thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputFrame {
     /// The output texture the frame was drawn into, below [`OUTPUT_TEXTURES`].
     pub texture: usize,
     /// The frame's number, counting drawn frames from 0.
     pub number: u64,
+    /// Whether vsync is on for this frame (ENG-REN-024).
+    pub vsync: bool,
+    /// The output texture itself; `None` when [`crate::Passes`] has none at that index.
+    pub image: Option<wgpu::Texture>,
 }
 
 /// What presenting one frame came to.
@@ -56,7 +60,7 @@ pub enum Presented {
     Shown,
     /// The surface is outdated and needs reconfiguring; the frame was dropped.
     Outdated,
-    /// No surface image arrived in time; the frame was dropped.
+    /// No surface image arrived in time, or the frame had no image; the frame was dropped.
     TimedOut,
 }
 
@@ -151,12 +155,20 @@ impl Presenter {
         }
     }
 
-    /// Hands a finished frame, drawn into the texture [`Self::wait_for_output`] returned, to
-    /// the present thread.
-    pub fn submit(&mut self, texture: usize) {
+    /// Hands a finished frame, drawn by `passes` into the texture [`Self::wait_for_output`]
+    /// returned, to the present thread, with the vsync this run uses
+    /// ([`crate::Options::vsync`]).
+    pub fn submit(&mut self, passes: &crate::Passes, texture: usize, vsync: bool) {
+        self.queue(texture, vsync, passes.output(texture).cloned());
+    }
+
+    /// Hands a finished frame to the present thread.
+    pub(crate) fn queue(&mut self, texture: usize, vsync: bool, image: Option<wgpu::Texture>) {
         let frame = OutputFrame {
             texture,
             number: self.drawn,
+            vsync,
+            image,
         };
         self.drawn += 1;
         self.last = Some(texture);
@@ -214,6 +226,10 @@ fn run(shared: &Shared, mut target: impl PresentTarget) {
         }
     }
 }
+
+mod surface;
+
+pub use surface::{SurfaceError, SurfaceHandles, SurfaceTarget};
 
 #[cfg(test)]
 mod tests;

@@ -86,7 +86,7 @@ pub use prepare::{
 };
 pub use present::{
     OUTPUT_TEXTURES, OutputFrame, OutputWait, PRESENT_DEADLINE, PresentMode, PresentTarget,
-    Presented, Presenter, present_mode,
+    Presented, Presenter, SurfaceError, SurfaceHandles, SurfaceTarget, present_mode,
 };
 pub use residency::{
     Plan, Residency, ResidencyStats, TextureHandle, TextureInfo, vram_budget, wanted_level,

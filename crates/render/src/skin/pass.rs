@@ -352,7 +352,7 @@ impl Skinning {
                 pass.dispatch_workgroups(most.div_ceil(WORKGROUP), meshes, 1);
             }
         }
-        gpu.queue().submit([encoder.finish()]);
+        gpu.submit([encoder.finish()]);
     }
 
     /// The bone transforms in mesh space, one `mat4x4<f32>` per bone of the last input.

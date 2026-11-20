@@ -135,6 +135,7 @@ fn quads(name: &str, quads: &[[Vec3; 4]], sway: f32) -> Primitive {
         name: name.into(),
         node: 0,
         skinned: false,
+        material: None,
         levels: vec![Level { vertices, indices }],
     }
 }

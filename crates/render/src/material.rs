@@ -7,6 +7,10 @@
 //! material shader that a game registered (see [`crate::custom`]); it keeps the standard
 //! factors, which that shader can start from.
 
+mod asset;
+
+pub use asset::{MATERIAL_COOK_VERSION, MATERIAL_KIND, MaterialAsset, TextureSlot, material_kind};
+
 use mudwright_core::Handle;
 use mudwright_core::math::{Vec3, Vec4};
 

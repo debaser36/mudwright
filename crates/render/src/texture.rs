@@ -410,6 +410,18 @@ pub fn cook_texture(
     Ok((data, details, warnings))
 }
 
+/// A PNG source cooked to a texture asset's parts, base part first, and warnings.
+pub(crate) fn texture_parts(
+    png: &[u8],
+    usage: TextureUsage,
+    max_size: u32,
+) -> Result<(Vec<Vec<u8>>, Vec<String>), String> {
+    let (data, details, warnings) = cook_texture(png, usage, max_size)?;
+    let mut parts = vec![data.encode()];
+    parts.extend(details.iter().map(TextureLevel::encode));
+    Ok((parts, warnings))
+}
+
 /// The texture asset kind, cooking `.png` files, for registering with the assets crate. A
 /// failed texture has a placeholder; the load function gives a [`TextureData`] for the base
 /// part and a [`TextureLevel`] for each detail part.
@@ -430,14 +442,13 @@ pub fn texture_kind() -> AssetKind {
                 .ok_or("the `max_size` import setting must be a positive number of texels")?
                 .min(DEFAULT_MAX_SIZE),
         };
-        let (data, details, warnings) = cook_texture(input.bytes, usage, max_size)?;
-        let mut parts = vec![data.encode()];
-        parts.extend(details.iter().map(TextureLevel::encode));
+        let (parts, warnings) = texture_parts(input.bytes, usage, max_size)?;
         Ok(CookOutput {
             assets: vec![CookedPart {
                 sub_asset: None,
                 parts,
                 references: Vec::new(),
+                kind: None,
             }],
             other_files: Vec::new(),
             warnings,

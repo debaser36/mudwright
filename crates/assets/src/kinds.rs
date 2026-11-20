@@ -30,6 +30,9 @@ pub struct CookedPart {
     pub parts: Vec<Vec<u8>>,
     /// The assets it references, which are its dependencies.
     pub references: Vec<AssetRef>,
+    /// For a sub-asset of another registered kind, such as a glTF file's materials, that
+    /// kind's name; `None` for the file's own kind. The file's kind's cook version covers it.
+    pub kind: Option<String>,
 }
 
 /// What a cook function returns.
@@ -128,6 +131,11 @@ impl KindRegistry {
     /// The kind with this ID.
     pub fn by_id(&self, id: KindId) -> Option<&AssetKind> {
         self.kinds.iter().find(|k| k.id() == id)
+    }
+
+    /// The kind with this name.
+    pub fn by_name(&self, name: &str) -> Option<&AssetKind> {
+        self.kinds.iter().find(|k| k.name == name)
     }
 
     /// The kind that cooks files with this extension.

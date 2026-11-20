@@ -63,6 +63,7 @@ fn kinds() -> Arc<KindRegistry> {
                     sub_asset: None,
                     parts: vec![input.bytes.to_vec()],
                     references,
+                    kind: None,
                 }],
                 other_files: Vec::new(),
                 warnings: Vec::new(),

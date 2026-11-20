@@ -4,12 +4,13 @@
 //! A source file cooks to one mesh, its file-level asset, which holds every node of the file's
 //! scene with its transform, the primitives of the nodes' meshes with their levels of detail,
 //! the bounds, the texel density, the file's punctual lights, and the skeleton of a skinned
-//! mesh. Everything is in the base part. A source without levels of detail gets generated
-//! ones (ENG-REN-013).
+//! mesh, and names the material asset of each primitive. Everything is in the base part. A
+//! source without levels of detail gets generated ones (ENG-REN-013). The file's materials,
+//! and its embedded images, cook to sub-assets of the material and texture kinds.
 
 use std::sync::Arc;
 
-use mudwright_assets::{AssetKind, CookFn, CookOutput, CookedPart, LoadFn};
+use mudwright_assets::{AssetKind, AssetRef, CookFn, CookOutput, CookedPart, LoadFn};
 use mudwright_core::math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 
 use crate::scene::{LightShape, LocalLight, MeshInfo};
@@ -23,7 +24,7 @@ pub use simplify::{LEVEL_SHARES, MAX_LEVEL_STEP, MIN_LEVEL_TRIANGLES, MIN_SOURCE
 /// The asset kind's name.
 pub const MESH_KIND: &str = "mesh";
 /// The cook function's version: bumped when the cooked form or the import changes.
-pub const MESH_COOK_VERSION: u32 = 3;
+pub const MESH_COOK_VERSION: u32 = 4;
 /// The most bones a skeleton has (ENG-REN-056).
 pub const MAX_BONES: usize = 256;
 /// The most bones that influence a vertex (ENG-REN-048).
@@ -104,6 +105,9 @@ pub struct Primitive {
     pub node: u32,
     /// Whether its vertices carry bone influences.
     pub skinned: bool,
+    /// Its material, as an index into [`MeshData::materials`]; `None` for glTF's default
+    /// material.
+    pub material: Option<u32>,
     /// Its levels of detail, finest first; at least one.
     pub levels: Vec<Level>,
 }
@@ -151,6 +155,9 @@ pub struct MeshData {
     pub lights: Vec<MeshLight>,
     /// The bones of a skinned mesh, parents first; empty for a static mesh.
     pub bones: Vec<Bone>,
+    /// The material assets its primitives use, which are its dependencies (ENG-ASSET,
+    /// Background loading).
+    pub materials: Vec<AssetRef>,
     /// The corner of the finest levels' bounds with the smallest coordinates, in mesh space.
     pub bounds_min: Vec3,
     /// The corner with the largest coordinates.
@@ -272,6 +279,7 @@ impl MeshData {
             w.str(&p.name);
             w.u32(p.node);
             w.u32(u32::from(p.skinned));
+            w.u32(p.material.unwrap_or(u32::MAX));
             w.len(p.levels.len());
             for level in &p.levels {
                 w.len(level.vertices.len());
@@ -325,6 +333,10 @@ impl MeshData {
                 w.f32(x);
             }
         }
+        w.len(self.materials.len());
+        for m in &self.materials {
+            w.str(&m.to_string());
+        }
         w.vec3(self.bounds_min);
         w.vec3(self.bounds_max);
         w.f32(self.uv_density);
@@ -371,10 +383,12 @@ impl MeshData {
                 name: "placeholder".into(),
                 node: 0,
                 skinned: false,
+                material: None,
                 levels: vec![level],
             }],
             lights: Vec::new(),
             bones: Vec::new(),
+            materials: Vec::new(),
             bounds_min: Vec3::splat(-h),
             bounds_max: Vec3::splat(h),
             uv_density: 1.0 / PLACEHOLDER_SIDE,
@@ -398,6 +412,7 @@ impl MeshData {
             let name = r.str()?;
             let node = r.u32()?;
             let skinned = r.u32()? != 0;
+            let material = r.index()?;
             let mut levels = Vec::new();
             for _ in 0..r.len()? {
                 let mut level = Level::default();
@@ -431,6 +446,7 @@ impl MeshData {
                 name,
                 node,
                 skinned,
+                material,
                 levels,
             });
         }
@@ -476,6 +492,21 @@ impl MeshData {
                 inverse_bind: Mat4::from_cols_array(&cols),
             });
         }
+        for _ in 0..r.len()? {
+            let text = r.str()?;
+            mesh.materials
+                .push(AssetRef::parse(&text).map_err(|e| format!("bad material `{text}`: {e}"))?);
+        }
+        if let Some(bad) = mesh
+            .primitives
+            .iter()
+            .filter_map(|p| p.material)
+            .find(|&m| m as usize >= mesh.materials.len())
+        {
+            return Err(format!(
+                "a primitive names material {bad}, which doesn't exist"
+            ));
+        }
         mesh.bounds_min = r.vec3()?;
         mesh.bounds_max = r.vec3()?;
         mesh.uv_density = r.f32()?;
@@ -502,12 +533,15 @@ pub fn mesh_kind() -> AssetKind {
         } else {
             imported.mesh.clear_sway();
         }
+        let mut assets = vec![CookedPart {
+            sub_asset: None,
+            parts: vec![imported.mesh.encode()],
+            references: imported.mesh.materials.clone(),
+            kind: None,
+        }];
+        assets.extend(imported.sub_assets);
         Ok(CookOutput {
-            assets: vec![CookedPart {
-                sub_asset: None,
-                parts: vec![imported.mesh.encode()],
-                references: Vec::new(),
-            }],
+            assets,
             other_files: imported.other_files,
             warnings: imported.warnings,
         })

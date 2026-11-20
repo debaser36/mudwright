@@ -279,10 +279,18 @@ impl<'a> Cooker<'a> {
             for r in &part.references {
                 references.push((name.clone(), r.clone()));
             }
+            let part_kind = match &part.kind {
+                None => kind.id(),
+                Some(k) => self
+                    .kinds
+                    .by_name(k)
+                    .ok_or_else(|| format!("{}: no asset kind is named `{k}`", shown(file)))?
+                    .id(),
+            };
             assets.push(CookedAsset {
                 id: AssetId::of(&name),
                 name,
-                kind: kind.id(),
+                kind: part_kind,
                 parts: part.parts.clone(),
                 dependencies: part.references.iter().map(AssetRef::id).collect(),
                 sub_assets: if part.sub_asset.is_none() {

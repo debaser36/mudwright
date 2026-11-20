@@ -795,3 +795,5 @@ fn a_vegetation_mesh_sways_by_its_vertex_colors_or_else_by_height() {
         report.errors
     );
 }
+
+mod materials;

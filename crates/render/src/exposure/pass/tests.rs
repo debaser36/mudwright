@@ -46,6 +46,7 @@ fn floor(side: f32) -> MeshData {
             name: "floor".into(),
             node: 0,
             skinned: false,
+            material: None,
             levels: vec![Level {
                 vertices: vec![corner(-s, s), corner(s, s), corner(s, -s), corner(-s, -s)],
                 indices: vec![0, 1, 2, 0, 2, 3],

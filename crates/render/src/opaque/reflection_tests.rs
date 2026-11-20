@@ -71,6 +71,7 @@ pub(super) fn sphere(radius: f32) -> MeshData {
             name: "sphere".into(),
             node: 0,
             skinned: false,
+            material: None,
             levels: vec![Level { vertices, indices }],
         }],
         bounds_min: Vec3::splat(-radius),

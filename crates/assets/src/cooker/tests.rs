@@ -30,11 +30,20 @@ impl Drop for Dir {
 }
 
 /// A test kind of text files: `ref <reference>` lines are references, `sub <name>` lines
-/// sub-assets, `warn <text>` lines warnings, `bin <file>` lines other files read; the cooked bytes are the text with the
+/// sub-assets, `note <name>` lines sub-assets of the `test_note` kind, `warn <text>` lines warnings, `bin <file>` lines other files read; the cooked bytes are the text with the
 /// other files appended, cut to `max_size` bytes.
 fn kinds() -> KindRegistry {
     let mut kinds = KindRegistry::new();
     kinds.register(kinds_texture());
+    kinds.register(AssetKind {
+        name: "test_note".to_owned(),
+        extensions: Vec::new(),
+        cook_version: 1,
+        settings: BTreeMap::new(),
+        cook: Box::new(|_, _| Err("notes cook only inside other files".to_owned())),
+        load: None,
+        placeholder: false,
+    });
     kinds
 }
 
@@ -57,6 +66,7 @@ fn kinds_texture() -> AssetKind {
                 sub_asset: None,
                 parts: Vec::new(),
                 references: Vec::new(),
+                kind: None,
             };
             let mut out = CookOutput::default();
             let mut subs = Vec::new();
@@ -69,6 +79,14 @@ fn kinds_texture() -> AssetKind {
                         sub_asset: Some(name.to_owned()),
                         parts: vec![name.as_bytes().to_vec()],
                         references: Vec::new(),
+                        kind: None,
+                    });
+                } else if let Some(name) = line.strip_prefix("note ") {
+                    subs.push(CookedPart {
+                        sub_asset: Some(name.to_owned()),
+                        parts: vec![name.as_bytes().to_vec()],
+                        references: Vec::new(),
+                        kind: Some(name.split('.').nth(1).unwrap_or("test_note").to_owned()),
                     });
                 } else if let Some(warning) = line.strip_prefix("warn ") {
                     out.warnings.push(warning.to_owned());
@@ -443,4 +461,38 @@ fn cook_warnings_name_the_file_and_survive_the_cache() {
     let cached = cooker.cook_all();
     assert_eq!(cached.cooked, 0);
     assert_eq!(cached.warnings, expected);
+}
+
+// A glTF file's materials are sub-assets of the material kind (ENG-REN, Asset kinds).
+#[test]
+fn a_sub_asset_can_have_another_kind() {
+    let src = Dir::new();
+    src.write("models/crate.tex", "crate\nsub Lid\nnote Label\n");
+    src.write("models/bad.tex", "bad\nnote label.no_such_kind\n");
+    let kinds = kinds();
+    let report = Cooker::new(&kinds, &src.0).cook_all();
+    let crate_ = &report.results[&LogicalPath::new("models/crate").unwrap()];
+    let kind_of = |name: &str| {
+        crate_
+            .assets
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.kind)
+            .unwrap()
+    };
+    let texture = kinds.by_name("test_texture").unwrap().id();
+    assert_eq!(kind_of("models/crate"), texture);
+    assert_eq!(kind_of("models/crate#lid"), texture);
+    assert_eq!(
+        kind_of("models/crate#label"),
+        kinds.by_name("test_note").unwrap().id()
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("models/bad.tex") && e.contains("no_such_kind")),
+        "{:?}",
+        report.errors
+    );
 }

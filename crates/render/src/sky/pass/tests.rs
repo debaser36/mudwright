@@ -258,6 +258,7 @@ fn square() -> MeshData {
             name: "square".into(),
             node: 0,
             skinned: false,
+            material: None,
             levels: vec![Level {
                 vertices: vec![
                     corner(-2.0, -2.0),

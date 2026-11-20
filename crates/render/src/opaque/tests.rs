@@ -46,6 +46,7 @@ pub(crate) fn quad(width: f32, height: f32) -> MeshData {
             name: "quad".into(),
             node: 0,
             skinned: false,
+            material: None,
             levels: vec![Level {
                 vertices: vec![
                     corner(-w, -h, 0.0, 1.0),

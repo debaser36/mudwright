@@ -4,11 +4,15 @@
 //! scene's nodes, their meshes' triangle primitives with positions, normals, the first
 //! texture coordinates, and bone influences, one skin, authored levels of detail, and
 //! `KHR_lights_punctual` lights. A node scale that isn't uniform is baked into the vertices
-//! of the node's mesh (ENG-ASSET-056).
+//! of the node's mesh (ENG-ASSET-056). The file's materials and embedded images cook to
+//! sub-assets ([`materials`]).
+
+mod materials;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use mudwright_assets::{CookedPart, LogicalPath};
 use mudwright_core::math::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3};
 use serde_json::Value;
 
@@ -32,6 +36,8 @@ pub struct Imported {
     /// Per primitive of the mesh, whether its source has vertex colors, whose red channel is
     /// in its vertices' sway weights.
     pub colored: Vec<bool>,
+    /// The material sub-assets and the embedded images' texture sub-assets.
+    pub sub_assets: Vec<CookedPart>,
     /// The external buffer files it read, relative to the content root.
     pub other_files: Vec<PathBuf>,
     /// Warnings about the source.
@@ -74,7 +80,13 @@ pub fn import(
         buffers.push(data);
     }
     let g = Gltf { doc: &doc, buffers };
-    out.colored = Importer::new(&g, &mut out.warnings)?.run(&mut out.mesh)?;
+    let logical = LogicalPath::of_source(file)
+        .map_err(|e| format!("the file has no valid logical path: {e}"))?;
+    let materials = materials::cook(&g, file, &logical, &mut out.warnings)?;
+    let mut importer = Importer::new(&g, &mut out.warnings)?;
+    importer.materials = materials.refs;
+    out.colored = importer.run(&mut out.mesh)?;
+    out.sub_assets = materials.sub_assets;
     Ok(out)
 }
 
@@ -241,6 +253,8 @@ struct Importer<'a, 'w> {
     skin: Option<(usize, BTreeMap<usize, u16>)>,
     /// Per primitive added, whether its source has vertex colors.
     colored: Vec<bool>,
+    /// Per glTF material, its sub-asset.
+    materials: Vec<mudwright_assets::AssetRef>,
 }
 
 impl<'a, 'w> Importer<'a, 'w> {
@@ -278,6 +292,7 @@ impl<'a, 'w> Importer<'a, 'w> {
             levels: BTreeMap::new(),
             skin: None,
             colored: Vec::new(),
+            materials: Vec::new(),
         };
         importer.find_levels()?;
         Ok(importer)
@@ -567,6 +582,25 @@ impl<'a, 'w> Importer<'a, 'w> {
                     .and_then(|a| a.get("COLOR_0"))
                     .is_some(),
             );
+            let material = match index(prim, "material") {
+                None => None,
+                Some(i) => {
+                    let r = self.materials.get(i).ok_or_else(|| {
+                        format!(
+                            "mesh `{}` uses material {i}, which doesn't exist",
+                            name(&meshes[m])
+                        )
+                    })?;
+                    let at = match mesh.materials.iter().position(|x| x == r) {
+                        Some(at) => at,
+                        None => {
+                            mesh.materials.push(r.clone());
+                            mesh.materials.len() - 1
+                        }
+                    };
+                    Some(u32::try_from(at).map_err(|_| "too many materials")?)
+                }
+            };
             mesh.primitives.push(Primitive {
                 name: if k == 0 {
                     mesh_name.to_owned()
@@ -579,6 +613,7 @@ impl<'a, 'w> Importer<'a, 'w> {
                         .get("attributes")
                         .and_then(|a| a.get("JOINTS_0"))
                         .is_some(),
+                material,
                 levels,
             });
         }

@@ -56,14 +56,14 @@ A game can register its own asset kinds, in the same way as the engine. The cook
 
 Content refers to an asset by logical path, and cooked data and the runtime use the asset ID derived from it (ADR-0006). The cooker's checks on paths and references are listed in the requirements.
 
-A source file can hold several things that content wants to refer to, such as the meshes and animations in a glTF file. Each named thing inside is a **sub-asset**, referred to by the logical path, a `#`, and its name: `models/orc#idle`. The file itself stays an asset at its logical path, and its table-of-contents entry lists its sub-assets (see Packages). A sub-asset's ID is the hash of that whole reference. The cook function decides what becomes a sub-asset; the specs that own the kinds define this for each source format.
+A source file can hold several things that content wants to refer to, such as the meshes and animations in a glTF file. Each named thing inside is a **sub-asset**, referred to by the logical path, a `#`, and its name: `models/orc#idle`. The file itself stays an asset at its logical path, and its table-of-contents entry lists its sub-assets (see Packages). A sub-asset's ID is the hash of that whole reference. The cook function decides what becomes a sub-asset, which may be of another registered kind than its file, such as a glTF file's materials; the specs that own the kinds define this for each source format.
 
 - A character can use one animation from a pack without loading the others, and an animation file needs no splitting.
 - A mod replaces the whole source file, so a replacement must still provide every sub-asset that content refers to. The reference check reports any that are missing.
 - Renaming something inside a modeling tool changes its reference, and the cook reports it like any other broken reference.
 - A glTF file's external textures are ordinary assets, referred to by logical path, so they are shared and stored once. Embedded textures become sub-assets.
 
-The cooker normalizes names from source files: letters become lower case, and every character other than a lower-case ASCII letter, a digit, `_`, or `-` becomes `_`. `Armature|Idle` becomes `armature_idle`, so ordinary exports cook without renaming, and the check for names that normalize to the same sub-asset catches any clash. Something without a name in its source file can't be referred to on its own.
+The cooker normalizes names from source files: letters become lower case, and every character other than a lower-case ASCII letter, a digit, `_`, or `-` becomes `_`. `Armature|Idle` becomes `armature_idle`, so ordinary exports cook without renaming, and the check for names that normalize to the same sub-asset catches any clash. Something without a name in its source file can't be referred to on its own, unless the spec that owns its kind names it.
 
 The cook function decides what the file-level asset holds, and loading it loads only what its dependency list names, so it can be empty.
 

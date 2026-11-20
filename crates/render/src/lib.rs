@@ -2,7 +2,7 @@
 //! inputs, and the CPU side of each frame: culling, maximum draw distances, levels of detail,
 //! the per-frame limits of ENG-REN's Render API, the texture residency policy, the sun's and
 //! moon's paths, the graphics settings, the present thread, the GPU device with its memory
-//! count and frames in flight, the mesh asset kind with its glTF import, the frame targets
+//! count and frames in flight, the mesh asset kind with its glTF import, the material asset kind, the frame targets
 //! with post-processing, scenery blocks with their clusters, the assignment of lights,
 //! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
 //! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, custom
@@ -63,8 +63,8 @@ pub use gpu::{FRAMES_IN_FLIGHT, Gpu, GpuError, GpuFailure, GpuMemory, GpuOptions
 pub use interior::{INTERIOR_MARGIN, InteriorBlend, blend_at, volume_weight};
 pub use lod::{LOD_RETURN, LOD_THRESHOLDS};
 pub use material::{
-    AlphaMode, CUSTOM_PARAMS, CustomMaterial, Material, MaterialHandle, MaterialKind,
-    MaterialTextures,
+    AlphaMode, CUSTOM_PARAMS, CustomMaterial, MATERIAL_COOK_VERSION, MATERIAL_KIND, Material,
+    MaterialAsset, MaterialHandle, MaterialKind, MaterialTextures, TextureSlot, material_kind,
 };
 pub use mesh::gltf::LIGHT_CUTOFF;
 pub use mesh::{

@@ -61,6 +61,7 @@ fn mesh(quads: &[[Vec3; 4]]) -> MeshData {
             name: "shape".into(),
             node: 0,
             skinned: false,
+            material: None,
             levels: vec![Level { vertices, indices }],
         }],
         bounds_min,

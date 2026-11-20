@@ -1,6 +1,6 @@
 
 // The transparent pass (ENG-REN, Frame and passes, pass 11; crate::opaque::transparent):
-// blended surfaces and particles over the shaded and fogged 3D image. Each is fogged here as
+// blended surfaces, particles, and ribbons over the shaded and fogged 3D image. Each is fogged here as
 // the fog pass fogs opaque geometry (sky.wgsl), toward the sky cubemap's unfiltered level,
 // which holds the sky without its discs, and writes its alpha to the reactive mask. opaque.wgsl
 // comes before this file; a custom material's source and custom.wgsl come after it.
@@ -17,6 +17,22 @@ struct Particle {
 }
 
 @group(2) @binding(0) var<storage, read> particles: array<Particle>;
+
+// Where a ribbon strip crosses one of its points: xyz the point and w the share of the strip's
+// length before it, xyz of `side` from the point to one side of the strip, and its color.
+struct RibbonEdge {
+    position: vec4<f32>,
+    side: vec4<f32>,
+    color: vec4<f32>,
+}
+
+// A ribbon segment: its two edges, and in draw.x its batch's entry in the draw buffer.
+struct Segment {
+    edges: array<RibbonEdge, 2>,
+    draw: vec4<u32>,
+}
+
+@group(2) @binding(1) var<storage, read> segments: array<Segment>;
 
 struct Transparent {
     // The fogged color times alpha, and alpha, which the pipeline blends over the image.
@@ -97,7 +113,29 @@ fn particle_vertex(
     return out;
 }
 
-// A particle: its batch's material times its color, lit facing the camera, without decals.
+// A corner of ribbon segment `index`'s quad: two triangles of three corners each, each corner
+// at one of the segment's edges and on one side of the strip.
+@vertex
+fn ribbon_vertex(
+    @builtin(vertex_index) corner: u32,
+    @builtin(instance_index) index: u32,
+) -> ParticleVaryings {
+    var ends = array<u32, 6>(0u, 0u, 1u, 0u, 1u, 1u);
+    var sides = array<f32, 6>(-1.0, 1.0, 1.0, -1.0, 1.0, -1.0);
+    let e = segments[index].edges[ends[corner]];
+    let side = sides[corner];
+    let world = e.position.xyz + e.side.xyz * side;
+    var out: ParticleVaryings;
+    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    out.world = world;
+    out.uv = vec2<f32>(e.position.w, 0.5 - 0.5 * side);
+    out.color = e.color;
+    out.draw = segments[index].draw.x;
+    return out;
+}
+
+// A particle or a ribbon: its batch's material times its color, lit facing the camera, without
+// decals.
 @fragment
 fn particle(in: ParticleVaryings) -> Transparent {
     var m: MaterialInput;

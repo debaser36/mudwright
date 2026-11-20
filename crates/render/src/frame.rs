@@ -38,7 +38,8 @@ pub struct ParticleBatch {
     pub material: Option<MaterialHandle>,
 }
 
-/// One point of a ribbon strip.
+/// One point of a ribbon strip, which render turns toward the camera: the strip is `width` wide
+/// across the line through its points and the camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RibbonPoint {
     /// The position in world space.
@@ -52,8 +53,10 @@ pub struct RibbonPoint {
 /// Connected strips such as trails, drawn or dropped whole (ADR-0022).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RibbonBatch {
-    /// Its strips, each a list of points.
+    /// Its strips, each a list of points; a strip of fewer than two points draws nothing.
     pub strips: Vec<Vec<RibbonPoint>>,
+    /// The material they draw with; `None` or a stale handle draws the placeholder material.
+    pub material: Option<MaterialHandle>,
 }
 
 impl RibbonBatch {

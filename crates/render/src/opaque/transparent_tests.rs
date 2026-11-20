@@ -1,10 +1,11 @@
 use mudwright_core::math::{Vec3, Vec4};
 
 use crate::custom::MaterialShader;
-use crate::frame::{Particle, ParticleBatch};
+use crate::frame::{Particle, ParticleBatch, RibbonBatch, RibbonPoint};
 use crate::gpu::Gpu;
 use crate::material::{AlphaMode, CUSTOM_PARAMS, CustomMaterial, Material, MaterialHandle};
 use crate::opaque::tests::{instance, quad};
+use crate::opaque::transparent::strip_edges;
 use crate::passes::Passes;
 use crate::scene::{MeshHandle, Scene};
 use crate::settings::{AntiAliasing, GraphicsSettings};
@@ -263,6 +264,136 @@ fn particles_draw_between_blended_surfaces_and_write_the_reactive_mask() {
     assert_no_gpu_errors(&gpu);
 }
 
+/// A ribbon batch of `material`: one straight strip of three points, `length` meters long along
+/// x and `width` wide, centered on `at`, of color `color`.
+fn ribbon(
+    material: MaterialHandle,
+    at: Vec3,
+    (length, width): (f32, f32),
+    color: Vec4,
+) -> RibbonBatch {
+    let points = [-0.5, 0.0, 0.5]
+        .map(|t| RibbonPoint {
+            position: at + Vec3::X * (t * length),
+            width,
+            color,
+        })
+        .to_vec();
+    RibbonBatch {
+        strips: vec![points],
+        material: Some(material),
+    }
+}
+
+// req: ENG-REN-080
+#[test]
+#[ignore = "device: GPU"]
+fn ribbons_sort_with_blended_surfaces_and_particles_and_write_the_reactive_mask() {
+    let mut gpu = gpu();
+    let center = (OUTPUT.0 / 2, OUTPUT.1 / 2);
+    let (green, red) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let half = Vec4::new(1.0, 1.0, 1.0, 0.5);
+    // Between blended tiles 5 m and 7 m away, a ribbon and a particle 6 m and 6.5 m away, in
+    // either order; the ribbon batch is submitted first.
+    for (ribbon_at, particle_at) in [(6.0, 6.5), (6.5, 6.0)] {
+        let mut passes = Passes::new(&mut gpu);
+        let (mut scene, tile) = backdrop(&mut gpu, &mut passes);
+        let (image, _) = draw(
+            &mut gpu,
+            &mut passes,
+            &mut scene,
+            (OUTPUT, AntiAliasing::Off),
+            &[],
+        );
+        let behind = pixel(&image, center);
+        let tint = scene.add_material(glowing(Vec3::ZERO, AlphaMode::Blend, 0.5));
+        for distance in [5.0, 7.0] {
+            scene.add_instance(instance(tile, Vec3::new(0.0, 0.0, -distance), tint));
+        }
+        let green_glow = scene.add_material(glowing(green, AlphaMode::Blend, 1.0));
+        let red_glow = scene.add_material(glowing(red, AlphaMode::Blend, 1.0));
+        let at = |d: f32| Vec3::new(0.0, 0.0, -d);
+        assert!(scene.submit_ribbons(ribbon(green_glow, at(ribbon_at), (0.4, 0.4), half)));
+        let batch = emitter(red_glow, at(particle_at), 1, 0.4, half);
+        let (image, reactive) = draw(
+            &mut gpu,
+            &mut passes,
+            &mut scene,
+            (OUTPUT, AntiAliasing::Off),
+            &[batch],
+        );
+        // Farthest first, each over what lies behind it at half its strength.
+        let mut layers = [
+            (7.0, Vec3::ZERO),
+            (5.0, Vec3::ZERO),
+            (ribbon_at, green),
+            (particle_at, red),
+        ];
+        layers.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let expected = layers
+            .iter()
+            .fold(behind, |under, &(_, color)| color * 0.5 + under * 0.5);
+        let got = pixel(&image, center);
+        assert!(
+            off(got, expected) < 0.02,
+            "ribbon at {ribbon_at} m: got {got}, expected {expected}"
+        );
+        let at = reactive[(center.1 * OUTPUT.0 + center.0) as usize];
+        assert!((i32::from(at) - 128).abs() <= 1, "reactive {at}");
+    }
+    assert_no_gpu_errors(&gpu);
+}
+
+#[test]
+fn a_ribbon_strip_faces_the_camera_and_is_as_wide_as_its_points() {
+    let camera = Vec3::ZERO;
+    let point = |x: f32, y: f32, width: f32| RibbonPoint {
+        position: Vec3::new(x, y, -5.0),
+        width,
+        color: Vec4::new(x, y, 0.0, 1.0),
+    };
+    let strip = [
+        point(0.0, 0.0, 0.2),
+        point(1.0, 0.0, 0.4),
+        point(2.0, 1.0, 0.6),
+    ];
+    let mut edges = Vec::new();
+    strip_edges(&strip, camera, &mut edges);
+    assert_eq!(edges.len(), 3);
+    let length = 1.0 + 2.0_f32.sqrt();
+    for (e, (p, u)) in edges.iter().zip(strip.iter().zip([0.0, 1.0 / length, 1.0])) {
+        assert_eq!((e.center, e.color), (p.position, p.color));
+        assert!((e.side.length() - p.width / 2.0).abs() < 1e-6);
+        assert!(
+            e.side.dot(camera - p.position).abs() < 1e-5,
+            "faces the camera"
+        );
+        assert!((e.u - u).abs() < 1e-6);
+    }
+    // Across the strip: at its ends across their segment, between them across both equally.
+    assert!(edges[0].side.dot(Vec3::X).abs() < 1e-6);
+    let corner = Vec3::new(1.0, 1.0, 0.0).normalize();
+    let (x, c) = (edges[1].side.dot(Vec3::X), edges[1].side.dot(corner));
+    assert!((x.abs() - c.abs()).abs() < 1e-6, "{x} and {c}");
+    assert!(edges[2].side.dot(corner).abs() < 1e-6);
+
+    // Too short, or no length: nothing.
+    for short in [&strip[..1], &[strip[0], strip[0]][..]] {
+        let mut edges = Vec::new();
+        strip_edges(short, camera, &mut edges);
+        assert!(edges.is_empty());
+    }
+    // Pointing straight at the camera, it still has its width.
+    let mut toward = [strip[0]; 2];
+    toward[1].position.z += 1.0;
+    let mut edges = Vec::new();
+    strip_edges(&toward, camera, &mut edges);
+    assert_eq!(edges.len(), 2);
+    for e in &edges {
+        assert!((e.side.length() - 0.1).abs() < 1e-6, "{}", e.side);
+    }
+}
+
 /// The checkerboard of the trail test: black 4 m squares on a white backdrop, 10 m away.
 fn checkerboard(gpu: &mut Gpu, passes: &mut Passes) -> Scene {
     let mut scene = Scene::new();
@@ -325,12 +456,12 @@ fn mean_difference(a: &[[u8; 4]], b: &[[u8; 4]], mask: impl Fn(usize) -> bool) -
     (sa - sb).abs() / sb
 }
 
-// req: ENG-REN-053
-#[test]
-#[ignore = "device: GPU"]
-fn a_moving_particle_emitter_leaves_no_trail_with_taa() {
-    const FPS: f32 = 60.0;
-    const SPEED: f32 = 3.0;
+/// Draws 20 frames of `submit`'s per-frame inputs over the checkerboard with TAA, a socket
+/// moving at 3 m/s at 60 fps, and checks that in each of the last 10 the pixels covered 3
+/// frames earlier and no longer covered differ from the background drawn with anti-aliasing
+/// Off by under 2 % in mean luminance. `submit` gets the scene, a mid-grey blended material, and
+/// the frame's socket position, and returns the frame's particle batches.
+fn assert_no_trail(submit: impl Fn(&mut Scene, MaterialHandle, Vec3) -> Vec<ParticleBatch>) {
     let mut gpu = gpu();
     let mut plain = Passes::new(&mut gpu);
     plain.fix_exposure(Some(1.0));
@@ -346,24 +477,20 @@ fn a_moving_particle_emitter_leaves_no_trail_with_taa() {
     let mut passes = Passes::new(&mut gpu);
     passes.fix_exposure(Some(1.0));
     let mut scene = checkerboard(&mut gpu, &mut passes);
-    // Mid-grey particles, whose grey lies between the background's colors, so clipping the
-    // history to the colors around a pixel can't hide their trail.
+    // Mid-grey, which lies between the background's colors, so clipping the history to the
+    // colors around a pixel can't hide a trail.
     let grey = scene.add_material(glowing(Vec3::splat(0.3), AlphaMode::Blend, 1.0));
-    let start = Vec3::new(-0.65, 0.0, -2.5);
-    let batch = |frame: usize| {
-        let at = start + Vec3::X * (frame as f32 * SPEED / FPS);
-        emitter(grey, at, 4, 0.12, Vec4::new(1.0, 1.0, 1.0, 0.8))
-    };
     let mut coverage = Vec::new();
     for frame in 0..20 {
+        let batches = submit(&mut scene, grey, socket(frame));
         let (image, reactive) = draw_output(
             &mut gpu,
             &mut passes,
             &mut scene,
             AntiAliasing::Taa,
-            &[batch(frame)],
+            &batches,
         );
-        // Where the particles are, which the reactive mask marks.
+        // Where the effect is, which the reactive mask marks.
         coverage.push(reactive.iter().map(|&r| r > 0).collect::<Vec<_>>());
         if frame >= 10 {
             let (then, now) = (&coverage[frame - 3], grow(&coverage[frame]));
@@ -378,6 +505,45 @@ fn a_moving_particle_emitter_leaves_no_trail_with_taa() {
         }
     }
     assert_no_gpu_errors(&gpu);
+}
+
+/// The trail tests' socket in `frame`: 2.5 m ahead, moving right at 3 m/s at 60 fps.
+fn socket(frame: usize) -> Vec3 {
+    const FPS: f32 = 60.0;
+    const SPEED: f32 = 3.0;
+    Vec3::new(-0.65, 0.0, -2.5) + Vec3::X * (frame as f32 * SPEED / FPS)
+}
+
+// req: ENG-REN-053
+#[test]
+#[ignore = "device: GPU"]
+fn a_moving_particle_emitter_leaves_no_trail_with_taa() {
+    assert_no_trail(|_, grey, at| vec![emitter(grey, at, 4, 0.12, Vec4::new(1.0, 1.0, 1.0, 0.8))]);
+}
+
+// req: ENG-REN-080
+#[test]
+#[ignore = "device: GPU"]
+fn a_ribbon_trailing_a_moving_socket_leaves_no_trail_with_taa() {
+    // The socket's positions over the last 0.1 s, 0.3 m wide at the socket and half that at the
+    // tail.
+    const TRAIL: usize = 6;
+    assert_no_trail(|scene, grey, at| {
+        let step = socket(1) - socket(0);
+        let points = (0..=TRAIL)
+            .rev()
+            .map(|age| RibbonPoint {
+                position: at - step * age as f32,
+                width: 0.3 - 0.15 * age as f32 / TRAIL as f32,
+                color: Vec4::new(1.0, 1.0, 1.0, 0.8),
+            })
+            .collect();
+        assert!(scene.submit_ribbons(RibbonBatch {
+            strips: vec![points],
+            material: Some(grey),
+        }));
+        Vec::new()
+    });
 }
 
 // The settings half of ENG-REN-070 is checked with tone mapping in crate::passes.

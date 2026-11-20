@@ -436,6 +436,7 @@ fn ribbon_batches_submitted_last_are_dropped_beyond_the_limit() {
     for _ in 0..9 {
         scene.submit_ribbons(RibbonBatch {
             strips: vec![vec![p; 500], vec![p; 500]],
+            material: None,
         });
     }
     let out = prepare(&mut scene);

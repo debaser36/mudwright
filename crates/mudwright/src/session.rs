@@ -10,6 +10,7 @@ use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Entity, Transform, World};
+use mudwright_render::ThumbnailRequests;
 use mudwright_world::{
     AreaTable, BoundCheck, BuildInfo, Capture, CheckedSave, Current, Declared, Listing, LogicFns,
     Migration, Places, Playthrough, RefreshRequested, Regions, SaveKind, SaveStore, SaveWriter,
@@ -123,6 +124,7 @@ pub struct Session {
     outcomes: Vec<SaveOutcome>,
     loading_save: Option<std::rc::Rc<CheckedSave>>,
     counter: u64,
+    thumbnails: Option<ThumbnailRequests>,
 }
 
 impl Session {
@@ -158,7 +160,14 @@ impl Session {
             outcomes: Vec::new(),
             loading_save: None,
             counter: 1,
+            thumbnails: None,
         }
+    }
+
+    /// Where saves request their thumbnails: render's queue, from [`mudwright_render::Passes`].
+    /// Without it, saves have none.
+    pub fn set_thumbnails(&mut self, thumbnails: ThumbnailRequests) {
+        self.thumbnails = Some(thumbnails);
     }
 
     /// Registers a ready gate, at startup.
@@ -443,6 +452,8 @@ impl Session {
             },
             mods: setup.mods.clone(),
             capture_time: start.elapsed(),
+            // The frame the save is serialized in draws after the save point.
+            thumbnail: self.thumbnails.as_ref().map(ThumbnailRequests::request),
         };
         if let Err(e) = writer.queue(c) {
             self.outcomes.push(SaveOutcome {

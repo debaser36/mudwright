@@ -53,6 +53,7 @@ use crate::smaa::{SmaaPass, SmaaTargets};
 use crate::ssao::{SsaoPass, SsaoTargets};
 use crate::taa::{self, TaaPass};
 use crate::texture::{TextureData, TextureLevel};
+use crate::thumbnail::{ThumbnailPass, ThumbnailRequests};
 
 /// The side of a color grading table, in texels; the table is a cube of this side.
 pub const GRADING_SIZE: u32 = 32;
@@ -125,6 +126,7 @@ pub struct Passes {
     ssao: SsaoPass,
     bloom: BloomPass,
     draw2d: Pass2d,
+    thumbnail: ThumbnailPass,
 }
 
 impl std::fmt::Debug for Passes {
@@ -234,6 +236,7 @@ impl Passes {
             ssao: SsaoPass::new(gpu),
             bloom: BloomPass::new(gpu),
             draw2d: Pass2d::new(gpu),
+            thumbnail: ThumbnailPass::new(gpu),
         }
     }
 
@@ -242,6 +245,13 @@ impl Passes {
     pub fn skip_frame(&mut self) {
         self.taa.discard();
         self.draw2d.clear();
+        self.thumbnail.requests().drop_pending();
+    }
+
+    /// The queue that save thumbnails are requested through (ENG-REN, Presentation); the next
+    /// frame drawn with the world serves the requests it finds.
+    pub fn thumbnails(&self) -> ThumbnailRequests {
+        self.thumbnail.requests().clone()
     }
 
     /// The sizes of the last frame drawn; zero before the first.
@@ -430,6 +440,10 @@ impl Passes {
         settings: &GraphicsSettings,
         texture: usize,
     ) -> FrameStats {
+        if world.is_none() || output.0 == 0 || output.1 == 0 || texture >= OUTPUT_TEXTURES {
+            // A frame that draws no 3D image gives the saves serialized in it no thumbnail.
+            self.thumbnail.requests().drop_pending();
+        }
         if output.0 == 0 || output.1 == 0 || texture >= OUTPUT_TEXTURES {
             self.draw2d.clear();
             return self.stats();
@@ -443,6 +457,7 @@ impl Passes {
         }
         let Some(targets) = &self.targets else {
             self.draw2d.clear();
+            self.thumbnail.requests().drop_pending();
             return stats;
         };
 
@@ -595,11 +610,16 @@ impl Passes {
             &self.upscale,
             upscale,
         );
-        let previews = self.opaque.preview_views();
         let output = &targets.outputs[texture];
+        // The finished 3D image, before the 2D pass draws screens and menus over it.
+        let readback = self.thumbnail.record(gpu, &mut encoder, &output.texture);
+        let previews = self.opaque.preview_views();
         self.draw2d
             .record(gpu, &mut encoder, output, &self.opaque, previews);
         gpu.submit_frame([encoder.finish()]);
+        if let Some(readback) = readback {
+            readback.start();
+        }
         stats
     }
 

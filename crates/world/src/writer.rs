@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use mudwright_core::{JobClass, WorkerPool};
 
-use crate::savefile::{Listing, SaveFile, SavedMod, SchemaEntry};
+use mudwright_render::{THUMBNAIL_FORMAT, ThumbnailTicket};
+
+use crate::savefile::{Listing, SaveFile, SavedMod, SchemaEntry, Thumbnail};
 use crate::slots::{SaveStore, Slot};
 use crate::state::{Captured, encode_body};
 
@@ -34,6 +36,10 @@ pub struct Capture {
     pub mods: Vec<SavedMod>,
     /// How long capture took on the main thread.
     pub capture_time: Duration,
+    /// The thumbnail requested from render, which the write attaches once its readback
+    /// completes; the save is written without one if it doesn't in time (ENG-REN,
+    /// Presentation).
+    pub thumbnail: Option<ThumbnailTicket>,
 }
 
 /// What one write did.
@@ -205,13 +211,20 @@ impl SaveWriter {
                     world_size: 0,
                 };
                 report.result = (|| {
+                    let mut listing = capture.listing;
+                    if let Some(ticket) = capture.thumbnail {
+                        listing.thumbnail = ticket.wait_png().map(|bytes| Thumbnail {
+                            format: THUMBNAIL_FORMAT.to_owned(),
+                            bytes,
+                        });
+                    }
                     let state = capture.state.into_state();
                     let body = encode_body(&state, &capture.schema).map_err(|e| e.0)?;
                     report.world_size = body.len() as u64;
                     let mut file = SaveFile {
                         game_id,
                         save_version: version,
-                        listing: capture.listing,
+                        listing,
                         mods: capture.mods,
                         schema: capture.schema,
                         body,

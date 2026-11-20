@@ -7,8 +7,8 @@
 //! decals, and interior volumes to the view's clusters, the interior volumes' blend at a
 //! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, custom
 //! material shaders, the texture asset kind with its block-compressing cook and its streaming of
-//! detail parts, and the 2D pass
-//! with its draw lists and 2D images.
+//! detail parts, the 2D pass
+//! with its draw lists and 2D images, and save thumbnails.
 
 pub mod bloom;
 pub mod cluster;
@@ -38,6 +38,7 @@ pub mod ssao;
 pub mod stream;
 pub mod taa;
 pub mod texture;
+pub mod thumbnail;
 pub mod view;
 mod warn;
 
@@ -120,5 +121,8 @@ pub use texture::{
     PLACEHOLDER_TEXELS, TEXTURE_COOK_VERSION, TEXTURE_KIND, TextureData, TextureFormat,
     TextureLevel, TextureUsage, USAGE_SETTING, base_level, cook_texture, detail_part, level_count,
     level_side, texture_kind,
+};
+pub use thumbnail::{
+    THUMBNAIL_FORMAT, THUMBNAIL_SIZE, THUMBNAIL_TIMEOUT, ThumbnailRequests, ThumbnailTicket,
 };
 pub use view::{Camera, Frustum, Sphere};

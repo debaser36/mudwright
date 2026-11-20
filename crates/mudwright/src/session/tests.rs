@@ -1237,6 +1237,35 @@ mod saves {
         assert!(outcomes[0].result.is_ok());
     }
 
+    // req: ENG-REN-081
+    #[test]
+    fn a_save_from_the_pause_menu_requests_a_thumbnail_of_its_frame_and_stores_it() {
+        let dir = Dir::new();
+        let mut h = Harness::new(&content(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        let thumbnails = mudwright_render::ThumbnailRequests::default();
+        h.session.borrow_mut().set_thumbnails(thumbnails.clone());
+        h.new_game();
+        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        h.frame();
+        request(&h, Slot::Quick).unwrap();
+        assert_eq!(thumbnails.pending(), 0);
+        h.frame();
+        assert_eq!(
+            thumbnails.pending(),
+            1,
+            "serialized in this frame, which render draws next"
+        );
+        let (w, h_) = mudwright_render::THUMBNAIL_SIZE;
+        thumbnails.serve_without_gpu(&vec![70; (w * h_ * 4) as usize]);
+        let outcomes = settle_writes(&mut h);
+        let path = outcomes[0].result.as_ref().unwrap();
+        let build = h.session.borrow().saves.as_ref().unwrap().0.build.clone();
+        let file = mudwright_world::decode_save(&std::fs::read(path).unwrap(), &build).unwrap();
+        let thumbnail = file.listing.thumbnail.expect("the save has a thumbnail");
+        assert_eq!(thumbnail.format, mudwright_render::THUMBNAIL_FORMAT);
+    }
+
     // req: ENG-LOOP-021, ENG-LOOP-030, ENG-LOOP-019
     #[test]
     fn pending_saves_are_written_before_unloading_or_exiting_and_held_ones_drop() {

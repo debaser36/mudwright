@@ -63,6 +63,7 @@ fn capture(slot: Slot, p: [u8; 16], x: f32) -> Capture {
         },
         mods: Vec::new(),
         capture_time: Duration::from_micros(250),
+        thumbnail: None,
     }
 }
 
@@ -318,4 +319,53 @@ fn replacing_a_manual_save_keeps_its_name_and_is_atomic() {
         drain(&mut w, &mut pool);
         assert_eq!(spot(&path), 2.0);
     }
+}
+
+fn listing_thumbnail(path: &std::path::Path) -> Option<crate::savefile::Thumbnail> {
+    decode_save(&std::fs::read(path).unwrap(), &build())
+        .unwrap()
+        .listing
+        .thumbnail
+}
+
+// req: ENG-REN-081
+#[test]
+fn the_write_attaches_the_thumbnail_once_its_readback_completes() {
+    let dir = Dir::new();
+    let mut w = writer(&dir, 3);
+    let mut pool: WorkerPool<()> = WorkerPool::with_logical_cores(2);
+    let p = new_playthrough();
+    let thumbnails = mudwright_render::ThumbnailRequests::default();
+    let mut c = capture(Slot::NewManual, p, 1.0);
+    c.thumbnail = Some(thumbnails.request());
+    w.queue(c).unwrap();
+    w.pump(&mut pool);
+    // The frame's readback completes after the write started waiting for it.
+    let (w_, h) = mudwright_render::THUMBNAIL_SIZE;
+    thumbnails.serve_without_gpu(&vec![90; (w_ * h * 4) as usize]);
+    let reports = drain(&mut w, &mut pool);
+    let path = reports[0].result.as_ref().unwrap();
+    let thumbnail = listing_thumbnail(path).expect("the save has its thumbnail");
+    assert_eq!(thumbnail.format, mudwright_render::THUMBNAIL_FORMAT);
+    assert!(thumbnail.bytes.starts_with(b"\x89PNG"));
+}
+
+// req: ENG-REN-081
+#[test]
+fn a_readback_delayed_to_150_ms_writes_the_save_without_a_thumbnail() {
+    let dir = Dir::new();
+    let mut w = writer(&dir, 3);
+    let mut pool: WorkerPool<()> = WorkerPool::with_logical_cores(2);
+    let p = new_playthrough();
+    let thumbnails = mudwright_render::ThumbnailRequests::default();
+    thumbnails.delay_readback(Duration::from_millis(150));
+    let mut c = capture(Slot::NewManual, p, 2.0);
+    c.thumbnail = Some(thumbnails.request());
+    let (w_, h) = mudwright_render::THUMBNAIL_SIZE;
+    thumbnails.serve_without_gpu(&vec![90; (w_ * h * 4) as usize]);
+    w.queue(c).unwrap();
+    let reports = drain(&mut w, &mut pool);
+    let path = reports[0].result.as_ref().unwrap();
+    assert_eq!(spot(path), 2.0, "the save is written");
+    assert_eq!(listing_thumbnail(path), None);
 }

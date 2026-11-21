@@ -761,13 +761,6 @@ impl Passes {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the scene passes and the present thread, later in M11, use these"
-    )
-)]
 impl Passes {
     /// Test hook for ENG-REN-061: keeps the GPU busy for `iterations` steps each frame.
     #[cfg(test)]
@@ -775,9 +768,9 @@ impl Passes {
         self.slow = Some(crate::testing::Slow::new(gpu, iterations));
     }
 
-    /// The overflowing clusters of the latest frame read back.
-    #[cfg(test)]
-    pub(crate) fn cluster_overflow(&self) -> &[crate::cluster::ClusterOverflow] {
+    /// The clusters that overflowed in the latest frame read back, a few frames late; empty
+    /// outside development builds (ENG-REN-045, ENG-REN-084).
+    pub fn cluster_overflow(&self) -> &[crate::cluster::ClusterOverflow] {
         self.clusters.overflow()
     }
 
@@ -800,11 +793,13 @@ impl Passes {
     }
 
     /// The prepass's depth.
+    #[cfg(test)]
     pub(crate) fn depth(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.depth.texture)
     }
 
     /// The 3D image, before post-processing.
+    #[cfg(test)]
     pub(crate) fn image(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.image.texture)
     }
@@ -816,6 +811,7 @@ impl Passes {
     }
 
     /// The motion vector target of the prepass.
+    #[cfg(test)]
     pub(crate) fn motion(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.motion.texture)
     }

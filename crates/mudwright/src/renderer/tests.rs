@@ -67,7 +67,6 @@ fn a_hidden_window_presents_nothing_and_submits_no_gpu_work() {
     assert_eq!(r.gpu.validation_errors(), 0);
 }
 
-// req: ENG-LOOP-053
 #[test]
 #[ignore = "device: GPU"]
 fn a_frame_without_the_world_is_drawn_and_presented_with_its_screens() {

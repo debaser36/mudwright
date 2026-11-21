@@ -415,10 +415,6 @@ impl ClusterPass {
 
     /// The overflowing clusters of the latest frame read back; empty without overflow
     /// counting.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "render's statistics report it later in M11")
-    )]
     pub(crate) fn overflow(&self) -> &[ClusterOverflow] {
         &self.overflow
     }

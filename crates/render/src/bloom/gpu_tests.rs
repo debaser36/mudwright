@@ -83,16 +83,22 @@ fn bloom_spreads_a_glow_around_a_bright_source() {
 fn toggling_bloom_changes_the_image_within_2_frames() {
     let mut gpu = gpu();
     let (mut passes, mut scene) = bright_square(&mut gpu);
-    let mut last = Vec::new();
+    // The settled images with bloom on and off, and the glow beside the source that bloom adds.
+    let mut on = Vec::new();
+    let mut off = Vec::new();
     for _ in 0..3 {
-        last = draw(&mut gpu, &mut passes, &mut scene, false);
+        on = draw(&mut gpu, &mut passes, &mut scene, true);
     }
-    let off = last.clone();
-    for on in [true, false, true, false] {
-        let changed = (0..2).any(|_| draw(&mut gpu, &mut passes, &mut scene, on) != last);
-        assert!(changed, "bloom {on} left the image unchanged for 2 frames");
-        last = draw(&mut gpu, &mut passes, &mut scene, on);
+    for _ in 0..3 {
+        off = draw(&mut gpu, &mut passes, &mut scene, false);
     }
-    assert_eq!(last, off, "turning bloom off again restores the image");
+    let glow = right_of_center(&on, 30);
+    assert!(glow >= 0.01, "a glow of {glow} 30 pixels from the source");
+    assert_eq!(right_of_center(&off, 30), 0.0, "no glow with bloom off");
+    for bloom in [true, false, true, false] {
+        let settled = if bloom { &on } else { &off };
+        let shown = (0..2).any(|_| draw(&mut gpu, &mut passes, &mut scene, bloom) == *settled);
+        assert!(shown, "bloom {bloom} not shown within 2 frames");
+    }
     assert_no_gpu_errors(&gpu);
 }

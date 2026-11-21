@@ -115,16 +115,37 @@ fn ssao_off_leaves_ambient_light_unoccluded() {
 fn toggling_ssao_changes_the_image_within_2_frames() {
     let mut gpu = gpu();
     let (mut passes, mut scene) = corner(&mut gpu);
-    let mut last = Vec::new();
+    // The settled images with SSAO on and off, and how much SSAO darkens the crease.
+    let mut on = Vec::new();
+    let mut off = Vec::new();
     for _ in 0..3 {
-        last = draw(&mut gpu, &mut passes, &mut scene, false);
+        on = draw(&mut gpu, &mut passes, &mut scene, true);
     }
-    let off = last.clone();
-    for on in [true, false, true, false] {
-        let changed = (0..2).any(|_| draw(&mut gpu, &mut passes, &mut scene, on) != last);
-        assert!(changed, "SSAO {on} left the image unchanged for 2 frames");
-        last = draw(&mut gpu, &mut passes, &mut scene, on);
+    for _ in 0..3 {
+        off = draw(&mut gpu, &mut passes, &mut scene, false);
     }
-    assert_eq!(last, off, "turning SSAO off again restores the image");
+    let (dark, lit) = (crease_luminance(&on), crease_luminance(&off));
+    assert!(
+        dark < lit * 0.98,
+        "SSAO darkens the crease from {lit} to only {dark}"
+    );
+    for ssao in [true, false, true, false] {
+        let settled = if ssao { &on } else { &off };
+        let shown = (0..2).any(|_| draw(&mut gpu, &mut passes, &mut scene, ssao) == *settled);
+        assert!(shown, "SSAO {ssao} not shown within 2 frames");
+    }
     assert_no_gpu_errors(&gpu);
+}
+
+/// The mean luminance of the output image in the band 7 cm either side of the crease, over
+/// the middle half of the image.
+fn crease_luminance(image: &[[u8; 4]]) -> f64 {
+    let (w, crease) = (OUTPUT.0 as usize, CREASE_ROW as usize);
+    let rows = crease - 4..crease + 3;
+    let n = rows.len() * w / 2;
+    let sum: f64 = rows
+        .flat_map(|y| (w / 4..3 * w / 4).map(move |x| image[y * w + x]))
+        .map(crate::taa::gpu_tests::luminance)
+        .sum();
+    sum / n as f64
 }

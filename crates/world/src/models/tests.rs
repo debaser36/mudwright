@@ -6,7 +6,10 @@ use mudwright_content::LogicRegistry;
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, add_transform_propagation};
-use mudwright_render::{GraphicsSettings, MaterialAsset, MeshInstance, Preset};
+use mudwright_render::{
+    GraphicsSettings, MaterialAsset, MeshInstance, Preset, TextureFormat, TextureLevel,
+    TextureUploads, base_level, level_count, level_side,
+};
 
 use super::*;
 use crate::extract::{Extracted, add_extract_systems};
@@ -690,4 +693,205 @@ fn a_fixed_texture_that_had_failed_replaces_the_checkerboard() {
     assert_eq!(k.material(drawn.materials[0]).textures.base_color, Some(h));
     // The checkerboard material that other failed assets share is untouched.
     assert_eq!(k.material(p.material).textures.base_color, Some(p.texture));
+}
+
+/// A cooked `side`×`side` BC7 texture: its base part, then one detail part per finer level.
+fn detailed_texture(name: &str, side: u32) -> CookedAsset {
+    let format = TextureFormat::Bc7;
+    let base = base_level(side, side);
+    let level = |l: u8| {
+        let s = level_side(side, l);
+        vec![l.wrapping_mul(37); format.level_bytes(s, s)]
+    };
+    let data = TextureData {
+        format,
+        width: side,
+        height: side,
+        base,
+        levels: (base..level_count(side, side)).map(level).collect(),
+    };
+    let mut a = asset(name, "texture", data.encode(), &[]);
+    for l in (0..base).rev() {
+        let s = level_side(side, l);
+        let detail = TextureLevel {
+            level: l,
+            format,
+            width: s,
+            height: s,
+            bytes: level(l),
+        };
+        a.parts.push(detail.encode());
+    }
+    a
+}
+
+/// A rock whose 1024×1024 texture has three detail parts.
+fn detailed_rock(name: &str) -> Vec<CookedAsset> {
+    vec![
+        detailed_texture(&format!("tex/{name}"), 1024),
+        material(&format!("rocks/{name}#mat"), &format!("tex/{name}")),
+        mesh(&format!("rocks/{name}"), &format!("rocks/{name}#mat")),
+    ]
+}
+
+/// Stands in for the GPU: the finest mip level of each texture on it.
+#[derive(Default)]
+struct FakeGpu(HashMap<TextureHandle, u8>);
+
+impl TextureUploads for FakeGpu {
+    fn upload(&mut self, h: TextureHandle, data: &TextureData, details: &[&TextureLevel]) -> bool {
+        self.0
+            .insert(h, details.first().map_or(data.base, |d| d.level));
+        true
+    }
+
+    fn other_memory(&self) -> u64 {
+        0
+    }
+}
+
+impl Kit {
+    /// One frame as [`Self::frame`], in which every texture made is wanted at its finest
+    /// level, as by objects near the camera, then the GPU work and the texture stream run.
+    fn streaming_frame(&mut self, frame: &mut u32, gpu: &mut FakeGpu) {
+        self.frame();
+        let made: Vec<TextureHandle> = self
+            .models
+            .textures
+            .values()
+            .filter_map(|s| s.texture)
+            .collect();
+        for h in made {
+            self.models.want_texture(h, 0, 3.0);
+        }
+        for work in self.models.gpu.drain(..) {
+            match work {
+                GpuWork::Texture(h, data) => {
+                    gpu.0.insert(h, data.base);
+                }
+                GpuWork::RemoveTexture(h) => {
+                    gpu.0.remove(&h);
+                }
+                GpuWork::Mesh(..) | GpuWork::RemoveMesh(_) => {}
+            }
+        }
+        let now = f64::from(*frame) / 60.0;
+        self.models.stream.0.update(now, &mut self.f.assets, gpu);
+        *frame += 1;
+    }
+
+    /// Streaming frames until no job is pending and `done` holds.
+    fn stream_until(&mut self, frame: &mut u32, gpu: &mut FakeGpu, done: impl Fn(&Self) -> bool) {
+        for _ in 0..10_000 {
+            self.streaming_frame(frame, gpu);
+            if self.f.pool.pending() > 0 {
+                self.f.pool.wait_for_results(1);
+            } else if done(self) {
+                return;
+            }
+        }
+        panic!("streaming never got there");
+    }
+
+    /// The scene texture made of a texture asset.
+    fn texture_of(&self, name: &str) -> Option<TextureHandle> {
+        let id = AssetRef::parse(name).unwrap().id();
+        self.models.textures.get(&id).and_then(|s| s.texture)
+    }
+
+    /// The stored bytes of a texture's detail parts.
+    fn detail_bytes(&self, name: &str) -> u64 {
+        let id = AssetRef::parse(name).unwrap().id();
+        let entry = self.f.stack.package(0).unwrap().entry(id).unwrap();
+        entry.parts[1..].iter().map(|p| p.stored_size()).sum()
+    }
+
+    /// How many of a texture's detail parts have arrived.
+    fn details_arrived(&self, name: &str) -> usize {
+        let id = AssetRef::parse(name).unwrap().id();
+        (1..=3)
+            .filter(|&p| self.f.assets.detail(id, p).is_some())
+            .count()
+    }
+}
+
+// req: ENG-ASSET-029
+#[test]
+fn a_teleport_ends_hold_on_base_parts_and_the_area_shows_its_low_mip_levels() {
+    let mut list = detailed_rock("granite");
+    list.extend(detailed_rock("basalt"));
+    let rock_place = |id: &str, x: f32, rock: &str| {
+        format!(
+            "[[place]]\nid = \"{id}\"\nregion = \"vale\"\nload_distance = 50\nscenery = [{}]\nentities = []\n\n",
+            rock_at(x, 0.0, rock)
+        )
+    };
+    let content = format!(
+        "{}{}",
+        rock_place("quarry", 0.0, "granite"),
+        rock_place("mine", 1000.0, "basalt")
+    );
+    let mut k = Kit::new(&content, list);
+    // Every detail part arrives 10 s after its read starts.
+    k.f.assets.set_detail_read_delay(Duration::from_secs(10));
+    let mut gpu = FakeGpu::default();
+    let mut frame = 0;
+
+    // At the quarry, the granite's detail parts are wanted and read, and stay outstanding.
+    k.f.update(0.0);
+    k.stream_until(&mut frame, &mut gpu, |k| {
+        k.texture_of("tex/granite").is_some()
+    });
+    let made_at = k.f.bytes_read();
+    let granite = k.detail_bytes("tex/granite");
+    k.stream_until(&mut frame, &mut gpu, |k| {
+        k.f.bytes_read() == made_at + granite
+    });
+    assert_eq!(k.details_arrived("tex/granite"), 0);
+
+    // The teleport: Hold lasts until the mine's base parts are loaded, and no longer.
+    let mine = Vec3::new(1000.0, 0.0, 0.0);
+    let start = Instant::now();
+    k.f.update(1000.0);
+    let base = ["rocks/basalt", "rocks/basalt#mat", "tex/basalt"]
+        .map(|n| AssetRef::parse(n).unwrap().id());
+    loop {
+        k.streaming_frame(&mut frame, &mut gpu);
+        let loaded = base
+            .iter()
+            .all(|&id| k.f.assets.state(id) == AssetState::Ready);
+        let hold_ends = k.f.streaming.surroundings_loaded_at(mine);
+        assert_eq!(
+            hold_ends, loaded,
+            "Hold ends in the frame the base parts load"
+        );
+        if hold_ends {
+            break;
+        }
+        if k.f.pool.pending() > 0 {
+            k.f.pool.wait_for_results(1);
+        }
+    }
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert_eq!(k.details_arrived("tex/granite"), 0);
+    assert_eq!(k.details_arrived("tex/basalt"), 0);
+
+    // The mine is drawn with its texture's base part while its detail parts are read.
+    let shown_at = k.f.bytes_read();
+    let basalt_bytes = k.detail_bytes("tex/basalt");
+    k.stream_until(&mut frame, &mut gpu, |k| {
+        k.f.bytes_read() == shown_at + basalt_bytes
+    });
+    assert_eq!(k.drawn_from_above(1000.0, 0.0), 1);
+    let basalt = k.texture_of("tex/basalt").unwrap();
+    let made = k.models.meshes[&base[0]].made.as_ref().unwrap();
+    assert_eq!(
+        k.material(made.materials[0]).textures.base_color,
+        Some(basalt)
+    );
+    let low = base_level(1024, 1024);
+    assert_eq!(gpu.0[&basalt], low, "the 128×128 level and those below it");
+    assert_eq!(k.models.stream.0.uploaded(basalt), Some(low));
+    assert_eq!(k.details_arrived("tex/basalt"), 0);
+    assert!(start.elapsed() < Duration::from_secs(10));
 }

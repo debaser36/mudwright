@@ -425,6 +425,64 @@ fn a_detail_part_loads_and_releases_alone() {
     assert!(w.assets.value(id).is_some(), "the base part stays usable");
 }
 
+// req: ENG-ASSET-029
+#[test]
+fn a_detail_part_10_s_late_holds_back_neither_its_asset_nor_a_new_load() {
+    let mut w = world(&[
+        textured("textures/wall", 2, 10),
+        textured("textures/floor", 2, 20),
+    ]);
+    w.assets
+        .set_detail_read_delay(std::time::Duration::from_secs(10));
+    let wall = AssetId::of("textures/wall");
+    let floor = AssetId::of("textures/floor");
+    let start = std::time::Instant::now();
+    let _wall = w
+        .assets
+        .request(&World::r("textures/wall"), Priority::Urgent);
+    w.settle();
+    let list = w.assets.wish_list(Priority::Background);
+    w.assets.set_wishes(list, vec![(wall, 1), (wall, 2)]);
+    let before = w.bytes_read();
+    w.settle();
+    assert!(w.bytes_read() > before, "the detail parts were read");
+    // A load requested while they are outstanding is ready on its base part alone.
+    let _floor = w
+        .assets
+        .request(&World::r("textures/floor"), Priority::Urgent);
+    w.settle();
+    assert_eq!(w.assets.state(wall), AssetState::Ready);
+    assert_eq!(w.assets.state(floor), AssetState::Ready);
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert!(w.assets.detail(wall, 1).is_none() && w.assets.detail(wall, 2).is_none());
+}
+
+#[test]
+fn a_detail_part_held_back_arrives_once_its_delay_has_passed() {
+    let delay = std::time::Duration::from_millis(50);
+    let mut w = world(&[textured("textures/wall", 1, 10)]);
+    w.assets.set_detail_read_delay(delay);
+    let id = AssetId::of("textures/wall");
+    let _h = w
+        .assets
+        .request(&World::r("textures/wall"), Priority::Urgent);
+    w.settle();
+    let list = w.assets.wish_list(Priority::Background);
+    let start = std::time::Instant::now();
+    w.assets.set_wishes(list, vec![(id, 1)]);
+    w.settle();
+    assert!(w.assets.detail(id, 1).is_none() || start.elapsed() >= delay);
+    while w.assets.detail(id, 1).is_none() {
+        assert!(
+            start.elapsed() < delay * 100,
+            "the detail part never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        w.settle();
+    }
+    assert!(start.elapsed() >= delay);
+}
+
 // req: ENG-ASSET-020
 #[test]
 fn a_new_wish_list_starts_within_8_reads() {

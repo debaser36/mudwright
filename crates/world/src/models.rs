@@ -10,6 +10,10 @@
 //! entity uses it and is released, with its render objects, once none does. A texture that
 //! hot reload swaps, or retries after a failure, goes to the GPU under its render handle.
 //!
+//! Each texture it makes goes to the GPU with its base part, and render's texture stream
+//! adds the detail levels its visible users want (ENG-REN, Texture residency and VRAM), so
+//! what loads, and with it Loading and Hold, never waits for detail parts (ENG-ASSET-029).
+//!
 //! It also hands each area's scenery to render as one scenery block (ENG-WORLD, Spawning),
 //! from the step the area's load group is ready until the area has unloaded. The meshes come
 //! from the group, so the block is added in the step the area starts spawning. A reloaded
@@ -22,9 +26,9 @@ use std::sync::Arc;
 use mudwright_assets::{AssetId, AssetRef, AssetState, Assets, OwningHandle, Priority};
 use mudwright_ecs::{Entity, With, Without, World, WorldTransform};
 use mudwright_render::{
-    Gpu, Material, MaterialHandle, MaterialTextures, MeshData, MeshHandle, Passes, Scene,
-    SceneryBlock, SceneryHandle, SceneryObject, Sphere, TextureData, TextureHandle, TextureSlot,
-    split_clusters,
+    Gpu, GpuUploads, Material, MaterialHandle, MaterialTextures, MeshData, MeshHandle, Passes,
+    Scene, SceneryBlock, SceneryHandle, SceneryObject, Sphere, TextureData, TextureHandle,
+    TextureSlot, TextureStream, split_clusters,
 };
 
 use crate::extract::{Model, affine};
@@ -111,6 +115,15 @@ struct AreaScenery {
     next: Option<Version>,
 }
 
+/// Render's texture stream, with no VRAM budget until one is set.
+struct Stream(TextureStream);
+
+impl Default for Stream {
+    fn default() -> Self {
+        Self(TextureStream::new(u64::MAX))
+    }
+}
+
 /// The world layer's models: what entities draw, kept in step with the asset loader and
 /// render's [`Scene`], a world resource.
 #[derive(Default)]
@@ -133,6 +146,8 @@ pub struct Models {
     gpu: Vec<GpuWork>,
     /// The scenery of each area whose scenery is present.
     scenery: BTreeMap<String, AreaScenery>,
+    /// The detail levels of the textures made.
+    stream: Stream,
 }
 
 impl Models {
@@ -152,7 +167,7 @@ impl Models {
             return;
         }
         self.swap_reloaded(world, assets);
-        self.check_users(world, streaming);
+        self.check_users(world, assets, streaming);
         self.want_scenery(world, assets, streaming);
         let new: Vec<(Entity, AssetRef)> = world
             .query::<(Entity, &ModelAsset, With<WorldTransform>, Without<Model>)>()
@@ -188,7 +203,7 @@ impl Models {
             if !uses(world, streaming, e, id) {
                 self.waiting.swap_remove(i);
                 self.known.remove(&e);
-                self.release_mesh(world, id);
+                self.release_mesh(world, assets, id);
                 continue;
             }
             let Some(made) = self.meshes.get(&id).and_then(|s| s.made.as_ref()) else {
@@ -229,13 +244,16 @@ impl Models {
             else {
                 continue;
             };
+            // The swap dropped the detail parts; the stream requests them again.
             if let Some(h) = slot.texture {
                 scene.update_texture(h, data.info());
+                self.stream.0.track(assets, h, id, Arc::clone(&data));
                 self.gpu.push(GpuWork::Texture(h, data));
                 continue;
             }
             let h = scene.add_texture(data.info());
             slot.texture = Some(h);
+            self.stream.0.track(assets, h, id, Arc::clone(&data));
             self.gpu.push(GpuWork::Texture(h, data));
             for (&m, ms) in &self.materials {
                 let (Some(mh), true) = (ms.material, ms.uses.contains(&id)) else {
@@ -287,10 +305,10 @@ impl Models {
             if let Some(s) = self.scenery.remove(&area) {
                 if let Some((v, h)) = s.shown {
                     world.resource_mut::<Scene>().remove_scenery(h);
-                    self.release_meshes(world, v.meshes);
+                    self.release_meshes(world, assets, v.meshes);
                 }
                 if let Some(v) = s.next {
-                    self.release_meshes(world, v.meshes);
+                    self.release_meshes(world, assets, v.meshes);
                 }
             }
         }
@@ -321,14 +339,14 @@ impl Models {
                 .next
                 .replace(version);
             if let Some(v) = replaced {
-                self.release_meshes(world, v.meshes);
+                self.release_meshes(world, assets, v.meshes);
             }
         }
     }
 
     /// Shows each waiting scenery version whose meshes are all made, in place of the block
     /// shown before.
-    fn show_scenery(&mut self, world: &World, assets: &Assets) {
+    fn show_scenery(&mut self, world: &World, assets: &mut Assets) {
         let ready: Vec<String> = self
             .scenery
             .iter()
@@ -358,7 +376,7 @@ impl Models {
                 scene.add_scenery(block)
             };
             if let Some((v, _)) = old {
-                self.release_meshes(world, v.meshes);
+                self.release_meshes(world, assets, v.meshes);
             }
             if let Some(s) = self.scenery.get_mut(&area) {
                 s.shown = Some((next, h));
@@ -417,15 +435,17 @@ impl Models {
         }
     }
 
-    fn release_meshes(&mut self, world: &World, meshes: Vec<AssetId>) {
+    fn release_meshes(&mut self, world: &World, assets: &mut Assets, meshes: Vec<AssetId>) {
         for id in meshes {
-            self.release_mesh(world, id);
+            self.release_mesh(world, assets, id);
         }
     }
 
     /// Hands the meshes and textures made since the last call to the render passes, and
-    /// removes those released.
-    pub fn upload(&mut self, gpu: &mut Gpu, passes: &mut Passes) {
+    /// removes those released. Then runs the texture stream at `now`, in seconds, after the
+    /// frame's [`Self::want_texture`] calls: it requests the wanted detail levels, and those
+    /// that arrived join their textures on the GPU.
+    pub fn upload(&mut self, gpu: &mut Gpu, passes: &mut Passes, assets: &mut Assets, now: f64) {
         for work in self.gpu.drain(..) {
             match work {
                 GpuWork::Mesh(h, data) => passes.upload_mesh(gpu, h, &data),
@@ -434,6 +454,23 @@ impl Models {
                 GpuWork::RemoveTexture(h) => passes.remove_texture(gpu, h),
             }
         }
+        self.stream
+            .0
+            .update(now, assets, &mut GpuUploads { gpu, passes });
+        for warning in self.stream.0.take_warnings() {
+            log::warn!("{warning}");
+        }
+    }
+
+    /// A visible object at `distance` meters wants mip level `level` of texture `h` this
+    /// frame (ENG-REN, Texture residency and VRAM).
+    pub fn want_texture(&mut self, h: TextureHandle, level: u8, distance: f32) {
+        self.stream.0.want(h, level, distance);
+    }
+
+    /// Sets the texture stream's VRAM budget, as the texture quality setting does.
+    pub fn set_vram_budget(&mut self, bytes: u64) {
+        self.stream.0.set_vram_budget(bytes);
     }
 
     /// The GPU work waiting for [`Self::upload`].
@@ -454,7 +491,7 @@ impl Models {
     /// Checks a bounded number of entities with models for still drawing them, and of
     /// carried ones for having been dropped. One that no longer draws its mesh loses its
     /// model and releases the mesh; a dropped one is taken up again as new.
-    fn check_users(&mut self, world: &mut World, streaming: &Streaming) {
+    fn check_users(&mut self, world: &mut World, assets: &mut Assets, streaming: &Streaming) {
         for _ in 0..self.attached.len().min(USER_CHECKS) {
             if self.cursor >= self.attached.len() {
                 self.cursor = 0;
@@ -475,7 +512,7 @@ impl Models {
             } else {
                 self.known.remove(&e);
             }
-            self.release_mesh(world, id);
+            self.release_mesh(world, assets, id);
         }
         for _ in 0..self.held.len().min(USER_CHECKS) {
             if self.held_cursor >= self.held.len() {
@@ -632,6 +669,7 @@ impl Models {
             .and_then(|v| v.downcast::<TextureData>().ok())
             .map(|data| {
                 let h = scene.add_texture(data.info());
+                self.stream.0.track(assets, h, id, Arc::clone(&data));
                 self.gpu.push(GpuWork::Texture(h, data));
                 h
             });
@@ -647,7 +685,7 @@ impl Models {
     }
 
     /// Drops one use of a mesh; the last frees its render objects and owning handle.
-    fn release_mesh(&mut self, world: &World, id: AssetId) {
+    fn release_mesh(&mut self, world: &World, assets: &mut Assets, id: AssetId) {
         let Some(slot) = self.meshes.get_mut(&id) else {
             return;
         };
@@ -691,6 +729,7 @@ impl Models {
                 }
                 if let Some(h) = self.textures.remove(&t).and_then(|ts| ts.texture) {
                     scene.remove_texture(h);
+                    self.stream.0.untrack(assets, h);
                     self.gpu.push(GpuWork::RemoveTexture(h));
                 }
             }

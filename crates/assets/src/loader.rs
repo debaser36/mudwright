@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Instant;
 
 use mudwright_core::{JobClass, JobHandle, WorkerPool};
 
@@ -137,6 +138,18 @@ struct WishList {
     in_flight: usize,
 }
 
+/// A block read that finished, to be applied in step 2.
+struct BlockRead {
+    id: AssetId,
+    generation: u64,
+    part: usize,
+    index: usize,
+    list: Option<usize>,
+    result: Result<Vec<u8>, String>,
+    /// Under the detail-delay hook, the time before which a detail block isn't applied.
+    due: Option<Instant>,
+}
+
 /// A stage to submit at the end of step 2.
 struct Next {
     id: AssetId,
@@ -159,6 +172,11 @@ pub struct Assets {
     reloaded: Vec<AssetId>,
     /// Test hook: a delay every block read waits before reading.
     read_delay: std::time::Duration,
+    /// Test hook: how long after its read is submitted a detail part's block arrives at the
+    /// soonest.
+    detail_delay: std::time::Duration,
+    /// Detail blocks read sooner than the detail-delay hook lets them arrive.
+    delayed: Vec<BlockRead>,
     /// The jobs submitted, with their stage and class: the per-job log.
     #[cfg(test)]
     job_log: Vec<(AssetId, &'static str, JobClass)>,
@@ -182,6 +200,8 @@ impl Assets {
             reported: BTreeSet::new(),
             reloaded: Vec::new(),
             read_delay: std::time::Duration::ZERO,
+            detail_delay: std::time::Duration::ZERO,
+            delayed: Vec::new(),
             #[cfg(test)]
             job_log: Vec::new(),
             #[cfg(debug_assertions)]
@@ -439,15 +459,41 @@ impl Assets {
         }
     }
 
-    fn block_done(
-        &mut self,
-        id: AssetId,
-        generation: u64,
-        part: usize,
-        index: usize,
-        list: Option<usize>,
-        result: Result<Vec<u8>, String>,
-    ) {
+    /// A block read finished; a detail block that the detail-delay hook holds back waits for
+    /// [`Self::apply_delayed`].
+    fn block_read(&mut self, read: BlockRead) {
+        if read.due.is_some_and(|due| Instant::now() < due) {
+            self.delayed.push(read);
+        } else {
+            self.block_done(read);
+        }
+    }
+
+    /// Applies the delayed detail blocks that are due.
+    fn apply_delayed(&mut self) {
+        if self.delayed.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let (due, wait): (Vec<BlockRead>, Vec<BlockRead>) = std::mem::take(&mut self.delayed)
+            .into_iter()
+            .partition(|r| r.due.is_none_or(|due| due <= now));
+        self.delayed = wait;
+        for read in due {
+            self.block_done(read);
+        }
+    }
+
+    fn block_done(&mut self, read: BlockRead) {
+        let BlockRead {
+            id,
+            generation,
+            part,
+            index,
+            list,
+            result,
+            ..
+        } = read;
         if let Some(l) = list.and_then(|l| self.lists.get_mut(l)) {
             l.in_flight = l.in_flight.saturating_sub(1);
         }
@@ -560,6 +606,14 @@ impl Assets {
     /// Test hook: delays every block read on its worker, as a slow disk would.
     pub fn set_read_delay(&mut self, delay: std::time::Duration) {
         self.read_delay = delay;
+    }
+
+    /// Test hook: each detail part's blocks arrive `delay` after their reads are submitted at
+    /// the soonest, as from a disk slow for detail parts alone (ENG-ASSET-029). Unlike
+    /// [`Self::set_read_delay`], no worker waits: a block read sooner is held back in step 2
+    /// until then, so base parts keep every worker.
+    pub fn set_detail_read_delay(&mut self, delay: std::time::Duration) {
+        self.detail_delay = delay;
     }
 
     /// Assets whose contents a hot reload swapped since the last call, and failed assets a
@@ -743,6 +797,8 @@ impl Assets {
                     };
                     let stack = self.stack.clone();
                     let delay = self.read_delay;
+                    let due = (part > 0 && !self.detail_delay.is_zero())
+                        .then(|| Instant::now() + self.detail_delay);
                     #[cfg(test)]
                     self.job_log.push((id, "block", class));
                     pool.submit(
@@ -761,7 +817,15 @@ impl Assets {
                             p.read_block(&entry, &block).map_err(|e| e.to_string())
                         },
                         move |result: Result<Vec<u8>, String>, assets: &mut Assets| {
-                            assets.block_done(id, generation, part, index, list, result);
+                            assets.block_read(BlockRead {
+                                id,
+                                generation,
+                                part,
+                                index,
+                                list,
+                                result,
+                                due,
+                            });
                         },
                     )
                 }
@@ -823,6 +887,7 @@ pub fn step2_sliced(
     more: impl FnMut() -> bool,
 ) {
     pool.apply_results(assets, more);
+    assets.apply_delayed();
     assets.unload_dropped(pool);
     assets.submit(pool);
     #[cfg(debug_assertions)]

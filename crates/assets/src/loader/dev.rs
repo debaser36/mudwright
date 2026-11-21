@@ -27,6 +27,8 @@ pub(super) struct DevSource {
     queue: VecDeque<PathBuf>,
     queued: HashSet<PathBuf>,
     reloading: HashSet<PathBuf>,
+    /// Failed assets a changed source retries, listed as reloaded once they load.
+    retried: HashSet<AssetId>,
     /// Each file-level asset's source file.
     files: HashMap<AssetId, PathBuf>,
     /// The cooked assets of every cooked file, by asset ID.
@@ -41,6 +43,13 @@ pub(super) struct DevSource {
     rules: Vec<(PathBuf, (u64, Option<SystemTime>))>,
     cooked: usize,
     peak: usize,
+}
+
+impl DevSource {
+    /// Forgets that an asset is being retried; true if it was.
+    pub(super) fn forget_retry(&mut self, id: AssetId) -> bool {
+        self.retried.remove(&id)
+    }
 }
 
 fn stamp(path: &Path) -> (u64, Option<SystemTime>) {
@@ -66,6 +75,7 @@ impl Assets {
             queue: VecDeque::new(),
             queued: HashSet::new(),
             reloading: HashSet::new(),
+            retried: HashSet::new(),
             files: HashMap::new(),
             results: HashMap::new(),
             references: HashMap::new(),
@@ -328,6 +338,11 @@ impl Assets {
                     });
                 }
             } else {
+                if matches!(slot.base, Part::Failed(_))
+                    && let Some(dev) = self.dev.as_mut()
+                {
+                    dev.retried.insert(id);
+                }
                 slot.base = Part::Loading;
                 self.start_cooked(id);
             }

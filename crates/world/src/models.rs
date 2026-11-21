@@ -7,7 +7,8 @@
 //! the step it spawns.
 //!
 //! [`Models`] holds the owning handles of what entities draw, so a mesh stays loaded while an
-//! entity uses it and is released, with its render objects, once none does.
+//! entity uses it and is released, with its render objects, once none does. A texture that
+//! hot reload swaps, or retries after a failure, goes to the GPU under its render handle.
 //!
 //! It also hands each area's scenery to render as one scenery block (ENG-WORLD, Spawning),
 //! from the step the area's load group is ready until the area has unloaded. The meshes come
@@ -150,6 +151,7 @@ impl Models {
         if !world.contains_resource::<Scene>() {
             return;
         }
+        self.swap_reloaded(world, assets);
         self.check_users(world, streaming);
         self.want_scenery(world, assets, streaming);
         let new: Vec<(Entity, AssetRef)> = world
@@ -202,6 +204,58 @@ impl Models {
             self.attached.push((e, id));
         }
         self.show_scenery(world, assets);
+    }
+
+    /// Swaps in hot-reloaded textures (ENG-REN, GPU resource lifetime and hot reload): the
+    /// new version goes to the GPU under the texture's handle, so every material that uses
+    /// it draws it from the next frame. A texture that had failed and loads now gets its own
+    /// render texture, which the materials that drew the checkerboard in its place now draw
+    /// (ENG-ASSET-048). A reload that failed lists nothing, so the drawn version stays
+    /// (ENG-ASSET-038).
+    fn swap_reloaded(&mut self, world: &mut World, assets: &mut Assets) {
+        let reloaded = assets.take_reloaded();
+        if reloaded.is_empty() {
+            return;
+        }
+        let mut scene = world.resource_mut::<Scene>();
+        let p = self.placeholders(&mut scene);
+        for id in reloaded {
+            let Some(slot) = self.textures.get_mut(&id) else {
+                continue;
+            };
+            let Some(data) = assets
+                .value(id)
+                .and_then(|v| v.downcast::<TextureData>().ok())
+            else {
+                continue;
+            };
+            if let Some(h) = slot.texture {
+                scene.update_texture(h, data.info());
+                self.gpu.push(GpuWork::Texture(h, data));
+                continue;
+            }
+            let h = scene.add_texture(data.info());
+            slot.texture = Some(h);
+            self.gpu.push(GpuWork::Texture(h, data));
+            for (&m, ms) in &self.materials {
+                let (Some(mh), true) = (ms.material, ms.uses.contains(&id)) else {
+                    continue;
+                };
+                let Some(asset) = assets
+                    .value(m)
+                    .and_then(|v| v.downcast::<mudwright_render::MaterialAsset>().ok())
+                else {
+                    continue;
+                };
+                let resolved = asset.resolve(|t| {
+                    self.textures
+                        .get(&t.id())
+                        .and_then(|s| s.texture)
+                        .unwrap_or(p.texture)
+                });
+                scene.update_material(mh, resolved);
+            }
+        }
     }
 
     /// Takes one use of a mesh, requesting it if nothing uses it yet.

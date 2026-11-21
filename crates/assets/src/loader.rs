@@ -513,12 +513,21 @@ impl Assets {
         {
             return;
         }
+        // A failed asset that a changed source retried replaces its placeholder: its
+        // subsystem swaps it in as it does a reload (ENG-ASSET-048).
+        #[cfg(debug_assertions)]
+        let retried = part == 0 && self.dev.as_mut().is_some_and(|d| d.forget_retry(id));
+        #[cfg(not(debug_assertions))]
+        let retried = false;
         match result {
             Err(e) => self.fail(id, part, e),
             Ok(value) => {
                 if let Some(slot) = self.slots.get_mut(&id) {
                     if part == 0 {
                         slot.base = Part::Loaded(value);
+                        if retried {
+                            self.reloaded.push(id);
+                        }
                     } else {
                         slot.details.insert(part, Part::Loaded(value));
                     }
@@ -553,8 +562,9 @@ impl Assets {
         self.read_delay = delay;
     }
 
-    /// Assets whose contents a hot reload swapped since the last call, so their
-    /// subsystems request detail parts again.
+    /// Assets whose contents a hot reload swapped since the last call, and failed assets a
+    /// changed source retried that have loaded, so their subsystems swap in the new contents
+    /// and request detail parts again.
     pub fn take_reloaded(&mut self) -> Vec<AssetId> {
         std::mem::take(&mut self.reloaded)
     }
@@ -575,6 +585,10 @@ impl Assets {
                     continue;
                 }
                 if let Some(slot) = self.slots.remove(&id) {
+                    #[cfg(debug_assertions)]
+                    if let Some(dev) = self.dev.as_mut() {
+                        dev.forget_retry(id);
+                    }
                     for (job, stage) in slot.jobs {
                         // A cancelled detail read gives its wish list the read back.
                         if pool.cancel(job)

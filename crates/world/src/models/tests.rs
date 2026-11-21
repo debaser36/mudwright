@@ -34,6 +34,28 @@ impl Kit {
         }
     }
 
+    /// As [`Self::new`], in a development build: assets that no package holds are cooked
+    /// from the sources under `src`, which hot reload watches.
+    fn with_sources(content: &str, extra: Vec<CookedAsset>, src: &std::path::Path) -> Self {
+        let mut k = Self::new(content, extra);
+        let cache = k.f.dir.0.join("cache");
+        k.f.assets =
+            Assets::with_sources(Arc::new(render_kinds()), k.f.stack.clone(), src, &cache, 4);
+        k
+    }
+
+    /// The textures waiting for the render passes, as (handle, finest level's width).
+    fn texture_uploads(&self) -> Vec<(TextureHandle, u32)> {
+        self.models
+            .gpu
+            .iter()
+            .filter_map(|w| match w {
+                GpuWork::Texture(h, data) => Some((*h, data.width)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// One frame's step 2 within `slice`, then render-extract.
     fn frame_in(&mut self, slice: Slice) {
         step2(&mut self.f.pool, &mut self.f.assets);
@@ -528,4 +550,144 @@ fn three_thousand_scenery_objects_are_drawn_and_add_no_entity_or_state() {
     one.settle();
     assert_eq!(one.drawn_from_above(29.5, 24.5), 1);
     assert_eq!(state(&k), state(&one));
+}
+
+/// A PNG of `side`×`side` texels of one color.
+fn png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, side, side);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&rgba.repeat((side * side) as usize))
+        .unwrap();
+    writer.finish().unwrap();
+    out
+}
+
+/// The source of a one-triangle glTF mesh whose material `wood` has the base color texture
+/// `tex/wood`, with its buffer: `props/wood.gltf` and `props/wood.bin`.
+fn wood_gltf() -> (String, Vec<u8>) {
+    let positions = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let mut bin: Vec<u8> = positions.iter().flat_map(|x| x.to_le_bytes()).collect();
+    bin.extend([0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()));
+    let gltf = r#"{
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"name": "wood", "primitives": [
+            {"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+        "materials": [{"name": "wood",
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "textures": [{"source": 0}], "images": [{"uri": "../tex/wood.png"}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": 3},
+            {"bufferView": 1, "componentType": 5125, "type": "SCALAR", "count": 3}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 12}],
+        "buffers": [{"uri": "wood.bin", "byteLength": 48}]
+    }"#;
+    (gltf.to_owned(), bin)
+}
+
+/// A wood item in a development build: its mesh, material, and texture `tex/wood` are cooked
+/// from sources, the texture from `tex/wood.png` holding `texture`.
+fn wood(texture: &[u8]) -> (Kit, Dir, Entity) {
+    let src = Dir::new();
+    for dir in ["tex", "props"] {
+        std::fs::create_dir_all(src.0.join(dir)).unwrap();
+    }
+    std::fs::write(src.0.join("tex/wood.png"), texture).unwrap();
+    let (gltf, bin) = wood_gltf();
+    std::fs::write(src.0.join("props/wood.gltf"), gltf).unwrap();
+    std::fs::write(src.0.join("props/wood.bin"), bin).unwrap();
+    let content = format!(
+        "[[item]]\nid = \"wood\"\nname = \"wood\"\nmesh = \"props/wood\"\n\n{}",
+        place("yard", 0.0, "load_distance = 50\n", "", "tex/other"),
+    );
+    let mut k = Kit::with_sources(&content, Vec::new(), &src.0);
+    k.f.update(0.0);
+    k.settle();
+    let e = k.spawn(1, "wood", 0.0);
+    k.settle();
+    (k, src, e)
+}
+
+/// Saves `bytes` as the source file, and runs frames until hot reload has finished.
+fn save(k: &mut Kit, src: &Dir, bytes: &[u8]) {
+    std::fs::write(src.0.join("tex/wood.png"), bytes).unwrap();
+    k.f.assets.check_sources();
+    k.settle();
+}
+
+// req: ENG-ASSET-038
+#[test]
+fn a_reloaded_texture_that_fails_stays_on_screen_and_a_valid_one_swaps_in() {
+    logs::start();
+    let (mut k, src, e) = wood(&png(8, [200, 120, 40, 255]));
+    let instance = k.f.world.resource::<Extracted>().instance(e).unwrap();
+    let drawn = k.drawn(e).expect("the wood item is drawn");
+    let h = k.material(drawn.materials[0]).textures.base_color.unwrap();
+    assert_ne!(h, k.placeholders().texture, "{:?}", logs::at(Level::Error));
+    assert!(k.texture_uploads().contains(&(h, 8)));
+    // The frame's upload hands the GPU work to the render passes.
+    k.models.gpu.clear();
+
+    // A truncated save: the texture on screen is unchanged, with one error naming the file.
+    let valid = png(16, [40, 80, 200, 255]);
+    save(&mut k, &src, &valid[..valid.len() / 2]);
+    assert_eq!(k.drawn(e), Some(drawn.clone()));
+    assert_eq!(k.material(drawn.materials[0]).textures.base_color, Some(h));
+    assert_eq!(k.texture_uploads(), []);
+    assert_eq!(k.models.pending_uploads(), 0);
+    let errors = logs::at(Level::Error);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("tex/wood.png"), "{errors:?}");
+
+    // A valid save reloads it: the new version goes to the GPU under the same handle, so the
+    // material and the instance that draw it stay as they are.
+    save(&mut k, &src, &valid);
+    assert_eq!(k.texture_uploads(), [(h, 16)]);
+    let scene = k.f.world.resource::<Scene>();
+    assert_eq!(
+        scene.texture(h).unwrap().levels.len(),
+        5,
+        "16×16 down to 1×1"
+    );
+    drop(scene);
+    assert_eq!(k.drawn(e), Some(drawn.clone()));
+    assert_eq!(k.material(drawn.materials[0]).textures.base_color, Some(h));
+    assert_eq!(
+        k.f.world.resource::<Extracted>().instance(e),
+        Some(instance)
+    );
+    assert_eq!(logs::at(Level::Error).len(), 1);
+}
+
+// req: ENG-ASSET-048
+#[test]
+fn a_fixed_texture_that_had_failed_replaces_the_checkerboard() {
+    logs::start();
+    let valid = png(8, [200, 120, 40, 255]);
+    let (mut k, src, e) = wood(&valid[..valid.len() / 2]);
+    let drawn = k.drawn(e).expect("the wood item is drawn");
+    let p = k.placeholders();
+    assert_eq!(
+        k.material(drawn.materials[0]).textures.base_color,
+        Some(p.texture)
+    );
+    k.models.gpu.clear();
+
+    save(&mut k, &src, &valid);
+    let uploads = k.texture_uploads();
+    assert_eq!(uploads.len(), 1, "{uploads:?}");
+    let (h, width) = uploads[0];
+    assert_eq!(width, 8);
+    assert_ne!(h, p.texture);
+    // The material that drew the checkerboard draws the texture, on the same instance.
+    assert_eq!(k.drawn(e), Some(drawn.clone()));
+    assert_eq!(k.material(drawn.materials[0]).textures.base_color, Some(h));
+    // The checkerboard material that other failed assets share is untouched.
+    assert_eq!(k.material(p.material).textures.base_color, Some(p.texture));
 }

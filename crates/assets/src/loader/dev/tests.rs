@@ -226,6 +226,8 @@ fn a_changed_source_of_a_failed_asset_retries_it() {
         d.value("textures/wood").as_deref(),
         Some(&b"wood, valid"[..])
     );
+    // Its subsystem learns of it as of a reload, to replace the placeholder.
+    assert_eq!(d.assets.take_reloaded(), [handle.id()]);
 }
 
 // req: ENG-ASSET-017, ENG-ASSET-010

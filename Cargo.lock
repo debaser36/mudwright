@@ -553,6 +553,7 @@ dependencies = [
  "mudwright-ecs",
  "mudwright-platform",
  "mudwright-render",
+ "png",
  "ruzstd",
  "trybuild",
  "twox-hash",

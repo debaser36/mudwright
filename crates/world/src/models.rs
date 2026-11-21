@@ -7,8 +7,9 @@
 //! the step it spawns.
 //!
 //! [`Models`] holds the owning handles of what entities draw, so a mesh stays loaded while an
-//! entity uses it and is released, with its render objects, once none does. A texture that
-//! hot reload swaps, or retries after a failure, goes to the GPU under its render handle.
+//! entity uses it and is released, with its render objects, once none does. A texture,
+//! material, or mesh that hot reload swaps goes to render under its handle, so the entities
+//! that draw it keep their instances; one retried after a failure replaces its placeholder.
 //!
 //! Each texture it makes goes to the GPU with its base part, and render's texture stream
 //! adds the detail levels its visible users want (ENG-REN, Texture residency and VRAM), so
@@ -20,7 +21,7 @@
 //! place entry's scenery replaces the block once its meshes are made, so the old block stays
 //! drawn while a new mesh loads (ENG-WORLD-032).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use mudwright_assets::{AssetId, AssetRef, AssetState, Assets, OwningHandle, Priority};
@@ -148,6 +149,8 @@ pub struct Models {
     scenery: BTreeMap<String, AreaScenery>,
     /// The detail levels of the textures made.
     stream: Stream,
+    /// Reloaded assets waiting for their dependencies to load.
+    reloads: Vec<AssetId>,
 }
 
 impl Models {
@@ -224,57 +227,220 @@ impl Models {
         self.show_scenery(world, assets);
     }
 
-    /// Swaps in hot-reloaded textures (ENG-REN, GPU resource lifetime and hot reload): the
-    /// new version goes to the GPU under the texture's handle, so every material that uses
-    /// it draws it from the next frame. A texture that had failed and loads now gets its own
-    /// render texture, which the materials that drew the checkerboard in its place now draw
-    /// (ENG-ASSET-048). A reload that failed lists nothing, so the drawn version stays
-    /// (ENG-ASSET-038).
+    /// Swaps in hot-reloaded textures, materials, and meshes under their render handles (ENG-REN,
+    /// GPU resource lifetime and hot reload), so every material and instance that uses one
+    /// draws its new version from the next frame and no instance is made again. One that had
+    /// failed and loads now gets its own render object in place of its placeholder
+    /// (ENG-ASSET-048), and the models and scenery that drew the placeholder draw it. A reload
+    /// that failed lists nothing, so the drawn version stays (ENG-ASSET-038).
+    ///
+    /// Textures go first, then the materials that resolve them, then the meshes that list the
+    /// materials, as a re-saved glTF file reloads its mesh and its materials together.
     fn swap_reloaded(&mut self, world: &mut World, assets: &mut Assets) {
-        let reloaded = assets.take_reloaded();
-        if reloaded.is_empty() {
+        self.reloads.extend(assets.take_reloaded());
+        if self.reloads.is_empty() {
             return;
         }
-        let mut scene = world.resource_mut::<Scene>();
-        let p = self.placeholders(&mut scene);
-        for id in reloaded {
-            let Some(slot) = self.textures.get_mut(&id) else {
+        // A retried mesh or material can load before its dependencies; it waits for them.
+        let (reloaded, waiting): (Vec<AssetId>, Vec<AssetId>) = std::mem::take(&mut self.reloads)
+            .into_iter()
+            .partition(|&id| assets.state(id) != AssetState::Loading);
+        self.reloads = waiting;
+        let mut remade = BTreeSet::new();
+        {
+            let mut scene = world.resource_mut::<Scene>();
+            let p = self.placeholders(&mut scene);
+            for &id in &reloaded {
+                self.swap_texture(&mut scene, assets, id, p);
+            }
+            for &id in &reloaded {
+                if self.swap_material(&mut scene, assets, id, p) {
+                    remade.extend(
+                        self.meshes
+                            .iter()
+                            .filter(|(_, m)| m.made.as_ref().is_some_and(|m| m.uses.contains(&id)))
+                            .map(|(&m, _)| m),
+                    );
+                }
+            }
+            for &id in &reloaded {
+                if self.swap_mesh(&mut scene, assets, id, p) {
+                    remade.insert(id);
+                }
+            }
+        }
+        for id in remade {
+            self.refresh_users(world, assets, id);
+        }
+    }
+
+    /// Swaps in a reloaded texture: the new version goes to the GPU under its handle. A texture
+    /// that had failed gets its own render texture, which the materials that drew the
+    /// checkerboard in its place now draw.
+    fn swap_texture(
+        &mut self,
+        scene: &mut Scene,
+        assets: &mut Assets,
+        id: AssetId,
+        p: Placeholders,
+    ) {
+        let Some(slot) = self.textures.get_mut(&id) else {
+            return;
+        };
+        let Some(data) = assets
+            .value(id)
+            .and_then(|v| v.downcast::<TextureData>().ok())
+        else {
+            return;
+        };
+        // The swap dropped the detail parts; the stream requests them again.
+        if let Some(h) = slot.texture {
+            scene.update_texture(h, data.info());
+            self.stream.0.track(assets, h, id, Arc::clone(&data));
+            self.gpu.push(GpuWork::Texture(h, data));
+            return;
+        }
+        let h = scene.add_texture(data.info());
+        slot.texture = Some(h);
+        self.stream.0.track(assets, h, id, Arc::clone(&data));
+        self.gpu.push(GpuWork::Texture(h, data));
+        for (&m, ms) in &self.materials {
+            let (Some(mh), true) = (ms.material, ms.uses.contains(&id)) else {
                 continue;
             };
-            let Some(data) = assets
-                .value(id)
-                .and_then(|v| v.downcast::<TextureData>().ok())
+            let Some(asset) = assets
+                .value(m)
+                .and_then(|v| v.downcast::<mudwright_render::MaterialAsset>().ok())
             else {
                 continue;
             };
-            // The swap dropped the detail parts; the stream requests them again.
-            if let Some(h) = slot.texture {
-                scene.update_texture(h, data.info());
-                self.stream.0.track(assets, h, id, Arc::clone(&data));
-                self.gpu.push(GpuWork::Texture(h, data));
-                continue;
+            let resolved = asset.resolve(|t| {
+                self.textures
+                    .get(&t.id())
+                    .and_then(|s| s.texture)
+                    .unwrap_or(p.texture)
+            });
+            scene.update_material(mh, resolved);
+        }
+    }
+
+    /// Swaps in a reloaded material: its new parameters and textures under its handle, taking
+    /// uses of its new textures before dropping the old ones. True when a material that had
+    /// failed got its own render material, so the meshes that use it must list it.
+    fn swap_material(
+        &mut self,
+        scene: &mut Scene,
+        assets: &mut Assets,
+        id: AssetId,
+        p: Placeholders,
+    ) -> bool {
+        if !self.materials.contains_key(&id) {
+            return false;
+        }
+        let Some(asset) = assets
+            .value(id)
+            .and_then(|v| v.downcast::<mudwright_render::MaterialAsset>().ok())
+        else {
+            return false;
+        };
+        let (resolved, uses) = self.resolve_material(scene, assets, &asset, p);
+        let Some(slot) = self.materials.get_mut(&id) else {
+            return false;
+        };
+        let old = std::mem::replace(&mut slot.uses, uses);
+        let made = match slot.material {
+            Some(h) => {
+                scene.update_material(h, resolved);
+                false
             }
-            let h = scene.add_texture(data.info());
-            slot.texture = Some(h);
-            self.stream.0.track(assets, h, id, Arc::clone(&data));
-            self.gpu.push(GpuWork::Texture(h, data));
-            for (&m, ms) in &self.materials {
-                let (Some(mh), true) = (ms.material, ms.uses.contains(&id)) else {
-                    continue;
-                };
-                let Some(asset) = assets
-                    .value(m)
-                    .and_then(|v| v.downcast::<mudwright_render::MaterialAsset>().ok())
-                else {
-                    continue;
-                };
-                let resolved = asset.resolve(|t| {
-                    self.textures
-                        .get(&t.id())
-                        .and_then(|s| s.texture)
-                        .unwrap_or(p.texture)
-                });
-                scene.update_material(mh, resolved);
+            None => {
+                slot.material = Some(scene.add_material(resolved));
+                true
+            }
+        };
+        for t in old {
+            self.release_texture(scene, assets, t);
+        }
+        made
+    }
+
+    /// Swaps in a reloaded mesh: its new geometry under its handle, with the materials its
+    /// new version lists, taking uses of them before dropping the old ones. A mesh that had
+    /// failed gets its own render mesh in place of the placeholder cube. True when it was
+    /// swapped, so its users must draw its materials and handle.
+    fn swap_mesh(
+        &mut self,
+        scene: &mut Scene,
+        assets: &mut Assets,
+        id: AssetId,
+        p: Placeholders,
+    ) -> bool {
+        if !self.meshes.get(&id).is_some_and(|s| s.made.is_some()) {
+            return false;
+        }
+        let Some(data) = assets.value(id).and_then(|v| v.downcast::<MeshData>().ok()) else {
+            return false;
+        };
+        let (materials, uses) = self.mesh_materials(scene, assets, &data, p);
+        let info = data.info();
+        let Some(made) = self.meshes.get_mut(&id).and_then(|s| s.made.as_mut()) else {
+            return false;
+        };
+        if made.own {
+            scene.update_mesh(made.mesh, info);
+        } else {
+            made.mesh = scene.add_mesh(info);
+            made.own = true;
+        }
+        made.bounds = info.bounds;
+        made.materials = materials;
+        let old = std::mem::replace(&mut made.uses, uses);
+        self.gpu.push(GpuWork::Mesh(made.mesh, data));
+        for m in old {
+            self.release_material(scene, assets, m);
+        }
+        true
+    }
+
+    /// Hands a swapped mesh's handle and materials to the entities that draw it, whose
+    /// instances render-extract updates in place, and rebuilds the scenery blocks that show it.
+    fn refresh_users(&mut self, world: &mut World, assets: &Assets, id: AssetId) {
+        let Some(made) = self.meshes.get(&id).and_then(|s| s.made.as_ref()) else {
+            return;
+        };
+        for &(e, _) in self.attached.iter().filter(|(_, m)| *m == id) {
+            if let Some(mut model) = world.get_mut::<Model>(e) {
+                model.mesh = made.mesh;
+                model.materials = Arc::clone(&made.materials);
+            }
+        }
+        let areas: Vec<String> = self
+            .scenery
+            .iter()
+            .filter(|(_, s)| {
+                s.shown
+                    .as_ref()
+                    .is_some_and(|(v, _)| v.meshes.contains(&id))
+            })
+            .map(|(a, _)| a.clone())
+            .collect();
+        for area in areas {
+            let Some((items, old)) = self
+                .scenery
+                .get(&area)
+                .and_then(|s| s.shown.as_ref())
+                .map(|(v, h)| (Arc::clone(&v.items), *h))
+            else {
+                continue;
+            };
+            let block = self.block(assets, &area, &items);
+            let h = {
+                let mut scene = world.resource_mut::<Scene>();
+                scene.remove_scenery(old);
+                scene.add_scenery(block)
+            };
+            if let Some((_, shown)) = self.scenery.get_mut(&area).and_then(|s| s.shown.as_mut()) {
+                *shown = h;
             }
         }
     }
@@ -578,21 +744,7 @@ impl Models {
             Some(data) => {
                 let info = data.info();
                 let mesh = scene.add_mesh(info);
-                let mut handles = Vec::with_capacity(data.materials.len());
-                let mut used = Vec::with_capacity(data.materials.len());
-                for r in &data.materials {
-                    used.push(r.id());
-                    handles.push(self.use_material(scene, assets, r, p));
-                }
-                let materials = data
-                    .primitives
-                    .iter()
-                    .map(|prim| {
-                        prim.material
-                            .and_then(|m| handles.get(m as usize).copied())
-                            .unwrap_or(p.default_material)
-                    })
-                    .collect();
+                let (materials, used) = self.mesh_materials(scene, assets, &data, p);
                 self.gpu.push(GpuWork::Mesh(mesh, data));
                 MadeMesh {
                     mesh,
@@ -628,17 +780,7 @@ impl Models {
         let (material, uses) = match asset {
             None => (None, Vec::new()),
             Some(asset) => {
-                let mut uses = Vec::new();
-                let mut handles = HashMap::new();
-                for slot in TextureSlot::ALL {
-                    if let Some(t) = asset.texture(slot) {
-                        uses.push(t.id());
-                        let h = self.use_texture(scene, assets, t, p);
-                        handles.insert(t.id(), h);
-                    }
-                }
-                let resolved =
-                    asset.resolve(|t| handles.get(&t.id()).copied().unwrap_or(p.texture));
+                let (resolved, uses) = self.resolve_material(scene, assets, &asset, p);
                 (Some(scene.add_material(resolved)), uses)
             }
         };
@@ -652,6 +794,56 @@ impl Models {
             },
         );
         material.unwrap_or(p.material)
+    }
+
+    /// A material's parameters with its textures resolved to render textures, taking a use
+    /// of each; the texture assets it took uses of come second.
+    fn resolve_material(
+        &mut self,
+        scene: &mut Scene,
+        assets: &mut Assets,
+        asset: &mudwright_render::MaterialAsset,
+        p: Placeholders,
+    ) -> (Material, Vec<AssetId>) {
+        let mut uses = Vec::new();
+        let mut handles = HashMap::new();
+        for slot in TextureSlot::ALL {
+            if let Some(t) = asset.texture(slot) {
+                uses.push(t.id());
+                let h = self.use_texture(scene, assets, t, p);
+                handles.insert(t.id(), h);
+            }
+        }
+        let resolved = asset.resolve(|t| handles.get(&t.id()).copied().unwrap_or(p.texture));
+        (resolved, uses)
+    }
+
+    /// The material of each primitive of a mesh, taking a use of each material it lists; the
+    /// material assets it took uses of come second. A primitive without one draws glTF's
+    /// default material.
+    fn mesh_materials(
+        &mut self,
+        scene: &mut Scene,
+        assets: &mut Assets,
+        data: &MeshData,
+        p: Placeholders,
+    ) -> (Arc<[MaterialHandle]>, Vec<AssetId>) {
+        let mut handles = Vec::with_capacity(data.materials.len());
+        let mut used = Vec::with_capacity(data.materials.len());
+        for r in &data.materials {
+            used.push(r.id());
+            handles.push(self.use_material(scene, assets, r, p));
+        }
+        let materials = data
+            .primitives
+            .iter()
+            .map(|prim| {
+                prim.material
+                    .and_then(|m| handles.get(m as usize).copied())
+                    .unwrap_or(p.default_material)
+            })
+            .collect();
+        (materials, used)
     }
 
     fn use_texture(
@@ -709,33 +901,44 @@ impl Models {
             self.gpu.push(GpuWork::RemoveMesh(made.mesh));
         }
         for m in made.uses {
-            let Some(ms) = self.materials.get_mut(&m) else {
-                continue;
-            };
-            ms.users -= 1;
-            if ms.users > 0 {
-                continue;
-            }
-            let Some(ms) = self.materials.remove(&m) else {
-                continue;
-            };
-            if let Some(h) = ms.material {
-                scene.remove_material(h);
-            }
-            for t in ms.uses {
-                let Some(ts) = self.textures.get_mut(&t) else {
-                    continue;
-                };
-                ts.users -= 1;
-                if ts.users > 0 {
-                    continue;
-                }
-                if let Some(h) = self.textures.remove(&t).and_then(|ts| ts.texture) {
-                    scene.remove_texture(h);
-                    self.stream.0.untrack(assets, h);
-                    self.gpu.push(GpuWork::RemoveTexture(h));
-                }
-            }
+            self.release_material(&mut scene, assets, m);
+        }
+    }
+
+    /// Drops one use of a material; the last frees its render material and its uses of its
+    /// textures.
+    fn release_material(&mut self, scene: &mut Scene, assets: &mut Assets, id: AssetId) {
+        let Some(ms) = self.materials.get_mut(&id) else {
+            return;
+        };
+        ms.users -= 1;
+        if ms.users > 0 {
+            return;
+        }
+        let Some(ms) = self.materials.remove(&id) else {
+            return;
+        };
+        if let Some(h) = ms.material {
+            scene.remove_material(h);
+        }
+        for t in ms.uses {
+            self.release_texture(scene, assets, t);
+        }
+    }
+
+    /// Drops one use of a texture; the last frees its render texture and its detail levels.
+    fn release_texture(&mut self, scene: &mut Scene, assets: &mut Assets, id: AssetId) {
+        let Some(ts) = self.textures.get_mut(&id) else {
+            return;
+        };
+        ts.users -= 1;
+        if ts.users > 0 {
+            return;
+        }
+        if let Some(h) = self.textures.remove(&id).and_then(|ts| ts.texture) {
+            scene.remove_texture(h);
+            self.stream.0.untrack(assets, h);
+            self.gpu.push(GpuWork::RemoveTexture(h));
         }
     }
 }

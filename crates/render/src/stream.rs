@@ -4,7 +4,9 @@
 //! released parts back to the assets crate.
 //!
 //! A texture's GPU copy holds the levels from the finest loaded one down to 1×1, so a level
-//! that arrives or goes replaces the copy, and the old one is freed after its frames. A failed
+//! that arrives or goes replaces the copy, and the old one is freed after its frames. Until
+//! then render still counts it, so the stream keeps room in the VRAM budget for old copies and
+//! puts a new copy on the GPU only once render's count has room for it (ENG-REN-017). A failed
 //! allocation for that copy lowers the VRAM budget (ENG-REN-042); it is not a GPU failure.
 
 use std::collections::{BTreeSet, HashMap};
@@ -14,7 +16,7 @@ use mudwright_assets::{AssetId, Assets, Priority, WishListId};
 
 use crate::gpu::Gpu;
 use crate::passes::Passes;
-use crate::residency::{Residency, ResidencyStats, TextureHandle};
+use crate::residency::{Residency, ResidencyStats, TextureHandle, TextureInfo};
 use crate::scene::Scene;
 use crate::texture::{TextureData, TextureLevel, detail_part};
 
@@ -27,6 +29,11 @@ pub trait TextureUploads {
     /// The memory of every other GPU resource render counts: everything but the textures
     /// uploaded, and those released and not yet destroyed.
     fn other_memory(&self) -> u64;
+    /// The memory of the textures released and not yet destroyed, which render still counts
+    /// until their frames have finished. A stand-in without frames has none.
+    fn in_flight(&self) -> u64 {
+        0
+    }
 }
 
 /// The GPU as the stream's upload target: the material textures of the render passes.
@@ -49,6 +56,10 @@ impl TextureUploads for GpuUploads<'_> {
             .total()
             .saturating_sub(self.passes.texture_bytes() + self.gpu.released_texture_bytes())
     }
+
+    fn in_flight(&self) -> u64 {
+        self.gpu.released_texture_bytes()
+    }
 }
 
 struct Streamed {
@@ -56,6 +67,8 @@ struct Streamed {
     policy: TextureHandle,
     asset: AssetId,
     data: Arc<TextureData>,
+    /// Its levels' sizes.
+    info: TextureInfo,
     /// The detail levels loaded, by level.
     levels: Vec<Option<Arc<TextureLevel>>>,
     /// The finest level of the GPU copy.
@@ -71,6 +84,11 @@ impl Streamed {
         }
         level
     }
+
+    /// The bytes of its GPU copy with levels from `finest` down.
+    fn copy_bytes(&self, finest: u8) -> u64 {
+        self.info.base_bytes() + self.info.detail_from(finest)
+    }
 }
 
 /// The texture stream: render's textures with their detail levels, and the policy that picks
@@ -83,6 +101,8 @@ pub struct TextureStream {
     scene: HashMap<TextureHandle, TextureHandle>,
     /// Detail levels wished for that haven't arrived, as (scene texture, level).
     wished: BTreeSet<(TextureHandle, u8)>,
+    /// Textures whose loaded levels differ from their GPU copy, waiting for room.
+    pending: BTreeSet<TextureHandle>,
     warnings: Vec<String>,
 }
 
@@ -95,6 +115,7 @@ impl TextureStream {
             textures: HashMap::new(),
             scene: HashMap::new(),
             wished: BTreeSet::new(),
+            pending: BTreeSet::new(),
             warnings: Vec::new(),
         }
     }
@@ -109,7 +130,8 @@ impl TextureStream {
         data: Arc<TextureData>,
     ) {
         self.untrack(assets, h);
-        let policy = self.residency.add_texture(data.info());
+        let info = data.info();
+        let policy = self.residency.add_texture(info.clone());
         self.scene.insert(policy, h);
         self.textures.insert(
             h,
@@ -118,6 +140,7 @@ impl TextureStream {
                 asset,
                 levels: vec![None; usize::from(data.base)],
                 uploaded: data.base,
+                info,
                 data,
             },
         );
@@ -132,6 +155,7 @@ impl TextureStream {
         self.residency.remove_texture(s.policy);
         self.scene.remove(&s.policy);
         self.wished.retain(|&(t, _)| t != h);
+        self.pending.remove(&h);
         for level in 0..s.data.base {
             if let Some(part) = detail_part(s.data.base, level) {
                 assets.release_detail(s.asset, part);
@@ -184,9 +208,12 @@ impl TextureStream {
     }
 
     /// Runs the policy at `now`, in seconds, after the frame's wants: gives released parts
-    /// back, wishes for the requested ones, and uploads the textures whose levels changed.
+    /// back, wishes for the requested ones, and uploads the textures whose levels changed as
+    /// far as render's count has room. The room kept for old copies counts as other memory.
     pub fn update(&mut self, now: f64, assets: &mut Assets, uploads: &mut impl TextureUploads) {
-        self.residency.set_other_memory(uploads.other_memory());
+        let room = self.copy_room();
+        self.residency
+            .set_other_memory(uploads.other_memory() + room);
         let plan = self.residency.update(now);
         self.warnings.extend(plan.warnings);
         let mut changed = BTreeSet::new();
@@ -219,8 +246,69 @@ impl TextureStream {
             .get_or_insert_with(|| assets.wish_list(Priority::Background));
         assets.set_wishes(list, wishes);
         self.take_arrivals(now, assets, &mut changed);
-        for h in changed {
-            self.upload(h, assets, uploads);
+        self.pending.append(&mut changed);
+        self.upload_pending(assets, uploads, room);
+    }
+
+    /// The room kept in the VRAM budget for old GPU copies waiting for their frames: the
+    /// largest texture's full copy, so any texture can be replaced once the others are freed.
+    fn copy_room(&self) -> u64 {
+        self.textures
+            .values()
+            .map(|s| s.copy_bytes(0))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Puts the textures whose levels changed on the GPU, keeping render's count within the
+    /// VRAM budget: a texture's old copy stays counted until its frames have finished, so a
+    /// new copy goes only once the old one fits in `room` beside the old copies still counted,
+    /// and one that gains levels only once they fit in the pool beside the levels the GPU
+    /// holds. Textures that lose levels go first, freeing pool memory; the rest wait for a
+    /// later frame and draw their old copies until then.
+    fn upload_pending(
+        &mut self,
+        assets: &mut Assets,
+        uploads: &mut impl TextureUploads,
+        room: u64,
+    ) {
+        let pool = self.residency.pool();
+        let mut on_gpu: u64 = self
+            .textures
+            .values()
+            .map(|s| s.info.detail_from(s.uploaded))
+            .sum();
+        let mut order: Vec<(bool, TextureHandle)> = self
+            .pending
+            .iter()
+            .filter_map(|&h| {
+                let s = self.textures.get(&h)?;
+                Some((s.complete() < s.uploaded, h))
+            })
+            .collect();
+        order.sort_unstable();
+        for (gains, h) in order {
+            let Some(s) = self.textures.get(&h) else {
+                continue;
+            };
+            let finest = s.complete();
+            if finest == s.uploaded {
+                self.pending.remove(&h);
+                continue;
+            }
+            if uploads.in_flight() + s.copy_bytes(s.uploaded) > room {
+                break;
+            }
+            let after = on_gpu - s.info.detail_from(s.uploaded) + s.info.detail_from(finest);
+            if gains && after > pool {
+                continue;
+            }
+            self.pending.remove(&h);
+            if !self.upload(h, assets, uploads) {
+                // A failed allocation lowered the budget; the next frame plans with it.
+                break;
+            }
+            on_gpu = after;
         }
     }
 
@@ -260,15 +348,21 @@ impl TextureStream {
         }
     }
 
-    /// Puts a texture's complete levels on the GPU. A failed allocation forgets the levels
-    /// that aren't on the GPU and lowers the VRAM budget (ENG-REN-042).
-    fn upload(&mut self, h: TextureHandle, assets: &mut Assets, uploads: &mut impl TextureUploads) {
+    /// Puts a texture's complete levels on the GPU; false if nothing changed on it. A failed
+    /// allocation forgets the levels that aren't on the GPU and lowers the VRAM budget
+    /// (ENG-REN-042).
+    fn upload(
+        &mut self,
+        h: TextureHandle,
+        assets: &mut Assets,
+        uploads: &mut impl TextureUploads,
+    ) -> bool {
         let Some(s) = self.textures.get_mut(&h) else {
-            return;
+            return false;
         };
         let finest = s.complete();
         if finest == s.uploaded {
-            return;
+            return false;
         }
         let details: Vec<&TextureLevel> = s.levels[usize::from(finest)..]
             .iter()
@@ -277,7 +371,7 @@ impl TextureStream {
             .collect();
         if uploads.upload(h, &s.data, &details) {
             s.uploaded = finest;
-            return;
+            return true;
         }
         for level in 0..s.uploaded {
             if s.levels[usize::from(level)].take().is_some() {
@@ -289,6 +383,7 @@ impl TextureStream {
         }
         // The policy logs the warning, and lists it in its next plan.
         self.residency.allocation_failed();
+        false
     }
 }
 

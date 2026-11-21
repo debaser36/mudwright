@@ -104,7 +104,7 @@ impl TextureInfo {
     }
 
     /// The detail bytes of the levels from `target` down to the base part.
-    fn detail_from(&self, target: u8) -> u64 {
+    pub(crate) fn detail_from(&self, target: u8) -> u64 {
         (target..self.base).map(|l| self.bytes(l)).sum()
     }
 }
@@ -292,6 +292,15 @@ impl Residency {
                 .count(),
             arrived_bytes: self.arrived_bytes,
         }
+    }
+
+    /// The detail bytes the textures want before coarsening.
+    #[cfg(test)]
+    pub(crate) fn wanted_bytes(&self) -> u64 {
+        self.textures
+            .iter()
+            .map(|(_, t)| t.info.detail_from(t.want))
+            .sum()
     }
 
     fn counted(&self) -> u64 {

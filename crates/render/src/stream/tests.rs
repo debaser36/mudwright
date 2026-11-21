@@ -13,7 +13,7 @@ use super::*;
 use mudwright_core::math::{Affine3A, Quat, Vec3};
 
 use crate::material::Material;
-use crate::residency::{WANT_FRAMES, wanted_level};
+use crate::residency::{MIB, WANT_FRAMES, wanted_level};
 use crate::scene::{MeshInfo, MeshInstance, Scene};
 use crate::settings::GraphicsSettings;
 use crate::texture::{
@@ -57,22 +57,21 @@ fn noise(seed: &mut u64, n: usize) -> Vec<u8> {
         .collect()
 }
 
-/// A cooked `side`×`side` BC7 texture: its base part, then one detail part per finer level.
-fn texture_asset(name: &str, side: u32, seed: &mut u64) -> CookedAsset {
+/// A cooked `side`×`side` BC7 texture whose levels hold the bytes `fill` gives for each size:
+/// its base part, then one detail part per finer level.
+fn texture_asset(name: &str, side: u32, fill: &mut impl FnMut(usize) -> Vec<u8>) -> CookedAsset {
     let format = TextureFormat::Bc7;
     let base = base_level(side, side);
-    let level = |l: u8, seed: &mut u64| {
+    let mut level = |l: u8| {
         let s = level_side(side, l);
-        noise(seed, format.level_bytes(s, s))
+        fill(format.level_bytes(s, s))
     };
     let data = TextureData {
         format,
         width: side,
         height: side,
         base,
-        levels: (base..level_count(side, side))
-            .map(|l| level(l, seed))
-            .collect(),
+        levels: (base..level_count(side, side)).map(&mut level).collect(),
     };
     let mut parts = vec![data.encode()];
     for l in (0..base).rev() {
@@ -82,7 +81,7 @@ fn texture_asset(name: &str, side: u32, seed: &mut u64) -> CookedAsset {
             format,
             width: s,
             height: s,
-            bytes: level(l, seed),
+            bytes: level(l),
         };
         parts.push(detail.encode());
     }
@@ -138,14 +137,21 @@ struct Row {
 
 impl Row {
     fn new(count: usize, side: u32, density: f32) -> Self {
+        let mut seed = 11;
+        Self::with_levels(count, side, density, &mut |n| noise(&mut seed, n))
+    }
+
+    /// As [`Self::new`], with each level holding the bytes `fill` gives for its size.
+    fn with_levels(
+        count: usize,
+        side: u32,
+        density: f32,
+        fill: &mut impl FnMut(usize) -> Vec<u8>,
+    ) -> Self {
         let dir = Dir::new();
         let path = dir.0.join("textures.pak");
-        let mut seed = 11;
         let names: Vec<String> = (0..count).map(|i| format!("tex/row{i}")).collect();
-        let cooked: Vec<_> = names
-            .iter()
-            .map(|n| texture_asset(n, side, &mut seed))
-            .collect();
+        let cooked: Vec<_> = names.iter().map(|n| texture_asset(n, side, fill)).collect();
         write_package(&path, &cooked).unwrap();
         let mut stack = PackageStack::new();
         stack.push(Package::open(&path).unwrap());
@@ -314,6 +320,14 @@ fn a_failed_detail_upload_lowers_the_budget_to_the_count() {
     );
 }
 
+/// One frame of [`Row::step`] on the GPU, which finishes the frames before it, so the
+/// textures they used are destroyed.
+fn gpu_frame(row: &mut Row, gpu: &mut Gpu, passes: &mut Passes, z: f32) {
+    gpu.begin_frame();
+    row.step(z, &mut GpuUploads { gpu, passes });
+    gpu.submit_frame(Vec::new());
+}
+
 // req: ENG-REN-042
 #[test]
 #[ignore = "device: GPU"]
@@ -326,31 +340,22 @@ fn a_failed_gpu_allocation_for_a_detail_part_lowers_the_budget() {
     }
     let z = |frame: u32| -6.0 + frame as f32 / FPS as f32 * 0.5;
     for _ in 0..2 * 60 {
-        let mut uploads = GpuUploads {
-            gpu: &mut gpu,
-            passes: &mut passes,
-        };
-        row.step(z(row.frame), &mut uploads);
+        let at = z(row.frame);
+        gpu_frame(&mut row, &mut gpu, &mut passes, at);
     }
     let (near, data) = row.textures[0].clone();
     assert!(row.stream.uploaded(near).unwrap() < data.base);
     gpu.fail_next_texture_allocation();
     while row.stream.stats().vram_budget == u64::MAX {
-        let mut uploads = GpuUploads {
-            gpu: &mut gpu,
-            passes: &mut passes,
-        };
-        row.step(z(row.frame), &mut uploads);
+        let at = z(row.frame);
+        gpu_frame(&mut row, &mut gpu, &mut passes, at);
         assert!(row.frame < 20 * 60, "no detail level arrived");
     }
     let budget = row.stream.stats().vram_budget;
     assert_eq!(budget, row.stream.stats().counted);
     for _ in 0..60 * 60 {
-        let mut uploads = GpuUploads {
-            gpu: &mut gpu,
-            passes: &mut passes,
-        };
-        row.step(z(row.frame), &mut uploads);
+        let at = z(row.frame);
+        gpu_frame(&mut row, &mut gpu, &mut passes, at);
         let s = row.stream.stats();
         assert_eq!(s.vram_budget, budget);
         assert!(s.texture_memory <= s.pool);
@@ -366,14 +371,27 @@ impl Row {
     /// Adds a 2 m quad at `at` that draws texture `i` of the row, its texture coordinates
     /// spanning it once.
     fn quad(&mut self, i: usize, at: Vec3) {
+        self.quad_sized(i, at, 2.0, 0.5, None);
+    }
+
+    /// Adds a quad with sides of `size` meters at `at` that draws texture `i` of the row, with
+    /// `uv_density` texture coordinate units per meter, drawn up to `max_draw_distance`.
+    fn quad_sized(
+        &mut self,
+        i: usize,
+        at: Vec3,
+        size: f32,
+        uv_density: f32,
+        max_draw_distance: Option<f32>,
+    ) {
         let mesh = self.scene.add_mesh(MeshInfo {
             bounds: Sphere {
                 center: Vec3::ZERO,
-                radius: 2f32.sqrt(),
+                radius: size / 2f32.sqrt(),
             },
             levels: 1,
             parts: 1,
-            uv_density: 0.5,
+            uv_density,
         });
         let mut material = Material::default();
         material.textures.base_color = Some(self.textures[i].0);
@@ -381,7 +399,7 @@ impl Row {
         self.scene.add_instance(MeshInstance {
             mesh,
             transform: Affine3A::from_translation(at),
-            max_draw_distance: None,
+            max_draw_distance,
             casts_shadows: false,
             skinned: false,
             wears: None,
@@ -415,9 +433,11 @@ fn the_view_decides_wanted_levels_and_turning_away_leaves_the_base_part_wanted()
     let b = row.textures[1].0;
     let info = data.info();
     let detail: u64 = info.levels[..usize::from(info.base)].iter().sum();
-    // Room for the detail levels of one texture and a half.
+    // Room for the detail levels of one texture and a half, besides the room the stream
+    // keeps for one old copy of a texture.
+    let copy = info.base_bytes() + detail;
     row.stream
-        .set_vram_budget(2 * info.base_bytes() + detail * 3 / 2);
+        .set_vram_budget(2 * info.base_bytes() + detail * 3 / 2 + copy);
     row.quad(0, Vec3::new(0.0, 0.0, -3.0));
     row.quad(1, Vec3::new(0.0, 0.0, 3.0));
     let mut gpu = FakeUploads::default();
@@ -460,4 +480,59 @@ fn the_view_decides_wanted_levels_and_turning_away_leaves_the_base_part_wanted()
     assert_eq!(row.stream.uploaded(a), Some(1));
     assert_eq!(gpu.finest[&a], 1);
     assert!(row.warnings.is_empty(), "{:?}", row.warnings);
+}
+
+// req: ENG-REN-017
+#[test]
+#[ignore = "device: GPU"]
+fn textures_streamed_from_the_view_stay_within_the_budget_per_render_count() {
+    // 128 textures of 4096×4096 on 8 m quads in a field of 16 by 8, 10 m apart: 2.7 GiB of
+    // detail levels, each wanting its top level wherever it is seen from 80 m up.
+    let mut row = Row::with_levels(128, 4096, 0.0, &mut |n| vec![0x5a; n]);
+    for i in 0..128 {
+        let at = Vec3::new((i % 16) as f32 * 10.0, 0.0, (i / 16) as f32 * 10.0);
+        row.quad_sized(i, at, 8.0, 12.0 / 4096.0, Some(1000.0));
+    }
+    let mut gpu = crate::testing::gpu();
+    let mut passes = Passes::new(&mut gpu);
+    for (h, data) in &row.textures {
+        passes.upload_texture(&mut gpu, *h, data);
+    }
+    let budget = 1024 * MIB;
+    row.stream.set_vram_budget(budget);
+    row.scene.camera.rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let mut most = 0;
+    let mut least_wanted = u64::MAX;
+    // 60 s looking down from 80 m, circling the field's middle at 20 m once: at least 2 GiB
+    // of textures is in view in every frame.
+    for frame in 0..60 * 60 {
+        let a = frame as f32 / (60.0 * 60.0) * std::f32::consts::TAU;
+        row.scene.camera.position = Vec3::new(75.0 + 20.0 * a.cos(), 80.0, 35.0 + 20.0 * a.sin());
+        gpu.begin_frame();
+        row.view_frame(&mut GpuUploads {
+            gpu: &mut gpu,
+            passes: &mut passes,
+        });
+        gpu.submit_frame(Vec::new());
+        if frame >= WANT_FRAMES {
+            least_wanted = least_wanted.min(row.stream.residency.wanted_bytes());
+        }
+        let counted = gpu.memory().total();
+        assert!(
+            counted <= budget,
+            "frame {frame}: {} MiB counted",
+            counted / MIB
+        );
+        most = most.max(counted);
+    }
+    assert!(
+        least_wanted >= 2048 * MIB,
+        "{} MiB wanted",
+        least_wanted / MIB
+    );
+    // The pool was full: textures were coarsened, and the count came close to the budget.
+    assert!(row.stream.stats().coarsened > 0);
+    assert!(most > budget / 10 * 9, "at most {} MiB", most / MIB);
+    assert_eq!(gpu.failure(), None);
+    crate::testing::assert_no_gpu_errors(&gpu);
 }

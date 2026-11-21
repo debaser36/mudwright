@@ -19,14 +19,6 @@ fn deliver(r: &mut Residency, plan: &Plan, now: f64) {
     }
 }
 
-/// The detail bytes the textures want before coarsening.
-fn wanted_bytes(r: &Residency) -> u64 {
-    r.textures
-        .iter()
-        .map(|(_, t)| t.info.detail_from(t.want))
-        .sum()
-}
-
 /// A seeded generator for scene layouts.
 struct Lcg(u64);
 
@@ -320,9 +312,9 @@ fn texture_memory_stays_within_the_pool_over_a_60_s_flight() {
     let mut f = Flight::new(1024 * MIB);
     f.step();
     assert!(
-        wanted_bytes(&f.r) >= 2 * 1024 * MIB,
+        f.r.wanted_bytes() >= 2 * 1024 * MIB,
         "{}",
-        wanted_bytes(&f.r) / MIB
+        f.r.wanted_bytes() / MIB
     );
     for _ in 0..60 * 60 {
         f.step();
@@ -376,7 +368,7 @@ fn a_camera_hovering_at_the_pool_limit_does_not_restream() {
     wants(&mut r, 0.0);
     r.update(0.0);
     let base = info.base_bytes() * 80;
-    r.budget = base + wanted_bytes(&r) * 97 / 100;
+    r.budget = base + r.wanted_bytes() * 97 / 100;
     let mut t = 0.0;
     let mut after_5s = None;
     for frame in 0..60 * 60 {

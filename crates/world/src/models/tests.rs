@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use log::Level;
 use mudwright_assets::{CookedAsset, KindId, step2};
 use mudwright_content::LogicRegistry;
-use mudwright_core::math::{Quat, Vec3};
+use mudwright_core::math::{Quat, Vec3, Vec4};
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, add_transform_propagation};
 use mudwright_render::{
@@ -569,45 +569,59 @@ fn png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
     out
 }
 
-/// The source of a one-triangle glTF mesh whose material `wood` has the base color texture
-/// `tex/wood`, with its buffer: `props/wood.gltf` and `props/wood.bin`.
-fn wood_gltf() -> (String, Vec<u8>) {
+/// White, glTF's default base color factor.
+const WHITE: [f32; 4] = [1.0; 4];
+
+/// The source of a one-triangle glTF mesh with sides of `size` meters, from its node's scale,
+/// whose material `wood`
+/// has the base color factor `color` and the base color texture `tex/wood`, with its buffer:
+/// `props/wood.gltf` and `props/wood.bin`.
+fn wood_gltf(size: f32, color: [f32; 4]) -> (String, Vec<u8>) {
     let positions = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     let mut bin: Vec<u8> = positions.iter().flat_map(|x| x.to_le_bytes()).collect();
     bin.extend([0u32, 1, 2].iter().flat_map(|i| i.to_le_bytes()));
-    let gltf = r#"{
-        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
-        "nodes": [{"mesh": 0}],
-        "meshes": [{"name": "wood", "primitives": [
-            {"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
-        "materials": [{"name": "wood",
-            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
-        "textures": [{"source": 0}], "images": [{"uri": "../tex/wood.png"}],
+    let [r, g, b, a] = color;
+    let gltf = format!(
+        r#"{{
+        "asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": [0]}}],
+        "nodes": [{{"mesh": 0, "scale": [{size}, {size}, {size}]}}],
+        "meshes": [{{"name": "wood", "primitives": [
+            {{"attributes": {{"POSITION": 0}}, "indices": 1, "material": 0}}]}}],
+        "materials": [{{"name": "wood",
+            "pbrMetallicRoughness": {{"baseColorFactor": [{r}, {g}, {b}, {a}],
+                "baseColorTexture": {{"index": 0}}}}}}],
+        "textures": [{{"source": 0}}], "images": [{{"uri": "../tex/wood.png"}}],
         "accessors": [
-            {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": 3},
-            {"bufferView": 1, "componentType": 5125, "type": "SCALAR", "count": 3}],
+            {{"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": 3}},
+            {{"bufferView": 1, "componentType": 5125, "type": "SCALAR", "count": 3}}],
         "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
-            {"buffer": 0, "byteOffset": 36, "byteLength": 12}],
-        "buffers": [{"uri": "wood.bin", "byteLength": 48}]
-    }"#;
-    (gltf.to_owned(), bin)
+            {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+            {{"buffer": 0, "byteOffset": 36, "byteLength": 12}}],
+        "buffers": [{{"uri": "wood.bin", "byteLength": 48}}]
+    }}"#
+    );
+    (gltf, bin)
 }
 
 /// A wood item in a development build: its mesh, material, and texture `tex/wood` are cooked
-/// from sources, the texture from `tex/wood.png` holding `texture`.
+/// from sources, the texture from `tex/wood.png` holding `texture`. The yard's scenery item
+/// draws the same mesh.
 fn wood(texture: &[u8]) -> (Kit, Dir, Entity) {
+    wood_from(texture, &wood_gltf(1.0, WHITE).0)
+}
+
+/// As [`wood`], with `props/wood.gltf` holding `gltf`.
+fn wood_from(texture: &[u8], gltf: &str) -> (Kit, Dir, Entity) {
     let src = Dir::new();
     for dir in ["tex", "props"] {
         std::fs::create_dir_all(src.0.join(dir)).unwrap();
     }
     std::fs::write(src.0.join("tex/wood.png"), texture).unwrap();
-    let (gltf, bin) = wood_gltf();
     std::fs::write(src.0.join("props/wood.gltf"), gltf).unwrap();
-    std::fs::write(src.0.join("props/wood.bin"), bin).unwrap();
+    std::fs::write(src.0.join("props/wood.bin"), wood_gltf(1.0, WHITE).1).unwrap();
     let content = format!(
         "[[item]]\nid = \"wood\"\nname = \"wood\"\nmesh = \"props/wood\"\n\n{}",
-        place("yard", 0.0, "load_distance = 50\n", "", "tex/other"),
+        place("yard", 0.0, "load_distance = 50\n", "", "props/wood"),
     );
     let mut k = Kit::with_sources(&content, Vec::new(), &src.0);
     k.f.update(0.0);
@@ -619,9 +633,47 @@ fn wood(texture: &[u8]) -> (Kit, Dir, Entity) {
 
 /// Saves `bytes` as the source file, and runs frames until hot reload has finished.
 fn save(k: &mut Kit, src: &Dir, bytes: &[u8]) {
-    std::fs::write(src.0.join("tex/wood.png"), bytes).unwrap();
+    save_file(k, src, "tex/wood.png", bytes);
+}
+
+/// Saves `bytes` as the source file `name`, and runs frames until hot reload has finished.
+fn save_file(k: &mut Kit, src: &Dir, name: &str, bytes: &[u8]) {
+    std::fs::write(src.0.join(name), bytes).unwrap();
     k.f.assets.check_sources();
     k.settle();
+}
+
+impl Kit {
+    /// The meshes waiting for the render passes.
+    fn mesh_uploads(&self) -> Vec<(MeshHandle, Arc<MeshData>)> {
+        self.models
+            .gpu
+            .iter()
+            .filter_map(|w| match w {
+                GpuWork::Mesh(h, data) => Some((*h, Arc::clone(data))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The mesh and materials of each primitive the main view draws from 3 m in front of the
+    /// yard, entities and scenery alike.
+    fn drawn_in_yard(&self) -> Vec<(MeshHandle, Arc<[MaterialHandle]>)> {
+        let mut scene = self.f.world.resource_mut::<Scene>();
+        scene.camera.position = Vec3::new(0.0, 0.5, 3.0);
+        scene.camera.rotation = Quat::IDENTITY;
+        let prepared = scene.prepare(1.0, &GraphicsSettings::preset_values(Preset::High, false));
+        prepared
+            .main
+            .iter()
+            .filter_map(|d| scene.instance(d.instance))
+            .map(|i| (i.mesh, Arc::clone(&i.materials)))
+            .collect()
+    }
+
+    fn instance_of(&self, e: Entity) -> Option<mudwright_render::InstanceHandle> {
+        self.f.world.resource::<Extracted>().instance(e)
+    }
 }
 
 // req: ENG-ASSET-038
@@ -692,6 +744,97 @@ fn a_fixed_texture_that_had_failed_replaces_the_checkerboard() {
     assert_eq!(k.drawn(e), Some(drawn.clone()));
     assert_eq!(k.material(drawn.materials[0]).textures.base_color, Some(h));
     // The checkerboard material that other failed assets share is untouched.
+    assert_eq!(k.material(p.material).textures.base_color, Some(p.texture));
+}
+
+// req: ENG-REN-062
+#[test]
+fn a_reloaded_mesh_and_material_are_drawn_in_their_new_versions_by_every_instance() {
+    logs::start();
+    let (mut k, src, a) = wood(&png(8, [200, 120, 40, 255]));
+    let b = k.spawn(2, "wood", 0.5);
+    k.settle();
+    let (ia, ib) = (k.instance_of(a).unwrap(), k.instance_of(b).unwrap());
+    let drawn = k.drawn(a).expect("the wood item is drawn");
+    let (mesh, material) = (drawn.mesh, drawn.materials[0]);
+    let texture = k.material(material).textures.base_color;
+    assert_ne!(mesh, k.placeholders().mesh, "{:?}", logs::at(Level::Error));
+    // Two items and the yard's scenery item draw the same mesh and material.
+    let before = k.drawn_in_yard();
+    assert_eq!(before.len(), 3);
+    assert!(
+        before
+            .iter()
+            .all(|(m, ms)| *m == mesh && **ms == [material])
+    );
+    k.models.gpu.clear();
+
+    // The glTF file re-saved with a mesh twice the size and a red material.
+    let start = Instant::now();
+    let (gltf, _) = wood_gltf(2.0, [1.0, 0.0, 0.0, 1.0]);
+    save_file(&mut k, &src, "props/wood.gltf", gltf.as_bytes());
+    within_budget(
+        "a mesh and material reloaded",
+        start.elapsed(),
+        Duration::from_secs(2),
+    );
+    // The new mesh goes to the GPU under the mesh's handle, and the material changes in place.
+    let uploads = k.mesh_uploads();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].0, mesh);
+    assert_eq!(uploads[0].1.bounds_max, Vec3::new(2.0, 2.0, 0.0));
+    let red = k.material(material);
+    assert_eq!(red.base_color, Vec4::new(1.0, 0.0, 0.0, 1.0));
+    assert_eq!(red.textures.base_color, texture);
+    // Every instance that used them draws them, and none was made again.
+    assert_eq!(k.instance_of(a), Some(ia));
+    assert_eq!(k.instance_of(b), Some(ib));
+    for e in [a, b] {
+        let d = k.drawn(e).unwrap();
+        assert_eq!((d.mesh, &*d.materials), (mesh, &[material][..]));
+    }
+    assert_eq!(k.drawn_in_yard(), before);
+    assert!(
+        logs::at(Level::Error).is_empty(),
+        "{:?}",
+        logs::at(Level::Error)
+    );
+}
+
+// req: ENG-REN-062
+#[test]
+fn a_fixed_mesh_and_material_that_had_failed_replace_their_placeholders() {
+    logs::start();
+    let (gltf, _) = wood_gltf(1.0, WHITE);
+    let (mut k, src, e) = wood_from(&png(8, [200, 120, 40, 255]), &gltf[..gltf.len() / 2]);
+    let instance = k.instance_of(e).unwrap();
+    let p = k.placeholders();
+    let drawn = k.drawn(e).expect("the wood item is drawn");
+    assert_eq!((drawn.mesh, &*drawn.materials), (p.mesh, &[p.material][..]));
+    let placeholders = k.drawn_in_yard();
+    assert_eq!(placeholders.len(), 2);
+    assert!(
+        placeholders
+            .iter()
+            .all(|(m, ms)| *m == p.mesh && **ms == [p.material])
+    );
+
+    save_file(&mut k, &src, "props/wood.gltf", gltf.as_bytes());
+    // The item draws its own mesh, material, and texture, on the same instance.
+    assert_eq!(k.instance_of(e), Some(instance));
+    let fixed = k.drawn(e).unwrap();
+    assert_ne!(fixed.mesh, p.mesh);
+    assert_ne!(fixed.materials[0], p.material);
+    let texture = k.material(fixed.materials[0]).textures.base_color;
+    assert!(texture.is_some() && texture != Some(p.texture));
+    assert!(k.mesh_uploads().iter().any(|(h, _)| *h == fixed.mesh));
+    // So does the scenery item, and the placeholders are untouched.
+    let yard = k.drawn_in_yard();
+    assert_eq!(yard.len(), 2);
+    assert!(
+        yard.iter()
+            .all(|(m, ms)| *m == fixed.mesh && **ms == *fixed.materials)
+    );
     assert_eq!(k.material(p.material).textures.base_color, Some(p.texture));
 }
 

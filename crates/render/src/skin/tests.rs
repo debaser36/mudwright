@@ -322,6 +322,7 @@ fn scene_with(character: &[Bone], helmet: Vec<Bone>) -> (Scene, InstanceHandleAn
         },
         levels: 1,
         parts: 1,
+        uv_density: 1.0,
     };
     let body_mesh = scene.add_mesh(info);
     let helmet_mesh = scene.add_mesh(info);

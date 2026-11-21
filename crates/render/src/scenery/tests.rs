@@ -18,6 +18,7 @@ fn cube(scene: &mut Scene) -> MeshHandle {
         },
         levels: 1,
         parts: 1,
+        uv_density: 1.0,
     })
 }
 

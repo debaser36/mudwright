@@ -63,6 +63,7 @@ impl Game {
             },
             levels: 1,
             parts: 1,
+            uv_density: 1.0,
         });
         let e = self.w.spawn();
         self.w.insert(e, Transform::IDENTITY);

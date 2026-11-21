@@ -764,6 +764,24 @@ impl Kit {
         for h in made {
             self.models.want_texture(h, 0, 3.0);
         }
+        self.run_stream(frame, gpu);
+    }
+
+    /// One frame as [`Self::frame`], whose wants are render's estimates from the scene's
+    /// camera at 1080p, taken by the next frame's step; then the GPU work and the texture
+    /// stream run.
+    fn viewed_frame(&mut self, frame: &mut u32, gpu: &mut FakeGpu) {
+        self.frame();
+        let mut scene = self.f.world.resource_mut::<Scene>();
+        let settings = GraphicsSettings::preset_values(Preset::High, false);
+        let prepared = scene.prepare(16.0 / 9.0, &settings);
+        scene.estimate_wants(&prepared, 1080, &settings);
+        drop(scene);
+        self.run_stream(frame, gpu);
+    }
+
+    /// Hands the GPU work to `gpu` and runs the texture stream.
+    fn run_stream(&mut self, frame: &mut u32, gpu: &mut FakeGpu) {
         for work in self.models.gpu.drain(..) {
             match work {
                 GpuWork::Texture(h, data) => {
@@ -894,4 +912,45 @@ fn a_teleport_ends_hold_on_base_parts_and_the_area_shows_its_low_mip_levels() {
     assert_eq!(k.models.stream.0.uploaded(basalt), Some(low));
     assert_eq!(k.details_arrived("tex/basalt"), 0);
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+// req: ENG-REN-016, ENG-REN-063
+#[test]
+fn the_texture_stream_loads_what_render_estimates_the_view_wants() {
+    let content = quarry(&[rock_at(0.0, 0.0, "granite")], "");
+    let mut k = Kit::new(&content, detailed_rock("granite"));
+    let mut gpu = FakeGpu::default();
+    let mut frame = 0;
+    k.f.update(0.0);
+    // The camera 0.8 m in front of the rock, whose half-meter cube spans its texture once
+    // per face: the 1024×1024 texture's top level is visible.
+    k.f.world.resource_mut::<Scene>().camera.position = Vec3::new(0.0, 0.0, 0.8);
+    let granite = loop {
+        k.viewed_frame(&mut frame, &mut gpu);
+        if let Some(t) = k.texture_of("tex/granite")
+            && gpu.0.get(&t) == Some(&0)
+        {
+            break t;
+        }
+        if k.f.pool.pending() > 0 {
+            k.f.pool.wait_for_results(1);
+        }
+        assert!(frame < 10_000, "the top level never loaded");
+    };
+    assert_eq!(k.models.stream.0.wanted(granite), Some(0));
+    assert_eq!(k.details_arrived("tex/granite"), 3);
+
+    // Turned away from the rock: wanted for 2 s more, then only its base part.
+    k.f.world.resource_mut::<Scene>().camera.rotation = Quat::from_rotation_y(std::f32::consts::PI);
+    let turned = frame;
+    while frame < turned + 110 {
+        k.viewed_frame(&mut frame, &mut gpu);
+        assert_eq!(k.models.stream.0.wanted(granite), Some(0));
+    }
+    while frame < turned + 2 * 60 + 2 {
+        k.viewed_frame(&mut frame, &mut gpu);
+    }
+    let base = base_level(1024, 1024);
+    assert_eq!(k.models.stream.0.wanted(granite), Some(base));
+    assert_eq!(gpu.0[&granite], 0, "the pool has room: the levels stay");
 }

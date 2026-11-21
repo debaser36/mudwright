@@ -34,8 +34,10 @@ impl Renderer {
     }
 
     /// Draws a frame of `view` from `scene` at `output`, the window's size in physical pixels,
-    /// and hands it to the present thread. A hidden window, a failed GPU, and a frame past the
-    /// present deadline draw and submit nothing. Returns whether the frame was submitted.
+    /// and hands it to the present thread. A frame that draws the world also estimates the
+    /// wanted mip levels of what it shows, which the scene keeps for the texture stream
+    /// ([`Scene::estimate_wants`]). A hidden window, a failed GPU, and a frame past the present
+    /// deadline draw and submit nothing. Returns whether the frame was submitted.
     pub fn frame(
         &mut self,
         view: FrameView,
@@ -61,6 +63,7 @@ impl Renderer {
             for warning in &prepared.warnings {
                 log::warn!("{warning}");
             }
+            scene.estimate_wants(&prepared, output.1, settings);
             self.passes
                 .draw_world(&mut self.gpu, scene, &prepared, output, settings, texture);
         } else {

@@ -62,6 +62,8 @@ pub fn wanted_level(
 /// A texture's mip levels as the policy sees them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureInfo {
+    /// The width of level 0 in texels, which gives a mesh's texel density.
+    pub width: u32,
     /// The bytes of each mip level, finest first.
     pub levels: Vec<u64>,
     /// The finest level in the base part; the levels finer than it are detail parts.
@@ -86,6 +88,7 @@ impl TextureInfo {
             (w, h) = ((w / 2).max(1), (h / 2).max(1));
         }
         Self {
+            width: width.max(1),
             base: base.unwrap_or(0),
             levels,
         }

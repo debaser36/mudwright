@@ -220,6 +220,7 @@ impl TextureData {
     /// The levels as the residency policy sees them, with their encoded sizes.
     pub fn info(&self) -> TextureInfo {
         TextureInfo {
+            width: self.width,
             levels: (0..self.level_count())
                 .map(|l| {
                     let (w, h) = self.level_size(l);

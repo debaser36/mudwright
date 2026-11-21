@@ -1,7 +1,7 @@
 //! Render's retained scene: objects that persist between frames behind render's own handles
 //! (ENG-REN, Render API), and the per-frame inputs collected until the frame is prepared.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use mudwright_core::math::{Affine3A, Quat, Vec3, Vec4};
@@ -47,6 +47,9 @@ pub struct MeshInfo {
     pub levels: u8,
     /// Its primitives, each drawn on its own; at least 1.
     pub parts: u16,
+    /// Texture coordinate units per meter of surface ([`crate::MeshData::uv_density`]), which
+    /// wanted levels are estimated from.
+    pub uv_density: f32,
 }
 
 /// A mesh instance.
@@ -364,6 +367,11 @@ pub struct Scene {
     pub(crate) light_areas_warned: Vec<Arc<str>>,
     /// The local lights that cast shadows last frame (ENG-REN-005).
     pub(crate) shadowed: Vec<LightHandle>,
+    /// The share of the visible objects that estimated wanted levels last.
+    pub(crate) want_turn: usize,
+    /// The wanted levels estimated and not taken yet: the finest level and nearest distance
+    /// per texture.
+    pub(crate) wants: BTreeMap<TextureHandle, (u8, f32)>,
 }
 
 impl Default for Scene {
@@ -402,6 +410,8 @@ impl Scene {
             latches: Latches::default(),
             light_areas_warned: Vec::new(),
             shadowed: Vec::new(),
+            want_turn: 0,
+            wants: BTreeMap::new(),
         }
     }
 

@@ -82,6 +82,21 @@ pub struct MaterialTextures {
     pub emissive: Option<TextureHandle>,
 }
 
+impl MaterialTextures {
+    /// The textures it sets.
+    pub fn iter(&self) -> impl Iterator<Item = TextureHandle> {
+        [
+            self.base_color,
+            self.metallic_roughness,
+            self.normal,
+            self.occlusion,
+            self.emissive,
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 /// A material's custom material shader and the parameters it passes to it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CustomMaterial {

@@ -22,6 +22,7 @@ impl Sim {
             },
             levels: 1,
             parts: 1,
+            uv_density: 1.0,
         });
         let mut b = ScheduleBuilder::new();
         add_transform_propagation(&mut b);

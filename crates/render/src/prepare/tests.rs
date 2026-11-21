@@ -21,6 +21,7 @@ fn cube(scene: &mut Scene, side: f32, levels: u8) -> MeshHandle {
         },
         levels,
         parts: 1,
+        uv_density: 1.0,
     })
 }
 
@@ -574,6 +575,7 @@ fn hidden_parts_are_drawn_in_no_pass() {
         },
         levels: 1,
         parts: 3,
+        uv_density: 1.0,
     });
     const FOREARM: u16 = 1;
     let mut desc = instance(body, ahead(5.0));

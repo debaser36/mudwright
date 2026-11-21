@@ -161,11 +161,14 @@ impl Models {
     /// ready, attaches models, shows the scenery whose meshes are made, and releases meshes
     /// no entity or scenery uses any more. A carried entity has no world presence
     /// (ENG-ENT, Inventories and carrying), so it draws nothing until it is dropped. Does
-    /// nothing in a world without a [`Scene`].
+    /// nothing in a world without a [`Scene`]. First, the wanted levels render estimated in the
+    /// last frame ([`Scene::estimate_wants`]) go to the texture stream, which requests from
+    /// them in [`Self::upload`].
     pub fn step(&mut self, world: &mut World, assets: &mut Assets, streaming: &Streaming) {
         if !world.contains_resource::<Scene>() {
             return;
         }
+        self.stream.0.take_wants(&mut world.resource_mut::<Scene>());
         self.swap_reloaded(world, assets);
         self.check_users(world, assets, streaming);
         self.want_scenery(world, assets, streaming);
@@ -443,8 +446,8 @@ impl Models {
 
     /// Hands the meshes and textures made since the last call to the render passes, and
     /// removes those released. Then runs the texture stream at `now`, in seconds, after the
-    /// frame's [`Self::want_texture`] calls: it requests the wanted detail levels, and those
-    /// that arrived join their textures on the GPU.
+    /// wants [`Self::step`] took from render and any [`Self::want_texture`] calls: it requests
+    /// the wanted detail levels, and those that arrived join their textures on the GPU.
     pub fn upload(&mut self, gpu: &mut Gpu, passes: &mut Passes, assets: &mut Assets, now: f64) {
         for work in self.gpu.drain(..) {
             match work {

@@ -91,3 +91,48 @@ fn a_frame_without_the_world_is_drawn_and_presented_with_its_screens() {
     }
     assert_eq!(r.gpu.validation_errors(), 0);
 }
+
+// req: ENG-REN-016
+#[test]
+#[ignore = "device: GPU"]
+fn a_world_frame_estimates_the_wanted_levels_of_what_it_draws() {
+    use std::sync::Arc;
+
+    use mudwright_core::math::{Affine3A, Vec3};
+    use mudwright_render::{Material, MeshInfo, MeshInstance, Sphere, TextureInfo};
+
+    let (mut r, _presented) = renderer();
+    let mut scene = Scene::new();
+    let settings = GraphicsSettings::default();
+    let mesh = scene.add_mesh(MeshInfo {
+        bounds: Sphere {
+            center: Vec3::ZERO,
+            radius: 1.0,
+        },
+        levels: 1,
+        parts: 1,
+        uv_density: 1.0,
+    });
+    let texture = scene.add_texture(TextureInfo::from_size(1024, 1024, 8));
+    let mut material = Material::default();
+    material.textures.base_color = Some(texture);
+    let material = scene.add_material(material);
+    scene.add_instance(MeshInstance {
+        mesh,
+        transform: Affine3A::from_translation(Vec3::new(0.0, 0.0, -5.0)),
+        max_draw_distance: None,
+        casts_shadows: false,
+        skinned: false,
+        wears: None,
+        hidden: Arc::from([]),
+        materials: Arc::from([material]),
+    });
+    let mut wants = Vec::new();
+    for _ in 0..4 {
+        assert!(r.frame(FrameView::World, &mut scene, &settings, OUTPUT, far()));
+        wants.extend(scene.take_wants());
+    }
+    assert_eq!(wants.len(), 1, "the instance estimates once in four frames");
+    assert_eq!(wants[0].texture, texture);
+    assert_eq!(r.gpu.validation_errors(), 0);
+}

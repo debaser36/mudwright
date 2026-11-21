@@ -15,6 +15,7 @@ use mudwright_assets::{AssetId, Assets, Priority, WishListId};
 use crate::gpu::Gpu;
 use crate::passes::Passes;
 use crate::residency::{Residency, ResidencyStats, TextureHandle};
+use crate::scene::Scene;
 use crate::texture::{TextureData, TextureLevel, detail_part};
 
 /// Where the stream puts textures with their detail levels: the GPU, or a test's stand-in.
@@ -144,6 +145,22 @@ impl TextureStream {
         if let Some(s) = self.textures.get(&h) {
             self.residency.want(s.policy, level, distance);
         }
+    }
+
+    /// Takes the wanted levels the scene's visible objects estimated
+    /// ([`Scene::estimate_wants`]) as this frame's wants.
+    pub fn take_wants(&mut self, scene: &mut Scene) {
+        for w in scene.take_wants() {
+            self.want(w.texture, w.level, w.distance);
+        }
+    }
+
+    /// The level the scene's texture `h` should have loaded, after over-budget coarsening, or
+    /// `None` if it isn't streamed.
+    pub fn wanted(&self, h: TextureHandle) -> Option<u8> {
+        self.textures
+            .get(&h)
+            .and_then(|s| self.residency.wanted(s.policy))
     }
 
     /// Sets the VRAM budget, as the texture quality setting does.

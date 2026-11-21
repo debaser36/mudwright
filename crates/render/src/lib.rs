@@ -41,6 +41,7 @@ pub mod texture;
 pub mod thumbnail;
 pub mod timing;
 pub mod view;
+pub mod wants;
 mod warn;
 
 #[cfg(test)]
@@ -128,3 +129,4 @@ pub use thumbnail::{
 };
 pub use timing::{GPU_PASSES, GpuPass, GpuTimes, MainPart, RenderTimers};
 pub use view::{Camera, Frustum, Sphere};
+pub use wants::TextureWant;

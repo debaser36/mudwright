@@ -10,11 +10,16 @@ use mudwright_assets::{
 use mudwright_core::WorkerPool;
 
 use super::*;
-use crate::residency::wanted_level;
-use crate::scene::Scene;
+use mudwright_core::math::{Affine3A, Quat, Vec3};
+
+use crate::material::Material;
+use crate::residency::{WANT_FRAMES, wanted_level};
+use crate::scene::{MeshInfo, MeshInstance, Scene};
+use crate::settings::GraphicsSettings;
 use crate::texture::{
     TEXTURE_KIND, TextureFormat, base_level, level_count, level_side, texture_kind,
 };
+use crate::view::Sphere;
 
 const FPS: f64 = 60.0;
 const FOV: f32 = std::f32::consts::FRAC_PI_3;
@@ -124,6 +129,8 @@ struct Row {
     _handles: Vec<OwningHandle>,
     stream: TextureStream,
     textures: Vec<(TextureHandle, Arc<TextureData>)>,
+    /// The scene that holds the textures.
+    scene: Scene,
     density: f32,
     frame: u32,
     warnings: Vec<String>,
@@ -158,12 +165,12 @@ impl Row {
             _handles: Vec::new(),
             stream: TextureStream::new(u64::MAX),
             textures: Vec::new(),
+            scene: Scene::new(),
             density,
             frame: 0,
             warnings: Vec::new(),
         };
         row.settle();
-        let mut scene = Scene::new();
         for h in &handles {
             let data = row
                 .assets
@@ -171,7 +178,7 @@ impl Row {
                 .unwrap()
                 .downcast::<TextureData>()
                 .unwrap();
-            let t = scene.add_texture(data.info());
+            let t = row.scene.add_texture(data.info());
             row.stream.track(&mut row.assets, t, h.id(), data.clone());
             row.textures.push((t, data));
         }
@@ -353,4 +360,104 @@ fn a_failed_gpu_allocation_for_a_detail_part_lowers_the_budget() {
     assert!(row.stream.uploaded(near).unwrap() < data.base);
     assert_eq!(row.warnings.len(), 1, "{:?}", row.warnings);
     crate::testing::assert_no_gpu_errors(&gpu);
+}
+
+impl Row {
+    /// Adds a 2 m quad at `at` that draws texture `i` of the row, its texture coordinates
+    /// spanning it once.
+    fn quad(&mut self, i: usize, at: Vec3) {
+        let mesh = self.scene.add_mesh(MeshInfo {
+            bounds: Sphere {
+                center: Vec3::ZERO,
+                radius: 2f32.sqrt(),
+            },
+            levels: 1,
+            parts: 1,
+            uv_density: 0.5,
+        });
+        let mut material = Material::default();
+        material.textures.base_color = Some(self.textures[i].0);
+        let material = self.scene.add_material(material);
+        self.scene.add_instance(MeshInstance {
+            mesh,
+            transform: Affine3A::from_translation(at),
+            max_draw_distance: None,
+            casts_shadows: false,
+            skinned: false,
+            wears: None,
+            hidden: Arc::from([]),
+            materials: Arc::from([material]),
+        });
+    }
+
+    /// One 1080p frame whose wants are the scene's estimates; returns the frame's time.
+    fn view_frame(&mut self, uploads: &mut impl TextureUploads) -> f64 {
+        let settings = GraphicsSettings::default();
+        let prepared = self.scene.prepare(16.0 / 9.0, &settings);
+        self.scene.estimate_wants(&prepared, 1080, &settings);
+        self.stream.take_wants(&mut self.scene);
+        let now = self.now();
+        self.stream.update(now, &mut self.assets, uploads);
+        self.warnings.extend(self.stream.take_warnings());
+        self.settle();
+        self.frame += 1;
+        let s = self.stream.stats();
+        assert!(s.texture_memory <= s.pool, "at {now} s");
+        now
+    }
+}
+
+// req: ENG-REN-016, ENG-REN-063
+#[test]
+fn the_view_decides_wanted_levels_and_turning_away_leaves_the_base_part_wanted() {
+    let mut row = Row::new(2, 1024, 0.0);
+    let (a, data) = row.textures[0].clone();
+    let b = row.textures[1].0;
+    let info = data.info();
+    let detail: u64 = info.levels[..usize::from(info.base)].iter().sum();
+    // Room for the detail levels of one texture and a half.
+    row.stream
+        .set_vram_budget(2 * info.base_bytes() + detail * 3 / 2);
+    row.quad(0, Vec3::new(0.0, 0.0, -3.0));
+    row.quad(1, Vec3::new(0.0, 0.0, 3.0));
+    let mut gpu = FakeUploads::default();
+
+    // Looking at a: its top level is wanted, requested, and loaded.
+    let mut now = 0.0;
+    while row.stream.uploaded(a) != Some(0) {
+        now = row.view_frame(&mut gpu);
+        assert!(now < 1.0, "a's top level wasn't loaded within 1 s");
+    }
+    assert_eq!(row.stream.wanted(a), Some(0));
+    assert_eq!(row.stream.wanted(b), Some(info.base), "b is out of view");
+    assert_eq!(gpu.finest[&a], 0);
+
+    // Turned to the sky: 2 s after a's last want, its wanted level is its base part.
+    row.scene.camera.rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let turned = now + 1.0 / FPS;
+    while now < turned + 2.5 {
+        now = row.view_frame(&mut gpu);
+        if now < turned + 2.0 - WANT_FRAMES as f64 / FPS {
+            assert_eq!(row.stream.wanted(a), Some(0), "at {now} s");
+        } else if now >= turned + 2.0 {
+            assert_eq!(row.stream.wanted(a), Some(info.base), "at {now} s");
+        }
+    }
+    // The pool has room, so its finer levels stay loaded.
+    assert_eq!(row.stream.uploaded(a), Some(0));
+    while now < 6.0 {
+        now = row.view_frame(&mut gpu);
+    }
+    assert_eq!(row.stream.uploaded(a), Some(0));
+
+    // Turned to b, which needs the room: a's finest level is released for b's.
+    row.scene.camera.rotation = Quat::from_rotation_y(std::f32::consts::PI);
+    let start = now;
+    while row.stream.uploaded(b) != Some(0) {
+        now = row.view_frame(&mut gpu);
+        assert!(now < start + 1.0, "b's top level wasn't loaded within 1 s");
+    }
+    assert_eq!(row.stream.uploaded(a), Some(1));
+    assert_eq!(gpu.finest[&a], 1);
+    assert!(row.warnings.is_empty(), "{:?}", row.warnings);
 }

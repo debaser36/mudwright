@@ -8,19 +8,26 @@
 //!
 //! [`Models`] holds the owning handles of what entities draw, so a mesh stays loaded while an
 //! entity uses it and is released, with its render objects, once none does.
+//!
+//! It also hands each area's scenery to render as one scenery block (ENG-WORLD, Spawning),
+//! from the step the area's load group is ready until the area has unloaded. The meshes come
+//! from the group, so the block is added in the step the area starts spawning. A reloaded
+//! place entry's scenery replaces the block once its meshes are made, so the old block stays
+//! drawn while a new mesh loads (ENG-WORLD-032).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use mudwright_assets::{AssetId, AssetRef, AssetState, Assets, OwningHandle, Priority};
 use mudwright_ecs::{Entity, With, Without, World, WorldTransform};
 use mudwright_render::{
     Gpu, Material, MaterialHandle, MaterialTextures, MeshData, MeshHandle, Passes, Scene,
-    TextureData, TextureHandle, TextureSlot,
+    SceneryBlock, SceneryHandle, SceneryObject, Sphere, TextureData, TextureHandle, TextureSlot,
+    split_clusters,
 };
 
-use crate::extract::Model;
-use crate::stream::{Persistent, Streaming};
+use crate::extract::{Model, affine};
+use crate::stream::{Persistent, SceneryItem, Streaming};
 
 /// The mesh an entity draws, from its defining entry: an item's `mesh`, a character's `body`.
 /// Transient; the world layer gives it when the entity spawns.
@@ -47,6 +54,8 @@ enum GpuWork {
 #[derive(Clone, Copy, Debug)]
 struct Placeholders {
     mesh: MeshHandle,
+    /// The sphere around the placeholder mesh's bounds.
+    mesh_bounds: Sphere,
     texture: TextureHandle,
     material: MaterialHandle,
     default_material: MaterialHandle,
@@ -57,6 +66,8 @@ struct MadeMesh {
     /// Its scene mesh; the placeholder's for a failed mesh, which it doesn't own.
     mesh: MeshHandle,
     own: bool,
+    /// The sphere around its bounds, in mesh space.
+    bounds: Sphere,
     /// The material of each primitive.
     materials: Arc<[MaterialHandle]>,
     /// The material assets it holds a use of.
@@ -85,6 +96,20 @@ struct TexSlot {
     users: usize,
 }
 
+/// A version of an area's scenery: the items, and the meshes it holds a use of.
+struct Version {
+    items: Arc<[SceneryItem]>,
+    meshes: Vec<AssetId>,
+}
+
+/// An area's scenery in render's scene: the block shown, and a newer version waiting for its
+/// meshes.
+#[derive(Default)]
+struct AreaScenery {
+    shown: Option<(Version, SceneryHandle)>,
+    next: Option<Version>,
+}
+
 /// The world layer's models: what entities draw, kept in step with the asset loader and
 /// render's [`Scene`], a world resource.
 #[derive(Default)]
@@ -105,6 +130,8 @@ pub struct Models {
     held_cursor: usize,
     placeholders: Option<Placeholders>,
     gpu: Vec<GpuWork>,
+    /// The scenery of each area whose scenery is present.
+    scenery: BTreeMap<String, AreaScenery>,
 }
 
 impl Models {
@@ -114,8 +141,9 @@ impl Models {
     }
 
     /// Step 2's model work, after the asset loader's results and spawning: requests the
-    /// meshes of new entities, makes the meshes that became ready, attaches models, and
-    /// releases meshes no entity uses any more. A carried entity has no world presence
+    /// meshes of new entities and of new or reloaded scenery, makes the meshes that became
+    /// ready, attaches models, shows the scenery whose meshes are made, and releases meshes
+    /// no entity or scenery uses any more. A carried entity has no world presence
     /// (ENG-ENT, Inventories and carrying), so it draws nothing until it is dropped. Does
     /// nothing in a world without a [`Scene`].
     pub fn step(&mut self, world: &mut World, assets: &mut Assets, streaming: &Streaming) {
@@ -123,6 +151,7 @@ impl Models {
             return;
         }
         self.check_users(world, streaming);
+        self.want_scenery(world, assets, streaming);
         let new: Vec<(Entity, AssetRef)> = world
             .query::<(Entity, &ModelAsset, With<WorldTransform>, Without<Model>)>()
             .filter(|(e, ..)| !self.known.contains(e))
@@ -134,16 +163,7 @@ impl Models {
                 self.held.push(e);
                 continue;
             }
-            let id = asset.id();
-            let slot = self.meshes.entry(id).or_insert_with(|| {
-                self.loading.push(id);
-                MeshSlot {
-                    _handle: assets.request(&asset, MODEL_PRIORITY),
-                    made: None,
-                    users: 0,
-                }
-            });
-            slot.users += 1;
+            let id = self.use_mesh(assets, &asset);
             self.waiting.push((e, id));
         }
         let ready: Vec<AssetId> = self
@@ -181,6 +201,172 @@ impl Models {
             self.waiting.swap_remove(i);
             self.attached.push((e, id));
         }
+        self.show_scenery(world, assets);
+    }
+
+    /// Takes one use of a mesh, requesting it if nothing uses it yet.
+    fn use_mesh(&mut self, assets: &mut Assets, asset: &AssetRef) -> AssetId {
+        let id = asset.id();
+        let slot = self.meshes.entry(id).or_insert_with(|| {
+            self.loading.push(id);
+            MeshSlot {
+                _handle: assets.request(asset, MODEL_PRIORITY),
+                made: None,
+                users: 0,
+            }
+        });
+        slot.users += 1;
+        id
+    }
+
+    /// Takes up the scenery of areas whose scenery became present or was reloaded, with a
+    /// use of each of its meshes, and removes the blocks of areas whose scenery is gone.
+    fn want_scenery(&mut self, world: &World, assets: &mut Assets, streaming: &Streaming) {
+        let present: BTreeMap<&str, &Arc<[SceneryItem]>> = streaming.present_scenery().collect();
+        let gone: Vec<String> = self
+            .scenery
+            .keys()
+            .filter(|a| !present.contains_key(a.as_str()))
+            .cloned()
+            .collect();
+        for area in gone {
+            if let Some(s) = self.scenery.remove(&area) {
+                if let Some((v, h)) = s.shown {
+                    world.resource_mut::<Scene>().remove_scenery(h);
+                    self.release_meshes(world, v.meshes);
+                }
+                if let Some(v) = s.next {
+                    self.release_meshes(world, v.meshes);
+                }
+            }
+        }
+        for (area, items) in present {
+            let latest = self
+                .scenery
+                .get(area)
+                .and_then(|s| s.next.as_ref().or(s.shown.as_ref().map(|(v, _)| v)));
+            if latest.is_some_and(|v| Arc::ptr_eq(&v.items, items)) {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut meshes = Vec::new();
+            for r in items.iter().filter_map(|i| i.asset.as_ref()) {
+                if seen.insert(r.id()) {
+                    meshes.push(self.use_mesh(assets, r));
+                }
+            }
+            let version = Version {
+                items: Arc::clone(items),
+                meshes,
+            };
+            // A version still waiting for its meshes gives way to the newer one.
+            let replaced = self
+                .scenery
+                .entry(area.to_owned())
+                .or_default()
+                .next
+                .replace(version);
+            if let Some(v) = replaced {
+                self.release_meshes(world, v.meshes);
+            }
+        }
+    }
+
+    /// Shows each waiting scenery version whose meshes are all made, in place of the block
+    /// shown before.
+    fn show_scenery(&mut self, world: &World, assets: &Assets) {
+        let ready: Vec<String> = self
+            .scenery
+            .iter()
+            .filter(|(_, s)| {
+                s.next.as_ref().is_some_and(|v| {
+                    v.meshes
+                        .iter()
+                        .all(|id| self.meshes.get(id).is_some_and(|m| m.made.is_some()))
+                })
+            })
+            .map(|(a, _)| a.clone())
+            .collect();
+        for area in ready {
+            let Some((next, old)) = self
+                .scenery
+                .get_mut(&area)
+                .and_then(|s| Some((s.next.take()?, s.shown.take())))
+            else {
+                continue;
+            };
+            let block = self.block(assets, &area, &next.items);
+            let h = {
+                let mut scene = world.resource_mut::<Scene>();
+                if let Some((_, h)) = &old {
+                    scene.remove_scenery(*h);
+                }
+                scene.add_scenery(block)
+            };
+            if let Some((v, _)) = old {
+                self.release_meshes(world, v.meshes);
+            }
+            if let Some(s) = self.scenery.get_mut(&area) {
+                s.shown = Some((next, h));
+            }
+        }
+    }
+
+    /// An area's scenery block: each item's made mesh at its transform, in spatial clusters,
+    /// and the lights the meshes define (ENG-REN-050).
+    fn block(&self, assets: &Assets, area: &str, items: &[SceneryItem]) -> SceneryBlock {
+        let name: Arc<str> = Arc::from(area);
+        let mut data: HashMap<AssetId, Option<Arc<MeshData>>> = HashMap::new();
+        let mut objects = Vec::with_capacity(items.len());
+        let mut spheres = Vec::with_capacity(items.len());
+        let mut lights = Vec::new();
+        for item in items {
+            let Some(r) = &item.asset else {
+                continue;
+            };
+            let Some(made) = self.meshes.get(&r.id()).and_then(|s| s.made.as_ref()) else {
+                continue;
+            };
+            let transform = affine(&item.transform);
+            spheres.push(Sphere {
+                center: transform.transform_point3(made.bounds.center),
+                radius: made.bounds.radius * item.transform.scale,
+            });
+            let mesh = data.entry(r.id()).or_insert_with(|| {
+                assets
+                    .value(r.id())
+                    .filter(|_| made.own)
+                    .and_then(|v| v.downcast::<MeshData>().ok())
+            });
+            if let Some(mesh) = mesh {
+                lights.extend(mesh.placed_lights(transform, &name));
+            }
+            objects.push(SceneryObject {
+                mesh: made.mesh,
+                transform,
+                max_draw_distance: item.draw_distance,
+                materials: Arc::clone(&made.materials),
+            });
+        }
+        let clusters = split_clusters(&spheres)
+            .into_iter()
+            .map(|c| {
+                c.into_iter()
+                    .filter_map(|i| objects.get(i as usize).cloned())
+                    .collect()
+            })
+            .collect();
+        SceneryBlock {
+            clusters,
+            lights,
+            ..SceneryBlock::default()
+        }
+    }
+
+    fn release_meshes(&mut self, world: &World, meshes: Vec<AssetId>) {
+        for id in meshes {
+            self.release_mesh(world, id);
+        }
     }
 
     /// Hands the meshes and textures made since the last call to the render passes, and
@@ -201,7 +387,7 @@ impl Models {
         self.gpu.len()
     }
 
-    /// The number of meshes held for entities.
+    /// The number of meshes held for entities and scenery.
     pub fn mesh_count(&self) -> usize {
         self.meshes.len()
     }
@@ -256,6 +442,7 @@ impl Models {
             return p;
         }
         let mesh_data = Arc::new(MeshData::placeholder());
+        let mesh_bounds = mesh_data.info().bounds;
         let mesh = scene.add_mesh(mesh_data.info());
         self.gpu.push(GpuWork::Mesh(mesh, mesh_data));
         let texture_data = Arc::new(TextureData::placeholder());
@@ -273,6 +460,7 @@ impl Models {
         let default_material = scene.add_material(Material::default());
         let p = Placeholders {
             mesh,
+            mesh_bounds,
             texture,
             material,
             default_material,
@@ -289,11 +477,13 @@ impl Models {
             None => MadeMesh {
                 mesh: p.mesh,
                 own: false,
+                bounds: p.mesh_bounds,
                 materials: Arc::from([p.material]),
                 uses: Vec::new(),
             },
             Some(data) => {
-                let mesh = scene.add_mesh(data.info());
+                let info = data.info();
+                let mesh = scene.add_mesh(info);
                 let mut handles = Vec::with_capacity(data.materials.len());
                 let mut used = Vec::with_capacity(data.materials.len());
                 for r in &data.materials {
@@ -313,6 +503,7 @@ impl Models {
                 MadeMesh {
                     mesh,
                     own: true,
+                    bounds: info.bounds,
                     materials,
                     uses: used,
                 }

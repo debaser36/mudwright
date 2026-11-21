@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use log::Level;
 use mudwright_assets::{CookedAsset, KindId, step2};
-use mudwright_core::math::Vec3;
+use mudwright_content::LogicRegistry;
+use mudwright_core::math::{Quat, Vec3};
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, add_transform_propagation};
 use mudwright_render::{GraphicsSettings, MaterialAsset, MeshInstance, Preset};
@@ -102,6 +103,33 @@ impl Kit {
 
     fn placeholders(&self) -> Placeholders {
         self.models.placeholders.unwrap()
+    }
+
+    /// The primitives the main view draws from 80 m above `(x, 0, z)`, looking down.
+    fn drawn_from_above(&self, x: f32, z: f32) -> usize {
+        let mut scene = self.f.world.resource_mut::<Scene>();
+        scene.camera.position = Vec3::new(x, 80.0, z);
+        scene.camera.rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        scene
+            .prepare(1.0, &GraphicsSettings::preset_values(Preset::High, false))
+            .main
+            .len()
+    }
+
+    /// Applies a place entry of edited content, as a content hot reload does.
+    fn reload(&mut self, content: &str, area: &str) {
+        let logic = LogicRegistry::new();
+        let entry = checked(&self.f.world, content, &logic)
+            .into_iter()
+            .find(|c| c.entry.kind == "place" && c.entry.id == area)
+            .unwrap();
+        let (_, table) = rebuilt(&self.f.world, content, &logic);
+        let info = table.areas[area].clone();
+        let warnings = self
+            .f
+            .streaming
+            .reload_place(&mut self.f.world, &entry, info);
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }
 
@@ -393,7 +421,111 @@ fn a_carried_item_draws_nothing_and_a_mesh_no_one_draws_is_released() {
     let uploads = k.models.pending_uploads();
     k.f.world.despawn(e);
     k.settle();
-    assert_eq!(k.models.mesh_count(), 1, "only the porter's body");
+    assert_eq!(
+        k.models.mesh_count(),
+        2,
+        "only the porter's body and the yard's scenery"
+    );
     assert!(!k.f.assets.is_loaded(mesh));
     assert_eq!(k.models.pending_uploads(), uploads + 2);
+}
+
+/// A rock mesh with its material and texture.
+fn rock(name: &str) -> Vec<CookedAsset> {
+    vec![
+        texture(&format!("tex/{name}")),
+        material(&format!("rocks/{name}#mat"), &format!("tex/{name}")),
+        mesh(&format!("rocks/{name}"), &format!("rocks/{name}#mat")),
+    ]
+}
+
+/// A place `quarry` with these scenery items and entities.
+fn quarry(scenery: &[String], entities: &str) -> String {
+    format!(
+        "[[place]]\nid = \"quarry\"\nregion = \"vale\"\nload_distance = 50\nscenery = [{}]\nentities = [{entities}]\n",
+        scenery.join(", ")
+    )
+}
+
+fn rock_at(x: f32, z: f32, mesh: &str) -> String {
+    format!("{{ position = [{x}, 0, {z}], asset = \"rocks/{mesh}\", draw_distance = 500 }}")
+}
+
+// req: ENG-WORLD-032
+#[test]
+fn a_rock_added_to_a_loaded_place_is_drawn_without_a_restart() {
+    let mut list = rock("granite");
+    list.extend(rock("basalt"));
+    let two: Vec<String> = (0..2)
+        .map(|i| rock_at(i as f32 * 2.0, 0.0, "granite"))
+        .collect();
+    let mut k = Kit::new(&quarry(&two, ""), list);
+    k.f.update(0.0);
+    k.settle();
+    assert_eq!(k.f.stage("quarry"), Some(AreaStage::Loaded));
+    assert_eq!(k.drawn_from_above(2.0, 0.0), 2);
+
+    // One more granite rock: its mesh is loaded, so it is drawn from the next frame.
+    let mut three = two.clone();
+    three.push(rock_at(4.0, 0.0, "granite"));
+    let start = Instant::now();
+    k.reload(&quarry(&three, ""), "quarry");
+    k.frame();
+    assert_eq!(k.drawn_from_above(2.0, 0.0), 3, "drawn in the next frame");
+    within_budget("a rock added", start.elapsed(), Duration::from_secs(2));
+
+    // A rock whose mesh isn't loaded: the previous scenery stays drawn while it is read.
+    let mut four = three.clone();
+    four.push(rock_at(6.0, 0.0, "basalt"));
+    k.f.assets.set_read_delay(Duration::from_millis(100));
+    let start = Instant::now();
+    k.reload(&quarry(&four, ""), "quarry");
+    k.frame();
+    assert_eq!(
+        k.drawn_from_above(2.0, 0.0),
+        3,
+        "the previous scenery while it loads"
+    );
+    k.settle();
+    assert_eq!(k.drawn_from_above(2.0, 0.0), 4);
+    within_budget(
+        "a rock with a new mesh added",
+        start.elapsed(),
+        Duration::from_secs(2),
+    );
+    k.f.assets.set_read_delay(Duration::ZERO);
+
+    // Unloading removes the scenery and releases its meshes.
+    k.f.update(1000.0);
+    k.settle();
+    assert_eq!(k.drawn_from_above(2.0, 0.0), 0);
+    assert_eq!(k.models.mesh_count(), 0);
+    for name in ["rocks/granite", "rocks/basalt"] {
+        assert!(!k.f.assets.is_loaded(AssetRef::parse(name).unwrap().id()));
+    }
+}
+
+// req: ENG-WORLD-015
+#[test]
+fn three_thousand_scenery_objects_are_drawn_and_add_no_entity_or_state() {
+    let rocks: Vec<String> = (0..3000)
+        .map(|i| rock_at((i % 60) as f32, (i / 60) as f32, "granite"))
+        .collect();
+    let scarecrow = "{ id = \"scarecrow\", position = [0, 0, 0] }";
+    let state = |k: &Kit| {
+        let state = crate::state::capture(&k.f.world, &k.f.streaming, "vale", 1);
+        crate::state::encode_body(&state, &crate::state::schema_of(&k.f.world)).unwrap()
+    };
+    let mut k = Kit::new(&quarry(&rocks, scarecrow), rock("granite"));
+    k.f.update(0.0);
+    k.settle();
+    assert_eq!(k.f.stage("quarry"), Some(AreaStage::Loaded));
+    assert_eq!(k.f.world.entity_count(), 1, "only the scarecrow");
+    assert_eq!(k.drawn_from_above(29.5, 24.5), 3000);
+    // The same place with one rock serializes to the same world state.
+    let mut one = Kit::new(&quarry(&rocks[..1], scarecrow), rock("granite"));
+    one.f.update(0.0);
+    one.settle();
+    assert_eq!(one.drawn_from_above(29.5, 24.5), 1);
+    assert_eq!(state(&k), state(&one));
 }

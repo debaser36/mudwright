@@ -116,7 +116,7 @@ pub fn interpolate(a: &Transform, b: &Transform, t: f32) -> Transform {
     }
 }
 
-fn affine(t: &Transform) -> Affine3A {
+pub(crate) fn affine(t: &Transform) -> Affine3A {
     Affine3A::from_scale_rotation_translation(Vec3::splat(t.scale), t.rotation, t.translation)
 }
 

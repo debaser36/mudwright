@@ -81,7 +81,7 @@ A place entry holds two lists:
 
 | List | Holds | At run time |
 | --- | --- | --- |
-| Scenery | Static objects such as rocks, trees, and walls, and static lights, decals, and interior volumes (ADR-0018). Unnamed. | Baked by the cooker into one block per area, which the world layer hands to render and physics directly. No entities, no state, and nothing in saves. |
+| Scenery | Static objects such as rocks, trees, and walls, and static lights, decals, and interior volumes (ADR-0018). Unnamed. | Built into one block per area from the place entry when the area loads, which the world layer hands to render and physics directly. No entities, no state, and nothing in saves. |
 | Entities | Named objects that can change, such as a door, an NPC, or a chest. | Spawned as persistent entities (see Persistent entities). |
 
 Spawning an area therefore stays cheap, whatever its object count, and nobody names 3,000 rocks. The cost is two concepts, and anything that must change, such as a breakable door, has to be an entity. Scenery can't be queried by conditions or changed by effects.

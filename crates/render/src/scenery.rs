@@ -3,10 +3,10 @@
 //! The world layer hands render all scenery of one area as one [`SceneryBlock`], created and
 //! removed in one call each: its meshes, grouped into spatial clusters of up to
 //! [`MAX_CLUSTER_OBJECTS`] objects, and its lights, decals, and interior volumes (ADR-0018).
-//! The cooker groups the meshes with [`split_clusters`]. The main view culls a cluster whose
-//! bounding sphere lies outside the view frustum as a whole, and the objects of the others one
-//! by one; shadow views cull every object against their own volumes, since a caster outside
-//! the main view still casts into it (ENG-REN-041).
+//! The world layer groups the meshes with [`split_clusters`] when the area loads. The main view
+//! culls a cluster whose bounding sphere lies outside the view frustum as a whole, and the
+//! objects of the others one by one; shadow views cull every object against their own
+//! volumes, since a caster outside the main view still casts into it (ENG-REN-041).
 
 use std::sync::Arc;
 

@@ -53,9 +53,43 @@ impl PlaceReader for BTreeMap<String, Checked> {
 /// The place entries, shared with the jobs that read them.
 pub type Places = Arc<dyn PlaceReader>;
 
-/// Each area's place entry, read and turned into its entities by a job, with the load it
-/// belongs to.
-type EntryResults = Rc<RefCell<HashMap<String, (u64, Result<Vec<Placed>, String>)>>>;
+/// Each area's place entry, read and turned into its entities and scenery by a job, with the
+/// load it belongs to.
+type EntryResults = Rc<RefCell<HashMap<String, (u64, Result<ReadPlace, String>)>>>;
+
+/// A place entry as a job reads it: its entities and its scenery.
+type ReadPlace = (Vec<Placed>, Arc<[SceneryItem]>);
+
+/// One scenery item of a place entry: a mesh at a transform (ENG-WORLD, Place content kind).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SceneryItem {
+    pub(crate) transform: Transform,
+    /// The mesh it draws.
+    pub(crate) asset: Option<AssetRef>,
+    /// Its own maximum draw distance in meters.
+    pub(crate) draw_distance: Option<f32>,
+}
+
+/// The scenery items of a place entry, in their order. Items whose transform or asset is
+/// invalid are skipped; the check reports them.
+pub(crate) fn scenery_items(entry: &Checked) -> Arc<[SceneryItem]> {
+    let Some(ValueKind::Array(items)) = entry.entry.fields.get("scenery").map(|v| &v.kind) else {
+        return Arc::from([]);
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            Some(SceneryItem {
+                transform: crate::place::transform(item).ok()?,
+                asset: match item.get("asset").and_then(Value::as_str) {
+                    Some(path) => Some(AssetRef::parse(path).ok()?),
+                    None => None,
+                },
+                draw_distance: item.get("draw_distance").map(number),
+            })
+        })
+        .collect()
+}
 
 /// How much step-2 time spawning and unloading may take in one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +197,8 @@ pub(crate) struct Area {
     group: Option<LoadGroup>,
     /// The place entry's entities, parents before children.
     pub(crate) placed: Vec<Placed>,
+    /// The place entry's scenery; a reload replaces it.
+    pub(crate) scenery: Arc<[SceneryItem]>,
     /// What still has to spawn, or to despawn, in order.
     pub(crate) queue: Vec<u64>,
     /// Its live entities, by persistent ID.
@@ -760,6 +796,7 @@ impl Streaming {
             stage: AreaStage::Loading,
             group: None,
             placed: Vec::new(),
+            scenery: Arc::from([]),
             queue: Vec::new(),
             live: Vec::new(),
             again: false,
@@ -812,7 +849,11 @@ impl Streaming {
         pool.submit(
             class,
             // The job parses the entities too, so the main thread only takes them over.
-            move || reader.read(&id).map(|entry| placed_entities(&entry, &defs)),
+            move || {
+                reader
+                    .read(&id)
+                    .map(|entry| (placed_entities(&entry, &defs), scenery_items(&entry)))
+            },
             move |result, _: &mut Assets| {
                 slot.borrow_mut().insert(key, (generation, result));
             },
@@ -881,8 +922,9 @@ impl Streaming {
             if area.stage == AreaStage::Loading && !area.read {
                 let arrived = self.entry_results.borrow_mut().remove(&id);
                 match arrived {
-                    Some((generation, Ok(placed))) if generation == area.generation => {
+                    Some((generation, Ok((placed, scenery)))) if generation == area.generation => {
                         area.placed = placed;
+                        area.scenery = scenery;
                         self.note_starting(&area.placed);
                         self.cache_placed(&id, area.placed.clone());
                         area.read = true;
@@ -972,6 +1014,7 @@ impl Streaming {
                             area = Area {
                                 stage: AreaStage::Spawning,
                                 placed,
+                                scenery: Arc::clone(&area.scenery),
                                 queue: Vec::new(),
                                 live: Vec::new(),
                                 again: false,
@@ -1351,8 +1394,9 @@ impl Streaming {
         self.note_named();
     }
 
-    /// Applies a hot-reloaded place entry (ENG-WORLD, Hot reload): entities are matched by
-    /// name and only changed components apply, to live and stored entities alike; a removed
+    /// Applies a hot-reloaded place entry (ENG-WORLD, Hot reload): a loaded area's scenery is
+    /// replaced, and the world layer's models swap its scenery block once its meshes are
+    /// ready (ENG-WORLD-032); entities are matched by name and only changed components apply, to live and stored entities alike; a removed
     /// name despawns or drops its entity with a warning, destroyed stays destroyed, and a new
     /// name spawns if the area is loaded. The area's bounds and load distance take effect at
     /// the next load-set update. Returns the warnings.
@@ -1403,6 +1447,7 @@ impl Streaming {
             return warnings;
         };
         self.cache_placed(&id, new.clone());
+        area.scenery = scenery_items(entry);
         let old = std::mem::replace(&mut area.placed, new.clone());
         for o in &old {
             let Some(n) = new.iter().find(|n| n.id == o.id) else {
@@ -1899,6 +1944,20 @@ impl Streaming {
         self.stage(area) == Some(AreaStage::Loaded)
     }
 
+    /// The scenery of every area whose scenery is present: from the step its load group is
+    /// ready, through spawning, until it has unloaded (ENG-WORLD, Spawning).
+    pub(crate) fn present_scenery(&self) -> impl Iterator<Item = (&str, &Arc<[SceneryItem]>)> {
+        self.areas
+            .iter()
+            .filter(|(_, a)| {
+                matches!(
+                    a.stage,
+                    AreaStage::Spawning | AreaStage::Loaded | AreaStage::Unloading
+                )
+            })
+            .map(|(id, a)| (id.as_str(), &a.scenery))
+    }
+
     /// Stores a live entity at a transform, held by `area`, which isn't loaded, as a time
     /// skip does for an NPC whose derived position lies there. Its state besides the
     /// transform is kept, and its persistent children store with it.
@@ -1925,6 +1984,7 @@ impl Streaming {
             stage: AreaStage::Loading,
             group: None,
             placed: Vec::new(),
+            scenery: Arc::from([]),
             queue: Vec::new(),
             live: Vec::new(),
             again: false,

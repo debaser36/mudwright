@@ -521,6 +521,9 @@ impl Passes {
                 image: &targets.image.texture,
                 ao: &targets.ssao.ao.texture,
             };
+            timer.mark(&mut encoder, GpuPass::Uploads);
+            self.opaque
+                .record_skinning(gpu, &mut encoder, scene, prepared);
             timer.mark(&mut encoder, GpuPass::Sky);
             self.sky
                 .record_tables(gpu, &mut encoder, scene, prepared, &targets.image.texture);
@@ -772,6 +775,12 @@ impl Passes {
     /// outside development builds (ENG-REN-045, ENG-REN-084).
     pub fn cluster_overflow(&self) -> &[crate::cluster::ClusterOverflow] {
         self.clusters.overflow()
+    }
+
+    /// The prepass, opaque shading, and the GPU meshes.
+    #[cfg(test)]
+    pub(crate) fn opaque(&self) -> &OpaquePass {
+        &self.opaque
     }
 
     /// TAA's resolve.

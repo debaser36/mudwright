@@ -71,7 +71,10 @@ struct DrawData {
     // w: 1 when it receives decals.
     params: vec4<f32>,
     // x: the occlusion texture's strength; y: 1 for a transparent draw, which SSAO's occlusion
-    // of the opaque surface behind it doesn't darken.
+    // of the opaque surface behind it doesn't darken; z and w, as bits: for a skinned draw
+    // whose primitive the previous frame deformed too, one past its first vertex in
+    // `previous_skinned`, and its first vertex in this frame's skinned vertices (0 and 0
+    // otherwise).
     maps: vec4<f32>,
     // A custom material's parameters.
     custom: array<vec4<f32>, 4>,
@@ -156,6 +159,9 @@ struct Header {
 @group(0) @binding(14) var cube_sampler: sampler;
 // The interior volumes' reflection probes, prefiltered like the sky cubemap (crate::opaque::probe).
 @group(0) @binding(15) var probes: texture_cube_array<f32>;
+// The previous frame's skinned vertices, 9 floats each, position first (ENG-REN, Frame and
+// passes): where a skinned draw's vertices were, for its motion vectors.
+@group(0) @binding(16) var<storage, read> previous_skinned: array<f32>;
 
 // The material's textures (crate::maps): white, or a flat normal, where it has none.
 @group(1) @binding(0) var base_color_map: texture_2d<f32>;
@@ -181,12 +187,19 @@ fn vertex(
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) weight: f32,
+    @builtin(vertex_index) index: u32,
     @builtin(instance_index) draw: u32,
 ) -> Varyings {
     let d = draws[draw];
     let placed = (d.model * vec4<f32>(position, 1.0)).xyz;
     let world = vec4<f32>(sway(placed, d.model[3].xyz, weight, frame.wind), 1.0);
-    let before = (d.previous * vec4<f32>(position, 1.0)).xyz;
+    var earlier = position;
+    let skin = bitcast<vec2<u32>>(d.maps.zw);
+    if skin.x > 0u {
+        let i = (index - skin.y + skin.x - 1u) * 9u;
+        earlier = vec3<f32>(previous_skinned[i], previous_skinned[i + 1u], previous_skinned[i + 2u]);
+    }
+    let before = (d.previous * vec4<f32>(earlier, 1.0)).xyz;
     let previous = sway(before, d.previous[3].xyz, weight, frame.previous_wind);
     var out: Varyings;
     out.clip = frame.view_proj * world;

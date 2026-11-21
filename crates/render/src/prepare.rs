@@ -73,6 +73,8 @@ pub struct SkinnedInstance {
     pub skeleton: InstanceHandle,
     /// For a worn mesh, the wearer's bone that each of its bones follows (ENG-REN-028).
     pub bones: Option<Arc<[u16]>>,
+    /// The level of detail every pass draws it at, which the skinning pass deforms.
+    pub lod: u8,
 }
 
 /// Render's draw statistics for one frame.
@@ -344,6 +346,7 @@ impl Scene {
                     instance: c.instance,
                     skeleton: c.skeleton,
                     bones: c.bones.clone(),
+                    lod: c.lod,
                 });
             }
             if c.main {

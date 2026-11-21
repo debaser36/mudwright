@@ -1,6 +1,8 @@
 // The skinning pass (ENG-REN, Frame and passes, step 2). `pose` blends each skeleton's tick
 // poses and builds its bones' transforms in mesh space; `deform` skins the vertices of the
-// meshes those skeletons move. src/skin.rs computes the same on the CPU.
+// meshes those skeletons move, reading each mesh's own vertex buffer and writing vertices of
+// the same layout into the frame's skinned vertex buffer, which the passes draw. src/skin.rs
+// computes the same on the CPU.
 
 struct Bone {
     parent: u32,
@@ -22,50 +24,58 @@ struct PoseJob {
     _pad: u32,
 }
 
-struct BoneRef {
-    inverse_bind: mat4x4f,
-    bone: u32,
+struct Counts {
+    skeletons: u32,
     _pad0: u32,
     _pad1: u32,
     _pad2: u32,
 }
 
+// One level of one primitive of a skinned instance.
 struct DeformJob {
+    // Its first vertex in its mesh's vertex buffer, and its vertex count.
     first_vertex: u32,
     count: u32,
+    // Its mesh's first bone in `refs`.
     first_ref: u32,
-    first_skinned: u32,
-}
-
-struct Vertex {
-    position: vec4f,
-    normal: vec4f,
-    joints: vec4u,
-    weights: vec4f,
-}
-
-struct Skinned {
-    position: vec4f,
-    normal: vec4f,
-}
-
-struct Counts {
-    skeletons: u32,
-    meshes: u32,
+    // Its first vertex in the skinned vertex buffer.
+    first_out: u32,
+    // Its mesh's bone count, the inverse bind matrices before the influences in `skin`.
+    bones: u32,
     _pad0: u32,
     _pad1: u32,
+    _pad2: u32,
+}
+
+// The deform jobs of one dispatch, all of one mesh.
+struct Dispatch {
+    first_job: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 const NO_BONE: u32 = 0xffffffffu;
+// The floats of a vertex: position, normal, texture coordinates, sway weight.
+const VERTEX_FLOATS: u32 = 9u;
 
+// `pose`'s bindings.
 @group(0) @binding(0) var<storage, read> bones: array<Bone>;
 @group(0) @binding(1) var<storage, read> pose_jobs: array<PoseJob>;
 @group(0) @binding(2) var<storage, read_write> globals: array<mat4x4f>;
-@group(0) @binding(3) var<storage, read> refs: array<BoneRef>;
-@group(0) @binding(4) var<storage, read> deform_jobs: array<DeformJob>;
-@group(0) @binding(5) var<storage, read> vertices: array<Vertex>;
-@group(0) @binding(6) var<storage, read_write> skinned: array<Skinned>;
-@group(0) @binding(7) var<uniform> counts: Counts;
+@group(0) @binding(3) var<uniform> counts: Counts;
+
+// `deform`'s bindings: the frame's, then its mesh's.
+@group(0) @binding(4) var<storage, read> bone_globals: array<mat4x4f>;
+// Each mesh bone's index in `bone_globals`, NO_BONE for none.
+@group(0) @binding(5) var<storage, read> refs: array<u32>;
+@group(0) @binding(6) var<storage, read> deform_jobs: array<DeformJob>;
+@group(0) @binding(7) var<storage, read_write> skinned: array<f32>;
+@group(0) @binding(8) var<uniform> dispatch: Dispatch;
+@group(1) @binding(0) var<storage, read> mesh_vertices: array<f32>;
+// The inverse bind matrices, 4 columns each, then per vertex its joints and its weights'
+// bits.
+@group(1) @binding(1) var<storage, read> skin: array<vec4u>;
 
 // Spherical interpolation along the shortest arc; quaternions as (x, y, z, w).
 fn slerp_shortest(a: vec4f, b_in: vec4f, t: f32) -> vec4f {
@@ -128,38 +138,58 @@ fn pose(@builtin(global_invocation_id) id: vec3u) {
     }
 }
 
-// One invocation per vertex (x) of one mesh (y).
+// One invocation per vertex (x) of one deform job of the dispatch (y).
 @compute @workgroup_size(64)
 fn deform(@builtin(global_invocation_id) id: vec3u) {
-    if id.y >= counts.meshes {
-        return;
-    }
-    let job = deform_jobs[id.y];
+    let job = deform_jobs[dispatch.first_job + id.y];
     if id.x >= job.count {
         return;
     }
-    let v = vertices[job.first_vertex + id.x];
+    let v = job.first_vertex + id.x;
+    let src = v * VERTEX_FLOATS;
+    let position = vec3f(mesh_vertices[src], mesh_vertices[src + 1u], mesh_vertices[src + 2u]);
+    let normal = vec3f(mesh_vertices[src + 3u], mesh_vertices[src + 4u], mesh_vertices[src + 5u]);
+    let influence = 4u * job.bones + 2u * v;
+    let joints = skin[influence];
+    let weights = bitcast<vec4f>(skin[influence + 1u]);
     var m = mat4x4f(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0));
     for (var k = 0u; k < 4u; k++) {
-        let w = v.weights[k];
-        if w > 0.0 {
-            let r = refs[job.first_ref + v.joints[k]];
+        let w = weights[k];
+        let j = joints[k];
+        if w > 0.0 && j < job.bones {
             var g = mat4x4f(
                 vec4f(1.0, 0.0, 0.0, 0.0),
                 vec4f(0.0, 1.0, 0.0, 0.0),
                 vec4f(0.0, 0.0, 1.0, 0.0),
                 vec4f(0.0, 0.0, 0.0, 1.0),
             );
-            if r.bone != NO_BONE {
-                g = globals[r.bone];
+            let bone = refs[job.first_ref + j];
+            if bone != NO_BONE {
+                g = bone_globals[bone];
             }
-            m += (g * r.inverse_bind) * w;
+            let inverse_bind = mat4x4f(
+                bitcast<vec4f>(skin[4u * j]),
+                bitcast<vec4f>(skin[4u * j + 1u]),
+                bitcast<vec4f>(skin[4u * j + 2u]),
+                bitcast<vec4f>(skin[4u * j + 3u]),
+            );
+            m += (g * inverse_bind) * w;
         }
     }
-    let p = m * vec4f(v.position.xyz, 1.0);
-    var n = (m * vec4f(v.normal.xyz, 0.0)).xyz;
+    let p = (m * vec4f(position, 1.0)).xyz;
+    var n = (m * vec4f(normal, 0.0)).xyz;
     if dot(n, n) > 0.0 {
         n = normalize(n);
     }
-    skinned[job.first_skinned + id.x] = Skinned(vec4f(p.xyz, 1.0), vec4f(n, 0.0));
+    let dst = (job.first_out + id.x) * VERTEX_FLOATS;
+    skinned[dst] = p.x;
+    skinned[dst + 1u] = p.y;
+    skinned[dst + 2u] = p.z;
+    skinned[dst + 3u] = n.x;
+    skinned[dst + 4u] = n.y;
+    skinned[dst + 5u] = n.z;
+    // Texture coordinates and sway weight as the mesh has them.
+    skinned[dst + 6u] = mesh_vertices[src + 6u];
+    skinned[dst + 7u] = mesh_vertices[src + 7u];
+    skinned[dst + 8u] = mesh_vertices[src + 8u];
 }

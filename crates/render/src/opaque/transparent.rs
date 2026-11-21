@@ -639,16 +639,8 @@ impl OpaquePass {
             }
             match *run {
                 Run::Surface { recorded, draw } => {
-                    let Some(m) = self.meshes.get(&recorded.mesh) else {
+                    if !self.bind_mesh(&mut pass, &recorded, &mut mesh) {
                         continue;
-                    };
-                    if mesh != Some(recorded.mesh) {
-                        pass.set_vertex_buffer(0, m.vertices.buffer.slice(..));
-                        pass.set_index_buffer(
-                            m.indices.buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        mesh = Some(recorded.mesh);
                     }
                     let first = recorded.range.first_index;
                     pass.draw_indexed(

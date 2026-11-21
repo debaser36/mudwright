@@ -142,7 +142,9 @@ fn each_pass_s_gpu_time_is_read_back_without_waiting_and_shown_by_the_timers() {
         "the readback lags at most a few frames: {read} of 8"
     );
     let times = passes.gpu_times().unwrap();
+    // Uploads holds the skinning pass, the frame's first.
     for pass in [
+        GpuPass::Uploads,
         GpuPass::Shadows,
         GpuPass::Prepass,
         GpuPass::Clusters,
@@ -151,11 +153,6 @@ fn each_pass_s_gpu_time_is_read_back_without_waiting_and_shown_by_the_timers() {
     ] {
         assert!(times.pass(pass) > Duration::ZERO, "{pass:?} has a GPU time");
     }
-    assert_eq!(
-        times.pass(GpuPass::Uploads),
-        Duration::ZERO,
-        "skinning runs outside the frame's commands"
-    );
 
     let (header, rows) = capture(&root);
     assert_eq!(rows.len(), 8);

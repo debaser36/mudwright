@@ -108,8 +108,8 @@ pub use shadow::{
     Cascade, MAX_SHADOWED_LIGHTS, SHADOW_DISTANCE, SHADOW_SWAP, ShadowedLight, cascade_slices,
 };
 pub use skin::{
-    BonePose, MissingBone, Skeleton, SkinInput, Skinning, TickPoses, bind_worn, bone_globals,
-    skin_matrices, skin_vertex, slerp_shortest,
+    BonePose, MissingBone, Skeleton, TickPoses, bind_worn, bone_globals, skin_matrices,
+    skin_vertex, slerp_shortest,
 };
 pub use sky::{
     Body, ColorGrading, DirectionalLight, LIGHT_FADE, SkyParams, SkyState, SunSide, TimeOfDay,

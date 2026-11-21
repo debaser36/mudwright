@@ -5,16 +5,16 @@ use mudwright_core::math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use super::*;
 use crate::scene::{MeshInfo, MeshInstance, Scene};
 use crate::settings::{GraphicsSettings, Preset};
-use crate::testing::{assert_no_gpu_errors, gpu, read_f32};
+
 use crate::view::Sphere;
 
-const FRAME: f64 = 1.0 / 144.0;
+pub(super) const FRAME: f64 = 1.0 / 144.0;
 const TICK: f64 = 1.0 / 60.0;
 /// The hand's rotation rate in its animation, in radians per second.
 const HAND_RATE: f32 = 2.0;
 
 /// The test character's bones: name, parent, translation from the parent.
-const CHARACTER: [(&str, Option<u16>, [f32; 3]); 9] = [
+pub(super) const CHARACTER: [(&str, Option<u16>, [f32; 3]); 9] = [
     ("hips", None, [0.0, 1.0, 0.0]),
     ("spine", Some(0), [0.0, 0.3, 0.0]),
     ("upper_arm", Some(1), [0.2, 0.25, 0.0]),
@@ -25,11 +25,11 @@ const CHARACTER: [(&str, Option<u16>, [f32; 3]); 9] = [
     ("thigh_r", Some(0), [-0.1, -0.05, 0.0]),
     ("shin_r", Some(7), [0.0, -0.45, 0.0]),
 ];
-const HAND: usize = 4;
+pub(super) const HAND: usize = 4;
 
 /// Bones with the given parents and offsets, a slight bind rotation each, and inverse bind
 /// matrices of their bind pose.
-fn bones(list: &[(&str, Option<u16>, [f32; 3])]) -> Vec<Bone> {
+pub(super) fn bones(list: &[(&str, Option<u16>, [f32; 3])]) -> Vec<Bone> {
     let mut bones: Vec<Bone> = list
         .iter()
         .enumerate()
@@ -50,7 +50,7 @@ fn bones(list: &[(&str, Option<u16>, [f32; 3])]) -> Vec<Bone> {
     bones
 }
 
-fn skeleton(name: &str, bones: Vec<Bone>) -> Skeleton {
+pub(super) fn skeleton(name: &str, bones: Vec<Bone>) -> Skeleton {
     Skeleton {
         mesh: name.into(),
         bones: bones.into(),
@@ -59,7 +59,7 @@ fn skeleton(name: &str, bones: Vec<Bone>) -> Skeleton {
 
 /// The test character's walk at a time in seconds: legs and arm swing, the hand turns at
 /// [`HAND_RATE`] about its own z axis.
-fn walk(bones: &[Bone], t: f32) -> Arc<[BonePose]> {
+pub(super) fn walk(bones: &[Bone], t: f32) -> Arc<[BonePose]> {
     bones
         .iter()
         .map(|b| {
@@ -84,7 +84,7 @@ fn walk(bones: &[Bone], t: f32) -> Arc<[BonePose]> {
 }
 
 /// The poses render holds in a frame after `tick` ticks.
-fn tick_poses(bones: &[Bone], tick: u64) -> TickPoses {
+pub(super) fn tick_poses(bones: &[Bone], tick: u64) -> TickPoses {
     let at = |n: u64| walk(bones, (n as f64 * TICK) as f32);
     TickPoses {
         previous: at(tick.saturating_sub(1)),
@@ -95,7 +95,7 @@ fn tick_poses(bones: &[Bone], tick: u64) -> TickPoses {
 
 /// The tick count and interpolation factor of each of `n` frames at 144 fps with 60 ticks
 /// per second, from the accumulator of ENG-LOOP.
-fn frames(n: usize) -> Vec<(u64, f32)> {
+pub(super) fn frames(n: usize) -> Vec<(u64, f32)> {
     let (mut acc, mut tick) = (0.0f64, 1u64);
     (0..n)
         .map(|_| {
@@ -110,7 +110,7 @@ fn frames(n: usize) -> Vec<(u64, f32)> {
 }
 
 /// The hand's angle about its own z axis, relative to its parent and its bind rotation.
-fn hand_angle(hand: &Mat4, forearm: &Mat4) -> f64 {
+pub(super) fn hand_angle(hand: &Mat4, forearm: &Mat4) -> f64 {
     let local = forearm.inverse() * *hand;
     let bind = Quat::from_rotation_y(0.1 * HAND as f32);
     let x = (bind.inverse() * local.transform_vector3(Vec3::X)).as_dvec3();
@@ -118,7 +118,7 @@ fn hand_angle(hand: &Mat4, forearm: &Mat4) -> f64 {
 }
 
 /// Checks that the hand turns by the same angle every frame, within 5 %.
-fn assert_equal_steps(angles: &[f64]) {
+pub(super) fn assert_equal_steps(angles: &[f64]) {
     let expected = f64::from(HAND_RATE) * FRAME;
     for (i, w) in angles.windows(2).enumerate() {
         let mut step = w[1] - w[0];
@@ -174,7 +174,7 @@ fn rotations_blend_along_the_shortest_arc() {
 
 /// The test coat: some of the character's bones, in another order, with the character's bind
 /// pose, and vertices around the hips and legs, each between two bones.
-fn coat(character: &[Bone]) -> (Vec<Bone>, Vec<Vertex>) {
+pub(super) fn coat(character: &[Bone]) -> (Vec<Bone>, Vec<Vertex>) {
     let names = ["thigh_r", "spine", "hips", "shin_l", "thigh_l", "shin_r"];
     let coat: Vec<Bone> = names
         .iter()
@@ -208,7 +208,12 @@ fn coat(character: &[Bone]) -> (Vec<Bone>, Vec<Vertex>) {
 }
 
 /// Where skinning a coat vertex as part of the character's own mesh puts it.
-fn skinned_as_character(v: &Vertex, map: &[u16], character: &[Bone], globals: &[Mat4]) -> Vec3 {
+pub(super) fn skinned_as_character(
+    v: &Vertex,
+    map: &[u16],
+    character: &[Bone],
+    globals: &[Mat4],
+) -> Vec3 {
     let mut own = *v;
     own.joints = v.joints.map(|j| map[usize::from(j)]);
     skin_vertex(&own, &skin_matrices(globals, character, None)).0
@@ -234,83 +239,6 @@ fn a_worn_coat_with_its_own_bone_order_deforms_with_the_wearers_pose() {
             assert!(worn.distance(own) < 0.001, "{worn} against {own}");
         }
     }
-}
-
-// req: ENG-REN-028, ENG-REN-059
-#[test]
-#[ignore = "device: GPU"]
-fn the_skinning_pass_blends_poses_and_deforms_a_worn_coat_like_the_cpu() {
-    let mut gpu = gpu();
-    let mut pass = Skinning::new(&mut gpu);
-    let character = bones(&CHARACTER);
-    let (coat_bones, vertices) = coat(&character);
-    let map = bind_worn(
-        &skeleton("coat.glb", coat_bones.clone()),
-        &skeleton("character.glb", character.clone()),
-    )
-    .unwrap();
-    let mut angles = Vec::new();
-    for (tick, alpha) in frames(150) {
-        let poses = tick_poses(&character, tick);
-        let mut input = SkinInput::default();
-        // A static prop first, so the character's bones and vertices don't start at 0.
-        let prop = input.add_skeleton(&coat_bones, None, alpha);
-        input.add_mesh(&vertices[..7], &coat_bones, prop, None);
-        let first = input.add_skeleton(&character, Some(&poses), alpha);
-        let out = input.add_mesh(&vertices, &coat_bones, first, Some(&map));
-        pass.run(&mut gpu, &input);
-
-        let floats = read_f32(
-            &mut gpu,
-            pass.globals().unwrap(),
-            input.bones() as usize * 16,
-        );
-        let gpu_globals: Vec<Mat4> = floats
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .map(Mat4::from_cols_array)
-            .collect();
-        let globals = bone_globals(&character, &poses.blended(alpha));
-        let first = first as usize;
-        angles.push(hand_angle(
-            &gpu_globals[first + HAND],
-            &gpu_globals[first + HAND - 1],
-        ));
-
-        let skin = skin_matrices(&globals, &coat_bones, Some(&map));
-        let floats = read_f32(
-            &mut gpu,
-            pass.skinned().unwrap(),
-            input.vertices() as usize * 8,
-        );
-        let skinned = floats.as_chunks::<8>().0;
-        for (i, v) in vertices.iter().enumerate() {
-            let s = skinned[out as usize + i];
-            let expected = skin_vertex(v, &skin).0;
-            let got = Vec3::new(s[0], s[1], s[2]);
-            assert!(
-                got.distance(expected) < 0.001,
-                "vertex {i}: {got} against {expected}"
-            );
-        }
-    }
-    assert_equal_steps(&angles);
-
-    // A teleported character shows its current pose.
-    let mut poses = tick_poses(&character, 40);
-    poses.previous = walk(&character, -5.0);
-    poses.teleported = true;
-    let mut input = SkinInput::default();
-    input.add_skeleton(&character, Some(&poses), 0.5);
-    pass.run(&mut gpu, &input);
-    let floats = read_f32(&mut gpu, pass.globals().unwrap(), character.len() * 16);
-    let expected = bone_globals(&character, &poses.current);
-    for (g, e) in floats.as_chunks::<16>().0.iter().zip(&expected) {
-        let g = Mat4::from_cols_array(g);
-        assert!(g.abs_diff_eq(*e, 1e-4), "{g} against {e}");
-    }
-    assert_no_gpu_errors(&gpu);
 }
 
 fn scene_with(character: &[Bone], helmet: Vec<Bone>) -> (Scene, InstanceHandleAndHelmet) {

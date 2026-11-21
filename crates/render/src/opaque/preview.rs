@@ -15,7 +15,7 @@
 //! again when that changes, and its own frame and draw buffers, since a frame records all its
 //! previews before it is submitted. A slot whose preview a frame drawn with the world doesn't
 //! draw is freed. Instances draw at their finest level, and skinned meshes in their bind pose,
-//! like the main view.
+//! since a preview instance carries no poses.
 
 use std::collections::HashMap;
 

@@ -30,8 +30,13 @@
 //! coordinates' screen-space derivatives give, as the Khronos sample viewer does for a mesh
 //! without tangents. Until the sky's ambient model exists, sky ambient is a fixed share of
 //! the directional light. Blended materials draw in the transparent pass instead (see
-//! [`transparent`]), and skinned instances draw in their bind pose until these passes draw the
-//! skinning pass's output.
+//! [`transparent`]).
+//!
+//! The skinning pass runs first in the frame (see [`crate::skin`]). Every pass that draws a
+//! skinned instance's deformed primitive, the shadow maps included, binds the frame's skinned
+//! vertex buffer in its mesh's place; the prepass's motion vectors start from the primitive's
+//! skinned positions of the previous frame, kept in the other skinned vertex buffer. A
+//! skinned primitive's node doesn't place it, as in glTF; its bones do.
 
 use std::collections::HashMap;
 
@@ -48,6 +53,7 @@ use crate::prepare::{Draw, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_VOLUMES_I
 use crate::residency::TextureHandle;
 use crate::scene::{InstanceHandle, LightShape, MeshHandle, Scene};
 use crate::shadow::pass::ShadowPass;
+use crate::skin::{MeshSkin, SkinInput, Skinning};
 use crate::sky::Body;
 use crate::sky::cube::SkyCube;
 use crate::texture::{TextureData, TextureLevel};
@@ -87,11 +93,25 @@ pub(crate) const VERTEX_BYTES: u64 = 36;
 const FIRST_DRAWS: u64 = 1024;
 
 /// One level of one primitive in a mesh's buffers.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Range {
     base_vertex: i32,
     first_index: u32,
     indices: u32,
+    /// Its vertices, from `base_vertex` on.
+    vertices: u32,
+}
+
+/// A primitive of a mesh on the GPU.
+#[derive(Debug)]
+struct GpuPrimitive {
+    /// Its node's transform within the mesh; the identity for a skinned primitive, whose
+    /// bones place it, as glTF ignores a skinned mesh's node.
+    node: Affine3A,
+    /// Its levels, finest first.
+    levels: Vec<Range>,
+    /// Whether its vertices carry bone influences, which the skinning pass deforms.
+    skinned: bool,
 }
 
 /// A mesh's vertex and index buffers.
@@ -99,8 +119,21 @@ pub(crate) struct Range {
 struct GpuMesh {
     vertices: GpuBuffer,
     indices: GpuBuffer,
-    /// Per primitive: its node's transform within the mesh, and its levels, finest first.
-    primitives: Vec<(Affine3A, Vec<Range>)>,
+    primitives: Vec<GpuPrimitive>,
+    /// A skinned mesh's inverse bind matrices and bone influences.
+    skin: Option<MeshSkin>,
+}
+
+/// A skinned instance's primitive as the skinning pass deformed it this frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SkinRange {
+    /// The level it deformed.
+    range: Range,
+    /// Its first vertex in the frame's skinned vertex buffer.
+    pub(crate) first: u32,
+    /// Its first vertex in the previous frame's, when that frame deformed the same level and
+    /// the instance didn't teleport since.
+    pub(crate) previous: Option<u32>,
 }
 
 /// The views of the frame's targets that the two passes draw into.
@@ -125,6 +158,9 @@ pub(crate) struct Recorded {
     pub(crate) pipelines: u16,
     /// The textures its material binds.
     pub(crate) textures: TextureSet,
+    /// Drawn from the frame's skinned vertex buffer, `range.base_vertex` being its first
+    /// vertex there.
+    pub(crate) skinned: bool,
 }
 
 /// A material's pipelines for the prepass, opaque shading, and the transparent pass.
@@ -189,6 +225,9 @@ pub(crate) struct OpaquePass {
     probes: Probes,
     previews: Previews,
     transparent: TransparentPass,
+    skinning: Skinning,
+    /// This frame's deformed primitives of skinned instances.
+    skin_ranges: HashMap<(InstanceHandle, u16), SkinRange>,
 }
 
 impl std::fmt::Debug for OpaquePass {
@@ -269,9 +308,10 @@ impl OpaquePass {
         );
         let maps = MaterialMaps::new(gpu);
         let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
-        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let entry = |binding, ty, visibility| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: both,
+            visibility,
             ty: wgpu::BindingType::Buffer {
                 ty,
                 has_dynamic_offset: false,
@@ -285,18 +325,20 @@ impl OpaquePass {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("opaque"),
             entries: &[
-                entry(0, wgpu::BufferBindingType::Uniform),
-                entry(1, read),
-                entry(2, read),
-                entry(3, read),
-                entry(4, read),
-                entry(5, wgpu::BufferBindingType::Uniform),
+                entry(0, wgpu::BufferBindingType::Uniform, both),
+                entry(1, read, both),
+                // Only fragment shaders read the lights, clusters, volumes, and decals, which
+                // keeps the vertex stage within its storage buffer limit.
+                entry(2, read, fragment),
+                entry(3, read, fragment),
+                entry(4, read, fragment),
+                entry(5, wgpu::BufferBindingType::Uniform, both),
                 ShadowPass::map_entry(6),
                 ShadowPass::map_entry(7),
                 ShadowPass::map_entry(8),
                 ShadowPass::sampler_entry(9),
-                entry(10, read),
-                entry(11, read),
+                entry(10, read, fragment),
+                entry(11, read, fragment),
                 wgpu::BindGroupLayoutEntry {
                     binding: 12,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -310,6 +352,17 @@ impl OpaquePass {
                 cube[0],
                 cube[1],
                 Probes::layout_entry(15),
+                // The previous frame's skinned vertices, for skinned draws' motion vectors.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 16,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: read,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -330,6 +383,7 @@ impl OpaquePass {
         };
         let probes = Probes::new(gpu, &pipeline_layout, &module);
         let previews = Previews::new(gpu, &pipeline_layout, &module);
+        let skinning = Skinning::new(gpu);
         let device = gpu.device();
         let reset = render_pipeline(
             device,
@@ -362,6 +416,8 @@ impl OpaquePass {
             probes,
             previews,
             transparent,
+            skinning,
+            skin_ranges: HashMap::new(),
         }
     }
 
@@ -448,6 +504,7 @@ impl OpaquePass {
                         .unwrap_or(i32::MAX),
                     first_index: u32::try_from(indices.len() / 4).unwrap_or(u32::MAX),
                     indices: u32::try_from(level.indices.len()).unwrap_or(u32::MAX),
+                    vertices: u32::try_from(level.vertices.len()).unwrap_or(u32::MAX),
                 };
                 for v in &level.vertices {
                     push_vertex(&mut vertices, v);
@@ -455,7 +512,16 @@ impl OpaquePass {
                 push_u32(&mut indices, &level.indices);
                 levels.push(range);
             }
-            primitives.push((data.node_transform(p.node), levels));
+            let skinned = p.skinned && !data.bones.is_empty();
+            primitives.push(GpuPrimitive {
+                node: if skinned {
+                    Affine3A::IDENTITY
+                } else {
+                    data.node_transform(p.node)
+                },
+                levels,
+                skinned,
+            });
         }
         // Buffers can't be empty; a mesh without geometry gets one unused vertex.
         vertices.resize(vertices.len().max(VERTEX_BYTES as usize), 0);
@@ -465,10 +531,19 @@ impl OpaquePass {
             gpu.queue().write_buffer(&b.buffer, 0, bytes);
             b
         };
+        // The skinning pass reads a skinned mesh's vertices.
+        let mut usage = wgpu::BufferUsages::VERTEX;
+        if primitives.iter().any(|p| p.skinned) {
+            usage |= wgpu::BufferUsages::STORAGE;
+        }
+        let vertices = upload("mesh vertices", &vertices, usage);
+        let indices = upload("mesh indices", &indices, wgpu::BufferUsages::INDEX);
+        let skin = self.skinning.upload_mesh(gpu, &vertices.buffer, data);
         let mesh = GpuMesh {
-            vertices: upload("mesh vertices", &vertices, wgpu::BufferUsages::VERTEX),
-            indices: upload("mesh indices", &indices, wgpu::BufferUsages::INDEX),
+            vertices,
+            indices,
             primitives,
+            skin,
         };
         if let Some(old) = self.meshes.insert(h, mesh) {
             release_mesh(gpu, old);
@@ -701,6 +776,12 @@ impl OpaquePass {
         });
         entries.extend(shared.sky.bindings(13));
         entries.push(self.probes.binding(15));
+        // A frame without skinned vertices before binds a buffer no draw reads.
+        let previous = self.skinning.previous().unwrap_or(&self.draws.buffer);
+        entries.push(wgpu::BindGroupEntry {
+            binding: 16,
+            resource: previous.as_entire_binding(),
+        });
         gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &self.layout,
@@ -788,13 +869,8 @@ impl OpaquePass {
     pub(crate) fn draw_list(&self, pass: &mut wgpu::RenderPass<'_>, list: &[Recorded], first: u32) {
         let mut bound = None;
         for (n, r) in (first..).zip(list) {
-            let Some(mesh) = self.meshes.get(&r.mesh) else {
+            if !self.bind_mesh(pass, r, &mut bound) {
                 continue;
-            };
-            if bound != Some(r.mesh) {
-                pass.set_vertex_buffer(0, mesh.vertices.buffer.slice(..));
-                pass.set_index_buffer(mesh.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
-                bound = Some(r.mesh);
             }
             let first = r.range.first_index;
             pass.draw_indexed(
@@ -805,6 +881,119 @@ impl OpaquePass {
         }
     }
 
+    /// Binds the vertex and index buffers a draw reads, its mesh's own or, for a skinned draw,
+    /// the frame's skinned vertices, unless `bound` says they are bound; false when its mesh
+    /// isn't uploaded.
+    pub(crate) fn bind_mesh(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        r: &Recorded,
+        bound: &mut Option<(MeshHandle, bool)>,
+    ) -> bool {
+        let Some(mesh) = self.meshes.get(&r.mesh) else {
+            return false;
+        };
+        let key = (r.mesh, r.skinned);
+        if *bound != Some(key) {
+            let vertices = if r.skinned {
+                self.skinning.output()
+            } else {
+                Some(&mesh.vertices.buffer)
+            };
+            let Some(vertices) = vertices else {
+                return false;
+            };
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+            *bound = Some(key);
+        }
+        true
+    }
+
+    /// Records the skinning pass (ENG-REN, Frame and passes, step 2) for the frame's skinned
+    /// instances, ahead of every pass that draws them: blends each skeleton's tick poses by
+    /// the frame's interpolation factor, and deforms each instance's skinned primitives at
+    /// its level of detail, except its hidden parts. A skinned instance whose mesh or skeleton
+    /// render doesn't have draws in its bind pose.
+    pub(crate) fn record_skinning(
+        &mut self,
+        gpu: &mut Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &Scene,
+        prepared: &Prepared,
+    ) {
+        let last = std::mem::take(&mut self.skin_ranges);
+        let mut input = SkinInput::default();
+        let mut skeletons: HashMap<InstanceHandle, u32> = HashMap::new();
+        for s in &prepared.skinned {
+            let Some(state) = scene.instances.get(s.instance) else {
+                continue;
+            };
+            let Some(mesh) = self.meshes.get(&state.desc.mesh) else {
+                continue;
+            };
+            let Some(skin) = &mesh.skin else {
+                continue;
+            };
+            let Some(wearer) = scene.instances.get(s.skeleton) else {
+                continue;
+            };
+            let Some(skeleton) = scene.skeletons.get(&wearer.desc.mesh) else {
+                continue;
+            };
+            let first_bone = *skeletons.entry(s.skeleton).or_insert_with(|| {
+                input.add_skeleton(
+                    &skeleton.bones,
+                    wearer.poses.as_ref(),
+                    prepared.interpolation,
+                )
+            });
+            let refs = input.add_refs(skin.bones, first_bone, s.bones.as_deref());
+            let teleported = [s.instance, s.skeleton]
+                .iter()
+                .any(|h| prepared.teleported.contains(h));
+            for (part, p) in (0u16..).zip(&mesh.primitives) {
+                if !p.skinned || state.desc.hidden.contains(&part) {
+                    continue;
+                }
+                let lod = usize::from(s.lod);
+                let Some(&range) = p.levels.get(lod).or_else(|| p.levels.last()) else {
+                    continue;
+                };
+                let base = u32::try_from(range.base_vertex).unwrap_or(0);
+                let first = input.add_range(state.desc.mesh, skin, refs, base, range.vertices);
+                let previous = last
+                    .get(&(s.instance, part))
+                    .filter(|l| !teleported && l.range == range)
+                    .map(|l| l.first);
+                self.skin_ranges.insert(
+                    (s.instance, part),
+                    SkinRange {
+                        range,
+                        first,
+                        previous,
+                    },
+                );
+            }
+        }
+        let meshes = &self.meshes;
+        self.skinning.record(gpu, encoder, &input, |h| {
+            meshes.get(&h).and_then(|m| m.skin.as_ref())
+        });
+    }
+
+    /// A skinned instance's primitive as this frame's skinning pass deformed it.
+    #[cfg(test)]
+    pub(crate) fn skin_range(&self, instance: InstanceHandle, part: u16) -> Option<SkinRange> {
+        self.skin_ranges.get(&(instance, part)).copied()
+    }
+
+    /// The skinning pass.
+    #[cfg(test)]
+    pub(crate) fn skinning(&self) -> &Skinning {
+        &self.skinning
+    }
+
     /// What a draw draws, or `None` when its mesh isn't uploaded or its material is blended.
     pub(crate) fn resolve<'a>(&self, scene: &'a Scene, d: &Draw) -> Option<Resolved<'a>> {
         self.resolve_any(scene, d)
@@ -812,11 +1001,21 @@ impl OpaquePass {
     }
 
     /// What a draw draws, and whether its material is blended; `None` when its mesh isn't
-    /// uploaded.
+    /// uploaded. A primitive the skinning pass deformed this frame draws its skinned vertices.
     fn resolve_any<'a>(&self, scene: &'a Scene, d: &Draw) -> Option<(Resolved<'a>, bool)> {
         let desc = &scene.instances.get(d.instance)?.desc;
         let what = (desc.mesh, &*desc.materials, desc.transform);
-        self.resolve_mesh(scene, what, d.part, d.lod)
+        let (mut resolved, blended) = self.resolve_mesh(scene, what, d.part, d.lod)?;
+        let skinned = self
+            .skin_ranges
+            .get(&(d.instance, d.part))
+            .filter(|s| !d.bind_pose && s.range == resolved.recorded.range);
+        if let Some(s) = skinned {
+            let r = &mut resolved.recorded;
+            r.skinned = true;
+            r.range.base_vertex = i32::try_from(s.first).unwrap_or(i32::MAX);
+        }
+        Some((resolved, blended))
     }
 
     /// What primitive `part` of a mesh with these materials and this transform draws at level
@@ -828,7 +1027,8 @@ impl OpaquePass {
         part: u16,
         lod: u8,
     ) -> Option<(Resolved<'a>, bool)> {
-        let (node, levels) = self.meshes.get(&mesh)?.primitives.get(usize::from(part))?;
+        let primitive = self.meshes.get(&mesh)?.primitives.get(usize::from(part))?;
+        let levels = &primitive.levels;
         let range = *levels.get(usize::from(lod)).or_else(|| levels.last())?;
         let material = scene.material_of(materials, part);
         let pipelines = material
@@ -846,9 +1046,10 @@ impl OpaquePass {
                 range,
                 pipelines,
                 textures: texture_set(material),
+                skinned: false,
             },
             transform,
-            node: *node,
+            node: primitive.node,
             material,
             cutoff,
         };
@@ -909,6 +1110,15 @@ impl OpaquePass {
                 push(&mut bytes, &m.to_cols_array());
             }
             push_material(&mut bytes, material, cutoff, false);
+            let skin = self.skin_ranges.get(&(d.instance, d.part));
+            if let Some(&SkinRange {
+                first,
+                previous: Some(previous),
+                ..
+            }) = skin.filter(|_| recorded.skinned)
+            {
+                set_previous_skin(&mut bytes, previous, first);
+            }
             self.recorded.push(recorded);
         }
         self.previous = current;
@@ -1099,9 +1309,25 @@ fn push_material(bytes: &mut Vec<u8>, material: Option<&Material>, cutoff: f32, 
     }
 }
 
+/// Points the vertex shader of the skinned draw just pushed at the previous frame's skinned
+/// positions, for its motion vectors: its `maps.zw` hold one past the first vertex of its
+/// primitive in the previous frame's skinned vertex buffer, and the first in this frame's
+/// (`shaders/opaque.wgsl`).
+fn set_previous_skin(bytes: &mut [u8], previous: u32, first: u32) {
+    let custom = 16 * CUSTOM_PARAMS;
+    let Some(at) = bytes.len().checked_sub(custom + 8) else {
+        return;
+    };
+    bytes[at..at + 4].copy_from_slice(&previous.saturating_add(1).to_le_bytes());
+    bytes[at + 4..at + 8].copy_from_slice(&first.to_le_bytes());
+}
+
 fn release_mesh(gpu: &mut Gpu, mesh: GpuMesh) {
     gpu.release_buffer(mesh.vertices);
     gpu.release_buffer(mesh.indices);
+    if let Some(skin) = mesh.skin {
+        skin.release(gpu);
+    }
 }
 
 fn push_vertex(out: &mut Vec<u8>, v: &Vertex) {

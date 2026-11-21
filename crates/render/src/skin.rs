@@ -1,6 +1,6 @@
 //! Skinning (ENG-REN, Render API, Frame and passes): tick poses, worn meshes bound to their
 //! wearer's skeleton by bone name, and the skinning pass that blends the poses and deforms the
-//! skinned meshes on the GPU ([`Skinning`]).
+//! skinned meshes on the GPU (`pass`), which the frame records as its step 2.
 //!
 //! The functions here compute on the CPU what the skinning pass computes on the GPU. Render
 //! uses them to bind worn meshes; tests use them as the pass's reference.
@@ -14,7 +14,7 @@ use crate::mesh::{Bone, Vertex};
 
 mod pass;
 
-pub use pass::{SkinInput, Skinning};
+pub(crate) use pass::{MeshSkin, SkinInput, Skinning};
 
 /// A bone's transform relative to its parent in one tick's pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -206,5 +206,7 @@ pub fn skin_vertex(v: &Vertex, skin: &[Mat4]) -> (Vec3, Vec3) {
     )
 }
 
+#[cfg(test)]
+mod gpu_tests;
 #[cfg(test)]
 mod tests;

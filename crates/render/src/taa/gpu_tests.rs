@@ -1,12 +1,13 @@
-use mudwright_core::math::{Vec3, Vec4};
+use mudwright_core::math::{Mat4, Quat, Vec3, Vec4};
 
 use crate::gpu::Gpu;
-use crate::material::{Material, MaterialHandle};
-use crate::mesh::{MeshData, Vertex};
+use crate::material::{AlphaMode, Material, MaterialHandle};
+use crate::mesh::{Bone, MeshData, Vertex};
 use crate::opaque::tests::{instance, quad};
 use crate::passes::Passes;
-use crate::scene::{InstanceHandle, MeshHandle, Scene};
+use crate::scene::{InstanceHandle, MeshHandle, MeshInstance, Scene};
 use crate::settings::{AntiAliasing, GraphicsSettings};
+use crate::skin::{BonePose, Skeleton, TickPoses};
 use crate::testing::{assert_no_gpu_errors, gpu, read_rgba8, read_texels};
 
 /// The output size.
@@ -345,16 +346,95 @@ fn grow(covered: &[bool]) -> Vec<bool> {
         .collect()
 }
 
+/// What the grey tile crossing the checkerboard is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mover {
+    /// An opaque surface, moved by its transform.
+    Plain,
+    /// An alpha-masked surface, moved by its transform.
+    Masked,
+    /// Vegetation swaying in the wind, moved by its transform.
+    Vegetation,
+    /// A skinned mesh, moved by its bone in its tick poses.
+    Skinned,
+}
+
+/// The grey tile's bone in a pose that moves it `offset` from where it stands.
+fn tile_pose(offset: Vec3) -> std::sync::Arc<[BonePose]> {
+    std::sync::Arc::from([BonePose {
+        translation: offset,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    }])
+}
+
+/// The checkerboard with the grey tile made into `kind`.
+fn mover_scene(kind: Mover) -> (Scene, Meshes, InstanceHandle) {
+    let (mut scene, mut meshes, mover) = checkerboard();
+    let desc = scene.instance(mover).unwrap().clone();
+    let tile = &mut meshes.0[0].1;
+    match kind {
+        Mover::Plain => {}
+        Mover::Masked => {
+            scene.update_material(
+                desc.materials[0],
+                Material {
+                    alpha: AlphaMode::Mask { cutoff: 0.5 },
+                    ..glowing(0.3)
+                },
+            );
+        }
+        Mover::Vegetation => {
+            for v in &mut tile.primitives[0].levels[0].vertices {
+                v.sway = 1.0;
+            }
+            // Toward the camera, so the sway hardly changes the tile's outline.
+            scene.weather.wind_direction = Vec3::Z;
+            scene.weather.wind_strength = 0.5;
+        }
+        Mover::Skinned => {
+            let bone = Bone {
+                name: "root".into(),
+                parent: None,
+                translation: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+                inverse_bind: Mat4::IDENTITY,
+            };
+            tile.bones = vec![bone.clone()];
+            let p = &mut tile.primitives[0];
+            p.skinned = true;
+            for v in &mut p.levels[0].vertices {
+                v.joints = [0; 4];
+                v.weights = [1.0, 0.0, 0.0, 0.0];
+            }
+            scene.set_skeleton(
+                desc.mesh,
+                Skeleton {
+                    mesh: "tile.glb".into(),
+                    bones: std::sync::Arc::from([bone]),
+                },
+            );
+            scene.update_instance(
+                mover,
+                MeshInstance {
+                    skinned: true,
+                    ..desc
+                },
+            );
+            scene.interpolation = 1.0;
+        }
+    }
+    (scene, meshes, mover)
+}
+
 // req: ENG-REN-007
 #[test]
 #[ignore = "device: GPU"]
 fn a_moving_surface_leaves_no_trail_with_taa() {
     let mut gpu = gpu();
-    let (mut scene, meshes, mover) = checkerboard();
-    let mut passes = new_passes(&mut gpu, &meshes);
-
     // The background alone, with anti-aliasing Off.
-    let (mut background, ..) = checkerboard();
+    let (mut background, meshes, mover) = checkerboard();
     background.remove_instance(mover);
     let mut plain = new_passes(&mut gpu, &meshes);
     let reference = draw(
@@ -364,24 +444,44 @@ fn a_moving_surface_leaves_no_trail_with_taa() {
         AntiAliasing::Off,
         OUTPUT,
     );
+    let offset = |frame: usize| Vec3::X * (frame as f32 * SPEED / FPS);
+    let coverage: Vec<_> = (0..20)
+        .map(|frame| tile_coverage(&mut gpu, &meshes, START + offset(frame)))
+        .collect();
 
-    let position = |frame: usize| START + Vec3::X * (frame as f32 * SPEED / FPS);
-    let mut coverage = Vec::new();
-    for frame in 0..20 {
-        move_to(&mut scene, mover, position(frame));
-        let image = draw(&mut gpu, &mut passes, &mut scene, AntiAliasing::Taa, OUTPUT);
-        coverage.push(tile_coverage(&mut gpu, &meshes, position(frame)));
-        // The 10 frames after the tile has passed pixels it covered 3 frames before.
-        if frame >= 10 {
-            let (then, now) = (&coverage[frame - 3], grow(&coverage[frame]));
-            let left = |i: usize| then[i] && !now[i];
-            assert!((0..then.len()).filter(|&i| left(i)).count() > 50);
-            let difference = mean_difference(&image, &reference, left);
-            assert!(
-                difference < 0.02,
-                "frame {frame}: {:.2} %",
-                difference * 100.0
-            );
+    for kind in [
+        Mover::Plain,
+        Mover::Masked,
+        Mover::Vegetation,
+        Mover::Skinned,
+    ] {
+        let (mut scene, meshes, mover) = mover_scene(kind);
+        let mut passes = new_passes(&mut gpu, &meshes);
+        for frame in 0..20usize {
+            if kind == Mover::Skinned {
+                let poses = TickPoses {
+                    previous: tile_pose(offset(frame.saturating_sub(1))),
+                    current: tile_pose(offset(frame)),
+                    teleported: false,
+                };
+                scene.set_poses(mover, poses);
+            } else {
+                move_to(&mut scene, mover, START + offset(frame));
+            }
+            scene.simulated_seconds = 1.0 / FPS;
+            let image = draw(&mut gpu, &mut passes, &mut scene, AntiAliasing::Taa, OUTPUT);
+            // The 10 frames after the tile has passed pixels it covered 3 frames before.
+            if frame >= 10 {
+                let (then, now) = (&coverage[frame - 3], grow(&coverage[frame]));
+                let left = |i: usize| then[i] && !now[i];
+                assert!((0..then.len()).filter(|&i| left(i)).count() > 50);
+                let difference = mean_difference(&image, &reference, left);
+                assert!(
+                    difference < 0.02,
+                    "{kind:?}, frame {frame}: {:.2} %",
+                    difference * 100.0
+                );
+            }
         }
     }
     assert_no_gpu_errors(&gpu);

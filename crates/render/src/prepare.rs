@@ -211,12 +211,17 @@ fn by<K: Ord + Copy>(a: (K, f32), b: (K, f32)) -> Ordering {
 }
 
 impl Scene {
+    /// Advances vegetation's wind by the frame's simulated time.
+    pub(crate) fn advance_wind(&mut self) {
+        self.wind_seconds =
+            (self.wind_seconds + f64::from(self.simulated_seconds.max(0.0))) % WIND_PERIOD;
+    }
+
     /// Prepares the frame for a main view of this width-to-height ratio, and takes the
     /// frame's per-frame inputs.
     pub fn prepare(&mut self, aspect: f32, settings: &GraphicsSettings) -> Prepared {
         let frame = std::mem::take(&mut self.frame);
-        self.wind_seconds =
-            (self.wind_seconds + f64::from(self.simulated_seconds.max(0.0))) % WIND_PERIOD;
+        self.advance_wind();
         let mut out = Prepared {
             particles: frame.particles,
             ribbons: frame.ribbons,

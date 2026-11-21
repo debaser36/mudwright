@@ -224,4 +224,63 @@ impl Scene {
         f.previews.push(view);
         Ok(f.previews.len() - 1)
     }
+
+    /// Ends a frame that draws no world, in place of [`Scene::prepare`]: the frame's
+    /// particles, ribbons, preview views, and teleport marks are dropped, vegetation's wind
+    /// still advances by the frame's simulated time, and the warnings the frame's submissions
+    /// gave are returned, as [`crate::Prepared`] would hold them.
+    pub fn skip_frame(&mut self) -> Vec<String> {
+        let frame = std::mem::take(&mut self.frame);
+        self.advance_wind();
+        frame.warnings
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn batch(particles: usize) -> ParticleBatch {
+        ParticleBatch {
+            particles: vec![
+                Particle {
+                    position: Vec3::ZERO,
+                    size: 1.0,
+                    color: Vec4::ONE,
+                };
+                particles
+            ],
+            material: None,
+        }
+    }
+
+    #[test]
+    fn a_skipped_frame_drops_its_inputs_so_the_next_frame_starts_empty() {
+        let mut scene = Scene::new();
+        assert!(scene.submit_particles(batch(MAX_PARTICLES)));
+        assert!(!scene.submit_particles(batch(1)));
+        let warnings = scene.skip_frame();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        // The next frame's batches fit again, and only they are drawn.
+        assert!(scene.submit_particles(batch(10)));
+        let prepared = scene.prepare(1.0, &crate::GraphicsSettings::default());
+        assert_eq!(prepared.particles.len(), 1);
+        assert_eq!(prepared.particles[0].particles.len(), 10);
+    }
+
+    #[test]
+    fn a_skipped_frame_advances_the_wind_like_a_drawn_one() {
+        let settings = crate::GraphicsSettings::default();
+        let mut drawn = Scene::new();
+        let mut skipped = Scene::new();
+        for scene in [&mut drawn, &mut skipped] {
+            scene.simulated_seconds = 0.25;
+        }
+        for _ in 0..4 {
+            drawn.prepare(1.0, &settings);
+            skipped.skip_frame();
+        }
+        assert_eq!(drawn.wind_seconds, skipped.wind_seconds);
+        assert_eq!(skipped.wind_seconds, 1.0);
+    }
 }

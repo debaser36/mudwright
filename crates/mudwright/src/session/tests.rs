@@ -18,6 +18,7 @@ use super::*;
 use crate::runner::{FrameReport, FrameSteps, Runner, TickCx};
 use crate::states::States;
 use crate::timing::TickSettings;
+use crate::view::{FrameView, UnloadedAreaCheck};
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
 
@@ -102,6 +103,14 @@ struct Harness {
     shown: Rc<RefCell<Option<String>>>,
     /// The tick's systems: the in-game clock.
     schedule: Rc<RefCell<mudwright_ecs::Schedule>>,
+    /// The injected frame time.
+    frame_time: Duration,
+    /// Whether the window is hidden.
+    hidden: bool,
+    /// What each frame drew, decided at render-extract.
+    views: Vec<FrameView>,
+    /// ENG-GOAL's unloaded-area check over every frame.
+    check: UnloadedAreaCheck,
 }
 
 struct Steps<'a> {
@@ -262,6 +271,10 @@ impl Harness {
             reads,
             shown,
             schedule,
+            frame_time: TICK,
+            hidden: false,
+            views: Vec::new(),
+            check: UnloadedAreaCheck::default(),
         };
         h.frame();
         h
@@ -287,12 +300,12 @@ impl Harness {
             failure: None,
             tick,
         };
-        let report = self.runner.frame(TICK, &mut steps);
+        let report = self.runner.frame(self.frame_time, &mut steps);
         let _ = steps.failure;
         let mut s = self.session.borrow_mut();
         // The save point, between step 3 and step 4.
         s.save_point(&self.runner.states);
-        let (requests, end) = s.after_step2(&self.runner.states, TICK);
+        let (requests, end) = s.after_step2(&self.runner.states, self.frame_time);
         for r in requests {
             self.runner.request(r);
         }
@@ -304,7 +317,16 @@ impl Harness {
         self.runner
             .states
             .set_surroundings_missing(present && !s.surroundings_loaded());
+        // Step 5: render-extract decides what the frame draws, and it is submitted.
+        let view = s.begin_extract(&mut self.runner.states, self.hidden);
+        self.check.submitted(&s, &self.runner.states, view);
+        self.views.push(view);
         report
+    }
+
+    /// What the last frame drew.
+    fn view(&self) -> FrameView {
+        *self.views.last().unwrap()
     }
 
     fn frame(&mut self) -> FrameReport {
@@ -2347,5 +2369,181 @@ mod clock {
             s.world.resource::<mudwright_world::WorldVars>().0["quest.q.step"],
             mudwright_content::RunValue::Int(4)
         );
+    }
+}
+
+mod extract {
+    use super::*;
+    use crate::states::StateDecl;
+
+    fn two_places() -> String {
+        [
+            place("home", 0.0, "", "tex/a", ""),
+            place("far", 2000.0, "", "tex/b", ""),
+        ]
+        .concat()
+    }
+
+    /// Waits for a loading job, as `Harness::until` does between frames.
+    fn wait(h: &Harness) {
+        if h.session.borrow().pool.pending() > 0 {
+            h.session.borrow_mut().pool.wait_for_results(1);
+        }
+    }
+
+    // req: ENG-LOOP-053
+    #[test]
+    fn a_teleport_while_paused_draws_no_world_and_resuming_enters_hold() {
+        let mut h = Harness::new(&two_places(), 0.0, &[], &[]);
+        // Main menu has no world: only its screens are drawn.
+        assert_eq!(h.view(), FrameView::Screens { fade: false });
+        h.new_game();
+        h.session
+            .borrow_mut()
+            .assets
+            .set_read_delay(Duration::from_millis(100));
+        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        h.frame();
+        assert_eq!(h.state(), StateId::PAUSED);
+        assert_eq!(h.view(), FrameView::World);
+        // A UI command teleports the player 2 km into an unloaded area: the screens are
+        // drawn over the Hold fade, and the state stays Paused.
+        h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
+        for _ in 0..3 {
+            h.frame();
+            assert_eq!(h.state(), StateId::PAUSED);
+            assert_eq!(h.view(), FrameView::Screens { fade: true });
+        }
+        h.runner.request(Request::resume("test").0);
+        h.frame();
+        assert_eq!(h.state(), StateId::HOLD);
+        assert_eq!(h.view(), FrameView::Screens { fade: true });
+        h.until(StateId::PLAY, 1000);
+        h.frame();
+        assert_eq!(h.view(), FrameView::World);
+        assert_eq!(h.check.counted(), 0);
+        assert_eq!(h.check.checked(), h.views.len() as u64);
+    }
+
+    // req: ENG-ARCH-030
+    #[test]
+    fn twenty_teleports_in_the_first_of_4_ticks_draw_no_unloaded_area() {
+        let xs = [0.0, 1000.0, 2000.0, 3000.0];
+        let content: String = xs
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| place(&format!("p{i}"), x, "", ["tex/a", "tex/b"][i % 2], ""))
+            .collect();
+        let mut h = Harness::with_read_delay(&content, 0.0, &[], &[], Duration::from_millis(5));
+        h.new_game();
+        h.frame_time = TICK * 4;
+        for n in 1..=20 {
+            assert_eq!(h.frame().ticks, 4, "a frame of this time runs 4 ticks");
+            let to = Vec3::new(xs[n % xs.len()], 0.0, 0.0);
+            let mut first = true;
+            let report = h.frame_with(&mut |s, _| {
+                if std::mem::take(&mut first) {
+                    s.teleport(to);
+                }
+            });
+            assert_eq!(
+                report.ticks, 1,
+                "teleport {n}: no further tick in the frame"
+            );
+            assert_eq!(h.state(), StateId::HOLD, "teleport {n}");
+            assert_eq!(h.view(), FrameView::Screens { fade: true }, "teleport {n}");
+            h.until(StateId::PLAY, 2000);
+            h.frame();
+            assert_eq!(h.view(), FrameView::World, "teleport {n}");
+        }
+        assert_eq!(h.check.counted(), 0);
+    }
+
+    // req: ENG-LOOP-046
+    #[test]
+    fn a_cutscene_tick_requesting_a_state_then_teleporting_enters_hold_first() {
+        let mut h =
+            Harness::with_read_delay(&two_places(), 0.0, &[], &[], Duration::from_millis(30));
+        let mut register = |name: &str| {
+            let mut d = StateDecl::new(name, true);
+            d.world_required = true;
+            h.runner.states.register(d)
+        };
+        let cutscene = register("cutscene");
+        let next = register("next_scene");
+        h.runner.states.allow("play", "cutscene");
+        h.runner.states.allow("cutscene", "next_scene");
+        h.new_game();
+        h.runner.request(Request::to(cutscene, "test").0);
+        h.frame();
+        assert_eq!(h.state(), cutscene);
+        assert_eq!(h.view(), FrameView::World);
+        let mut ticked = false;
+        let report = h.frame_with(&mut |s, cx| {
+            if !std::mem::replace(&mut ticked, true) {
+                cx.requests.push(Request::to(next, "cutscene").0);
+                s.teleport(Vec3::new(2000.0, 0.0, 0.0));
+            }
+        });
+        assert_eq!(report.ticks, 1);
+        assert_eq!(h.state(), StateId::HOLD, "in the frame of the teleport");
+        assert_eq!(h.view(), FrameView::Screens { fade: true });
+        h.until(next, 1000);
+        h.frame();
+        assert_eq!(h.view(), FrameView::World);
+        assert_eq!(h.check.counted(), 0);
+    }
+
+    // req: ENG-PLAT-007
+    #[test]
+    fn a_hidden_window_draws_nothing_while_the_clock_and_a_save_go_on() {
+        use mudwright_world::{BuildInfo, SaveStore, Slot};
+        let dir = Dir::new();
+        let mut h = Harness::new(&two_places(), 0.0, &[], &[]);
+        let build = BuildInfo {
+            game_id: "testgame".to_owned(),
+            save_version: 1,
+            oldest_supported: 1,
+        };
+        h.session.borrow_mut().enable_saves(SaveSetup {
+            store: SaveStore::new(&dir.0, build.clone(), 3),
+            build,
+            migrations: Vec::new(),
+            variables: Vec::new(),
+            mods: Vec::new(),
+            entry_exists: Box::new(|_| true),
+        });
+        h.new_game();
+        h.frame_ticking();
+        h.session
+            .borrow_mut()
+            .request_save(Slot::Quick, &h.runner.states)
+            .unwrap();
+        // Minimized for 60 s at the hidden frame cap: frames of 50 ms.
+        h.hidden = true;
+        h.frame_time = Duration::from_millis(50);
+        let start = h.clock();
+        let drawn = h.views.len();
+        let mut outcomes = Vec::new();
+        for _ in 0..1200 {
+            h.frame_ticking();
+            outcomes.extend(h.session.borrow_mut().take_save_outcomes());
+        }
+        assert!(h.views[drawn..].iter().all(|v| *v == FrameView::Hidden));
+        assert_eq!(h.check.checked(), drawn as u64, "no frame submitted");
+        // The default clock runs 30 clock seconds per real second.
+        let clock_ms = h.clock().ms - start.ms;
+        let seconds = clock_ms as f64 / 1000.0 / 30.0;
+        assert!((seconds - 60.0).abs() <= 0.5, "{seconds} s");
+        for _ in 0..500 {
+            if !h.session.borrow().saves_pending() {
+                break;
+            }
+            h.frame_ticking();
+            wait(&h);
+            outcomes.extend(h.session.borrow_mut().take_save_outcomes());
+        }
+        assert_eq!(outcomes.len(), 1);
+        assert!(outcomes[0].result.is_ok(), "{:?}", outcomes[0].result);
     }
 }

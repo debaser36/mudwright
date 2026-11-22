@@ -53,3 +53,12 @@ fn sdl_is_native_code_wrapped_by_the_platform_crate_alone() {
         .collect();
     assert_eq!(users, ["mudwright-platform"]);
 }
+
+// req: ENG-PHYS-002
+#[test]
+fn the_workspace_pins_rapier_and_parry_exactly() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let text = std::fs::read_to_string(manifest).expect("the workspace manifest reads");
+    assert_eq!(archcheck::EXACT_PINS, ["rapier3d", "parry3d"]);
+    assert_eq!(archcheck::check_pins(&text), Vec::<String>::new());
+}

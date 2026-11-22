@@ -107,7 +107,7 @@ Every collider belongs to one **collision layer**, and each layer has a list of 
 | Trigger | Nothing | Character, loose object |
 | Water | Nothing | Character, loose object |
 
-So a door or platform moving through a trigger or water body never enters it.
+So a door or platform moving through a trigger or water body never enters it. Collision is mutual: a layer a game registers collides with the layers it lists, and they with it, so a game layer that lists only the world layer stops on terrain and scenery without any engine layer listing it.
 
 Other subsystems, such as combat, interaction, and AI, ask questions through **queries**: a ray cast, a shape cast with a sphere, capsule, or box, and an overlap test. Each takes a layer filter and entities to exclude, such as the asker. A hit names what was hit: an entity, a scenery item of an area, or the terrain, with the point and the surface normal. Queries read the state after the last step and run on the main thread, like everything that reads the world (ENG-ARCH, Threading).
 

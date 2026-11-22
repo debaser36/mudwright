@@ -1,8 +1,8 @@
 //! Workspace checks that ENG-ARCH and ENG-GOAL require of CI: crate declarations and layers
 //! (ENG-ARCH-001, ENG-ARCH-037), panic strategy (ENG-ARCH-011), panic lints in crates that
 //! parse untrusted input (ENG-ARCH-043), native code wrapped once (ENG-ARCH-012), no editor
-//! in release builds (ENG-ARCH-046), no game names in engine crates (ENG-GOAL-001), and glam
-//! in the core crate only (ENG-CORE-047).
+//! in release builds (ENG-ARCH-046), no game names in engine crates (ENG-GOAL-001), glam in
+//! the core crate only (ENG-CORE-047), and exact pins of the physics library (ENG-PHYS-002).
 //!
 //! The checks run as tests: `tests/workspace.rs` checks this workspace, so `just gate` and CI
 //! run them with every other test.
@@ -13,6 +13,7 @@ mod layers;
 mod lints;
 mod math;
 mod native;
+mod pins;
 mod profiles;
 mod workspace;
 
@@ -24,6 +25,7 @@ pub use layers::{ECS, ECS_FREE, check_ecs_free, check_layers};
 pub use lints::{PANIC_LINTS, UNTRUSTED_INPUT, check_panic_lints, forbidden_lints};
 pub use math::{GLAM, GLAM_OWNER, check_glam};
 pub use native::{ALLOWLIST, Allowlist, RELEASE_TARGETS, check_native};
+pub use pins::{EXACT_PINS, check_pins};
 pub use profiles::{check_build_commands, check_config_profiles, check_profiles, panic_strategies};
 pub use workspace::{Decl, DeclaredDep, DepKind, Package, Workspace};
 
@@ -58,6 +60,7 @@ pub fn check_all(ws: &Workspace) -> Vec<String> {
     out.extend(check_glam(ws));
     let manifest = read(&ws.root.join("Cargo.toml"), &mut out);
     out.extend(check_profiles(&manifest));
+    out.extend(check_pins(&manifest));
     for config in [".cargo/config.toml", ".cargo/config"] {
         if let Ok(text) = std::fs::read_to_string(ws.root.join(config)) {
             out.extend(check_config_profiles(config, &text));

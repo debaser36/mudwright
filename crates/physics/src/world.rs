@@ -1,0 +1,419 @@
+//! The physics world of the active region: bodies, the solver step, and queries (ENG-PHYS,
+//! Rigid bodies; Collision layers and queries; Determinism and saves).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use mudwright_assets::AssetId;
+use mudwright_core::Handle;
+use mudwright_core::math::Vec3;
+use rapier3d::prelude as rp;
+
+use crate::layers::{Layer, LayerMask, Layers};
+use crate::shape::{Pose, QueryShape, Shape, ShapeError, from_pose, to_pose, vec3, vector};
+
+/// The engine's default gravity, in m/s² (ENG-PHYS, Character movement).
+pub const GRAVITY: f32 = 9.81;
+
+/// A loose object's mass when nothing sets it, in kg.
+pub const DEFAULT_MASS: f32 = 1.0;
+
+/// Kind marker of [`BodyId`].
+pub enum BodyMarker {}
+/// A body in the physics world.
+pub type BodyId = Handle<BodyMarker>;
+
+/// How a body moves (ENG-PHYS, Rigid bodies).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BodyKind {
+    /// Never moves: scenery, terrain.
+    Static,
+    /// Moved by code: characters, doors, moving platforms.
+    Kinematic,
+    /// Moved by the solver, with continuous collision detection: loose objects.
+    Dynamic,
+}
+
+/// What a collider belongs to, as a query hit names it.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Owner {
+    /// An entity, by the bits of its handle (the world layer's entity ID).
+    Entity(u64),
+    /// A scenery item of an area.
+    Scenery {
+        /// The area's name.
+        area: Arc<str>,
+        /// The item's index in the area's scenery.
+        item: u32,
+        /// The item's collision asset.
+        asset: AssetId,
+    },
+    /// The region's terrain.
+    Terrain,
+}
+
+/// Everything a new body needs.
+#[derive(Clone, PartialEq, Debug)]
+pub struct BodyDesc {
+    /// How it moves.
+    pub kind: BodyKind,
+    /// Where it starts.
+    pub pose: Pose,
+    /// Its shapes, each placed in the body's space; each becomes one collider.
+    pub parts: Vec<(Pose, Shape)>,
+    /// The uniform scale of its world transform when created (ENG-PHYS, Collision shapes).
+    pub scale: f32,
+    /// The collision layer of all its colliders.
+    pub layer: Layer,
+    /// What query hits on it name.
+    pub owner: Owner,
+    /// Mass in kg, for a dynamic body.
+    pub mass: f32,
+}
+
+impl BodyDesc {
+    /// A body of one shape, unscaled, with the default mass.
+    pub fn new(kind: BodyKind, pose: Pose, shape: Shape, layer: Layer, owner: Owner) -> Self {
+        BodyDesc {
+            kind,
+            pose,
+            parts: vec![(Pose::IDENTITY, shape)],
+            scale: 1.0,
+            layer,
+            owner,
+            mass: DEFAULT_MASS,
+        }
+    }
+}
+
+/// Which colliders a query sees.
+#[derive(Clone, Copy, Debug)]
+pub struct QueryFilter<'a> {
+    /// The layers it sees.
+    pub layers: LayerMask,
+    /// Entities it never sees, such as the asker, by the bits of their handles.
+    pub exclude: &'a [u64],
+}
+
+impl QueryFilter<'_> {
+    /// Sees `layers`, excluding no entity.
+    pub fn layers(layers: LayerMask) -> QueryFilter<'static> {
+        QueryFilter {
+            layers,
+            exclude: &[],
+        }
+    }
+}
+
+/// What a ray or shape cast hit.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Hit {
+    /// The body hit.
+    pub body: BodyId,
+    /// What it belongs to.
+    pub owner: Owner,
+    /// The hit point, in region space.
+    pub point: Vec3,
+    /// The surface normal at the hit point, pointing out of the hit body.
+    pub normal: Vec3,
+    /// How far the ray or shape travelled to the hit, in meters.
+    pub distance: f32,
+}
+
+/// The physics world of the active region.
+pub struct PhysicsWorld {
+    rapier: rp::PhysicsWorld,
+    layers: Layers,
+    owners: HashMap<rp::RigidBodyHandle, Owner>,
+}
+
+impl PhysicsWorld {
+    /// An empty world with the layer table `layers`, stepping by `tick` seconds.
+    pub fn new(layers: Layers, tick: f32) -> Self {
+        let mut rapier = rp::PhysicsWorld::new();
+        rapier.gravity = rp::Vector::new(0.0, -GRAVITY, 0.0);
+        rapier.integration_parameters.dt = tick;
+        PhysicsWorld {
+            rapier,
+            layers,
+            owners: HashMap::new(),
+        }
+    }
+
+    /// The layer table.
+    pub fn layers(&self) -> &Layers {
+        &self.layers
+    }
+
+    /// Adds a body. A triangle mesh or height field can't be dynamic or a sensor.
+    pub fn add_body(&mut self, desc: BodyDesc) -> Result<BodyId, ShapeError> {
+        let sensor = self.layers.is_sensor(desc.layer);
+        let needs_inside = sensor || desc.kind == BodyKind::Dynamic;
+        if desc.parts.is_empty() {
+            return Err(ShapeError::Empty);
+        }
+        let mut colliders = Vec::with_capacity(desc.parts.len());
+        for (part, shape) in &desc.parts {
+            if needs_inside && !shape.has_inside() {
+                return Err(ShapeError::NoInside);
+            }
+            let (shared, offset) = shape.to_rapier(desc.scale)?;
+            let local = Pose {
+                position: part.position * desc.scale + part.rotation * offset,
+                rotation: part.rotation,
+            };
+            colliders.push(self.collider(shared, local, desc.layer, sensor, desc.kind));
+        }
+        let body = match desc.kind {
+            BodyKind::Static => rp::RigidBodyBuilder::fixed(),
+            BodyKind::Kinematic => rp::RigidBodyBuilder::kinematic_position_based(),
+            BodyKind::Dynamic => rp::RigidBodyBuilder::dynamic()
+                .ccd_enabled(true)
+                .additional_mass(desc.mass),
+        }
+        .pose(to_pose(desc.pose));
+        let handle = self.rapier.insert_body(body);
+        for collider in colliders {
+            self.rapier.insert_collider(collider, Some(handle));
+        }
+        self.owners.insert(handle, desc.owner);
+        Ok(body_id(handle))
+    }
+
+    fn collider(
+        &self,
+        shape: rp::SharedShape,
+        local: Pose,
+        layer: Layer,
+        sensor: bool,
+        kind: BodyKind,
+    ) -> rp::ColliderBuilder {
+        let groups = rp::InteractionGroups::new(
+            rp::Group::from_bits_retain(layer.mask().0),
+            rp::Group::from_bits_retain(self.layers.interacts(layer)),
+            rp::InteractionTestMode::And,
+        );
+        let mut c = rp::ColliderBuilder::new(shape)
+            .position(to_pose(local))
+            .collision_groups(groups)
+            .user_data(u128::from(layer.index()));
+        if kind == BodyKind::Dynamic {
+            // The body's mass is set on the body; colliders give only its shape (ENG-PHYS,
+            // Loose objects).
+            c = c.density(0.0);
+        }
+        if sensor {
+            // Sensors sit on static bodies and detect kinematic characters as well as
+            // dynamic loose objects.
+            c = c.sensor(true).active_collision_types(
+                rp::ActiveCollisionTypes::default()
+                    | rp::ActiveCollisionTypes::KINEMATIC_FIXED
+                    | rp::ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+            );
+        }
+        c
+    }
+
+    /// Removes a body and its colliders; false if it doesn't exist.
+    pub fn remove_body(&mut self, id: BodyId) -> bool {
+        let handle = rapier_handle(id);
+        self.owners.remove(&handle);
+        self.rapier.remove_body(handle).is_some()
+    }
+
+    /// The number of bodies.
+    pub fn body_count(&self) -> usize {
+        self.rapier.bodies.len()
+    }
+
+    /// What `id` belongs to.
+    pub fn owner(&self, id: BodyId) -> Option<&Owner> {
+        self.owners.get(&rapier_handle(id))
+    }
+
+    /// The body's pose after the last step.
+    pub fn pose(&self, id: BodyId) -> Option<Pose> {
+        self.body(id).map(|b| from_pose(b.position()))
+    }
+
+    /// The body's linear velocity, in m/s.
+    pub fn linear_velocity(&self, id: BodyId) -> Option<Vec3> {
+        self.body(id).map(|b| vec3(b.linvel()))
+    }
+
+    /// The body's angular velocity, in rad/s about each axis.
+    pub fn angular_velocity(&self, id: BodyId) -> Option<Vec3> {
+        self.body(id).map(|b| vec3(b.angvel()))
+    }
+
+    /// Sets a dynamic body's linear and angular velocity, waking it.
+    pub fn set_velocity(&mut self, id: BodyId, linear: Vec3, angular: Vec3) {
+        if let Some(b) = self.rapier.bodies.get_mut(rapier_handle(id)) {
+            b.set_linvel(vector(linear), true);
+            b.set_angvel(vector(angular), true);
+        }
+    }
+
+    /// Moves a kinematic body to `pose` over the next step, pushing loose objects in its way.
+    pub fn move_kinematic(&mut self, id: BodyId, pose: Pose) {
+        if let Some(b) = self.rapier.bodies.get_mut(rapier_handle(id)) {
+            b.set_next_kinematic_position(to_pose(pose));
+        }
+    }
+
+    /// Places a body at `pose` at once, without sweeping: a teleport.
+    pub fn set_pose(&mut self, id: BodyId, pose: Pose) {
+        if let Some(b) = self.rapier.bodies.get_mut(rapier_handle(id)) {
+            b.set_position(to_pose(pose), true);
+        }
+    }
+
+    /// Whether a dynamic body is asleep.
+    pub fn is_sleeping(&self, id: BodyId) -> Option<bool> {
+        self.body(id).map(|b| b.is_sleeping())
+    }
+
+    /// Advances the world by one tick, on the calling thread.
+    pub fn step(&mut self) {
+        self.rapier.step();
+    }
+
+    /// The first hit of a ray from `origin` along the unit vector `direction`, within
+    /// `max_distance`. A ray that starts inside a solid collider hits it at distance 0.
+    pub fn cast_ray(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        filter: QueryFilter<'_>,
+    ) -> Option<Hit> {
+        let predicate = |_: rp::ColliderHandle, c: &rp::Collider| self.sees(c, filter);
+        let query = self.query(&predicate);
+        let ray = rp::Ray::new(vector(origin), vector(direction));
+        let (collider, hit) = query.cast_ray_and_get_normal(&ray, max_distance, true)?;
+        self.hit(
+            collider,
+            origin + direction * hit.time_of_impact,
+            vec3(hit.normal),
+            hit.time_of_impact,
+        )
+    }
+
+    /// The first hit of `shape`, placed at `pose`, swept along the unit vector `direction`
+    /// for at most `max_distance`. A shape that starts overlapping a collider hits it at
+    /// distance 0.
+    pub fn cast_shape(
+        &self,
+        shape: QueryShape,
+        pose: Pose,
+        direction: Vec3,
+        max_distance: f32,
+        filter: QueryFilter<'_>,
+    ) -> Option<Hit> {
+        let predicate = |_: rp::ColliderHandle, c: &rp::Collider| self.sees(c, filter);
+        let query = self.query(&predicate);
+        let options = parry3d::query::ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            stop_at_penetration: true,
+            ..Default::default()
+        };
+        let shape = shape.to_rapier();
+        let (collider, hit) =
+            query.cast_shape(&to_pose(pose), vector(direction), &*shape.0, options)?;
+        self.hit(
+            collider,
+            vec3(hit.witness1),
+            vec3(hit.normal1),
+            hit.time_of_impact,
+        )
+    }
+
+    /// Every body whose colliders overlap `shape` placed at `pose`, in body order.
+    pub fn overlap(
+        &self,
+        shape: QueryShape,
+        pose: Pose,
+        filter: QueryFilter<'_>,
+    ) -> Vec<(BodyId, Owner)> {
+        let predicate = |_: rp::ColliderHandle, c: &rp::Collider| self.sees(c, filter);
+        let query = self.query(&predicate);
+        let shape = shape.to_rapier();
+        let parents = query
+            .intersect_shape(to_pose(pose), &*shape.0)
+            .filter_map(|(_, c)| c.parent());
+        self.owned(parents)
+    }
+
+    /// Every body that the sensor body `sensor` detects after the last step, in body order:
+    /// the characters and loose objects inside a trigger or water body.
+    pub fn detected(&self, sensor: BodyId) -> Vec<(BodyId, Owner)> {
+        let Some(body) = self.body(sensor) else {
+            return Vec::new();
+        };
+        let narrow = &self.rapier.narrow_phase;
+        let parents = body.colliders().iter().flat_map(|&c| {
+            narrow
+                .intersection_pairs_with(c)
+                .filter(|(_, _, touching)| *touching)
+                .map(move |(a, b, _)| if a == c { b } else { a })
+                .filter_map(|other| self.rapier.colliders.get(other)?.parent())
+        });
+        self.owned(parents)
+    }
+
+    fn owned(&self, bodies: impl Iterator<Item = rp::RigidBodyHandle>) -> Vec<(BodyId, Owner)> {
+        let mut out: Vec<(BodyId, Owner)> = bodies
+            .filter_map(|h| Some((body_id(h), self.owners.get(&h)?.clone())))
+            .collect();
+        out.sort_by_key(|(id, _)| (id.index(), id.generation()));
+        out.dedup_by_key(|(id, _)| *id);
+        out
+    }
+
+    fn query<'a>(
+        &'a self,
+        predicate: &'a impl Fn(rp::ColliderHandle, &rp::Collider) -> bool,
+    ) -> rp::QueryPipeline<'a> {
+        self.rapier
+            .query_pipeline_with_filter(rp::QueryFilter::new().predicate(predicate))
+    }
+
+    fn sees(&self, collider: &rp::Collider, filter: QueryFilter<'_>) -> bool {
+        let layer = collider.user_data as u32;
+        if layer >= 32 || filter.layers.0 & (1 << layer) == 0 {
+            return false;
+        }
+        match collider.parent().and_then(|p| self.owners.get(&p)) {
+            Some(Owner::Entity(e)) => !filter.exclude.contains(e),
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    fn hit(&self, collider: rp::ColliderHandle, point: Vec3, normal: Vec3, d: f32) -> Option<Hit> {
+        let parent = self.rapier.colliders.get(collider)?.parent()?;
+        Some(Hit {
+            body: body_id(parent),
+            owner: self.owners.get(&parent)?.clone(),
+            point,
+            normal,
+            distance: d,
+        })
+    }
+
+    fn body(&self, id: BodyId) -> Option<&rp::RigidBody> {
+        self.rapier.bodies.get(rapier_handle(id))
+    }
+}
+
+fn body_id(h: rp::RigidBodyHandle) -> BodyId {
+    let (index, generation) = h.into_raw_parts();
+    BodyId::new(index, generation)
+}
+
+fn rapier_handle(id: BodyId) -> rp::RigidBodyHandle {
+    rp::RigidBodyHandle::from_raw_parts(id.index(), id.generation())
+}
+
+#[cfg(test)]
+mod tests;

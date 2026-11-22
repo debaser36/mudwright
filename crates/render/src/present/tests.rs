@@ -28,6 +28,10 @@ impl PresentTarget for Immediate {
 // req: ENG-REN-025
 #[test]
 fn with_presentation_withheld_every_frame_ends_within_52_ms_of_its_start() {
+    // Starts SDL's timer, which sets Windows' timer resolution to 1 ms (the default of
+    // SDL_HINT_TIMER_RESOLUTION), as the game has it from Platform::init on; Windows' default
+    // of 15.6 ms would wake the timed wait a tick late.
+    mudwright_platform::sleep_until(Instant::now() + Duration::from_millis(1));
     let (tx, rx) = mpsc::channel();
     let mut presenter = Presenter::start(Withheld(rx)).unwrap();
     // Declared after the presenter, so a failing assertion drops it first and the present

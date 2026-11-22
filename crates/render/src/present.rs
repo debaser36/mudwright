@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 pub const PRESENT_DEADLINE: Duration = Duration::from_millis(50);
 
 /// How long before [`PRESENT_DEADLINE`] the main thread stops its timed wait and spins: a
-/// timed wait wakes some ms late on Windows, past ENG-REN-025's bound.
+/// timed wait wakes up to a timer tick late, a ms on Windows with the resolution SDL sets, and
+/// that would end the frame past ENG-REN-025's bound.
 const SPIN_BEFORE_DEADLINE: Duration = Duration::from_millis(5);
 
 /// The number of output textures.

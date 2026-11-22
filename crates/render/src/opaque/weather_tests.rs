@@ -263,7 +263,8 @@ fn a_vegetation_tree_sways_in_the_wind_with_its_shadow_and_a_still_trunk_base() 
     scene.camera.rotation = Quat::from_rotation_x(-FRAC_PI_2);
     let leaves = |p: [f32; 3]| p[1] > 3.0 * p[0];
     let lit_floor = luminance(draw_after(&mut gpu, &mut passes, &mut scene, 0.0)[0]);
-    let shadow = |p: [f32; 3]| p[1] <= 1.5 * p[0] && luminance(p) < 0.5 * lit_floor;
+    // The grey floor in shadow, which the blue sky's ambient tints, and not the green leaves.
+    let shadow = |p: [f32; 3]| p[1] <= 2.0 * p[0] && luminance(p) < 0.5 * lit_floor;
 
     // At wind strength 0, nothing moves.
     scene.weather.wind_direction = Vec3::X;

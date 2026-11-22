@@ -59,7 +59,9 @@ fn floor(side: f32) -> MeshData {
 }
 
 /// At in-game noon: a sunlit field around the origin, and a cellar lit by one torch at
-/// [`CELLAR`]. The camera stands in the field looking down at the ground.
+/// [`CELLAR`], inside an interior volume that keeps sky ambient and the directional light out,
+/// as the cellar's walls and ceiling would. The camera stands in the field looking down at the
+/// ground.
 fn field_and_cellar(gpu: &mut Gpu, passes: &mut Passes) -> Scene {
     let mut scene = Scene::new();
     scene.time = TimeOfDay {
@@ -99,16 +101,23 @@ fn field_and_cellar(gpu: &mut Gpu, passes: &mut Passes) -> Scene {
         casts_shadows: false,
         area: Arc::from("cellar"),
     });
+    scene.add_volume(InteriorVolume {
+        position: CELLAR + Vec3::new(0.0, 2.0, 0.0),
+        rotation: Quat::IDENTITY,
+        size: Vec3::new(60.0, 10.0, 60.0),
+        ambient_color: Vec3::ZERO,
+        ambient_intensity: 0.0,
+        exposure_bias: 0.0,
+        directional_off: true,
+        entry: Arc::from("cellar"),
+        index: 1,
+    });
     scene
 }
 
-/// Draws a frame of 1/60 s. In the cellar, the directional light doesn't reach the floor, as
-/// the cellar's ceiling would keep it out.
+/// Draws a frame of 1/60 s.
 fn frame(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) {
-    let mut prepared = scene.prepare(ASPECT, &settings());
-    if scene.camera.position.x > CELLAR.x * 0.5 {
-        prepared.sky.light = None;
-    }
+    let prepared = scene.prepare(ASPECT, &settings());
     gpu.begin_frame();
     passes.draw_world(gpu, scene, &prepared, OUTPUT, &settings(), 0);
 }

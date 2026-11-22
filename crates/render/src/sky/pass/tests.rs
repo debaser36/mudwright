@@ -11,6 +11,7 @@ use crate::scene::{MeshInstance, Scene};
 use crate::settings::GraphicsSettings;
 use crate::sky::{Body, SkyParams, SunSide, TimeOfDay};
 use crate::testing::{assert_no_gpu_errors, gpu, read_f16};
+use crate::texture::{TextureData, TextureFormat};
 use crate::view::Camera;
 
 fn settings() -> GraphicsSettings {
@@ -443,5 +444,266 @@ fn a_fog_density_change_changes_the_next_frame() {
         (again / clear - 1.0).abs() < 1e-3,
         "the clear view returns with the fog: {again} against {clear}"
     );
+    assert_no_gpu_errors(&gpu);
+}
+
+/// The share of blue in the image's light: lower for white and grey clouds than for clear sky.
+fn blue_share(image: &[f32]) -> f64 {
+    let (mut blue, mut all) = (0.0, 0.0);
+    for p in image.chunks(4) {
+        blue += f64::from(p[2]);
+        all += f64::from(p[0] + p[1] + p[2]);
+    }
+    blue / all
+}
+
+// req: ENG-REN-022
+#[test]
+#[ignore = "device: GPU"]
+fn a_cloud_cover_change_changes_the_next_frame() {
+    const SIZE: (u32, u32) = (160, 90);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    scene.time = TimeOfDay {
+        day: 0,
+        fraction: 0.45,
+    };
+    scene.camera.rotation = Quat::from_rotation_x(50f32.to_radians());
+    let mut frame = |scene: &mut Scene, cover: f32| {
+        scene.weather.cloud_cover = cover;
+        draw(&mut gpu, &mut passes, scene, SIZE, |_| {}).1
+    };
+    let clear = frame(&mut scene, 0.0);
+    let cloudy = frame(&mut scene, 0.6);
+    let overcast = frame(&mut scene, 1.0);
+    let again = frame(&mut scene, 0.0);
+    let (a, b, c) = (
+        blue_share(&clear),
+        blue_share(&cloudy),
+        blue_share(&overcast),
+    );
+    assert!(b < a - 0.02, "clouds grey the blue sky: {b} against {a}");
+    assert!(c < b, "more cover, more cloud: {c} against {b}");
+    assert_eq!(clear, again, "the clear sky returns when the clouds go");
+    assert_no_gpu_errors(&gpu);
+}
+
+/// The horizontal shift in pixels, within ±`range`, that best maps `a`'s middle rows onto `b`'s.
+fn best_shift(a: &[f32], b: &[f32], size: (u32, u32), range: i32) -> i32 {
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let at = |image: &[f32], x: i32, y: i32| luminance(&image[((y * w + x) * 4) as usize..][..4]);
+    (-range..=range)
+        .map(|shift| {
+            let mut sum = 0.0;
+            for y in h / 3..2 * h / 3 {
+                for x in range..w - range {
+                    sum += f64::from((at(a, x, y) - at(b, x + shift, y)).abs());
+                }
+            }
+            (shift, sum)
+        })
+        .min_by(|p, q| p.1.total_cmp(&q.1))
+        .map_or(0, |(shift, _)| shift)
+}
+
+// req: ENG-REN-022
+#[test]
+#[ignore = "device: GPU"]
+fn the_wind_drifts_the_clouds_along_it_and_they_stay_put_as_the_camera_moves() {
+    const SIZE: (u32, u32) = (160, 90);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    scene.time = TimeOfDay {
+        day: 0,
+        fraction: 0.45,
+    };
+    // Looking north, 60° up, so east is to the right.
+    scene.camera.rotation = Quat::from_rotation_x(60f32.to_radians());
+    scene.weather.cloud_cover = 0.6;
+    scene.weather.wind_direction = Vec3::X;
+    scene.simulated_seconds = 10.0;
+    let mut frame = |scene: &mut Scene| draw(&mut gpu, &mut passes, scene, SIZE, |_| {}).1;
+    let still = frame(&mut scene);
+    assert_eq!(still, frame(&mut scene), "no wind, no drift");
+    // 20 m/s for 10 s: 200 m east, about 9 pixels at the layer's 1.7 km along the view.
+    scene.weather.wind_strength = 20.0;
+    let moved = frame(&mut scene);
+    let shift = best_shift(&still, &moved, SIZE, 16);
+    assert!(
+        (5..=13).contains(&shift),
+        "the clouds moved {shift} pixels east"
+    );
+    // A paused game simulates no time, so its clouds hold still.
+    scene.simulated_seconds = 0.0;
+    assert_eq!(moved, frame(&mut scene), "paused, no drift");
+    // Walking 200 m east under still air, the clouds keep their place over the ground, so
+    // they move west in the view by as much.
+    scene.weather.wind_strength = 0.0;
+    let before = frame(&mut scene);
+    scene.camera.position.x += 200.0;
+    let walked = frame(&mut scene);
+    let shift = best_shift(&before, &walked, SIZE, 16);
+    assert!(
+        (-13..=-5).contains(&shift),
+        "the clouds moved {shift} pixels east"
+    );
+    assert_no_gpu_errors(&gpu);
+}
+
+/// The light of the pixels brighter than the image's median, above the median.
+fn above_median(image: &[f32]) -> f64 {
+    let mut lum: Vec<f32> = image.chunks(4).map(luminance).collect();
+    lum.sort_by(f32::total_cmp);
+    let median = lum[lum.len() / 2];
+    lum.iter().map(|&l| f64::from((l - median).max(0.0))).sum()
+}
+
+// req: ENG-REN-022
+#[test]
+#[ignore = "device: GPU"]
+fn stars_show_in_the_night_sky_and_clouds_hide_them() {
+    const SIZE: (u32, u32) = (320, 180);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    // Midnight of day 14, with a new moon.
+    scene.time = TimeOfDay {
+        day: 14,
+        fraction: 0.0,
+    };
+    scene.camera.rotation = Quat::from_rotation_x(60f32.to_radians());
+    let (prepared, clear) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    assert!(prepared.sky.moon_illumination < 0.01);
+    let points = clear.chunks(4).filter(|p| luminance(p) > 0.1).count();
+    let sky = mean_luminance(&clear);
+    assert!(
+        points >= 100,
+        "{points} star pixels over a night sky of {sky} cd/m²"
+    );
+    scene.weather.cloud_cover = 1.0;
+    let (_, overcast) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    let (seen, hidden) = (above_median(&clear), above_median(&overcast));
+    assert!(
+        hidden < 0.1 * seen,
+        "starlight {hidden} under clouds against {seen}"
+    );
+    // The stars turn with the time of day.
+    scene.weather.cloud_cover = 0.0;
+    scene.time.fraction = 0.01;
+    let (_, later) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    assert_ne!(clear, later);
+    assert_no_gpu_errors(&gpu);
+}
+
+/// A white floor 2 m below a camera looking straight down.
+fn looking_at_a_floor(gpu: &mut Gpu, passes: &mut Passes) -> Scene {
+    let mut scene = Scene::new();
+    scene.camera.position = Vec3::new(0.0, 2.0, 0.0);
+    scene.camera.rotation = Quat::from_rotation_x(-90f32.to_radians());
+    let data = square();
+    let mesh = scene.add_mesh(data.info());
+    passes.upload_mesh(gpu, mesh, &data);
+    let white = scene.add_material(Material {
+        base_color: Vec4::ONE,
+        roughness: 1.0,
+        metallic: 0.0,
+        ..Material::default()
+    });
+    scene.add_instance(MeshInstance {
+        mesh,
+        transform: Affine3A::from_rotation_translation(
+            Quat::from_rotation_x(-90f32.to_radians()),
+            Vec3::ZERO,
+        ),
+        max_draw_distance: None,
+        casts_shadows: false,
+        skinned: false,
+        wears: None,
+        hidden: Arc::from([]),
+        materials: Arc::from([white]),
+    });
+    scene
+}
+
+// req: ENG-REN-022
+#[test]
+#[ignore = "device: GPU"]
+fn sky_ambient_follows_the_sky() {
+    const SIZE: (u32, u32) = (64, 36);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = looking_at_a_floor(&mut gpu, &mut passes);
+    // The floor's mean color with the directional light removed, so only sky ambient and
+    // sky reflections light it.
+    let mut floor = |scene: &mut Scene, fraction: f64| {
+        scene.time.fraction = fraction;
+        let (_, image) = draw(&mut gpu, &mut passes, scene, SIZE, |p| p.sky.light = None);
+        let n = (image.len() / 4) as f32;
+        let sum = image
+            .chunks(4)
+            .fold([0.0f32; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]);
+        sum.map(|c| c / n)
+    };
+    let noon = floor(&mut scene, 0.5);
+    let lum = |c: [f32; 3]| luminance(&c);
+    assert!(
+        lum(noon) > 1_000.0,
+        "the noon sky lights the floor: {noon:?}"
+    );
+    assert!(noon[2] > noon[0], "a blue sky lights it bluish: {noon:?}");
+    // The sun 4° below the horizon after sunset: no directional light, a dim twilight sky.
+    let params = SkyParams::default();
+    let dusk = (0..1000)
+        .map(|i| 0.75 + f64::from(i) * 1e-4)
+        .find(|&f| params.sun(f).y.asin().to_degrees() <= -4.0)
+        .unwrap();
+    let twilight = floor(&mut scene, dusk);
+    assert!(
+        lum(twilight) > 0.0 && lum(twilight) < 0.05 * lum(noon),
+        "twilight {twilight:?} against noon {noon:?}"
+    );
+    // Clouds grey the sky, and the light on the floor follows in the next frame.
+    scene.weather.cloud_cover = 1.0;
+    let overcast = floor(&mut scene, 0.5);
+    assert!(
+        overcast[2] / overcast[0] < noon[2] / noon[0] - 0.05,
+        "overcast {overcast:?} against clear {noon:?}"
+    );
+    assert_no_gpu_errors(&gpu);
+}
+
+// req: ENG-REN-022
+#[test]
+#[ignore = "device: GPU"]
+fn a_region_s_own_cloud_texture_replaces_the_engine_s() {
+    const SIZE: (u32, u32) = (64, 36);
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    scene.time = TimeOfDay {
+        day: 0,
+        fraction: 0.45,
+    };
+    scene.camera.rotation = Quat::from_rotation_x(60f32.to_radians());
+    scene.weather.cloud_cover = 0.6;
+    let (_, own) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    // A texture of no density at all: a clear sky at any cover below 1.
+    let data = TextureData {
+        format: TextureFormat::Bc4,
+        width: 4,
+        height: 4,
+        base: 0,
+        levels: vec![vec![0; 8], vec![0; 8], vec![0; 8]],
+    };
+    let texture = scene.add_texture(data.info());
+    passes.upload_texture(&mut gpu, texture, &data);
+    scene.sky.clouds = Some(texture);
+    let (_, region) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    scene.weather.cloud_cover = 0.0;
+    let (_, clear) = draw(&mut gpu, &mut passes, &mut scene, SIZE, |_| {});
+    assert_ne!(own, region);
+    assert_eq!(region, clear, "the region's empty texture shows no clouds");
     assert_no_gpu_errors(&gpu);
 }

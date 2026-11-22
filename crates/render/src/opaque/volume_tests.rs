@@ -337,10 +337,11 @@ fn a_blocks_light_decal_and_volume_show_while_its_area_is_loaded() {
         loaded[decal],
         unloaded[decal]
     );
-    // Without the block, those spots show only the night sky's faint reflection.
+    // Without the block, those spots show only the night sky's faint light.
+    let lamp_lit = luminance(loaded[lit]);
     for image in [&unloaded, &again] {
-        assert!(luminance(image[lit]) < 1e-3, "{:?}", image[lit]);
-        assert!(luminance(image[red]) < 1e-3, "{:?}", image[red]);
+        assert!(luminance(image[lit]) < 0.01 * lamp_lit, "{:?}", image[lit]);
+        assert!(luminance(image[red]) < 0.01 * lamp_lit, "{:?}", image[red]);
     }
     assert!(
         (luminance(again[decal]) - plain).abs() <= 1e-3 * plain,

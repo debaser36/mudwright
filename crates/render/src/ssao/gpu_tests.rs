@@ -14,12 +14,12 @@ const OUTPUT: (u32, u32) = (640, 360);
 /// down -Z with a 60° field of view, and the crease runs 1 m below it, 5 m away.
 const CREASE_ROW: f32 = 180.0 * (1.0 + 1.0 / (5.0 * 0.577_350_3));
 
-/// A grey wall 5 m ahead and a grey floor 1 m below the camera, under the noon sun.
+/// A grey wall 5 m ahead and a grey floor 1 m below the camera, under the noon sky.
 fn corner(gpu: &mut Gpu) -> (Passes, Scene) {
     let mut scene = Scene::new();
     scene.time.fraction = 0.5;
     let mut passes = Passes::new(gpu);
-    passes.fix_exposure(Some(1.0 / 30_000.0));
+    passes.fix_exposure(Some(1.0 / 3_000.0));
     let grey = scene.add_material(Material {
         base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
         metallic: 0.0,
@@ -51,10 +51,12 @@ fn settings(ssao: bool) -> GraphicsSettings {
     }
 }
 
-/// Draws a frame and returns the output image.
+/// Draws a frame and returns the output image. The directional light is removed, so that sky
+/// ambient, which SSAO occludes, lights the corner alone.
 fn draw(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene, ssao: bool) -> Vec<[u8; 4]> {
     let s = settings(ssao);
-    let prepared = scene.prepare(OUTPUT.0 as f32 / OUTPUT.1 as f32, &s);
+    let mut prepared = scene.prepare(OUTPUT.0 as f32 / OUTPUT.1 as f32, &s);
+    prepared.sky.light = None;
     gpu.begin_frame();
     passes.draw_world(gpu, scene, &prepared, OUTPUT, &s, 0);
     let image = passes.output(0).unwrap().clone();

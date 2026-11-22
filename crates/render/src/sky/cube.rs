@@ -1,7 +1,8 @@
 //! The sky cubemap of sky reflections (ENG-REN, Lighting): the procedural sky's radiance around
 //! the world, which glossy and metallic surfaces reflect outdoors (ENG-REN-057).
 //!
-//! The cubemap is filled from the sky view table, after the table is computed for the frame,
+//! The cubemap is filled from the sky view table and the cloud layer, after the table is
+//! computed for the frame,
 //! one face per frame, so it is never more than 6 frames behind the sky; the first frame fills
 //! all six faces, so reflections never show an empty sky. Each face is written with all its
 //! mip levels at once: level 0 holds the sky's radiance, and each further level is prefiltered
@@ -30,8 +31,8 @@ pub(crate) struct SkyCube {
     sampler: wgpu::Sampler,
     levels: GpuBuffer,
     pipeline: wgpu::ComputePipeline,
-    /// Per level: the bind group with its storage view and uniform.
-    groups: Vec<wgpu::BindGroup>,
+    /// Per level: its storage view.
+    storage: Vec<wgpu::TextureView>,
     /// The face the next frame fills, or `None` before the first frame, which fills all six.
     next: Option<u32>,
 }
@@ -42,15 +43,8 @@ pub(crate) fn level_roughness(level: u32) -> f32 {
 }
 
 impl SkyCube {
-    /// Creates the cubemap and its pipeline from the sky's shader `module`, with the sky's
-    /// uniform, its view table, and the table's sampler.
-    pub(crate) fn new(
-        gpu: &mut Gpu,
-        module: &wgpu::ShaderModule,
-        sky: &wgpu::Buffer,
-        table: &wgpu::TextureView,
-        around: &wgpu::Sampler,
-    ) -> Self {
+    /// Creates the cubemap and its pipeline from the sky's shader `module`.
+    pub(crate) fn new(gpu: &mut Gpu, module: &wgpu::ShaderModule) -> Self {
         let texture = gpu.create_texture(&wgpu::TextureDescriptor {
             label: Some("sky cubemap"),
             size: wgpu::Extent3d {
@@ -80,45 +74,14 @@ impl SkyCube {
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
-        let layout = pipeline.get_bind_group_layout(0);
-        let groups = (0..CUBE_LEVELS)
+        let storage = (0..CUBE_LEVELS)
             .map(|level| {
-                let storage = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+                texture.texture.create_view(&wgpu::TextureViewDescriptor {
                     label: Some("sky cubemap level"),
                     dimension: Some(wgpu::TextureViewDimension::D2Array),
                     base_mip_level: level,
                     mip_level_count: Some(1),
                     ..wgpu::TextureViewDescriptor::default()
-                });
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("sky cubemap level"),
-                    layout: &layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: sky.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: wgpu::BindingResource::TextureView(table),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: wgpu::BindingResource::Sampler(around),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 8,
-                            resource: wgpu::BindingResource::TextureView(&storage),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 9,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &levels.buffer,
-                                offset: LEVEL_STRIDE * u64::from(level),
-                                size: wgpu::BufferSize::new(16),
-                            }),
-                        },
-                    ],
                 })
             })
             .collect();
@@ -140,14 +103,20 @@ impl SkyCube {
             sampler,
             levels,
             pipeline,
-            groups,
+            storage,
             next: None,
         }
     }
 
     /// Fills this frame's face, or all six in the first frame, into `pass`, after the sky view
-    /// table was computed in it.
-    pub(crate) fn record(&mut self, gpu: &Gpu, pass: &mut wgpu::ComputePass<'_>) {
+    /// table was computed in it. `sky` holds the bind group entries of the sky's uniform,
+    /// tables, cloud texture, and samplers.
+    pub(crate) fn record(
+        &mut self,
+        gpu: &Gpu,
+        pass: &mut wgpu::ComputePass<'_>,
+        sky: &[wgpu::BindGroupEntry<'_>],
+    ) {
         let (first, faces) = match self.next {
             Some(face) => (face, 1),
             None => (0, 6),
@@ -156,7 +125,8 @@ impl SkyCube {
         let mut uniforms = vec![0u8; (LEVEL_STRIDE * u64::from(CUBE_LEVELS)) as usize];
         for level in 0..CUBE_LEVELS {
             let samples = if level == 0 { 1 } else { SAMPLES };
-            let values = [first as f32, level_roughness(level), samples as f32, 0.0];
+            let texel = std::f32::consts::FRAC_PI_2 / (CUBE_SIZE >> level).max(1) as f32;
+            let values = [first as f32, level_roughness(level), samples as f32, texel];
             let at = (LEVEL_STRIDE * u64::from(level)) as usize;
             for (i, v) in values.iter().enumerate() {
                 uniforms[at + 4 * i..at + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
@@ -164,9 +134,28 @@ impl SkyCube {
         }
         gpu.queue().write_buffer(&self.levels.buffer, 0, &uniforms);
         pass.set_pipeline(&self.pipeline);
-        for (level, group) in (0..CUBE_LEVELS).zip(&self.groups) {
+        let layout = self.pipeline.get_bind_group_layout(0);
+        for (level, storage) in (0..CUBE_LEVELS).zip(&self.storage) {
+            let mut entries = sky.to_vec();
+            entries.push(wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(storage),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.levels.buffer,
+                    offset: LEVEL_STRIDE * u64::from(level),
+                    size: wgpu::BufferSize::new(16),
+                }),
+            });
+            let group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sky cubemap level"),
+                layout: &layout,
+                entries: &entries,
+            });
             let size = (CUBE_SIZE >> level).max(1);
-            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(0, &group, &[]);
             let groups = size.div_ceil(WORKGROUP);
             pass.dispatch_workgroups(groups, groups, faces);
         }

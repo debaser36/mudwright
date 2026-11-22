@@ -3,7 +3,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use mudwright_core::math::Vec3;
+use mudwright_core::math::{Mat3, Vec3};
 
 use crate::residency::TextureHandle;
 
@@ -36,9 +36,11 @@ pub struct SkyParams {
     pub sun_side: SunSide,
     /// Days from one full moon to the next.
     pub moon_cycle: f64,
-    /// The cloud layer's texture; `None` is the engine's.
+    /// The cloud layer's texture, which repeats across the layer and whose red channel is the
+    /// cloud density, best cooked with usage `mask`; `None` is the engine's.
     pub clouds: Option<TextureHandle>,
-    /// The night sky's texture; `None` is the engine's.
+    /// The night sky's texture, by azimuth across and zenith angle down, each texel a star of
+    /// its color; `None` is the engine's.
     pub stars: Option<TextureHandle>,
 }
 
@@ -200,6 +202,18 @@ impl SkyParams {
         self.on_circle(self.sun_arc().angle(fraction))
     }
 
+    /// The rotation from the region's directions to the star sphere's at a fraction of the day.
+    /// The stars turn once a day about the axis of the sun's circle, the way the sun moves
+    /// along it, at constant speed. The star sphere's pole, its +Y, lies on that axis, so it
+    /// stays in place in the sky.
+    pub(crate) fn star_rotation(&self, fraction: f64) -> Mat3 {
+        let rise = self.on_circle(0.0);
+        let axis = rise.cross(self.on_circle(PI / 2.0)).normalize();
+        let sphere = Mat3::from_cols(rise, axis, rise.cross(axis));
+        let turned = (TAU * fraction.rem_euclid(1.0)) as f32;
+        sphere.transpose() * Mat3::from_axis_angle(axis, -turned)
+    }
+
     /// The unit vector toward the moon at a fraction of the day: where the sun was half a day
     /// earlier.
     pub fn moon(&self, fraction: f64) -> Vec3 {
@@ -302,6 +316,7 @@ impl Default for Weather {
     }
 }
 
+pub(crate) mod builtin;
 pub(crate) mod cube;
 pub(crate) mod pass;
 #[cfg(test)]

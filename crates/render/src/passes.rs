@@ -525,8 +525,9 @@ impl Passes {
             self.opaque
                 .record_skinning(gpu, &mut encoder, scene, prepared);
             timer.mark(&mut encoder, GpuPass::Sky);
+            let image = &targets.image.texture;
             self.sky
-                .record_tables(gpu, &mut encoder, scene, prepared, &targets.image.texture);
+                .record_tables(gpu, &mut encoder, (scene, prepared), image, &self.opaque);
             let shared = opaque::Shared {
                 clusters: &self.clusters,
                 shadows: &self.shadows,
@@ -563,6 +564,8 @@ impl Passes {
             timer.mark(&mut encoder, GpuPass::Clusters);
             self.clusters.record(gpu, &mut encoder, &inputs);
             timer.mark(&mut encoder, GpuPass::OpaqueShading);
+            self.opaque
+                .take_sky_ambient(&mut encoder, self.sky.ambient());
             self.opaque.record_shading(&mut encoder, &frame_targets);
             timer.mark(&mut encoder, GpuPass::Sky);
             self.sky.record(

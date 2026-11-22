@@ -28,9 +28,9 @@
 //! pipeline by the set of textures their material binds (see [`crate::maps`]). A normal
 //! texture tilts the normal in the tangent frame that the position's and texture
 //! coordinates' screen-space derivatives give, as the Khronos sample viewer does for a mesh
-//! without tangents. Until the sky's ambient model exists, sky ambient is a fixed share of
-//! the directional light. Blended materials draw in the transparent pass instead (see
-//! [`transparent`]).
+//! without tangents. Sky ambient is the irradiance the sky pass computes from the frame's sky
+//! (see [`crate::sky::pass`]), copied into the frame uniform on the GPU before shading. Blended
+//! materials draw in the transparent pass instead (see [`transparent`]).
 //!
 //! The skinning pass runs first in the frame (see [`crate::skin`]). Every pass that draws a
 //! skinned instance's deformed primitive, the shadow maps included, binds the frame's skinned
@@ -66,8 +66,8 @@ use transparent::TransparentPass;
 pub const SUN_ILLUMINANCE: f32 = 100_000.0;
 /// The directional light's illuminance in lux with a full moon at full strength.
 pub const MOON_ILLUMINANCE: f32 = 0.3;
-/// The ambient irradiance as a share of the directional light's, until the sky model gives it.
-const AMBIENT_SHARE: f32 = 0.1;
+/// The byte offset of sky ambient's irradiance in the frame uniform.
+const AMBIENT_OFFSET: u64 = 3 * 64 + 3 * 16;
 
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -789,6 +789,22 @@ impl OpaquePass {
         })
     }
 
+    /// Copies sky ambient from the sky pass's `ambient` buffer into the frame uniform, after the
+    /// prepass wrote the uniform and before shading reads it.
+    pub(crate) fn take_sky_ambient(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        ambient: &wgpu::Buffer,
+    ) {
+        encoder.copy_buffer_to_buffer(
+            ambient,
+            0,
+            &self.frame.buffer,
+            AMBIENT_OFFSET,
+            crate::sky::pass::AMBIENT_BYTES,
+        );
+    }
+
     /// Records opaque shading into the 3D image, after the prepass and the cluster assignment.
     pub(crate) fn record_shading(
         &mut self,
@@ -1153,7 +1169,8 @@ impl OpaquePass {
         };
         push(&mut bytes, &toward.extend(0.0).to_array());
         push(&mut bytes, &sun.extend(0.0).to_array());
-        push(&mut bytes, &(sun * AMBIENT_SHARE).extend(0.0).to_array());
+        // Sky ambient, which the sky pass's buffer replaces on the GPU.
+        push(&mut bytes, &[0.0; 4]);
         push(
             &mut bytes,
             &[

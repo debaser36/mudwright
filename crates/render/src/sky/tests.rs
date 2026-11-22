@@ -216,3 +216,21 @@ fn weather_and_grading_changes_reach_the_next_frame() {
     let turned = scene.prepare(1.0, &s).sky;
     assert!(angle_deg(turned.sun, noon.sun) > 30.0);
 }
+
+#[test]
+fn stars_turn_once_a_day_about_a_fixed_pole_the_way_the_sun_moves() {
+    for sky in [SkyParams::default(), test_region()] {
+        let rise = sky.sun(sky.sunrise);
+        let top = sky.on_circle(PI / 2.0);
+        let pole = rise.cross(top).normalize();
+        // The star at the sunrise direction at midnight, in the star sphere's coordinates.
+        let star = sky.star_rotation(0.0) * rise;
+        for (fraction, turned) in [(0.25, top), (0.5, -rise), (1.0, rise)] {
+            let world = sky.star_rotation(fraction).transpose() * star;
+            assert!(angle_deg(world, turned) < 0.01, "{fraction}: {world}");
+            // The star sphere's pole stays on the axis.
+            let axis = sky.star_rotation(fraction).transpose() * Vec3::Y;
+            assert!(angle_deg(axis, pole) < 0.01, "{fraction}: {axis}");
+        }
+    }
+}

@@ -1,0 +1,369 @@
+//! glTF 2.0 reading, shared by the asset kinds that cook from glTF and GLB files: render's
+//! mesh (ENG-REN, Asset kinds) and physics' collision (ENG-PHYS, Collision shapes). It reads
+//! the container, the buffers, accessors, and the node hierarchy; each importer decides what
+//! to make of them.
+
+#![forbid(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+
+use mudwright_core::math::{Mat4, Quat, Vec3};
+pub use serde_json::Value;
+
+/// A glTF document with its buffers loaded.
+#[derive(Debug)]
+pub struct Gltf<'a> {
+    /// The JSON document.
+    pub doc: &'a Value,
+    /// The buffers' bytes, by index.
+    pub buffers: Vec<Vec<u8>>,
+}
+
+/// The JSON document of a glTF or GLB file and the GLB binary chunk, if any.
+pub fn parse(bytes: &[u8]) -> Result<(Value, Option<&[u8]>), String> {
+    let (json, bin) = if bytes.starts_with(b"glTF") {
+        split_glb(bytes)?
+    } else {
+        (bytes, None)
+    };
+    let doc = serde_json::from_slice(json).map_err(|e| format!("invalid glTF JSON: {e}"))?;
+    Ok((doc, bin))
+}
+
+/// Reads a document's buffers: the GLB chunk, data URIs, and external files. `file` is the
+/// glTF file's path relative to the content root, and `read` reads other files by such a
+/// path. Returns the buffers and the external files read.
+pub fn load_buffers(
+    doc: &Value,
+    bin: Option<&[u8]>,
+    file: &Path,
+    read: &dyn Fn(&Path) -> Option<Vec<u8>>,
+) -> Result<(Vec<Vec<u8>>, Vec<PathBuf>), String> {
+    let mut buffers = Vec::new();
+    let mut other_files = Vec::new();
+    for (i, buffer) in array(doc, "buffers").iter().enumerate() {
+        let data = match buffer.get("uri").and_then(Value::as_str) {
+            None if i == 0 => bin.map(<[u8]>::to_vec).ok_or("buffer 0 has no data")?,
+            None => return Err(format!("buffer {i} has no uri")),
+            Some(uri) if uri.starts_with("data:") => {
+                let (_, data) = uri.split_once(',').ok_or("a data uri has no data")?;
+                base64(data).ok_or_else(|| format!("buffer {i}'s data uri isn't base64"))?
+            }
+            Some(uri) => {
+                let path = file
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .join(percent_decode(uri));
+                let data = read(&path).ok_or_else(|| format!("can't read its buffer `{uri}`"))?;
+                other_files.push(path);
+                data
+            }
+        };
+        buffers.push(data);
+    }
+    Ok((buffers, other_files))
+}
+
+/// The JSON and binary chunks of a GLB file.
+pub fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), String> {
+    let word = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    if word(4) != Some(2) {
+        return Err("not a version 2 GLB file".into());
+    }
+    let (mut json, mut bin, mut at) = (None, None, 12);
+    while let (Some(len), Some(kind)) = (word(at), word(at + 4)) {
+        let start = at + 8;
+        let chunk = bytes
+            .get(start..start + len as usize)
+            .ok_or("a GLB chunk runs past the file's end")?;
+        match kind {
+            0x4E4F_534A => json = json.or(Some(chunk)),
+            0x004E_4942 => bin = bin.or(Some(chunk)),
+            _ => {}
+        }
+        at = start + len as usize;
+    }
+    Ok((json.ok_or("the GLB file has no JSON chunk")?, bin))
+}
+
+/// The array under `key`, or an empty one.
+pub fn array<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The index under `key`.
+pub fn index(v: &Value, key: &str) -> Option<usize> {
+    v.get(key).and_then(Value::as_u64).map(|i| i as usize)
+}
+
+/// The numbers under `key`, or `default` where they are missing.
+pub fn floats<const N: usize>(v: &Value, key: &str, default: [f32; N]) -> [f32; N] {
+    let mut out = default;
+    if let Some(a) = v.get(key).and_then(Value::as_array) {
+        for (o, x) in out.iter_mut().zip(a) {
+            *o = x.as_f64().unwrap_or(0.0) as f32;
+        }
+    }
+    out
+}
+
+/// The name, or an empty one.
+pub fn name(v: &Value) -> &str {
+    v.get("name").and_then(Value::as_str).unwrap_or("")
+}
+
+impl Gltf<'_> {
+    /// An accessor's values, flattened, with its number of components per element.
+    /// Normalized integers come back in [0, 1] or [-1, 1].
+    pub fn accessor(&self, i: usize) -> Result<(Vec<f64>, usize), String> {
+        let a = array(self.doc, "accessors")
+            .get(i)
+            .ok_or_else(|| format!("accessor {i} doesn't exist"))?;
+        if a.get("sparse").is_some() {
+            return Err(format!("accessor {i} is sparse, which isn't supported"));
+        }
+        let count = index(a, "count").unwrap_or(0);
+        let comps = match a.get("type").and_then(Value::as_str) {
+            Some("SCALAR") => 1,
+            Some("VEC2") => 2,
+            Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            Some("MAT4") => 16,
+            other => return Err(format!("accessor {i} has an unsupported type {other:?}")),
+        };
+        let ctype = a.get("componentType").and_then(Value::as_u64).unwrap_or(0);
+        let size = match ctype {
+            5120 | 5121 => 1,
+            5122 | 5123 => 2,
+            5125 | 5126 => 4,
+            other => {
+                return Err(format!(
+                    "accessor {i} has an unknown component type {other}"
+                ));
+            }
+        };
+        let normalized = a.get("normalized").and_then(Value::as_bool) == Some(true);
+        let Some(view_i) = index(a, "bufferView") else {
+            return Ok((vec![0.0; count * comps], comps));
+        };
+        let view = array(self.doc, "bufferViews")
+            .get(view_i)
+            .ok_or_else(|| format!("buffer view {view_i} doesn't exist"))?;
+        let buffer = index(view, "buffer")
+            .and_then(|b| self.buffers.get(b))
+            .ok_or_else(|| format!("buffer view {view_i} names no buffer"))?;
+        let start = index(view, "byteOffset").unwrap_or(0) + index(a, "byteOffset").unwrap_or(0);
+        let stride = index(view, "byteStride").unwrap_or(comps * size);
+        let mut values = Vec::with_capacity(count * comps);
+        for e in 0..count {
+            for c in 0..comps {
+                let at = start + e * stride + c * size;
+                let b = buffer
+                    .get(at..at + size)
+                    .ok_or_else(|| format!("accessor {i} runs past its buffer"))?;
+                let x = match ctype {
+                    5120 => f64::from(b[0] as i8),
+                    5121 => f64::from(b[0]),
+                    5122 => f64::from(i16::from_le_bytes([b[0], b[1]])),
+                    5123 => f64::from(u16::from_le_bytes([b[0], b[1]])),
+                    5125 => f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                    _ => f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                };
+                values.push(match (normalized, ctype) {
+                    (true, 5120) => (x / 127.0).max(-1.0),
+                    (true, 5121) => x / 255.0,
+                    (true, 5122) => (x / 32767.0).max(-1.0),
+                    (true, 5123) => x / 65535.0,
+                    _ => x,
+                });
+            }
+        }
+        Ok((values, comps))
+    }
+
+    /// A node's local transform, which may have any scale.
+    pub fn local(&self, node: usize) -> Mat4 {
+        let Some(n) = array(self.doc, "nodes").get(node) else {
+            return Mat4::IDENTITY;
+        };
+        if n.get("matrix").is_some() {
+            return Mat4::from_cols_array(&floats(n, "matrix", Mat4::IDENTITY.to_cols_array()));
+        }
+        let [x, y, z, w] = floats(n, "rotation", [0.0, 0.0, 0.0, 1.0]);
+        Mat4::from_scale_rotation_translation(
+            Vec3::from(floats(n, "scale", [1.0; 3])),
+            Quat::from_xyzw(x, y, z, w).normalize(),
+            Vec3::from(floats(n, "translation", [0.0; 3])),
+        )
+    }
+
+    /// Each node's parent; fails on a child that doesn't exist or a node with two parents.
+    pub fn parents(&self) -> Result<Vec<Option<usize>>, String> {
+        let nodes = array(self.doc, "nodes");
+        let mut parents = vec![None; nodes.len()];
+        for (p, n) in nodes.iter().enumerate() {
+            for c in array(n, "children") {
+                let c = c.as_u64().map(|c| c as usize).filter(|&c| c < nodes.len());
+                let c = c.ok_or_else(|| format!("node {p} has a child that doesn't exist"))?;
+                if parents[c].replace(p).is_some() {
+                    return Err(format!("node {c} has two parents"));
+                }
+            }
+        }
+        Ok(parents)
+    }
+
+    /// Each node's world transform in the file; fails on a cycle.
+    pub fn world(&self, parents: &[Option<usize>]) -> Result<Vec<Mat4>, String> {
+        let mut world = vec![Mat4::IDENTITY; parents.len()];
+        for (i, w) in world.iter_mut().enumerate() {
+            let (mut m, mut at, mut depth) = (self.local(i), parents[i], 0);
+            while let Some(p) = at {
+                depth += 1;
+                if depth > parents.len() {
+                    return Err("the node hierarchy has a cycle".into());
+                }
+                m = self.local(p) * m;
+                at = parents.get(p).copied().flatten();
+            }
+            *w = m;
+        }
+        Ok(world)
+    }
+
+    /// The root nodes of the default scene: the `scene` named, else the first, else every
+    /// node without a parent.
+    pub fn roots(&self, parents: &[Option<usize>]) -> Result<Vec<usize>, String> {
+        let doc = self.doc;
+        let count = parents.len();
+        let scene = index(doc, "scene").or_else(|| (!array(doc, "scenes").is_empty()).then_some(0));
+        Ok(match scene {
+            Some(s) => array(
+                array(doc, "scenes")
+                    .get(s)
+                    .ok_or("its scene doesn't exist")?,
+                "nodes",
+            )
+            .iter()
+            .filter_map(Value::as_u64)
+            .map(|n| n as usize)
+            .filter(|&n| n < count)
+            .collect(),
+            None => (0..count).filter(|&n| parents[n].is_none()).collect(),
+        })
+    }
+}
+
+/// What a collision node's name prefix makes it (ENG-PHYS, Collision shapes).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CollisionPrefix {
+    /// `UCX_`: the convex hull of its mesh.
+    ConvexHull,
+    /// `UTM_`: its mesh as a triangle mesh.
+    TriMesh,
+    /// `UBX_`: the bounding box of its mesh.
+    Box,
+    /// `USP_`: the bounding sphere of its mesh.
+    Sphere,
+    /// `UCP_`: the bounding capsule of its mesh.
+    Capsule,
+}
+
+/// The collision prefix of a node's name, any case; such a node is collision and never drawn.
+pub fn collision_prefix(name: &str) -> Option<CollisionPrefix> {
+    let prefix = name.get(..4)?.to_ascii_uppercase();
+    Some(match prefix.as_str() {
+        "UCX_" => CollisionPrefix::ConvexHull,
+        "UTM_" => CollisionPrefix::TriMesh,
+        "UBX_" => CollisionPrefix::Box,
+        "USP_" => CollisionPrefix::Sphere,
+        "UCP_" => CollisionPrefix::Capsule,
+        _ => return None,
+    })
+}
+
+/// A node's authored level of detail from a name ending in `_lod<n>`, any case: the name
+/// before it and n (ENG-REN, Culling and level of detail).
+pub fn lod_suffix(name: &str) -> Option<(&str, usize)> {
+    let at = name.to_ascii_lowercase().rfind("_lod")?;
+    let digits = name.get(at + 4..)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((name.get(..at)?, digits.parse().ok()?))
+}
+
+/// Decodes a URI's `%XX` escapes.
+pub fn percent_decode(uri: &str) -> String {
+    let b = uri.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = b
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b[i], hex) {
+            (b'%', Some(x)) => {
+                out.push(x);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Decodes standard base64, ignoring padding.
+pub fn base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in text.bytes().filter(|&c| c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collision_prefixes_match_in_any_case_and_only_at_the_start() {
+        assert_eq!(
+            collision_prefix("UCX_fence"),
+            Some(CollisionPrefix::ConvexHull)
+        );
+        assert_eq!(
+            collision_prefix("utm_floor"),
+            Some(CollisionPrefix::TriMesh)
+        );
+        assert_eq!(collision_prefix("UBX_"), Some(CollisionPrefix::Box));
+        assert_eq!(collision_prefix("USP_ball"), Some(CollisionPrefix::Sphere));
+        assert_eq!(collision_prefix("UCP_post"), Some(CollisionPrefix::Capsule));
+        for plain in ["fence", "UCX", "fence_UCX_1", "", "ÜCX_a"] {
+            assert_eq!(collision_prefix(plain), None, "{plain}");
+        }
+    }
+}

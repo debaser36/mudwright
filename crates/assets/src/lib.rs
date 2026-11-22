@@ -16,7 +16,7 @@ pub use identity::{
     check_sources, normalize_name, sub_asset_names,
 };
 pub use kinds::{
-    AssetKind, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, LoadFn, Setting,
+    AddsTo, AssetKind, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, LoadFn, Setting,
 };
 pub use loader::{
     AssetState, Assets, LIST_READS, LoadGroup, OwningHandle, Priority, Value, WishListId, step2,

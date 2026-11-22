@@ -12,6 +12,7 @@ layer = 2
 [dependencies]
 mudwright-core.workspace = true
 mudwright-assets.workspace = true
+mudwright-gltf.workspace = true
 log.workspace = true
 meshopt-pure.workspace = true
 png.workspace = true

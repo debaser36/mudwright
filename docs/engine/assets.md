@@ -46,6 +46,8 @@ Each kind is registered at startup with:
 - A **placeholder**, or a declaration that the kind has none (see Failure handling).
 - A **swap function**, which replaces a loaded asset's contents (see Asset hot reload).
 
+A kind may instead add one named sub-asset to every file of other kinds, such as the collision of each glTF file (ENG-PHYS, Collision shapes): cooking the file runs its own kind's cook function and then the adding kind's on the same file.
+
 Like other registries, the kind registry is complete after startup and never changes afterward (ENG-ARCH, Threading), so jobs may read it from any thread.
 
 Render, audio, physics, and the UI toolkit sit above the assets crate (ENG-ARCH, Crate layering), so they register their kinds with it, and it never names their types.
@@ -99,7 +101,7 @@ The cooker is a library that runs inside the game binary (ENG-ARCH, Engine/game 
 - **On-demand cooking**: a development build cooks an asset when it needs it (see Running from sources).
 - **Mod cooking**: a release build cooks changed mods during Boot (ENG-GOAL-033).
 
-Cooking a source file depends only on its inputs: the file, any other files the cook function read, such as a glTF file's external `.bin` buffers, its import settings, the version of the kind's cook function, and the format version of packages and stored blocks. The **cook cache** stores each result, with all of the file's sub-assets and the list of other files read, under a hash of those inputs, so unchanged assets are never cooked twice. The cache holds only what can be regenerated. It lives in the cache directory (ENG-PLAT, File system paths), and deleting it costs only time.
+Cooking a source file depends only on its inputs: the file, any other files the cook function read, such as a glTF file's external `.bin` buffers, its import settings, the versions of the cook functions of its kind and of any kind that adds a sub-asset to it, and the format version of packages and stored blocks. The **cook cache** stores each result, with all of the file's sub-assets and the list of other files read, under a hash of those inputs, so unchanged assets are never cooked twice. The cache holds only what can be regenerated. It lives in the cache directory (ENG-PLAT, File system paths), and deleting it costs only time.
 
 Cook functions are deterministic: the same inputs give identical bytes, so a kind uses deterministic settings, or single-threaded compression inside its job. Every caller of the cooker therefore produces the same results.
 

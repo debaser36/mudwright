@@ -13,8 +13,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mudwright_assets::{CookedPart, LogicalPath};
-use mudwright_core::math::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3};
-use serde_json::Value;
+use mudwright_core::math::{Affine3A, Mat3, Mat4, Vec2, Vec3};
+use mudwright_gltf::{
+    Gltf, Value, array, collision_prefix, floats, index, load_buffers, lod_suffix, name, parse,
+};
 
 use super::{
     Bone, Level, MAX_BONES, MAX_INFLUENCES, MeshData, MeshLight, MeshNode, Primitive, Vertex,
@@ -51,34 +53,10 @@ pub fn import(
     file: &Path,
     read: &dyn Fn(&Path) -> Option<Vec<u8>>,
 ) -> Result<Imported, String> {
-    let (json, bin) = if bytes.starts_with(b"glTF") {
-        split_glb(bytes)?
-    } else {
-        (bytes, None)
-    };
-    let doc: Value = serde_json::from_slice(json).map_err(|e| format!("invalid glTF JSON: {e}"))?;
+    let (doc, bin) = parse(bytes)?;
     let mut out = Imported::default();
-    let mut buffers = Vec::new();
-    for (i, buffer) in array(&doc, "buffers").iter().enumerate() {
-        let data = match buffer.get("uri").and_then(Value::as_str) {
-            None if i == 0 => bin.map(<[u8]>::to_vec).ok_or("buffer 0 has no data")?,
-            None => return Err(format!("buffer {i} has no uri")),
-            Some(uri) if uri.starts_with("data:") => {
-                let (_, data) = uri.split_once(',').ok_or("a data uri has no data")?;
-                base64(data).ok_or_else(|| format!("buffer {i}'s data uri isn't base64"))?
-            }
-            Some(uri) => {
-                let path = file
-                    .parent()
-                    .unwrap_or(Path::new(""))
-                    .join(percent_decode(uri));
-                let data = read(&path).ok_or_else(|| format!("can't read its buffer `{uri}`"))?;
-                out.other_files.push(path);
-                data
-            }
-        };
-        buffers.push(data);
-    }
+    let (buffers, other_files) = load_buffers(&doc, bin, file, read)?;
+    out.other_files = other_files;
     let g = Gltf { doc: &doc, buffers };
     let logical = LogicalPath::of_source(file)
         .map_err(|e| format!("the file has no valid logical path: {e}"))?;
@@ -88,154 +66,6 @@ pub fn import(
     out.colored = importer.run(&mut out.mesh)?;
     out.sub_assets = materials.sub_assets;
     Ok(out)
-}
-
-/// The JSON and binary chunks of a GLB file.
-fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), String> {
-    let word = |at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-    };
-    if word(4) != Some(2) {
-        return Err("not a version 2 GLB file".into());
-    }
-    let (mut json, mut bin, mut at) = (None, None, 12);
-    while let (Some(len), Some(kind)) = (word(at), word(at + 4)) {
-        let start = at + 8;
-        let chunk = bytes
-            .get(start..start + len as usize)
-            .ok_or("a GLB chunk runs past the file's end")?;
-        match kind {
-            0x4E4F_534A => json = json.or(Some(chunk)),
-            0x004E_4942 => bin = bin.or(Some(chunk)),
-            _ => {}
-        }
-        at = start + len as usize;
-    }
-    Ok((json.ok_or("the GLB file has no JSON chunk")?, bin))
-}
-
-fn array<'a>(v: &'a Value, key: &str) -> &'a [Value] {
-    v.get(key)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
-}
-
-fn index(v: &Value, key: &str) -> Option<usize> {
-    v.get(key).and_then(Value::as_u64).map(|i| i as usize)
-}
-
-fn floats<const N: usize>(v: &Value, key: &str, default: [f32; N]) -> [f32; N] {
-    let mut out = default;
-    if let Some(a) = v.get(key).and_then(Value::as_array) {
-        for (o, x) in out.iter_mut().zip(a) {
-            *o = x.as_f64().unwrap_or(0.0) as f32;
-        }
-    }
-    out
-}
-
-fn name(v: &Value) -> &str {
-    v.get("name").and_then(Value::as_str).unwrap_or("")
-}
-
-struct Gltf<'a> {
-    doc: &'a Value,
-    buffers: Vec<Vec<u8>>,
-}
-
-impl Gltf<'_> {
-    /// An accessor's values, flattened, with its number of components per element.
-    /// Normalized integers come back in [0, 1] or [-1, 1].
-    fn accessor(&self, i: usize) -> Result<(Vec<f64>, usize), String> {
-        let a = array(self.doc, "accessors")
-            .get(i)
-            .ok_or_else(|| format!("accessor {i} doesn't exist"))?;
-        if a.get("sparse").is_some() {
-            return Err(format!("accessor {i} is sparse, which isn't supported"));
-        }
-        let count = index(a, "count").unwrap_or(0);
-        let comps = match a.get("type").and_then(Value::as_str) {
-            Some("SCALAR") => 1,
-            Some("VEC2") => 2,
-            Some("VEC3") => 3,
-            Some("VEC4") => 4,
-            Some("MAT4") => 16,
-            other => return Err(format!("accessor {i} has an unsupported type {other:?}")),
-        };
-        let ctype = a.get("componentType").and_then(Value::as_u64).unwrap_or(0);
-        let size = match ctype {
-            5120 | 5121 => 1,
-            5122 | 5123 => 2,
-            5125 | 5126 => 4,
-            other => {
-                return Err(format!(
-                    "accessor {i} has an unknown component type {other}"
-                ));
-            }
-        };
-        let normalized = a.get("normalized").and_then(Value::as_bool) == Some(true);
-        let Some(view_i) = index(a, "bufferView") else {
-            return Ok((vec![0.0; count * comps], comps));
-        };
-        let view = array(self.doc, "bufferViews")
-            .get(view_i)
-            .ok_or_else(|| format!("buffer view {view_i} doesn't exist"))?;
-        let buffer = index(view, "buffer")
-            .and_then(|b| self.buffers.get(b))
-            .ok_or_else(|| format!("buffer view {view_i} names no buffer"))?;
-        let start = index(view, "byteOffset").unwrap_or(0) + index(a, "byteOffset").unwrap_or(0);
-        let stride = index(view, "byteStride").unwrap_or(comps * size);
-        let mut values = Vec::with_capacity(count * comps);
-        for e in 0..count {
-            for c in 0..comps {
-                let at = start + e * stride + c * size;
-                let b = buffer
-                    .get(at..at + size)
-                    .ok_or_else(|| format!("accessor {i} runs past its buffer"))?;
-                let x = match ctype {
-                    5120 => f64::from(b[0] as i8),
-                    5121 => f64::from(b[0]),
-                    5122 => f64::from(i16::from_le_bytes([b[0], b[1]])),
-                    5123 => f64::from(u16::from_le_bytes([b[0], b[1]])),
-                    5125 => f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-                    _ => f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-                };
-                values.push(match (normalized, ctype) {
-                    (true, 5120) => (x / 127.0).max(-1.0),
-                    (true, 5121) => x / 255.0,
-                    (true, 5122) => (x / 32767.0).max(-1.0),
-                    (true, 5123) => x / 65535.0,
-                    _ => x,
-                });
-            }
-        }
-        Ok((values, comps))
-    }
-
-    /// A glTF node's local transform, which may have any scale.
-    fn local(&self, node: usize) -> Mat4 {
-        let n = &array(self.doc, "nodes")[node];
-        if n.get("matrix").is_some() {
-            return Mat4::from_cols_array(&floats(n, "matrix", Mat4::IDENTITY.to_cols_array()));
-        }
-        let [x, y, z, w] = floats(n, "rotation", [0.0, 0.0, 0.0, 1.0]);
-        Mat4::from_scale_rotation_translation(
-            Vec3::from(floats(n, "scale", [1.0; 3])),
-            Quat::from_xyzw(x, y, z, w).normalize(),
-            Vec3::from(floats(n, "translation", [0.0; 3])),
-        )
-    }
-}
-
-/// A node's authored level of detail from a name ending in `_lod<n>`, any case: the name
-/// before it and n.
-fn lod_suffix(name: &str) -> Option<(&str, usize)> {
-    let at = name.to_ascii_lowercase().rfind("_lod")?;
-    let digits = &name[at + 4..];
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some((&name[..at], digits.parse().ok()?))
 }
 
 struct Importer<'a, 'w> {
@@ -259,30 +89,8 @@ struct Importer<'a, 'w> {
 
 impl<'a, 'w> Importer<'a, 'w> {
     fn new(g: &'a Gltf<'a>, warnings: &'w mut Vec<String>) -> Result<Self, String> {
-        let nodes = array(g.doc, "nodes");
-        let mut parents = vec![None; nodes.len()];
-        for (p, n) in nodes.iter().enumerate() {
-            for c in array(n, "children") {
-                let c = c.as_u64().map(|c| c as usize).filter(|&c| c < nodes.len());
-                let c = c.ok_or_else(|| format!("node {p} has a child that doesn't exist"))?;
-                if parents[c].replace(p).is_some() {
-                    return Err(format!("node {c} has two parents"));
-                }
-            }
-        }
-        let mut world = vec![Mat4::IDENTITY; nodes.len()];
-        for i in 0..nodes.len() {
-            let (mut m, mut at, mut depth) = (g.local(i), parents[i], 0);
-            while let Some(p) = at {
-                depth += 1;
-                if depth > nodes.len() {
-                    return Err("the node hierarchy has a cycle".into());
-                }
-                m = g.local(p) * m;
-                at = parents[p];
-            }
-            world[i] = m;
-        }
+        let parents = g.parents()?;
+        let world = g.world(&parents)?;
         let mut importer = Self {
             g,
             warnings,
@@ -345,34 +153,18 @@ impl<'a, 'w> Importer<'a, 'w> {
 
     /// Imports the mesh and returns, per primitive, whether its source has vertex colors.
     fn run(mut self, mesh: &mut MeshData) -> Result<Vec<bool>, String> {
-        let doc = self.g.doc;
-        let nodes = array(doc, "nodes");
-        let roots: Vec<usize> =
-            match index(doc, "scene").or_else(|| (!array(doc, "scenes").is_empty()).then_some(0)) {
-                Some(s) => array(
-                    array(doc, "scenes")
-                        .get(s)
-                        .ok_or("its scene doesn't exist")?,
-                    "nodes",
-                )
-                .iter()
-                .filter_map(Value::as_u64)
-                .map(|n| n as usize)
-                .filter(|&n| n < nodes.len())
-                .collect(),
-                None => (0..nodes.len())
-                    .filter(|&n| self.parents[n].is_none())
-                    .collect(),
-            };
+        let nodes = array(self.g.doc, "nodes");
+        let roots = self.g.roots(&self.parents)?;
         self.find_skin(&roots)?;
         // Depth first, parents before children; a coarser level's subtree joins its level 0.
         let mut stack: Vec<(usize, Option<u32>, Vec3)> =
             roots.iter().rev().map(|&n| (n, None, Vec3::ONE)).collect();
         while let Some((gi, parent, parent_bake)) = stack.pop() {
-            if self.coarser.contains_key(&gi) {
+            let node = &nodes[gi];
+            // Collision nodes, and what hangs below them, are never drawn (ENG-PHYS-040).
+            if self.coarser.contains_key(&gi) || collision_prefix(name(node)).is_some() {
                 continue;
             }
-            let node = &nodes[gi];
             let (scale, rotation, translation) = self.g.local(gi).to_scale_rotation_translation();
             let largest = scale.abs().max_element();
             let uniform = (scale - Vec3::splat(scale.x)).abs().max_element()
@@ -857,51 +649,4 @@ fn bounds_and_density(mesh: &mut MeshData) {
     } else {
         0.0
     };
-}
-
-fn percent_decode(uri: &str) -> String {
-    let b = uri.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = b
-            .get(i + 1..i + 3)
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (b[i], hex) {
-            (b'%', Some(x)) => {
-                out.push(x);
-                i += 3;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Decodes standard base64, ignoring padding.
-fn base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0);
-    for c in text.bytes().filter(|&c| c != b'=') {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
 }

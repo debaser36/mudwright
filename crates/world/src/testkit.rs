@@ -55,6 +55,7 @@ fn test_kind(name: &str, placeholder: bool) -> AssetKind {
             Ok(Arc::new(bytes) as mudwright_assets::Value)
         })),
         placeholder,
+        adds_to: None,
     }
 }
 

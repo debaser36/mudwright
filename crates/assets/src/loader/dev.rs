@@ -147,14 +147,15 @@ impl Assets {
                 cooked: None,
             },
         );
-        // The kind is known from the source file's extension before any cook, so an asset
-        // that fails to cook uses the kind's placeholder, as in every build.
+        // The kind is known from the source file's extension and the sub-asset's name before
+        // any cook, so an asset that fails to cook uses the kind's placeholder, as in every
+        // build.
         let placeholder = self
             .dev
             .as_ref()
             .and_then(|d| d.files.get(&asset.path().id()))
             .and_then(|f| f.extension().and_then(|e| e.to_str()))
-            .and_then(|e| self.kinds.for_extension(e))
+            .and_then(|e| self.kinds.of_asset(e, asset.sub_asset()))
             .is_some_and(|k| k.placeholder);
         if let Some(slot) = self.slots.get_mut(&id) {
             slot.placeholder = placeholder;

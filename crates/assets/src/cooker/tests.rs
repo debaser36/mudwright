@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
-use crate::kinds::{CookOutput, CookedPart};
+use crate::kinds::{AddsTo, CookOutput};
 
 struct Dir(PathBuf);
 
@@ -43,6 +43,7 @@ fn kinds() -> KindRegistry {
         cook: Box::new(|_, _| Err("notes cook only inside other files".to_owned())),
         load: None,
         placeholder: false,
+        adds_to: None,
     });
     kinds
 }
@@ -108,6 +109,7 @@ fn kinds_texture() -> AssetKind {
         }),
         load: None,
         placeholder: true,
+        adds_to: None,
     }
 }
 
@@ -495,4 +497,87 @@ fn a_sub_asset_can_have_another_kind() {
         "{:?}",
         report.errors
     );
+}
+
+/// A kind that adds an `outline` sub-asset to `tex` files: their text in upper case, with
+/// its own setting.
+fn outline_kind(version: u32) -> AssetKind {
+    AssetKind {
+        name: "test_outline".to_owned(),
+        extensions: Vec::new(),
+        cook_version: version,
+        settings: [("outline_width".to_owned(), toml::Value::Integer(2))]
+            .into_iter()
+            .collect(),
+        cook: Box::new(|input, _| {
+            let width = input.settings["outline_width"].as_integer().unwrap_or(0);
+            let text = String::from_utf8_lossy(input.bytes).to_uppercase();
+            Ok(CookOutput {
+                assets: vec![CookedPart {
+                    sub_asset: None,
+                    parts: vec![format!("{text} {width}").into_bytes()],
+                    references: Vec::new(),
+                    kind: None,
+                }],
+                other_files: Vec::new(),
+                warnings: vec!["outlined".to_owned()],
+            })
+        }),
+        load: None,
+        placeholder: false,
+        adds_to: Some(AddsTo {
+            extensions: vec!["tex".to_owned()],
+            sub_asset: "outline".to_owned(),
+        }),
+    }
+}
+
+#[test]
+fn a_kind_adds_its_sub_asset_to_another_kinds_files_and_joins_their_cache_key() {
+    let src = Dir::new();
+    src.write("models/crate.tex", "crate\nsub Lid\n");
+    src.write("models/clash.tex", "clash\nsub Outline\n");
+    let cache = Dir::new();
+    let mut kinds = kinds();
+    kinds.register(outline_kind(1));
+    let outline = kinds.by_name("test_outline").unwrap().id();
+    // Before any cook, the sub-asset's name tells its kind, and with it the placeholder.
+    assert_eq!(
+        kinds.of_asset("tex", Some("outline")).unwrap().id(),
+        outline
+    );
+    assert_eq!(
+        kinds.of_asset("tex", Some("lid")).unwrap().name,
+        "test_texture"
+    );
+    assert_eq!(kinds.of_asset("tex", None).unwrap().name, "test_texture");
+
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    let report = cooker.cook_all();
+    let crate_ = &report.results[&LogicalPath::new("models/crate").unwrap()];
+    let added = crate_
+        .assets
+        .iter()
+        .find(|a| a.name == "models/crate#outline")
+        .unwrap();
+    assert_eq!(added.kind, outline);
+    assert_eq!(added.parts, vec![b"CRATE\nSUB LID\n 2".to_vec()]);
+    assert!(crate_.assets[0].sub_assets.contains(&added.id));
+    assert!(crate_.warnings.iter().any(|w| w.ends_with("outlined")));
+    // A sub-asset of the file's own with the same name is a clash.
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("models/clash.tex") && e.contains("outline")),
+        "{:?}",
+        report.errors
+    );
+    // The adding kind's cook version is part of the cache key.
+    assert_eq!(cooker.cook_all().cooked, 0);
+    let mut bumped = KindRegistry::new();
+    bumped.register(kinds_texture());
+    bumped.register(outline_kind(2));
+    let rerun = Cooker::new(&bumped, &src.0).with_cache(&cache.0).cook_all();
+    assert_eq!(rerun.cooked, 1);
 }

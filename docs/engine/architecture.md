@@ -70,6 +70,7 @@ flowchart TB
         assets[assets: file system, packages, streaming I/O]
         ecs[ecs]
         terrain[terrain: source format, cooked layout]
+        gltf[gltf: glTF reading for the importers]
         navigation[navigation: Recast and Detour wrapper]
     end
     subgraph L0[Layer 0]

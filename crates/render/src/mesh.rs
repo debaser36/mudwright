@@ -563,6 +563,7 @@ pub fn mesh_kind() -> AssetKind {
         cook,
         load: Some(load),
         placeholder: true,
+        adds_to: None,
     }
 }
 

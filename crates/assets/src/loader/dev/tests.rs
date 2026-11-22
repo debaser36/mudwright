@@ -77,6 +77,7 @@ fn kinds() -> Arc<KindRegistry> {
             }
         })),
         placeholder: true,
+        adds_to: None,
     });
     Arc::new(kinds)
 }

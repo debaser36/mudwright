@@ -81,6 +81,20 @@ pub struct AssetKind {
     /// Whether the kind has a placeholder, which its owning subsystem uses for a failed
     /// asset (ENG-ASSET, Failure handling).
     pub placeholder: bool,
+    /// For a kind that also cooks from files of other kinds: which, and the sub-asset it adds
+    /// to each. Its cook function gets those files and returns that sub-asset as its one
+    /// file-level asset.
+    pub adds_to: Option<AddsTo>,
+}
+
+/// The files a kind adds a sub-asset to, such as a glTF file's collision (ENG-PHYS,
+/// Collision shapes), and the sub-asset's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddsTo {
+    /// The files' extensions, without the dot; other kinds cook them.
+    pub extensions: Vec<String>,
+    /// The sub-asset's name, normalized (ENG-ASSET, Asset identity).
+    pub sub_asset: String,
 }
 
 impl std::fmt::Debug for AssetKind {
@@ -125,7 +139,42 @@ impl KindRegistry {
                 "extension `{ext}` registered by two asset kinds"
             );
         }
+        if let Some(adds) = &kind.adds_to {
+            for ext in &adds.extensions {
+                assert!(
+                    self.adding_to(ext).all(|k| k
+                        .adds_to
+                        .as_ref()
+                        .is_none_or(|a| a.sub_asset != adds.sub_asset)),
+                    "two asset kinds add `{}` to `{ext}` files",
+                    adds.sub_asset
+                );
+            }
+        }
         self.kinds.push(kind);
+    }
+
+    /// The kinds that add a sub-asset to files with this extension, in registration order.
+    pub fn adding_to<'s, 'e>(
+        &'s self,
+        ext: &'e str,
+    ) -> impl Iterator<Item = &'s AssetKind> + use<'s, 'e> {
+        self.kinds.iter().filter(move |k| {
+            k.adds_to
+                .as_ref()
+                .is_some_and(|a| a.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+        })
+    }
+
+    /// The kind of an asset from its file's extension and its sub-asset name, before any
+    /// cook: a kind that adds that sub-asset, else the file's kind.
+    pub fn of_asset(&self, ext: &str, sub_asset: Option<&str>) -> Option<&AssetKind> {
+        sub_asset
+            .and_then(|name| {
+                self.adding_to(ext)
+                    .find(|k| k.adds_to.as_ref().is_some_and(|a| a.sub_asset == name))
+            })
+            .or_else(|| self.for_extension(ext))
     }
 
     /// The kind with this ID.

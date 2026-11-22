@@ -624,13 +624,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mudwright-gltf"
+version = "0.1.0"
+dependencies = [
+ "mudwright-core",
+ "serde_json",
+]
+
+[[package]]
 name = "mudwright-physics"
 version = "0.1.0"
 dependencies = [
+ "meshopt-pure",
  "mudwright-assets",
  "mudwright-core",
+ "mudwright-gltf",
  "parry3d",
  "rapier3d",
+ "serde_json",
 ]
 
 [[package]]
@@ -651,6 +662,7 @@ dependencies = [
  "meshopt-pure",
  "mudwright-assets",
  "mudwright-core",
+ "mudwright-gltf",
  "mudwright-platform",
  "png",
  "serde_json",

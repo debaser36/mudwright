@@ -12,8 +12,13 @@ layer = 2
 [dependencies]
 mudwright-core.workspace = true
 mudwright-assets.workspace = true
+mudwright-gltf.workspace = true
+meshopt-pure.workspace = true
 rapier3d.workspace = true
 parry3d.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

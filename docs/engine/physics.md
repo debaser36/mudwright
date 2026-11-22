@@ -82,16 +82,16 @@ Ragdolls are not specified here. The design keeps them possible: the library cho
 
 ### Collision shapes
 
-Collision comes from the same glTF files as render meshes. The cooker turns each into a **collision asset**, an asset kind that physics registers (ENG-ASSET, Asset kinds), and the asset has no placeholder (ENG-ASSET, Failure handling).
+Collision comes from the same glTF files as render meshes. The cooker turns each into a **collision asset**, an asset kind that physics registers (ENG-ASSET, Asset kinds), and the asset has no placeholder (ENG-ASSET, Failure handling). It is the sub-asset `collision` of its file, such as `models/rock#collision`, so whatever names a mesh file also has its collision.
 
 - **Authored**: a glTF file may contain collision meshes, marked by name prefix: `UCX_` for a convex hull, `UTM_` for a triangle mesh. When it has any, they are the collision and the render mesh is ignored for collision.
-- **Generated**: without authored collision, the cooker generates it from the render mesh: a triangle mesh for scenery and other static or kinematic bodies, and a convex hull for loose objects.
+- **Generated**: without authored collision, the cooker generates it from the render mesh: a triangle mesh for scenery and other static or kinematic bodies, and a convex hull for loose objects. The asset holds both, and a body takes the one its kind needs.
 
 A collider takes the uniform scale of its entity's or scenery item's world transform when it is created, and a later change of that scale recreates it. A primitive (see below) is the bounding box, sphere, or capsule of its node's mesh, in the node's space. A file may mix `UTM_` and `UCX_` nodes only where it is used for a static or kinematic body.
 
 Asset packs therefore collide without extra work, and an author who needs a simpler shape, such as a fence that shouldn't snag characters on every plank, adds one to the file.
 
-Collision meshes are never drawn: the cooker leaves every prefixed node out of the render mesh asset (ENG-REN, Asset kinds). Several `UCX_` hulls in one file form one compound shape. A dynamic body can't use a triangle mesh, so a `UTM_` mesh in an asset used as a loose object is invalid content, reported at cook time. A triangle mesh has no inside either, so a trigger or water body whose shape is a collision asset needs convex hulls or primitives. An asset without them used as such a volume is invalid content too.
+Collision meshes are never drawn: the cooker leaves every prefixed node out of the render mesh asset (ENG-REN, Asset kinds), and a prefixed node's children are neither drawn nor collision. Several `UCX_` hulls in one file form one compound shape. A dynamic body can't use a triangle mesh, so a `UTM_` mesh in an asset used as a loose object is invalid content, reported at cook time. A triangle mesh has no inside either, so a trigger or water body whose shape is a collision asset needs convex hulls or primitives. An asset without them used as such a volume is invalid content too.
 
 The prefixes follow Unreal's convention, so assets exported for Unreal work unchanged. Primitive prefixes (`UBX_` for boxes, `USP_` for spheres, `UCP_` for capsules) are accepted too. A generated triangle mesh is the full-detail render mesh, simplified with meshoptimizer to a Hausdorff distance of at most 2 cm from it. Simplification may close gaps narrower than that, which no character fits through anyway. A loose object's convex hull has at most 64 vertices.
 

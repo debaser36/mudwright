@@ -56,6 +56,7 @@ fn asset_kinds() -> AssetKinds {
                 Ok(Arc::new(bytes) as mudwright_assets::Value)
             })),
             placeholder,
+            adds_to: None,
         });
     }
     kinds

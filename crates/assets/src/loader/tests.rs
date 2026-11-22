@@ -44,6 +44,7 @@ fn kinds(loads: Arc<AtomicUsize>) -> KindRegistry {
                 Ok(Arc::new(bytes) as Value)
             })),
             placeholder,
+            adds_to: None,
         });
     }
     kinds

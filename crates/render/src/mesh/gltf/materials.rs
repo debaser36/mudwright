@@ -12,9 +12,8 @@ use std::path::{Component, Path, PathBuf};
 
 use mudwright_assets::{AssetRef, CookedPart, LogicalPath, normalize_name};
 use mudwright_core::math::{Vec3, Vec4};
-use serde_json::Value;
+use mudwright_gltf::{Gltf, Value, array, base64, floats, index, name, percent_decode};
 
-use super::{Gltf, array, base64, floats, index, name, percent_decode};
 use crate::material::{AlphaMode, MATERIAL_KIND, Material, MaterialAsset, TextureSlot};
 use crate::texture::{DEFAULT_MAX_SIZE, TEXTURE_KIND, TextureUsage, texture_parts};
 

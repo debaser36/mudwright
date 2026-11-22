@@ -796,4 +796,39 @@ fn a_vegetation_mesh_sways_by_its_vertex_colors_or_else_by_height() {
     );
 }
 
+/// A crate mesh, with collision nodes beside it and below it if `collision`.
+fn crate_with_collision(collision: bool) -> Builder {
+    let mut b = Builder::new();
+    let (p, i) = cube();
+    let mut children = Vec::new();
+    if collision {
+        let prim = b.primitive(&p, &i);
+        let mesh = b.mesh("lid", vec![prim]);
+        children.push(b.node(json!({"name": "UBX_lid", "mesh": mesh}), false));
+        for name in ["UCX_crate", "UTM_crate_floor"] {
+            let prim = b.primitive(&p, &i);
+            let mesh = b.mesh(name, vec![prim]);
+            let node = json!({"name": name, "mesh": mesh, "translation": [0.0, 1.0, 0.0]});
+            b.node(node, true);
+        }
+    }
+    let prim = b.primitive(&p, &i);
+    let mesh = b.mesh("crate", vec![prim]);
+    b.node(
+        json!({"name": "crate", "mesh": mesh, "children": children}),
+        true,
+    );
+    b
+}
+
+// req: ENG-PHYS-040
+#[test]
+fn collision_nodes_cook_to_none_of_the_drawn_mesh() {
+    let with = crate_with_collision(true).import().unwrap();
+    let without = crate_with_collision(false).import().unwrap();
+    assert_eq!(with.mesh.encode(), without.mesh.encode());
+    assert_eq!(with.warnings, without.warnings);
+    assert_eq!(with.mesh.nodes.len(), 1);
+}
+
 mod materials;

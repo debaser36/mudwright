@@ -10,7 +10,7 @@ use crate::identity::{
     AssetId, AssetRef, CookedFile, LogicalPath, check_references, check_sources, normalize_name,
     sub_asset_names,
 };
-use crate::kinds::{AssetKind, CookInput, KindRegistry, Setting};
+use crate::kinds::{AssetKind, CookInput, CookedPart, KindRegistry, Setting};
 use crate::package::{CookedAsset, FORMAT_VERSION, Package, write_package};
 use crate::rules::{RULES_FILE, RuleSet, parse_rules};
 
@@ -202,19 +202,29 @@ impl<'a> Cooker<'a> {
         std::fs::read(self.root.join(file)).ok()
     }
 
-    /// The cache key of a file's inputs (ENG-ASSET-040).
+    /// The kinds that add a sub-asset to this file.
+    fn adding(&self, file: &Path) -> Vec<&AssetKind> {
+        let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+        self.kinds.adding_to(ext).collect()
+    }
+
+    /// The cache key of a file's inputs (ENG-ASSET-040): its kind's and the adding kinds'
+    /// cook versions among them.
     fn key(
         &self,
         kind: &AssetKind,
+        file: &Path,
         bytes: &[u8],
         settings: &BTreeMap<String, Setting>,
         other_files: &[PathBuf],
     ) -> u64 {
         let mut input = Vec::new();
         input.extend_from_slice(&self.format_version.to_le_bytes());
-        input.extend_from_slice(kind.name.as_bytes());
-        input.push(0);
-        input.extend_from_slice(&kind.cook_version.to_le_bytes());
+        for k in std::iter::once(kind).chain(self.adding(file)) {
+            input.extend_from_slice(k.name.as_bytes());
+            input.push(0);
+            input.extend_from_slice(&k.cook_version.to_le_bytes());
+        }
         for (k, v) in settings {
             input.extend_from_slice(format!("{k}={v};").as_bytes());
         }
@@ -243,22 +253,52 @@ impl<'a> Cooker<'a> {
         let bytes = self
             .read(file)
             .ok_or_else(|| format!("{}: can't read the file", shown(file)))?;
-        let settings = rules.resolve(file, &kind.settings);
+        // The adding kinds' settings join the file's, which keeps its own where both name one.
+        let adding = self.adding(file);
+        let mut defaults = kind.settings.clone();
+        for k in &adding {
+            for (name, value) in &k.settings {
+                defaults
+                    .entry(name.clone())
+                    .or_insert_with(|| value.clone());
+            }
+        }
+        let settings = rules.resolve(file, &defaults);
         if let Some(cache) = &self.cache
             && let Some(result) = self.cached(cache, kind, file, path, &bytes, &settings)
         {
             return Ok((result, false));
         }
         let reader = |p: &Path| self.read(p);
-        let output = (kind.cook)(
-            &CookInput {
-                bytes: &bytes,
-                file,
-                settings: &settings,
-            },
-            &reader,
-        )
-        .map_err(|e| format!("{}: {e}", shown(file)))?;
+        let input = CookInput {
+            bytes: &bytes,
+            file,
+            settings: &settings,
+        };
+        let mut output =
+            (kind.cook)(&input, &reader).map_err(|e| format!("{}: {e}", shown(file)))?;
+        for k in adding {
+            let added = (k.cook)(&input, &reader).map_err(|e| format!("{}: {e}", shown(file)))?;
+            let (Some(adds), [part]) = (&k.adds_to, added.assets.as_slice()) else {
+                return Err(format!(
+                    "{}: the `{}` kind's cook gave {} assets in place of one",
+                    shown(file),
+                    k.name,
+                    added.assets.len()
+                ));
+            };
+            output.assets.push(CookedPart {
+                sub_asset: Some(adds.sub_asset.clone()),
+                kind: Some(k.name.clone()),
+                ..part.clone()
+            });
+            for other in added.other_files {
+                if !output.other_files.contains(&other) {
+                    output.other_files.push(other);
+                }
+            }
+            output.warnings.extend(added.warnings);
+        }
         let raw_names: Vec<&str> = output
             .assets
             .iter()
@@ -331,7 +371,7 @@ impl<'a> Cooker<'a> {
         settings: &BTreeMap<String, Setting>,
         result: &CookResult,
     ) {
-        let key = self.key(kind, bytes, settings, &result.other_files);
+        let key = self.key(kind, &result.file, bytes, settings, &result.other_files);
         let dir = cache.join("cook");
         if std::fs::create_dir_all(&dir).is_err() {
             return;
@@ -381,7 +421,7 @@ impl<'a> Cooker<'a> {
                 _ => {}
             }
         }
-        let key = self.key(kind, bytes, settings, &other_files);
+        let key = self.key(kind, file, bytes, settings, &other_files);
         if stored_key != Some(key) {
             return None;
         }

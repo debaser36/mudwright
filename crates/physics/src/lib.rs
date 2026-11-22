@@ -3,9 +3,13 @@
 //! platforms. It
 //! builds on rapier3d, and no rapier or parry type appears in its public API (ADR-0019). It
 //! doesn't depend on the ECS; the world layer connects it to components (ENG-PHYS, Physics
-//! crate and the world layer).
+//! crate and the world layer). It registers the collision asset kind (ENG-PHYS, Collision
+//! shapes).
+
+#![forbid(clippy::unwrap_used, clippy::expect_used)]
 
 mod character;
+mod collision;
 mod layers;
 mod platform;
 mod shape;
@@ -15,6 +19,10 @@ mod world;
 pub use character::{
     CharacterDesc, CharacterSettings, CharacterState, Ground, Landing, MAX_PUSH_OUT_SPEED,
     MovementIntent, MovementMode,
+};
+pub use collision::{
+    COLLISION_KIND, COLLISION_SUB_ASSET, CollisionAsset, MAX_HULL_VERTICES, SIMPLIFY_ERROR,
+    collision_kind,
 };
 pub use layers::{Layer, LayerError, LayerMask, Layers, MAX_LAYERS};
 pub use platform::{BlockedMode, Crushed};

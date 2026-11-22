@@ -1664,20 +1664,27 @@ mod saves {
         SaveStore::new(&dir.0, build(), 3).list().len()
     }
 
-    /// The GPU fails in the harness's current state; returns the files written by then.
-    fn lose_device(h: &mut Harness, dir: &Dir) -> usize {
-        let exit = h
-            .session
-            .borrow_mut()
-            .gpu_failed(&device_lost(), &h.runner.states);
+    /// What render reports for a failed GPU allocation other than for a texture detail part.
+    fn out_of_memory() -> String {
+        mudwright_render::GpuFailure::OutOfMemory("test hook".to_owned()).to_string()
+    }
+
+    /// The GPU fails with `problem` in the harness's current state; returns the slots of the
+    /// saves written by then.
+    fn fail_gpu(h: &mut Harness, problem: &str) -> Vec<Slot> {
+        let exit = h.session.borrow_mut().gpu_failed(problem, &h.runner.states);
         assert_eq!(exit.target(), Target::State(StateId::EXIT));
-        settle_writes(h);
-        save_count(dir)
+        let outcomes = settle_writes(h);
+        outcomes
+            .into_iter()
+            .filter(|o| o.result.is_ok())
+            .map(|o| o.slot)
+            .collect()
     }
 
     // req: ENG-REN-034
     #[test]
-    fn a_lost_device_in_play_writes_an_autosave_of_that_moment() {
+    fn a_gpu_failure_in_play_writes_an_autosave_of_that_moment() {
         let dir = Dir::new();
         let mut h = Harness::new(&content(), 0.0, &[], &[]);
         enable(&h, &dir);
@@ -1718,23 +1725,29 @@ mod saves {
         h.until(StateId::MAIN_MENU, 200);
         load(&mut h, &path);
         assert_eq!(h.session.borrow().focus_position(), at);
-        // Paused entered from Play writes one too.
+        // A failed allocation in Play writes one too, and either failure in Paused entered
+        // from Play.
+        assert_eq!(fail_gpu(&mut h, &out_of_memory()), [Slot::Auto]);
         h.runner.request(Request::to(StateId::PAUSED, "test").0);
         h.frame();
         assert_eq!(h.state(), StateId::PAUSED);
-        let before = save_count(&dir);
-        assert_eq!(lose_device(&mut h, &dir), before + 1);
+        for problem in [device_lost(), out_of_memory()] {
+            assert_eq!(fail_gpu(&mut h, &problem), [Slot::Auto]);
+        }
     }
 
     // req: ENG-REN-034
     #[test]
-    fn a_lost_device_outside_play_writes_no_save() {
+    fn a_gpu_failure_outside_play_writes_no_save() {
         let dir = Dir::new();
         // Main menu.
         let mut h = Harness::with_read_delay(&content(), 0.0, &[], &[], Duration::from_millis(30));
         enable(&h, &dir);
         assert_eq!(h.state(), StateId::MAIN_MENU);
-        assert_eq!(lose_device(&mut h, &dir), 0);
+        for problem in [device_lost(), out_of_memory()] {
+            assert!(fail_gpu(&mut h, &problem).is_empty());
+        }
+        assert_eq!(save_count(&dir), 0);
         // Loading.
         h.runner.request(
             Request::to(StateId::LOADING, "test")
@@ -1881,6 +1894,14 @@ mod exit_with_saves {
     // req: ENG-REN-069, ENG-ARCH-027
     #[test]
     fn a_lost_device_shows_the_problem_and_exits_non_zero() {
+        // The panic hook writes crash reports, as the app installs it; nextest runs each test
+        // in a process of its own, so the global hook reaches no other test.
+        let reports = Dir::new();
+        let sink = mudwright_core::LogSink::start(mudwright_core::LogConfig::new(
+            reports.0.join("log"),
+            false,
+        ));
+        mudwright_core::crash::install_panic_hook(sink, &reports.0);
         let problem = mudwright_render::GpuFailure::DeviceLost("test hook".to_owned()).to_string();
         // In Play, after the autosave is written; and in the main menu.
         let dir = Dir::new();
@@ -1901,6 +1922,14 @@ mod exit_with_saves {
             assert!(matches!(steps.last(), Some(ExitStep::Done(c)) if *c != 0));
             assert_ne!(exit.exit_code(), 0);
         }
+        let written: Vec<_> = std::fs::read_dir(&reports.0)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains("panic"))
+            .map(|e| e.file_name())
+            .collect();
+        let _ = std::panic::take_hook();
+        assert!(written.is_empty(), "crash reports: {written:?}");
     }
 
     fn game(dir: &Dir) -> Harness {

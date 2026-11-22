@@ -184,17 +184,24 @@ fn the_neutral_grading_table_changes_nothing() {
     assert_no_gpu_errors(&gpu);
 }
 
-// The test game's settings are the graphics settings, so neither shows among them; distance
-// fog hiding an object is checked in crate::sky::pass.
+// The test game's settings are the graphics settings, listed below without tone mapping or fog;
+// distance fog hiding an object is checked in crate::sky::pass.
 // req: ENG-REN-070
 #[test]
 #[ignore = "device: GPU"]
 fn tone_mapping_draws_ten_times_white_below_full_white() {
-    let debug = format!("{:?}", GraphicsSettings::default()).to_lowercase();
-    assert!(
-        !debug.contains("tone") && !debug.contains("fog"),
-        "neither tone mapping nor distance fog is a graphics setting"
-    );
+    // The settings table's fields, and only these: a new setting fails to compile here.
+    let GraphicsSettings {
+        render_scale: _,
+        anti_aliasing: _,
+        shadow_cascades: _,
+        shadowed_local_lights: _,
+        ssao: _,
+        bloom: _,
+        texture_quality: _,
+        draw_distance: _,
+        vsync: _,
+    } = GraphicsSettings::default();
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);
     passes.fix_exposure(Some(1.0));

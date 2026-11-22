@@ -206,6 +206,7 @@ Systems are plain functions, `fn(&mut World, &mut Context)`, that run in a fixed
 
 - Every system is registered under a unique name. A duplicate system name is a bug and panics at startup, naming both registrations. The engine's systems use documented names, which form part of the engine's interface to games.
 - A game inserts each of its systems before or after a named system, engine or game, or at the end of a phase. A reference to a name that doesn't exist in that phase is a bug and panics at startup, naming both systems.
+- A game can remove a registered system by name during startup, to replace an engine system with its own. Removing a name that isn't registered is a bug and panics, naming it.
 - The resulting list is fixed when startup ends and logged at debug level, with each system's subsystem (see Per-phase timers), so the actual order can always be checked.
 
 The context gives a system its command buffer, its event readers, and the epoch of its last run (see Change detection).

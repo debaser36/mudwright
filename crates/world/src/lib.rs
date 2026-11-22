@@ -21,6 +21,7 @@ pub mod item_use;
 pub mod items;
 pub mod models;
 pub mod npc;
+pub mod physics;
 pub mod place;
 pub mod quest;
 pub mod regions;
@@ -83,10 +84,15 @@ pub use items::{
     Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
 };
 pub use models::{MODEL_PRIORITY, ModelAsset, Models, USER_CHECKS};
+pub use mudwright_physics::MovementIntent;
 pub use npc::{
     Candidate, Engaged, FullySimulated, Inert, Npc, RoutineState, SimSettings, SimState, Suspended,
     derived_now, disengage, engage, register_npc_components, register_npc_logic,
     register_simulation, select, select_engaged,
+};
+pub use physics::{
+    CharacterDefaults, Landed, MovementCamera, Physics, Player, PlayerActions, TickInput,
+    register_physics, register_player_movement,
 };
 pub use place::{
     BoundsSource, DEFAULT_LOAD_DISTANCE, DEFAULT_VIEW_DISTANCE, IdFn, NoBounds, PLACE_KIND,

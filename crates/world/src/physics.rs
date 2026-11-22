@@ -1,0 +1,330 @@
+//! The world layer's side of physics (ENG-PHYS, Physics crate and the world layer): the
+//! physics world as a resource, the capsules of characters and their sync with the ECS, the
+//! movement intent, and the player-movement system.
+
+use std::collections::BTreeMap;
+
+use mudwright_core::BudgetRow;
+use mudwright_core::math::{Quat, Vec3};
+use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Transform, With, World};
+use mudwright_physics::{
+    BodyId, CharacterDesc, CharacterSettings, MovementIntent, Owner, PhysicsWorld, Pose,
+};
+use mudwright_platform::{ActionId, InputSnapshot};
+
+use crate::npc::{FullySimulated, Inert, Npc};
+use crate::stream::Persistent;
+
+/// P1: creates and removes character capsules, copies transforms that code changed, and
+/// moves platforms toward their targets.
+pub const SYNC_IN: &str = "physics_sync_in";
+/// P3: each character controller moves its capsule by the character's movement intent.
+pub const CHARACTERS: &str = "physics_characters";
+/// P4: the solver advances loose objects and moving platforms by one tick.
+pub const STEP: &str = "physics_step";
+/// P6: the new transforms of characters are written to their components.
+pub const SYNC_OUT: &str = "physics_sync_out";
+/// The engine's player-movement system, which a game may remove and replace (ENG-PHYS-016).
+pub const PLAYER_MOVEMENT: &str = "player_movement";
+
+/// Marks the player's entity.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Player;
+
+/// The character settings a game sets at registration; without this resource, characters
+/// use the engine's defaults.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CharacterDefaults(pub CharacterSettings);
+
+/// A character touched ground after falling (ENG-PHYS, Character movement).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Landed {
+    /// The character.
+    pub entity: Entity,
+    /// Its downward speed at the start of the tick in which it touched ground, in m/s.
+    pub impact_speed: f32,
+}
+
+/// The physics world of the active region, and the capsules of the world's characters.
+pub struct Physics {
+    /// The physics world.
+    pub world: PhysicsWorld,
+    characters: BTreeMap<Entity, Capsule>,
+}
+
+/// A character's capsule, and the transform the last sync left on its entity.
+#[derive(Debug, Clone, Copy)]
+struct Capsule {
+    body: BodyId,
+    written: Transform,
+}
+
+impl Physics {
+    /// The physics world `world`, with no character capsules yet.
+    pub fn new(world: PhysicsWorld) -> Self {
+        Self {
+            world,
+            characters: BTreeMap::new(),
+        }
+    }
+
+    /// The body of the entity's capsule, if it has one.
+    pub fn capsule(&self, entity: Entity) -> Option<BodyId> {
+        self.characters.get(&entity).map(|c| c.body)
+    }
+
+    fn entity_of(&self, body: BodyId) -> Option<Entity> {
+        self.characters
+            .iter()
+            .find(|(_, c)| c.body == body)
+            .map(|(&e, _)| e)
+    }
+}
+
+/// Registers the world layer's physics components and the landing event.
+pub(crate) fn register_physics_components(world: &mut World) {
+    world.register_transient::<Player>("player");
+    world.register_transient::<MovementIntent>("movement_intent");
+    world.register_event::<Landed>("landed");
+}
+
+/// Puts `physics` in the world and registers the physics steps that exist so far, at the end
+/// of the tick phase: P1, P3, P4, and P6 (ENG-PHYS, Physics crate and the world layer). Game
+/// systems that decide movement go before [`SYNC_IN`].
+pub fn register_physics(world: &mut World, schedule: &mut ScheduleBuilder, physics: PhysicsWorld) {
+    world.insert_resource(Physics::new(physics));
+    schedule
+        .add(Phase::Tick, SYNC_IN, |world, _| sync_in(world))
+        .counts_toward(BudgetRow::Physics);
+    schedule
+        .add(Phase::Tick, CHARACTERS, |world, _| move_characters(world))
+        .counts_toward(BudgetRow::Physics);
+    schedule
+        .add(Phase::Tick, STEP, |world, _| {
+            if let Some(mut p) = world.try_resource_mut::<Physics>() {
+                p.world.step();
+            }
+        })
+        .counts_toward(BudgetRow::Physics);
+    schedule
+        .add(Phase::Tick, SYNC_OUT, |world, _| sync_out(world))
+        .counts_toward(BudgetRow::Physics);
+}
+
+/// Whether the entity is a character with a solid capsule: the player, or a fully simulated
+/// NPC that isn't inert (ENG-PHYS, Characters meeting characters).
+fn solid(world: &World, e: Entity) -> bool {
+    (world.has::<Player>(e) || world.has::<FullySimulated>(e)) && !world.has::<Inert>(e)
+}
+
+/// The characters that should have a capsule, with their persistent IDs and transforms.
+fn solid_characters(world: &World) -> BTreeMap<Entity, (u64, Transform)> {
+    let players = world
+        .query::<(Entity, &Persistent, &Transform, With<Player>)>()
+        .map(|(e, p, t, _)| (e, (p.0, *t)));
+    let npcs = world
+        .query::<(Entity, &Persistent, &Transform, With<Npc>)>()
+        .map(|(e, p, t, _)| (e, (p.0, *t)));
+    players
+        .chain(npcs)
+        .filter(|(e, _)| solid(world, *e))
+        .collect()
+}
+
+fn pose_of(t: &Transform) -> Pose {
+    Pose {
+        position: t.translation,
+        rotation: t.rotation,
+    }
+}
+
+/// P1, Sync in.
+fn sync_in(world: &mut World) {
+    let wanted = solid_characters(world);
+    let settings = world
+        .try_resource::<CharacterDefaults>()
+        .map(|d| d.0)
+        .unwrap_or_default();
+    let Some(mut guard) = world.try_resource_mut::<Physics>() else {
+        return;
+    };
+    let physics = &mut *guard;
+    // Capsules of characters that despawned, left full simulation, or became inert.
+    let gone: Vec<Entity> = physics
+        .characters
+        .keys()
+        .filter(|e| !wanted.contains_key(e))
+        .copied()
+        .collect();
+    for e in gone {
+        if let Some(c) = physics.characters.remove(&e) {
+            physics.world.remove_body(c.body);
+        }
+    }
+    // New capsules, in persistent ID order, and transforms that code changed since the last
+    // sync, such as a teleport.
+    let mut order: Vec<(u64, Entity, Transform)> =
+        wanted.into_iter().map(|(e, (id, t))| (id, e, t)).collect();
+    order.sort_unstable_by_key(|(id, ..)| *id);
+    for (id, e, t) in order {
+        match physics.characters.get_mut(&e) {
+            Some(c) => {
+                if c.written != t {
+                    physics.world.set_pose(c.body, pose_of(&t));
+                    c.written = t;
+                }
+            }
+            None => {
+                let body = physics.world.add_character(CharacterDesc {
+                    position: t.translation,
+                    settings,
+                    owner: Owner::Entity(e.to_bits()),
+                    persistent_id: id,
+                });
+                if t.rotation != Quat::IDENTITY {
+                    physics.world.set_pose(body, pose_of(&t));
+                }
+                physics.characters.insert(e, Capsule { body, written: t });
+            }
+        }
+    }
+    physics.world.move_platforms();
+}
+
+/// P3, Characters.
+fn move_characters(world: &mut World) {
+    let Some(mut physics) = world.try_resource_mut::<Physics>() else {
+        return;
+    };
+    let physics = &mut *physics;
+    for (&e, c) in &physics.characters {
+        let Some(mut intent) = world.get_mut::<MovementIntent>(e) else {
+            physics.world.set_intent(c.body, MovementIntent::default());
+            continue;
+        };
+        physics.world.set_intent(c.body, *intent);
+        // A jump is a request for one tick.
+        if intent.jump {
+            intent.jump = false;
+        }
+    }
+    physics.world.move_characters();
+    for landing in physics.world.take_landings() {
+        if let Some(entity) = physics.entity_of(landing.body) {
+            world.send_event(Landed {
+                entity,
+                impact_speed: landing.impact_speed,
+            });
+        }
+    }
+}
+
+/// P6, Sync out.
+fn sync_out(world: &mut World) {
+    let Some(mut physics) = world.try_resource_mut::<Physics>() else {
+        return;
+    };
+    let physics = &mut *physics;
+    for (&e, c) in &mut physics.characters {
+        let Some(pose) = physics.world.pose(c.body) else {
+            continue;
+        };
+        let Some(mut t) = world.get_mut::<Transform>(e) else {
+            continue;
+        };
+        if t.translation != pose.position || t.rotation != pose.rotation {
+            t.translation = pose.position;
+            t.rotation = pose.rotation;
+        }
+        c.written = *t;
+    }
+}
+
+/// The actions the player-movement system reads: a 2D move axis, and jump, crouch, and run
+/// buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerActions {
+    /// Moving: +Y forward, +X right, relative to the camera.
+    pub movement: ActionId,
+    /// Jumping, and swimming up while held.
+    pub jump: ActionId,
+    /// Crouching while held, and swimming down.
+    pub crouch: ActionId,
+    /// Each press toggles between walking and running.
+    pub run: ActionId,
+}
+
+/// The tick's input snapshot, which the main loop puts in before each tick.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TickInput(pub InputSnapshot);
+
+/// The rotation of the camera the player moves relative to, which the game's camera sets.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MovementCamera(pub Quat);
+
+/// Registers the engine's player-movement system, [`PLAYER_MOVEMENT`], at the end of the tick
+/// phase: it turns the actions into the player's movement intent, relative to the camera
+/// (ENG-PHYS, Physics crate and the world layer). Register it before [`register_physics`].
+pub fn register_player_movement(schedule: &mut ScheduleBuilder, actions: PlayerActions) {
+    let mut running = false;
+    schedule
+        .add(Phase::Tick, PLAYER_MOVEMENT, move |world, _| {
+            let Some(intent) = player_intent(world, &actions, &mut running) else {
+                return;
+            };
+            let players: Vec<Entity> = world.query::<(Entity, &Player)>().map(|(e, _)| e).collect();
+            for e in players {
+                world.insert(e, intent);
+            }
+        })
+        .counts_toward(BudgetRow::Physics);
+}
+
+/// The intent the tick's input asks for, toggling `running` on a press of run.
+fn player_intent(
+    world: &World,
+    actions: &PlayerActions,
+    running: &mut bool,
+) -> Option<MovementIntent> {
+    let input = world.try_resource::<TickInput>()?;
+    let input = &input.0;
+    if input.button(actions.run).presses % 2 == 1 {
+        *running = !*running;
+    }
+    let settings = world
+        .try_resource::<CharacterDefaults>()
+        .map(|d| d.0)
+        .unwrap_or_default();
+    let camera = world
+        .try_resource::<MovementCamera>()
+        .map_or(Quat::IDENTITY, |c| c.0);
+    let axis = input.axis2(actions.movement);
+    let forward = flat(camera * Vec3::NEG_Z).or_else(|| flat(camera * Vec3::Y))?;
+    let right = Vec3::new(-forward.z, 0.0, forward.x);
+    let mut direction = right * axis.x + forward * axis.y;
+    if direction.length() > 1.0 {
+        direction = direction.normalize();
+    }
+    let speed = if *running {
+        settings.running_speed
+    } else {
+        settings.walking_speed
+    };
+    let jump = input.button(actions.jump);
+    let crouch = input.button(actions.crouch);
+    Some(MovementIntent {
+        velocity: direction * speed,
+        vertical: f32::from(u8::from(jump.down)) - f32::from(u8::from(crouch.down)),
+        jump: jump.presses > 0,
+        crouch: crouch.down,
+    })
+}
+
+/// A direction's horizontal part, normalized; `None` if it points straight up or down.
+fn flat(v: Vec3) -> Option<Vec3> {
+    let h = Vec3::new(v.x, 0.0, v.z);
+    (h.length() > 1.0e-4).then(|| h.normalize())
+}
+
+#[cfg(test)]
+mod tests;

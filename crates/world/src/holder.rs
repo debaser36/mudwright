@@ -253,6 +253,7 @@ impl Streaming {
     pub fn spawn_player(&mut self, world: &mut World, id: u64, transform: Transform) -> Entity {
         let e = world.spawn();
         world.insert(e, Persistent(id));
+        world.insert(e, crate::physics::Player);
         world.insert(e, transform);
         world.teleport(e, transform);
         self.states.insert(id, EntityState::Live(e));

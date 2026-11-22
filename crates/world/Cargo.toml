@@ -23,6 +23,7 @@ twox-hash.workspace = true
 ruzstd.workspace = true
 mudwright-platform.workspace = true
 mudwright-render.workspace = true
+mudwright-physics.workspace = true
 
 [lints]
 workspace = true

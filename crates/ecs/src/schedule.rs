@@ -312,6 +312,19 @@ impl ScheduleBuilder {
         let last = self.registrations.len() - 1;
         SystemConfig(&mut self.registrations[last])
     }
+
+    /// Removes the system registered under `name`, so a game can replace an engine system
+    /// with its own (ENG-CORE, Systems and phases).
+    ///
+    /// # Panics
+    ///
+    /// If no system is registered under `name`.
+    pub fn remove(&mut self, name: &str) {
+        let Some(i) = self.registrations.iter().position(|r| r.name == name) else {
+            panic!("can't remove the system `{name}`: no system is registered under that name");
+        };
+        self.registrations.remove(i);
+    }
     /// Resolves every insertion and fixes each phase's system list, logging it at debug
     /// level, and gives every declared removal type of `world` its log and each declaring
     /// system a cursor. Runs when startup ends.
@@ -687,6 +700,23 @@ mod tests {
             "post-tick phase systems: e [other_gameplay], x [other_gameplay], \
              z [other_gameplay], y [other_gameplay]"
         );
+    }
+
+    #[test]
+    fn a_removed_system_never_runs_and_a_missing_one_panics() {
+        let mut b = ScheduleBuilder::new();
+        add(&mut b, Phase::Tick, "engine_e");
+        add(&mut b, Phase::Tick, "engine_f");
+        b.remove("engine_e");
+        add(&mut b, Phase::Tick, "engine_e");
+        let mut s = b.build(&mut World::new());
+        assert_eq!(names(&s, Phase::Tick), ["engine_f", "engine_e"]);
+        let mut w = world();
+        s.run_phase(&mut w, Phase::Tick);
+        assert_eq!(w.resource::<Ran>().0, ["engine_f", "engine_e"]);
+        let mut b = ScheduleBuilder::new();
+        let msg = panic_message(move || b.remove("missing_system"));
+        assert!(msg.contains("`missing_system`"), "{msg}");
     }
 
     // req: ENG-CORE-023

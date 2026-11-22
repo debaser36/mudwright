@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 /// How long after a frame's start the main thread waits for the present thread at most.
 pub const PRESENT_DEADLINE: Duration = Duration::from_millis(50);
 
+/// How long before [`PRESENT_DEADLINE`] the main thread stops its timed wait and spins: a
+/// timed wait wakes some ms late on Windows, past ENG-REN-025's bound.
+const SPIN_BEFORE_DEADLINE: Duration = Duration::from_millis(5);
+
 /// The number of output textures.
 pub const OUTPUT_TEXTURES: usize = 2;
 
@@ -139,12 +143,21 @@ impl Presenter {
                     waited: now - begin,
                 };
             }
-            state = self
-                .shared
-                .changed
-                .wait_timeout(state, deadline - now)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            let left = deadline - now;
+            if left > SPIN_BEFORE_DEADLINE {
+                state = self
+                    .shared
+                    .changed
+                    .wait_timeout(state, left - SPIN_BEFORE_DEADLINE)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            } else {
+                // Spins the last ms, so the frame ends at the deadline whatever the OS
+                // timer's resolution, as the platform's precise sleep does.
+                drop(state);
+                thread::yield_now();
+                state = self.shared.lock();
+            }
         }
         drop(state);
         // The present thread holds the previous frame's texture, so the other one is free.

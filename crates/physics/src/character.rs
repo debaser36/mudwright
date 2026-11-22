@@ -1,0 +1,604 @@
+//! The character controller (ENG-PHYS, Character movement): a kinematic capsule that a
+//! movement intent moves through the world by collide and slide, with steps, ground snapping,
+//! gravity, jumps, crouching, landing events, and the push-out of overlaps.
+//!
+//! Rapier's controller does collide and slide and climbs steps. This module owns the rest:
+//! what counts as ground, snapping down, gravity and jumps, and push-out (ENG-PHYS, Physics
+//! library).
+
+use mudwright_core::math::Vec3;
+use parry3d::bounding_volume::BoundingVolume;
+use parry3d::query::{
+    ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, ShapeCastOptions,
+};
+use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d::prelude as rp;
+
+use crate::layers::Layer;
+use crate::shape::{Pose, to_pose, vec3, vector};
+use crate::world::{BodyId, BodyKind, Owner, PhysicsWorld, body_id, rapier_handle};
+
+/// The gap the controller keeps between a capsule and what it touches, in meters.
+pub(crate) const SKIN: f32 = 0.01;
+
+/// How far below a capsule something still counts as touching it, in meters: the skin, and
+/// a little for rounding.
+const PROBE: f32 = SKIN + 0.002;
+
+/// Overlaps shallower than this are left to collide and slide, in meters.
+const OVERLAP: f32 = 1.0e-3;
+
+/// The fastest a push-out moves a capsule, in m/s (ENG-PHYS, Overlap and push-out).
+pub const MAX_PUSH_OUT_SPEED: f32 = 2.0;
+
+/// A character's capsule, speeds, and limits (ENG-PHYS, Character movement). `Default` is the
+/// engine's defaults.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CharacterSettings {
+    /// Capsule radius, in meters.
+    pub radius: f32,
+    /// Standing capsule height, in meters.
+    pub height: f32,
+    /// Crouched capsule height, in meters.
+    pub crouched_height: f32,
+    /// Walking speed, in m/s: what the player's and NPCs' intents ask for when walking.
+    pub walking_speed: f32,
+    /// Running speed, in m/s: the fastest a character moves on foot.
+    pub running_speed: f32,
+    /// The fastest a crouched character moves, in m/s.
+    pub crouched_speed: f32,
+    /// Swimming speed, horizontal and vertical, in m/s.
+    pub swimming_speed: f32,
+    /// How high a jump lifts the capsule, in meters.
+    pub jump_height: f32,
+    /// The highest step the character climbs, and the deepest drop it stays grounded across.
+    pub step_height: f32,
+    /// The steepest walkable slope, in radians.
+    pub max_slope: f32,
+}
+
+impl Default for CharacterSettings {
+    fn default() -> Self {
+        CharacterSettings {
+            radius: 0.3,
+            height: 1.8,
+            crouched_height: 1.2,
+            walking_speed: 1.4,
+            running_speed: 5.0,
+            crouched_speed: 1.0,
+            swimming_speed: 1.5,
+            jump_height: 1.0,
+            step_height: 0.35,
+            max_slope: 45f32.to_radians(),
+        }
+    }
+}
+
+/// What a character wants to do this tick: the only input of the controller (ENG-PHYS-017).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct MovementIntent {
+    /// Desired horizontal velocity in m/s; Y is ignored. The controller limits its length to
+    /// the running speed, or to the crouched speed while crouched.
+    pub velocity: Vec3,
+    /// Swimming up (1) or down (−1).
+    pub vertical: f32,
+    /// Jump, if grounded. A request for one tick: [`PhysicsWorld::move_characters`] clears it.
+    pub jump: bool,
+    /// Crouch, or stay crouched. False stands up once there is room.
+    pub crouch: bool,
+}
+
+/// How a character is moving.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MovementMode {
+    /// On walkable ground.
+    Grounded,
+    /// In the air or sliding down a slope too steep to walk.
+    Falling,
+}
+
+/// The ground a character stands on.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Ground {
+    /// The body.
+    pub body: BodyId,
+    /// What it belongs to.
+    pub owner: Owner,
+    /// The surface normal below the capsule's axis.
+    pub normal: Vec3,
+}
+
+/// A character's state after the last move.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CharacterState {
+    /// How it moves.
+    pub mode: MovementMode,
+    /// Whether its capsule has the crouched height.
+    pub crouched: bool,
+    /// Vertical speed in m/s, positive up; zero while grounded.
+    pub vertical_speed: f32,
+    /// What it stands on, while grounded.
+    pub ground: Option<Ground>,
+}
+
+/// Everything a new character needs.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CharacterDesc {
+    /// The lowest point of its capsule, in region space.
+    pub position: Vec3,
+    /// Capsule, speeds, and limits.
+    pub settings: CharacterSettings,
+    /// What query hits on it name.
+    pub owner: Owner,
+    /// Its persistent ID: characters move in this order, and it breaks the tie of two capsules
+    /// on one axis (ENG-PHYS, Overlap and push-out).
+    pub persistent_id: u64,
+}
+
+/// A character touched ground after falling.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Landing {
+    /// The character.
+    pub body: BodyId,
+    /// Its downward speed at the start of the tick in which it touched ground, in m/s.
+    pub impact_speed: f32,
+}
+
+pub(crate) struct Character {
+    settings: CharacterSettings,
+    persistent_id: u64,
+    collider: rp::ColliderHandle,
+    standing: rp::SharedShape,
+    crouching: rp::SharedShape,
+    intent: MovementIntent,
+    state: CharacterState,
+}
+
+impl Character {
+    fn height(&self) -> f32 {
+        if self.state.crouched {
+            self.settings.crouched_height
+        } else {
+            self.settings.height
+        }
+    }
+
+    fn shape(&self) -> &dyn rp::Shape {
+        if self.state.crouched {
+            &*self.crouching.0
+        } else {
+            &*self.standing.0
+        }
+    }
+
+    fn order(&self, handle: rp::RigidBodyHandle) -> (u64, (u32, u32)) {
+        (self.persistent_id, handle.into_raw_parts())
+    }
+}
+
+/// A capsule of `radius` and total `height` around its center.
+fn capsule(radius: f32, height: f32) -> rp::SharedShape {
+    rp::SharedShape::capsule_y((height * 0.5 - radius).max(0.0), radius)
+}
+
+/// The pose of a capsule's center whose lowest point is at `feet`.
+fn center(feet: Vec3, height: f32) -> rp::Pose {
+    rp::Pose::from_translation(vector(feet + Vec3::Y * (height * 0.5)))
+}
+
+/// The launch speed whose jump, integrated tick by tick with semi-implicit Euler, peaks
+/// exactly `height` above the start (ENG-PHYS-067).
+fn launch_speed(height: f32, gravity: f32, dt: f32) -> f32 {
+    let (h, g, dt) = (f64::from(height), f64::from(gravity), f64::from(dt));
+    // After n ticks the capsule has risen n·v·dt − g·dt²·n(n+1)/2, highest at n = ⌊v / g·dt⌋.
+    let apex = |v: f64| {
+        let n = (v / (g * dt)).floor();
+        n * v * dt - g * dt * dt * n * (n + 1.0) * 0.5
+    };
+    let (mut lo, mut hi) = (0.0, (2.0 * g * h).sqrt() + 2.0 * g * dt);
+    for _ in 0..64 {
+        let mid = 0.5 * (lo + hi);
+        if apex(mid) < h {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi as f32
+}
+
+impl PhysicsWorld {
+    /// Adds a character: a kinematic capsule on the character layer, grounded if it starts on
+    /// walkable ground.
+    pub fn add_character(&mut self, desc: CharacterDesc) -> BodyId {
+        let s = desc.settings;
+        let standing = capsule(s.radius, s.height);
+        let body =
+            rp::RigidBodyBuilder::kinematic_position_based().pose(to_pose(Pose::at(desc.position)));
+        let handle = self.rapier.insert_body(body);
+        let local = Pose::at(Vec3::Y * (s.height * 0.5));
+        let collider = self.collider(
+            standing.clone(),
+            local,
+            Layer::CHARACTER,
+            false,
+            BodyKind::Kinematic,
+        );
+        let collider = self.rapier.insert_collider(collider, Some(handle));
+        self.owners.insert(handle, desc.owner);
+        self.sync_colliders(handle);
+        self.characters.insert(
+            handle,
+            Character {
+                settings: s,
+                persistent_id: desc.persistent_id,
+                collider,
+                standing,
+                crouching: capsule(s.radius, s.crouched_height),
+                intent: MovementIntent::default(),
+                state: CharacterState {
+                    mode: MovementMode::Falling,
+                    crouched: false,
+                    vertical_speed: 0.0,
+                    ground: None,
+                },
+            },
+        );
+        let ground = self.ground(handle, desc.position);
+        if let Some(c) = self.characters.get_mut(&handle) {
+            if ground.is_some() {
+                c.state.mode = MovementMode::Grounded;
+            }
+            c.state.ground = ground;
+        }
+        body_id(handle)
+    }
+
+    /// Sets the intent the character moves by from the next [`Self::move_characters`] on.
+    pub fn set_intent(&mut self, id: BodyId, intent: MovementIntent) {
+        if let Some(c) = self.characters.get_mut(&rapier_handle(id)) {
+            c.intent = intent;
+        }
+    }
+
+    /// The character's state after the last move; `None` if `id` is no character.
+    pub fn character(&self, id: BodyId) -> Option<&CharacterState> {
+        self.characters.get(&rapier_handle(id)).map(|c| &c.state)
+    }
+
+    /// The landings since the last call, in the order they happened.
+    pub fn take_landings(&mut self) -> Vec<Landing> {
+        std::mem::take(&mut self.landings)
+    }
+
+    /// Moves every character by its intent, in order of persistent ID: physics step P3. Each
+    /// first leaves any overlap it starts in, measured before any character moves.
+    pub fn move_characters(&mut self) {
+        let mut order: Vec<_> = self
+            .characters
+            .iter()
+            .map(|(&h, c)| (c.order(h), h))
+            .collect();
+        order.sort_unstable_by_key(|(key, _)| *key);
+        let pushes: Vec<Vec3> = order.iter().map(|&(_, h)| self.push_out(h)).collect();
+        for (&(_, h), push) in order.iter().zip(pushes) {
+            self.move_character(h, push);
+        }
+    }
+
+    /// A filter for what a character collides with: solid colliders of the layers its layer
+    /// collides with, except its own.
+    fn solid(&self, h: rp::RigidBodyHandle) -> rp::QueryFilter<'static> {
+        let groups = rp::InteractionGroups::new(
+            rp::Group::from_bits_retain(Layer::CHARACTER.mask().0),
+            rp::Group::from_bits_retain(self.layers.collision_mask(Layer::CHARACTER).0),
+            rp::InteractionTestMode::And,
+        );
+        rp::QueryFilter::new()
+            .exclude_sensors()
+            .exclude_rigid_body(h)
+            .groups(groups)
+    }
+
+    /// How far the character leaves its overlaps this tick: the shortest way out of solid
+    /// geometry, half of it out of another character, at most [`MAX_PUSH_OUT_SPEED`].
+    fn push_out(&self, h: rp::RigidBodyHandle) -> Vec3 {
+        let (Some(c), Some(body)) = (self.characters.get(&h), self.rapier.bodies.get(h)) else {
+            return Vec3::ZERO;
+        };
+        let feet = vec3(body.translation());
+        let pose = center(feet, c.height());
+        let queries = self.rapier.query_pipeline_with_filter(self.solid(h));
+        let aabb = c.shape().compute_aabb(&pose);
+        let mut push = Vec3::ZERO;
+        for (_, other) in queries.intersect_aabb_conservative(aabb) {
+            let pos12 = pose.inv_mul(other.position());
+            let Ok(Some(contact)) =
+                queries
+                    .dispatcher
+                    .contact(&pos12, c.shape(), other.shape(), 0.0)
+            else {
+                continue;
+            };
+            if contact.dist > -OVERLAP {
+                continue;
+            }
+            let character = other
+                .parent()
+                .and_then(|p| Some((p, self.characters.get(&p)?, self.rapier.bodies.get(p)?)));
+            push += match character {
+                None => -vec3(pose.rotation * contact.normal1) * -contact.dist,
+                Some((p, o, other_body)) => {
+                    // Upright capsules: the shortest way apart is horizontal, between the axes.
+                    let apart = feet - vec3(other_body.translation());
+                    let apart = Vec3::new(apart.x, 0.0, apart.z);
+                    let depth = c.settings.radius + o.settings.radius - apart.length();
+                    let way = if apart.length() < OVERLAP {
+                        // One axis: no shortest way, so along x, the higher ID toward +x.
+                        if c.order(h) > o.order(p) {
+                            Vec3::X
+                        } else {
+                            -Vec3::X
+                        }
+                    } else {
+                        apart / apart.length()
+                    };
+                    way * (0.5 * depth)
+                }
+            };
+        }
+        let limit = MAX_PUSH_OUT_SPEED * self.rapier.integration_parameters.dt;
+        if push.length() > limit {
+            push * (limit / push.length())
+        } else {
+            push
+        }
+    }
+
+    fn move_character(&mut self, h: rp::RigidBodyHandle, push: Vec3) {
+        let dt = self.rapier.integration_parameters.dt;
+        let gravity = -self.rapier.gravity.y;
+        let (Some(c), Some(body)) = (self.characters.get(&h), self.rapier.bodies.get(h)) else {
+            return;
+        };
+        let (s, intent, mut state) = (c.settings, c.intent, c.state.clone());
+        let mut feet = vec3(body.translation()) + push;
+
+        let crouched = intent.crouch || (state.crouched && !self.room_to_stand(h, feet));
+        if crouched != state.crouched {
+            self.set_crouched(h, crouched);
+        }
+        state.crouched = crouched;
+
+        let top = if crouched {
+            s.crouched_speed
+        } else {
+            s.running_speed
+        };
+        let mut velocity = Vec3::new(intent.velocity.x, 0.0, intent.velocity.z);
+        if velocity.length() > top {
+            velocity *= top / velocity.length();
+        }
+
+        let grounded = state.mode == MovementMode::Grounded;
+        let jumped = grounded && intent.jump;
+        let start_speed = state.vertical_speed;
+        let mut vertical = if jumped {
+            launch_speed(s.jump_height, gravity, dt)
+        } else if grounded {
+            0.0
+        } else {
+            state.vertical_speed
+        };
+        if jumped || !grounded {
+            // Semi-implicit Euler: the speed first, then the position by the new speed.
+            vertical -= gravity * dt;
+        }
+        let on_ground = grounded && !jumped;
+
+        // The intent and gravity move the capsule in two passes, so walking against a steep
+        // slope doesn't hold the character up on it.
+        let walked = self.slide(h, feet, velocity * dt, &s, on_ground);
+        feet += walked;
+        // A step or an upward slope raised the capsule: it stays on the ground it climbed.
+        let climbed = on_ground && walked.y > 1.0e-4;
+        if on_ground
+            && !climbed
+            && let Some(drop) = self.cast_down(h, feet, s.step_height)
+        {
+            feet -= Vec3::Y * drop;
+        }
+        if !on_ground {
+            let fell = self.slide(h, feet, Vec3::Y * (vertical * dt), &s, false);
+            feet += fell;
+            if vertical > 0.0 {
+                // A ceiling stops the rise.
+                vertical = vertical.min(fell.y / dt);
+            } else if fell.y > -1.0e-5 {
+                // Resting where nothing slides it down: no speed builds up.
+                vertical = 0.0;
+            }
+        }
+
+        let ground = if vertical > 0.0 {
+            None
+        } else if climbed {
+            self.ground(h, feet).or(state.ground.clone())
+        } else {
+            self.ground(h, feet)
+        };
+        if ground.is_some() {
+            if !grounded {
+                self.landings.push(Landing {
+                    body: body_id(h),
+                    impact_speed: (-start_speed).max(0.0),
+                });
+            }
+            state.mode = MovementMode::Grounded;
+            vertical = 0.0;
+        } else {
+            state.mode = MovementMode::Falling;
+        }
+        state.vertical_speed = vertical;
+        state.ground = ground;
+
+        if let Some(b) = self.rapier.bodies.get_mut(h) {
+            b.set_position(to_pose(Pose::at(feet)), true);
+        }
+        self.sync_colliders(h);
+        if let Some(c) = self.characters.get_mut(&h) {
+            c.state = state;
+            c.intent.jump = false;
+        }
+    }
+
+    /// Collide and slide by `desired`, climbing steps when `on_ground`: the translation reached.
+    fn slide(
+        &self,
+        h: rp::RigidBodyHandle,
+        feet: Vec3,
+        desired: Vec3,
+        s: &CharacterSettings,
+        on_ground: bool,
+    ) -> Vec3 {
+        let Some(c) = self.characters.get(&h) else {
+            return Vec3::ZERO;
+        };
+        if desired.length() < 1.0e-6 {
+            // Rapier pushes out of overlaps when asked to stay put; push-out is ours.
+            return Vec3::ZERO;
+        }
+        let controller = KinematicCharacterController {
+            up: rp::Vector::Y,
+            offset: CharacterLength::Absolute(SKIN),
+            slide: true,
+            autostep: on_ground.then_some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(s.step_height),
+                // The axis must reach the step, as it must stand over ground (see `ground`).
+                min_width: CharacterLength::Absolute(s.radius),
+                include_dynamic_bodies: false,
+            }),
+            max_slope_climb_angle: s.max_slope,
+            min_slope_slide_angle: s.max_slope,
+            snap_to_ground: None,
+            normal_nudge_factor: 1.0e-4,
+        };
+        let queries = self.rapier.query_pipeline_with_filter(self.solid(h));
+        let movement = controller.move_shape(
+            self.rapier.integration_parameters.dt,
+            &queries,
+            c.shape(),
+            &center(feet, c.height()),
+            vector(desired),
+            |_| {},
+        );
+        vec3(movement.translation)
+    }
+
+    /// How far the capsule can move down, up to `distance`, before it touches something solid;
+    /// `None` if nothing is that close.
+    fn cast_down(&self, h: rp::RigidBodyHandle, feet: Vec3, distance: f32) -> Option<f32> {
+        let c = self.characters.get(&h)?;
+        let queries = self.rapier.query_pipeline_with_filter(self.solid(h));
+        let options = ShapeCastOptions {
+            max_time_of_impact: distance,
+            target_distance: SKIN,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
+        let pose = center(feet, c.height());
+        let (_, hit) = queries.cast_shape(&pose, -rp::Vector::Y, c.shape(), options)?;
+        Some(hit.time_of_impact)
+    }
+
+    /// The walkable ground the character stands on with its lowest point at `feet`. The
+    /// capsule must touch something from above, and the ground below its axis must be
+    /// walkable and at most the step height below the highest point it touches. So a
+    /// character on a stair edge stands, one past the edge of a deeper drop falls, and one on
+    /// a slope steeper than the limit slides.
+    fn ground(&self, h: rp::RigidBodyHandle, feet: Vec3) -> Option<Ground> {
+        let c = self.characters.get(&h)?;
+        let not_character = |_: rp::ColliderHandle, co: &rp::Collider| -> bool {
+            co.parent()
+                .is_none_or(|p| !self.characters.contains_key(&p))
+        };
+        let filter = self.solid(h).predicate(&not_character);
+        let queries = self.rapier.query_pipeline_with_filter(filter);
+        let height = c.height();
+        let pose = center(feet, height);
+        let aabb = c.shape().compute_aabb(&pose).loosened(PROBE);
+        let mut support: Option<f32> = None;
+        let mut manifolds: Vec<ContactManifold<(), ()>> = Vec::new();
+        for (_, other) in queries.intersect_aabb_conservative(aabb) {
+            manifolds.clear();
+            let pos12 = pose.inv_mul(other.position());
+            let found = DefaultQueryDispatcher.contact_manifolds(
+                &pos12,
+                c.shape(),
+                other.shape(),
+                PROBE,
+                &mut manifolds,
+                &mut None,
+            );
+            if found.is_err() {
+                continue;
+            }
+            for m in &manifolds {
+                if -(pose.rotation * m.local_n1).y <= 1.0e-3 {
+                    continue;
+                }
+                for point in m.points.iter().filter(|p| p.dist <= PROBE) {
+                    let y = pose.transform_point(point.local_p1).y;
+                    support = Some(support.map_or(y, |s| s.max(y)));
+                }
+            }
+        }
+        let support = support?;
+        let origin = feet + Vec3::Y * (height * 0.5);
+        let reach = origin.y - (support - c.settings.step_height);
+        let ray = rp::Ray::new(vector(origin), -rp::Vector::Y);
+        let (collider, hit) = queries.cast_ray_and_get_normal(&ray, reach, true)?;
+        if hit.normal.y < c.settings.max_slope.cos() {
+            return None;
+        }
+        let parent = self.rapier.colliders.get(collider)?.parent()?;
+        Some(Ground {
+            body: body_id(parent),
+            owner: self.owners.get(&parent)?.clone(),
+            normal: vec3(hit.normal),
+        })
+    }
+
+    /// Whether the standing capsule fits with its lowest point at `feet`.
+    fn room_to_stand(&self, h: rp::RigidBodyHandle, feet: Vec3) -> bool {
+        let Some(c) = self.characters.get(&h) else {
+            return false;
+        };
+        let queries = self.rapier.query_pipeline_with_filter(self.solid(h));
+        let pose = center(feet, c.settings.height);
+        queries
+            .intersect_shape(pose, &*c.standing.0)
+            .next()
+            .is_none()
+    }
+
+    fn set_crouched(&mut self, h: rp::RigidBodyHandle, crouched: bool) {
+        let Some(c) = self.characters.get_mut(&h) else {
+            return;
+        };
+        c.state.crouched = crouched;
+        let (shape, height) = if crouched {
+            (c.crouching.clone(), c.settings.crouched_height)
+        } else {
+            (c.standing.clone(), c.settings.height)
+        };
+        if let Some(co) = self.rapier.colliders.get_mut(c.collider) {
+            co.set_shape(shape);
+            co.set_position_wrt_parent(to_pose(Pose::at(Vec3::Y * (height * 0.5))));
+        }
+        self.sync_colliders(h);
+    }
+}
+
+#[cfg(test)]
+mod tests;

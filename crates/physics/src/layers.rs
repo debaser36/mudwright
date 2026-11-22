@@ -182,6 +182,11 @@ impl Layers {
         self.detects[usize::from(layer.0)] != 0
     }
 
+    /// The layers `layer` collides with.
+    pub(crate) fn collision_mask(&self, layer: Layer) -> LayerMask {
+        LayerMask(self.collides[usize::from(layer.0)])
+    }
+
     /// The layers whose colliders interact with `layer`'s at all, colliding or detecting.
     pub(crate) fn interacts(&self, layer: Layer) -> u32 {
         let i = usize::from(layer.0);

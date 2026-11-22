@@ -9,6 +9,7 @@ use mudwright_core::Handle;
 use mudwright_core::math::Vec3;
 use rapier3d::prelude as rp;
 
+use crate::character::{Character, Landing};
 use crate::layers::{Layer, LayerMask, Layers};
 use crate::shape::{Pose, QueryShape, Shape, ShapeError, from_pose, to_pose, vec3, vector};
 
@@ -122,9 +123,11 @@ pub struct Hit {
 
 /// The physics world of the active region.
 pub struct PhysicsWorld {
-    rapier: rp::PhysicsWorld,
-    layers: Layers,
-    owners: HashMap<rp::RigidBodyHandle, Owner>,
+    pub(crate) rapier: rp::PhysicsWorld,
+    pub(crate) layers: Layers,
+    pub(crate) owners: HashMap<rp::RigidBodyHandle, Owner>,
+    pub(crate) characters: HashMap<rp::RigidBodyHandle, Character>,
+    pub(crate) landings: Vec<Landing>,
 }
 
 impl PhysicsWorld {
@@ -137,6 +140,8 @@ impl PhysicsWorld {
             rapier,
             layers,
             owners: HashMap::new(),
+            characters: HashMap::new(),
+            landings: Vec::new(),
         }
     }
 
@@ -177,10 +182,11 @@ impl PhysicsWorld {
             self.rapier.insert_collider(collider, Some(handle));
         }
         self.owners.insert(handle, desc.owner);
+        self.sync_colliders(handle);
         Ok(body_id(handle))
     }
 
-    fn collider(
+    pub(crate) fn collider(
         &self,
         shape: rp::SharedShape,
         local: Pose,
@@ -214,10 +220,11 @@ impl PhysicsWorld {
         c
     }
 
-    /// Removes a body and its colliders; false if it doesn't exist.
+    /// Removes a body and its colliders, or a character; false if it doesn't exist.
     pub fn remove_body(&mut self, id: BodyId) -> bool {
         let handle = rapier_handle(id);
         self.owners.remove(&handle);
+        self.characters.remove(&handle);
         self.rapier.remove_body(handle).is_some()
     }
 
@@ -261,10 +268,36 @@ impl PhysicsWorld {
         }
     }
 
-    /// Places a body at `pose` at once, without sweeping: a teleport.
+    /// Places a body at `pose` at once, without sweeping: a teleport. Queries see it there
+    /// at once.
     pub fn set_pose(&mut self, id: BodyId, pose: Pose) {
-        if let Some(b) = self.rapier.bodies.get_mut(rapier_handle(id)) {
+        let handle = rapier_handle(id);
+        if let Some(b) = self.rapier.bodies.get_mut(handle) {
             b.set_position(to_pose(pose), true);
+            self.sync_colliders(handle);
+        }
+    }
+
+    /// Moves the body's colliders to its current pose in the query structure, so queries
+    /// before the next step see them where the body is.
+    pub(crate) fn sync_colliders(&mut self, handle: rp::RigidBodyHandle) {
+        let Some(body) = self.rapier.bodies.get(handle) else {
+            return;
+        };
+        let pose = *body.position();
+        let prediction = self.rapier.integration_parameters.prediction_distance();
+        for &c in body.colliders() {
+            let Some(collider) = self.rapier.colliders.get_mut(c) else {
+                continue;
+            };
+            if let Some(local) = collider.position_wrt_parent() {
+                let world = pose * *local;
+                collider.set_position(world);
+            }
+            let aabb = collider.compute_collision_aabb(prediction);
+            self.rapier
+                .broad_phase
+                .set_aabb(&self.rapier.integration_parameters, c, aabb);
         }
     }
 
@@ -401,17 +434,17 @@ impl PhysicsWorld {
         })
     }
 
-    fn body(&self, id: BodyId) -> Option<&rp::RigidBody> {
+    pub(crate) fn body(&self, id: BodyId) -> Option<&rp::RigidBody> {
         self.rapier.bodies.get(rapier_handle(id))
     }
 }
 
-fn body_id(h: rp::RigidBodyHandle) -> BodyId {
+pub(crate) fn body_id(h: rp::RigidBodyHandle) -> BodyId {
     let (index, generation) = h.into_raw_parts();
     BodyId::new(index, generation)
 }
 
-fn rapier_handle(id: BodyId) -> rp::RigidBodyHandle {
+pub(crate) fn rapier_handle(id: BodyId) -> rp::RigidBodyHandle {
     rp::RigidBodyHandle::from_raw_parts(id.index(), id.generation())
 }
 

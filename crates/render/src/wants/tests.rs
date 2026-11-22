@@ -7,6 +7,7 @@ use crate::frame::{PreviewInstance, PreviewLight, PreviewView};
 use crate::material::Material;
 use crate::residency::TextureInfo;
 use crate::scene::{MeshInfo, MeshInstance};
+use crate::sky::ColorGrading;
 use crate::view::Sphere;
 
 const ASPECT: f32 = 16.0 / 9.0;
@@ -225,15 +226,22 @@ fn a_mesh_without_texture_coordinates_wants_nothing() {
 
 // req: ENG-REN-022
 #[test]
-fn a_region_s_cloud_and_star_textures_want_their_top_level_every_frame() {
+fn a_region_s_cloud_and_star_textures_and_grading_tables_want_their_top_level_every_frame() {
     let mut q = Quads::new();
     let clouds = q.scene.add_texture(TextureInfo::from_size(1024, 1024, 8));
     let stars = q.scene.add_texture(TextureInfo::from_size(4096, 2048, 8));
+    let from = q.scene.add_texture(TextureInfo::from_size(1024, 32, 32));
+    let to = q.scene.add_texture(TextureInfo::from_size(1024, 32, 32));
     q.scene.sky.clouds = Some(clouds);
     q.scene.sky.stars = Some(stars);
+    q.scene.weather.grading = ColorGrading {
+        from: Some(from),
+        to: Some(to),
+        blend: 0.5,
+    };
     let settings = GraphicsSettings::default();
     for frame in q.rotation(&settings) {
         let wanted: Vec<_> = frame.iter().map(|w| (w.texture, w.level)).collect();
-        assert_eq!(wanted, [(clouds, 0), (stars, 0)]);
+        assert_eq!(wanted, [(clouds, 0), (stars, 0), (from, 0), (to, 0)]);
     }
 }

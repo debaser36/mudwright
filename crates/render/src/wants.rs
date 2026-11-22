@@ -59,8 +59,8 @@ impl Scene {
     /// the render scale of `settings`, and the objects of its preview views. Each object
     /// estimates in one frame of [`WANT_FRAMES`], in rotation, so a newly visible object's
     /// wanted levels are known within that many frames. An object's distance is that of the
-    /// nearest point of its bounds. The region's own cloud and star textures want their finest
-    /// level in every frame.
+    /// nearest point of its bounds. The region's own cloud and star textures, and the weather's
+    /// color grading tables, want their finest level in every frame.
     pub fn estimate_wants(
         &mut self,
         prepared: &Prepared,
@@ -111,8 +111,11 @@ impl Scene {
                 self.estimate(&at, &seen, &parts, &mut found);
             }
         }
-        // A region's cloud and star textures span the sky, so they want their finest level.
-        for texture in [self.sky.clouds, self.sky.stars].into_iter().flatten() {
+        // A region's cloud and star textures span the sky, and grading tables the whole image,
+        // so they want their finest level.
+        let grading = self.weather.grading;
+        let whole = [self.sky.clouds, self.sky.stars, grading.from, grading.to];
+        for texture in whole.into_iter().flatten() {
             if self.textures.get(texture).is_some() {
                 found.push(TextureWant {
                     texture,

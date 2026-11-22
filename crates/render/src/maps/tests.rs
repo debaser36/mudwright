@@ -374,3 +374,31 @@ fn a_swapped_texture_draws_its_new_version_from_the_next_frame() {
     assert_eq!(gpu.memory(), memory, "the old texture is freed");
     assert_no_gpu_errors(&gpu);
 }
+
+// req: ENG-REN-022
+#[test]
+fn a_grading_table_keeps_its_slices_at_coarser_levels_and_other_shapes_are_none() {
+    let texture = |format, width, height| TextureData {
+        format,
+        width,
+        height,
+        base: 0,
+        levels: Vec::new(),
+    };
+    let table = texture(crate::texture::TextureFormat::Rgba8Srgb, 1024, 32);
+    let sides: Vec<_> = (0..=6)
+        .map(|level| super::table_side(&table, level))
+        .collect();
+    assert_eq!(
+        sides,
+        [Some(32), Some(16), Some(8), Some(4), Some(2), Some(1), None]
+    );
+    for (format, width, height) in [
+        (crate::texture::TextureFormat::Bc7Srgb, 1024, 32),
+        (crate::texture::TextureFormat::Rgba8Srgb, 64, 64),
+        (crate::texture::TextureFormat::Rgba8Srgb, 2048, 64),
+    ] {
+        let other = texture(format, width, height);
+        assert!((0..4).all(|level| super::table_side(&other, level).is_none()));
+    }
+}

@@ -219,6 +219,8 @@ Color grading isn't a player setting, since it is part of how a game looks, not 
 
 Games choose the color grading table through render's API, for example per region, per time of day, or for a poisoned state, and blend between two tables.
 
+A color grading table is a texture of 1024×32 texels: 32 slices of 32×32 texels side by side. The texel in column r and row g of slice b holds the graded color of the color (r, g, b) / 31, both sRGB-encoded. A table cooks with the `ui` usage (see Asset kinds), since block compression would band its colors. A table in use wants its finest mip level in every frame (see Texture residency and VRAM), since it covers the whole image, and until that arrives it grades with the finest level loaded, whose slices are smaller. A table not loaded yet grades as the neutral table, and so does a texture of another size or usage, with a warning.
+
 ### Exposure
 
 Exposure adapts automatically, like an eye: render measures the average brightness of the image and moves exposure toward a target over a second or two, within a clamped range. Walking from noon into a cellar, the image goes dark and then becomes readable. An **exposure bias** is an offset in stops added to the exposure that adaptation aims for. An interior volume carries one, which fades with the volume's ambient at its edge (see Lighting), so a dungeon can stay darker than full adaptation would make it. A game can add its own through render's API; the two biases add up.

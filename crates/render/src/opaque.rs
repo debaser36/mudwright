@@ -589,6 +589,11 @@ impl OpaquePass {
         self.maps.view(h)
     }
 
+    /// The texture uploaded under `h` as a color grading table.
+    pub(crate) fn grading_table(&self, h: TextureHandle) -> crate::maps::Table<'_> {
+        self.maps.table(h)
+    }
+
     /// Uploads the frame's draws and lights and records the prepass and the teleported
     /// instances' reactive mask, binding the cluster assignment and the shadow maps for
     /// shading. `jitter` is TAA's sub-pixel offset in normalized device coordinates.

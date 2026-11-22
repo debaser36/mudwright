@@ -7,8 +7,17 @@
 //! the world measure its luminance histogram for automatic exposure, which post-processing
 //! multiplies it by (ENG-REN, Exposure). Post-processing then tone-maps it with Khronos PBR Neutral and applies color grading, both always on and not
 //! settings (ENG-REN-040, ENG-REN-070), into an 8-bit image at the render size that holds
-//! sRGB-encoded values. That image is then scaled to one of the [`OUTPUT_TEXTURES`] at the
-//! output size, which the present thread shows.
+//! sRGB-encoded values. Below 100 % render scale, FSR 1 then upscales that image to one of the
+//! [`OUTPUT_TEXTURES`] at the output size, which the present thread shows: EASU upscales it
+//! into an image at the output size, and RCAS sharpens that into the output texture
+//! (ENG-REN-023). At 100 %, the image is copied to the output texture as it is.
+//!
+//! Color grading looks each color up in the weather's two tables and blends the results
+//! (ENG-REN-022). A table is a texture of [`GRADING_SIZE`] slices side by side, each
+//! [`GRADING_SIZE`] texels square (ENG-REN, Post-processing). It grades with its finest level
+//! loaded: a coarser level still holds every slice, only with fewer texels each. A table that
+//! isn't uploaded yet, and a texture of another shape, grade as the neutral table; the latter
+//! logs a warning once.
 //!
 //! With TAA, the jittered 3D image is first resolved against its history (see [`crate::taa`]),
 //! and post-processing reads the resolved image. With SMAA, the post-processed image is
@@ -24,10 +33,8 @@
 //! draws them too, over black. Before it, a frame drawn with the world draws the preview views
 //! that its lists show (see [`crate::opaque`]'s `preview` module); a frame without the world
 //! draws none.
-//!
-//! The scaling filters bilinearly for now; FSR 1's sharpening (ENG-REN, Presentation) replaces
-//! it in a later unit. Only the engine's neutral grading table exists until the sky's grading
-//! tables are textures, so a game's tables apply from then.
+
+use std::collections::HashSet;
 
 use crate::bloom::{BLOOM_STRENGTH, BloomPass, BloomTargets};
 use crate::cluster::{ClusterInputs, ClusterPass};
@@ -38,6 +45,7 @@ use crate::exposure::pass::ExposurePass;
 use mudwright_core::math::Vec2;
 
 use crate::gpu::{Gpu, GpuBuffer, GpuTexture};
+use crate::maps::Table;
 use crate::mesh::MeshData;
 use crate::opaque::{
     self, DEPTH_FORMAT, MOTION_FORMAT, NORMAL_FORMAT, OpaquePass, REACTIVE_FORMAT,
@@ -48,6 +56,7 @@ use crate::residency::TextureHandle;
 use crate::scene::{MeshHandle, Scene};
 use crate::settings::{AntiAliasing, GraphicsSettings};
 use crate::shadow::pass::ShadowPass;
+use crate::sky::ColorGrading;
 use crate::sky::pass::SkyPass;
 use crate::smaa::{SmaaPass, SmaaTargets};
 use crate::ssao::{SsaoPass, SsaoTargets};
@@ -56,8 +65,11 @@ use crate::texture::{TextureData, TextureLevel};
 use crate::thumbnail::{ThumbnailPass, ThumbnailRequests};
 use crate::timing::{GpuPass, GpuTimer, GpuTimes};
 
-/// The side of a color grading table, in texels; the table is a cube of this side.
+/// The side of a color grading table's cube, in texels: a table texture holds this many slices
+/// of this many texels square, side by side.
 pub const GRADING_SIZE: u32 = 32;
+/// The bytes of post-processing's uniform.
+const POST_PARAMS: u64 = 32;
 
 /// The format of the 3D image before post-processing.
 pub(crate) const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -69,9 +81,9 @@ const POST_SHADER: &str = concat!(
     include_str!("shaders/tonemap.wgsl"),
     include_str!("shaders/post.wgsl")
 );
-const UPSCALE_SHADER: &str = concat!(
+const FSR_SHADER: &str = concat!(
     include_str!("shaders/fullscreen.wgsl"),
-    include_str!("shaders/upscale.wgsl")
+    include_str!("shaders/fsr.wgsl")
 );
 
 /// The sizes of the last frame drawn, as render's statistics report them.
@@ -95,26 +107,36 @@ struct Targets {
     ssao: SsaoTargets,
     bloom: BloomTargets,
     outputs: [GpuTexture; OUTPUT_TEXTURES],
-    post: wgpu::BindGroup,
-    upscale: wgpu::BindGroup,
-    /// Upscaling SMAA's smoothed image.
-    upscale_smoothed: wgpu::BindGroup,
+    /// FSR 1's upscaling, while the render size is below the output size.
+    fsr: Option<FsrTargets>,
     histogram: wgpu::BindGroup,
     stats: FrameStats,
+}
+
+/// FSR 1's image at the output size, which EASU upscales into and RCAS sharpens from.
+struct FsrTargets {
+    upscaled: GpuTexture,
+    /// EASU reading the post-processed image.
+    easu: wgpu::BindGroup,
+    /// EASU reading SMAA's smoothed image.
+    easu_smoothed: wgpu::BindGroup,
+    rcas: wgpu::BindGroup,
 }
 
 /// The main view's frame targets and passes; created at Boot with every pipeline they use.
 pub struct Passes {
     post_layout: wgpu::BindGroupLayout,
     post: wgpu::RenderPipeline,
-    upscale_layout: wgpu::BindGroupLayout,
-    upscale: wgpu::RenderPipeline,
+    fsr_layout: wgpu::BindGroupLayout,
+    easu: wgpu::RenderPipeline,
+    rcas: wgpu::RenderPipeline,
     neutral: GpuTexture,
     lut_sampler: wgpu::Sampler,
-    linear: wgpu::Sampler,
     params: GpuBuffer,
     targets: Option<Targets>,
     skip_grading: bool,
+    /// The textures warned about as grading tables of the wrong shape.
+    odd_tables: HashSet<TextureHandle>,
     #[cfg(test)]
     slow: Option<crate::testing::Slow>,
     opaque: OpaquePass,
@@ -145,7 +167,7 @@ impl Passes {
         let neutral = neutral_table(gpu);
         let params = gpu.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post params"),
-            size: 16,
+            size: POST_PARAMS,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -171,8 +193,8 @@ impl Passes {
             label: Some("post"),
             entries: &[
                 texture(0, wgpu::TextureViewDimension::D2),
-                texture(1, wgpu::TextureViewDimension::D3),
-                texture(2, wgpu::TextureViewDimension::D3),
+                texture(1, wgpu::TextureViewDimension::D2),
+                texture(2, wgpu::TextureViewDimension::D2),
                 sampler(3),
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
@@ -187,9 +209,9 @@ impl Passes {
                 texture(5, wgpu::TextureViewDimension::D2),
             ],
         });
-        let upscale_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("upscale"),
-            entries: &[texture(0, wgpu::TextureViewDimension::D2), sampler(1)],
+        let fsr_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fsr"),
+            entries: &[texture(0, wgpu::TextureViewDimension::D2)],
         });
         let post = fullscreen_pipeline(
             device,
@@ -199,33 +221,28 @@ impl Passes {
             &post_layout,
             OUTPUT_FORMAT,
         );
-        let upscale = fullscreen_pipeline(
-            device,
-            "upscale",
-            UPSCALE_SHADER,
-            "upscale",
-            &upscale_layout,
-            OUTPUT_FORMAT,
-        );
-        let clamped = |label| wgpu::SamplerDescriptor {
-            label: Some(label),
+        let fsr = |entry| {
+            fullscreen_pipeline(device, entry, FSR_SHADER, entry, &fsr_layout, OUTPUT_FORMAT)
+        };
+        let (easu, rcas) = (fsr("easu"), fsr("rcas"));
+        let lut_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("grading"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..wgpu::SamplerDescriptor::default()
-        };
-        let lut_sampler = device.create_sampler(&clamped("grading"));
-        let linear = device.create_sampler(&clamped("upscale"));
+        });
         Self {
             post_layout,
             post,
-            upscale_layout,
-            upscale,
+            fsr_layout,
+            easu,
+            rcas,
             neutral,
             lut_sampler,
-            linear,
             params,
             targets: None,
             skip_grading: false,
+            odd_tables: HashSet::new(),
             #[cfg(test)]
             slow: None,
             opaque: OpaquePass::new(gpu),
@@ -461,6 +478,8 @@ impl Passes {
             image: settings.render_size(output),
             output,
         };
+        let grading = world.map_or_else(ColorGrading::default, |(_, p)| p.weather.grading);
+        self.warn_odd_tables(grading);
         if self.targets.as_ref().is_none_or(|t| t.stats != stats) {
             self.resize(gpu, stats);
         }
@@ -483,10 +502,25 @@ impl Passes {
         } else {
             0.0
         };
-        let mut params = [0u8; 16];
+        let neutral = self
+            .neutral
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let sides = [grading.from, grading.to].map(|t| {
+            let (_, side, decoded) = table(&self.opaque, &neutral, t);
+            (side, decoded)
+        });
+        let mut params = [0u8; POST_PARAMS as usize];
         params[0..4].copy_from_slice(&exposure.to_le_bytes());
+        params[4..8].copy_from_slice(&grading.blend.clamp(0.0, 1.0).to_le_bytes());
         params[8..12].copy_from_slice(&u32::from(!self.skip_grading).to_le_bytes());
         params[12..16].copy_from_slice(&bloom.to_le_bytes());
+        for (i, (side, decoded)) in sides.into_iter().enumerate() {
+            let side = side as f32;
+            params[16 + 4 * i..20 + 4 * i].copy_from_slice(&side.to_le_bytes());
+            let decoded = u32::from(decoded);
+            params[24 + 4 * i..28 + 4 * i].copy_from_slice(&decoded.to_le_bytes());
+        }
         gpu.queue().write_buffer(&self.params.buffer, 0, &params);
 
         let mut encoder = gpu
@@ -509,7 +543,6 @@ impl Passes {
                 Vec2::ZERO
             }
         };
-        let mut post = None;
         let mut post_source = &targets.image.texture;
         self.opaque.clear_previews();
         if let Some((scene, prepared)) = world {
@@ -601,15 +634,6 @@ impl Passes {
                     far: scene.camera.far,
                 };
                 if let Some(resolved) = self.taa.record(gpu, &mut encoder, &inputs) {
-                    post = Some(post_bind_group(
-                        gpu.device(),
-                        &self.post_layout,
-                        &self.neutral,
-                        &self.lut_sampler,
-                        &self.params,
-                        resolved,
-                        targets.bloom.result(),
-                    ));
                     post_source = resolved;
                 }
             }
@@ -619,27 +643,40 @@ impl Passes {
             self.bloom
                 .record(gpu.device(), &mut encoder, &targets.bloom, post_source);
         }
-        fullscreen_pass(
-            &mut encoder,
-            "post",
-            &targets.graded,
-            &self.post,
-            post.as_ref().unwrap_or(&targets.post),
-        );
-        let upscale = if smaa_on {
+        let [from, to] = [grading.from, grading.to].map(|t| table(&self.opaque, &neutral, t).0);
+        let post = Post {
+            layout: &self.post_layout,
+            tables: [from, to],
+            sampler: &self.lut_sampler,
+            params: &self.params,
+            image: post_source,
+            bloom: targets.bloom.result(),
+        }
+        .bind_group(gpu.device());
+        fullscreen_pass(&mut encoder, "post", &targets.graded, &self.post, &post);
+        let source = if smaa_on {
             self.smaa.record(&mut encoder, &targets.smaa);
-            &targets.upscale_smoothed
+            &targets.smaa.smoothed
         } else {
-            &targets.upscale
+            &targets.graded
         };
-        fullscreen_pass(
-            &mut encoder,
-            "upscale",
-            &targets.outputs[texture],
-            &self.upscale,
-            upscale,
-        );
         let output = &targets.outputs[texture];
+        match &targets.fsr {
+            Some(fsr) => {
+                let easu = if smaa_on {
+                    &fsr.easu_smoothed
+                } else {
+                    &fsr.easu
+                };
+                fullscreen_pass(&mut encoder, "easu", &fsr.upscaled, &self.easu, easu);
+                fullscreen_pass(&mut encoder, "rcas", output, &self.rcas, &fsr.rcas);
+            }
+            None => encoder.copy_texture_to_texture(
+                source.texture.as_image_copy(),
+                output.texture.as_image_copy(),
+                output.texture.size(),
+            ),
+        }
         // The finished 3D image, before the 2D pass draws screens and menus over it.
         let readback = self.thumbnail.record(gpu, &mut encoder, &output.texture);
         let previews = self.opaque.preview_views();
@@ -673,6 +710,9 @@ impl Passes {
             for output in old.outputs {
                 gpu.release_output_texture(output);
             }
+            if let Some(fsr) = old.fsr {
+                gpu.release_texture(fsr.upscaled);
+            }
         }
         let attachment =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -701,7 +741,7 @@ impl Passes {
                 "output",
                 stats.output,
                 OUTPUT_FORMAT,
-                attachment | wgpu::TextureUsages::COPY_SRC,
+                attachment | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
             )
         });
         let smaa = self.smaa.targets(gpu, &graded, stats.image);
@@ -709,18 +749,22 @@ impl Passes {
             .ssao
             .targets(gpu, &depth.texture, &normals.texture, stats.image);
         let bloom = self.bloom.targets(gpu, stats.image);
-        let device = gpu.device();
-        let post = post_bind_group(
-            device,
-            &self.post_layout,
-            &self.neutral,
-            &self.lut_sampler,
-            &self.params,
-            &image.texture,
-            bloom.result(),
-        );
-        let upscale = self.upscale_bind_group(device, &graded);
-        let upscale_smoothed = self.upscale_bind_group(device, &smaa.smoothed);
+        let fsr = (stats.image != stats.output).then(|| {
+            let upscaled = create_2d(
+                gpu,
+                "upscaled image",
+                stats.output,
+                OUTPUT_FORMAT,
+                attachment,
+            );
+            let device = gpu.device();
+            FsrTargets {
+                easu: self.fsr_bind_group(device, &graded),
+                easu_smoothed: self.fsr_bind_group(device, &smaa.smoothed),
+                rcas: self.fsr_bind_group(device, &upscaled),
+                upscaled,
+            }
+        });
         let histogram = self.exposure.bind_group(gpu, &image);
         self.targets = Some(Targets {
             histogram,
@@ -734,36 +778,37 @@ impl Passes {
             ssao,
             bloom,
             outputs,
-            post,
-            upscale,
-            upscale_smoothed,
+            fsr,
             stats,
         });
     }
 
-    /// Upscaling's bind group, reading `source`.
-    fn upscale_bind_group(
-        &self,
-        device: &crate::gpu::Device,
-        source: &GpuTexture,
-    ) -> wgpu::BindGroup {
+    /// An FSR 1 pass's bind group, reading `source`.
+    fn fsr_bind_group(&self, device: &crate::gpu::Device, source: &GpuTexture) -> wgpu::BindGroup {
         let view = source
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("upscale"),
-            layout: &self.upscale_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.linear),
-                },
-            ],
+            label: Some("fsr"),
+            layout: &self.fsr_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            }],
         })
+    }
+
+    /// Warns once for each texture of the wrong shape that `grading` uses as a table.
+    fn warn_odd_tables(&mut self, grading: ColorGrading) {
+        for t in [grading.from, grading.to].into_iter().flatten() {
+            if matches!(self.opaque.grading_table(t), Table::Other) && self.odd_tables.insert(t) {
+                log::warn!(
+                    "color grading table {t:?} isn't an uncompressed {}x{GRADING_SIZE} texture; \
+                     the neutral table grades in its place",
+                    GRADING_SIZE * GRADING_SIZE
+                );
+            }
+        }
     }
 }
 
@@ -843,51 +888,56 @@ impl Passes {
     }
 }
 
-/// Post-processing's bind group, reading `image` and `bloom`'s blur with the neutral grading
-/// table.
-fn post_bind_group(
-    device: &crate::gpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    neutral: &GpuTexture,
-    lut_sampler: &wgpu::Sampler,
-    params: &GpuBuffer,
-    image: &wgpu::Texture,
-    bloom: &wgpu::TextureView,
-) -> wgpu::BindGroup {
-    let image = image.create_view(&wgpu::TextureViewDescriptor::default());
-    let neutral = neutral
-        .texture
-        .create_view(&wgpu::TextureViewDescriptor::default());
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("post"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&image),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&neutral),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(&neutral),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Sampler(lut_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: params.buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: wgpu::BindingResource::TextureView(bloom),
-            },
-        ],
-    })
+/// The view that grades for table `texture`, the side of its slices at the level sampled, and
+/// whether sampling decodes its sRGB values; `neutral` for none.
+fn table<'a>(
+    opaque: &'a OpaquePass,
+    neutral: &'a wgpu::TextureView,
+    texture: Option<TextureHandle>,
+) -> (&'a wgpu::TextureView, u32, bool) {
+    match texture.map(|t| opaque.grading_table(t)) {
+        Some(Table::Loaded(view, side)) => (view, side, true),
+        _ => (neutral, GRADING_SIZE, false),
+    }
+}
+
+/// What post-processing reads in a frame.
+struct Post<'a> {
+    layout: &'a wgpu::BindGroupLayout,
+    /// The grading tables blended from and to.
+    tables: [&'a wgpu::TextureView; 2],
+    sampler: &'a wgpu::Sampler,
+    params: &'a GpuBuffer,
+    /// The 3D image, or TAA's resolve of it.
+    image: &'a wgpu::Texture,
+    /// Bloom's blur.
+    bloom: &'a wgpu::TextureView,
+}
+
+impl Post<'_> {
+    fn bind_group(&self, device: &crate::gpu::Device) -> wgpu::BindGroup {
+        let image = self
+            .image
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = wgpu::BindingResource::TextureView;
+        let resources = [
+            view(&image),
+            view(self.tables[0]),
+            view(self.tables[1]),
+            wgpu::BindingResource::Sampler(self.sampler),
+            self.params.buffer.as_entire_binding(),
+            view(self.bloom),
+        ];
+        let entries: Vec<_> = (0..)
+            .zip(resources)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post"),
+            layout: self.layout,
+            entries: &entries,
+        })
+    }
 }
 
 pub(crate) fn create_2d(
@@ -914,28 +964,28 @@ pub(crate) fn create_2d(
 }
 
 /// The engine's neutral grading table: each texel holds its own coordinates, so grading with
-/// it changes nothing.
+/// it changes nothing. Its half floats hold them more exactly than a game's 8-bit table.
 fn neutral_table(gpu: &mut Gpu) -> GpuTexture {
     let side = GRADING_SIZE;
     let size = wgpu::Extent3d {
-        width: side,
+        width: side * side,
         height: side,
-        depth_or_array_layers: side,
+        depth_or_array_layers: 1,
     };
     let table = gpu.create_texture(&wgpu::TextureDescriptor {
         label: Some("neutral grading table"),
         size,
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
+        dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let step = |i: u32| f16_bits(i as f32 / (side - 1) as f32).to_le_bytes();
     let mut data = Vec::with_capacity((side * side * side * 8) as usize);
-    for b in 0..side {
-        for g in 0..side {
+    for g in 0..side {
+        for b in 0..side {
             for r in 0..side {
                 for channel in [step(r), step(g), step(b), f16_bits(1.0).to_le_bytes()] {
                     data.extend_from_slice(&channel);
@@ -948,8 +998,8 @@ fn neutral_table(gpu: &mut Gpu) -> GpuTexture {
         &data,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(side * 8),
-            rows_per_image: Some(side),
+            bytes_per_row: Some(side * side * 8),
+            rows_per_image: None,
         },
         size,
     );
@@ -1068,5 +1118,7 @@ mod draw2d_tests;
 mod lifetime_tests;
 #[cfg(test)]
 mod pipeline_tests;
+#[cfg(test)]
+mod post_tests;
 #[cfg(test)]
 mod tests;

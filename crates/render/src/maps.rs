@@ -7,6 +7,9 @@
 //! level isn't made of whole blocks is allocated with its full mip chain instead, and drawn
 //! from its base level.
 //!
+//! A texture uploaded in a color grading table's shape (see [`crate::passes`]) remembers the
+//! side of its slices at the finest level loaded, so post-processing can grade with it.
+//!
 //! A slot without a texture binds the default that makes its factor the whole value: white,
 //! or for the normal slot a flat normal. A slot whose texture isn't uploaded binds the
 //! checkerboard placeholder, as does the base color of the placeholder material, which a draw
@@ -16,8 +19,9 @@ use std::collections::HashMap;
 
 use crate::gpu::{Gpu, GpuTexture};
 use crate::material::Material;
+use crate::passes::GRADING_SIZE;
 use crate::residency::TextureHandle;
-use crate::texture::{TextureData, TextureLevel};
+use crate::texture::{TextureData, TextureFormat, TextureLevel, level_side};
 
 /// The texture slots a material binds, in [`crate::MaterialTextures`]' order.
 pub(crate) const SLOTS: usize = 5;
@@ -63,6 +67,30 @@ pub(crate) fn texture_set(material: Option<&Material>) -> TextureSet {
 struct Uploaded {
     texture: GpuTexture,
     view: wgpu::TextureView,
+    /// For a color grading table, the side of its slices at the finest level loaded.
+    table: Option<u32>,
+}
+
+/// What an uploaded texture is as a color grading table.
+#[derive(Debug)]
+pub(crate) enum Table<'a> {
+    /// Nothing is uploaded under the handle.
+    Missing,
+    /// The uploaded texture isn't in a table's shape.
+    Other,
+    /// A table's view and the side of its slices at the finest level loaded.
+    Loaded(&'a wgpu::TextureView, u32),
+}
+
+/// The side of a color grading table's slices at `level`, for a texture in a table's shape:
+/// uncompressed sRGB, [`GRADING_SIZE`] slices of [`GRADING_SIZE`]² texels side by side at
+/// level 0, and at `level` still one column of texels or more per slice.
+fn table_side(data: &TextureData, level: u8) -> Option<u32> {
+    let side = GRADING_SIZE;
+    let shape =
+        data.format == TextureFormat::Rgba8Srgb && (data.width, data.height) == (side * side, side);
+    let slice = level_side(side, level);
+    (shape && level_side(side * side, level) == side * slice).then_some(slice)
 }
 
 /// The uploaded textures and the bind groups of the sets drawn with them.
@@ -114,14 +142,22 @@ fn single(gpu: &mut Gpu, label: &str, format: wgpu::TextureFormat, texel: &[u8])
     let view = texture
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
-    Uploaded { texture, view }
+    Uploaded {
+        texture,
+        view,
+        table: None,
+    }
 }
 
 /// Uploads a texture's base part.
 fn upload(gpu: &mut Gpu, data: &TextureData) -> Uploaded {
     let (texture, view) = upload_levels(gpu, data, &[], false)
         .unwrap_or_else(|| unreachable!("an infallible allocation returned none"));
-    Uploaded { texture, view }
+    Uploaded {
+        texture,
+        view,
+        table: table_side(data, data.base),
+    }
 }
 
 /// Uploads a texture's base part with `details`, its loaded detail levels from the finest
@@ -287,7 +323,13 @@ impl MaterialMaps {
         let Some((texture, view)) = upload_levels(gpu, data, details, true) else {
             return false;
         };
-        if let Some(old) = self.textures.insert(h, Uploaded { texture, view }) {
+        let finest = details.first().map_or(data.base, |d| d.level);
+        let new = Uploaded {
+            texture,
+            view,
+            table: table_side(data, finest),
+        };
+        if let Some(old) = self.textures.insert(h, new) {
             gpu.release_texture(old.texture);
         }
         self.groups.clear();
@@ -349,6 +391,19 @@ impl MaterialMaps {
         self.textures
             .get(&h)
             .map_or(&self.placeholder.view, |t| &t.view)
+    }
+
+    /// The texture uploaded under `h` as a color grading table.
+    pub(crate) fn table(&self, h: TextureHandle) -> Table<'_> {
+        match self.textures.get(&h) {
+            None => Table::Missing,
+            Some(Uploaded {
+                view,
+                table: Some(side),
+                ..
+            }) => Table::Loaded(view, *side),
+            Some(_) => Table::Other,
+        }
     }
 
     /// The bind group of `set`, once prepared.

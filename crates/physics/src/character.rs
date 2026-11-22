@@ -1,21 +1,24 @@
 //! The character controller (ENG-PHYS, Character movement): a kinematic capsule that a
 //! movement intent moves through the world by collide and slide, with steps, ground snapping,
-//! gravity, jumps, crouching, wading and swimming, landing events, and the push-out of
-//! overlaps.
+//! gravity, jumps, crouching, wading and swimming, landing events, the push-out of overlaps,
+//! pushing loose objects, and riding moving platforms.
 //!
 //! Rapier's controller does collide and slide and climbs steps. This module owns the rest:
-//! what counts as ground, snapping down, gravity and jumps, and push-out (ENG-PHYS, Physics
-//! library).
+//! what counts as ground, snapping down, gravity and jumps, push-out, and pushing (ENG-PHYS,
+//! Physics library).
 
 use mudwright_core::math::Vec3;
 use parry3d::bounding_volume::BoundingVolume;
 use parry3d::query::{
     ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, ShapeCastOptions,
 };
-use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d::control::{
+    CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
+};
 use rapier3d::prelude as rp;
 
 use crate::layers::Layer;
+use crate::platform::{BlockedMode, yaw};
 use crate::shape::{Pose, to_pose, vec3, vector};
 use crate::water::{FLOAT_HEIGHT, SWIM_DEPTH};
 use crate::world::{BodyId, BodyKind, Owner, PhysicsWorld, body_id, rapier_handle};
@@ -25,7 +28,7 @@ pub(crate) const SKIN: f32 = 0.01;
 
 /// How far below a capsule something still counts as touching it, in meters: the skin, and
 /// a little for rounding.
-const PROBE: f32 = SKIN + 0.002;
+pub(crate) const PROBE: f32 = SKIN + 0.002;
 
 /// Overlaps shallower than this are left to collide and slide, in meters.
 const OVERLAP: f32 = 1.0e-3;
@@ -113,7 +116,8 @@ pub struct Ground {
     pub normal: Vec3,
 }
 
-/// A character's state after the last move.
+/// A character's state after the last move. Its facing is the rotation of its pose, which a
+/// platform it stands on turns with it (ENG-PHYS-015).
 #[derive(Clone, PartialEq, Debug)]
 pub struct CharacterState {
     /// How it moves.
@@ -179,11 +183,22 @@ impl Character {
     fn order(&self, handle: rp::RigidBodyHandle) -> (u64, (u32, u32)) {
         (self.persistent_id, handle.into_raw_parts())
     }
+
+    /// The body it stands on, while grounded.
+    pub(crate) fn stands_on(&self) -> Option<rp::RigidBodyHandle> {
+        let ground = self.state.ground.as_ref()?;
+        (self.state.mode == MovementMode::Grounded).then(|| rapier_handle(ground.body))
+    }
 }
 
 /// A capsule of `radius` and total `height` around its center.
 fn capsule(radius: f32, height: f32) -> rp::SharedShape {
     rp::SharedShape::capsule_y((height * 0.5 - radius).max(0.0), radius)
+}
+
+/// Whether a move that `reached` falls short of the `wanted` one.
+fn short(reached: Vec3, wanted: Vec3) -> bool {
+    reached.length() < wanted.length() - 1.0e-3
 }
 
 /// The pose of a capsule's center whose lowest point is at `feet`.
@@ -280,7 +295,9 @@ impl PhysicsWorld {
     }
 
     /// Moves every character by its intent, in order of persistent ID: physics step P3. Each
-    /// first leaves any overlap it starts in, measured before any character moves.
+    /// first moves with the platforms that moved in P1: the one it stands on carries it, and
+    /// one in crush mode that it touches pushes it. Then each leaves any overlap it is in,
+    /// measured before any character moves by its intent.
     pub fn move_characters(&mut self) {
         let mut order: Vec<_> = self
             .characters
@@ -288,6 +305,11 @@ impl PhysicsWorld {
             .map(|(&h, c)| (c.order(h), h))
             .collect();
         order.sort_unstable_by_key(|(key, _)| *key);
+        if self.platforms.values().any(|p| p.moved.is_some()) {
+            for &(_, h) in &order {
+                self.ride(h);
+            }
+        }
         let pushes: Vec<Vec3> = order.iter().map(|&(_, h)| self.push_out(h)).collect();
         for (&(_, h), push) in order.iter().zip(pushes) {
             self.move_character(h, push);
@@ -308,6 +330,88 @@ impl PhysicsWorld {
             .groups(groups)
     }
 
+    /// Whether the character `h` collides with the collider `co`: not with a platform that
+    /// pinned it, until they separate (ENG-PHYS-079).
+    fn touches(&self, h: rp::RigidBodyHandle, co: &rp::Collider) -> bool {
+        self.crushed.is_empty() || co.parent().is_none_or(|p| !self.crushed.contains(h, p))
+    }
+
+    /// Moves the character with the platforms that moved in P1 (ENG-PHYS, Moving platforms):
+    /// the one it stands on carries it and turns its facing, and each crushing one it touches
+    /// pushes it by the platform's displacement. One that can't follow a crushing platform,
+    /// because something solid is in the way, is crushed.
+    fn ride(&mut self, h: rp::RigidBodyHandle) {
+        let (Some(c), Some(body)) = (self.characters.get(&h), self.rapier.bodies.get(h)) else {
+            return;
+        };
+        let height = c.height();
+        let standing_on = c.stands_on();
+        let (mut feet, mut facing) = (vec3(body.translation()), *body.rotation());
+        if let Some(p) = standing_on
+            && let Some((from, to, mode)) = self.platform_move(p)
+        {
+            let delta = to * from.inverse();
+            let wanted = vec3(delta.transform_point(vector(feet))) - feet;
+            let reached = self.follow(h, feet, wanted, p);
+            feet += reached;
+            facing = yaw(delta.rotation) * facing;
+            self.set_feet(h, feet, facing);
+            if mode == BlockedMode::Crush && short(reached, wanted) {
+                self.crush(p, h);
+            }
+        }
+        for p in self.crushing() {
+            if Some(p) == standing_on || self.crushed.contains(p, h) || !self.overlapping(p, h) {
+                continue;
+            }
+            let Some((from, to, _)) = self.platform_move(p) else {
+                continue;
+            };
+            let middle = feet + Vec3::Y * (height * 0.5);
+            let wanted = vec3((to * from.inverse()).transform_point(vector(middle))) - middle;
+            let reached = self.follow(h, feet, wanted, p);
+            feet += reached;
+            self.set_feet(h, feet, facing);
+            if short(reached, wanted) {
+                self.crush(p, h);
+            }
+        }
+    }
+
+    /// How far the character gets moving by `wanted` with the platform `p`, which it ignores:
+    /// it stops [`SKIN`] short of what is solid in front of it.
+    fn follow(
+        &self,
+        h: rp::RigidBodyHandle,
+        feet: Vec3,
+        wanted: Vec3,
+        p: rp::RigidBodyHandle,
+    ) -> Vec3 {
+        let Some(c) = self.characters.get(&h) else {
+            return Vec3::ZERO;
+        };
+        let length = wanted.length();
+        if length < 1.0e-6 {
+            return Vec3::ZERO;
+        }
+        let free = |_: rp::ColliderHandle, co: &rp::Collider| {
+            co.parent() != Some(p) && self.touches(h, co)
+        };
+        let queries = self
+            .rapier
+            .query_pipeline_with_filter(self.solid(h).predicate(&free));
+        let pose = center(feet, c.height());
+        wanted * (self.free_move(&queries, c.shape(), &pose, wanted, SKIN) / length)
+    }
+
+    /// Puts the character's capsule at `feet`, facing `facing`, and the query structure with it.
+    fn set_feet(&mut self, h: rp::RigidBodyHandle, feet: Vec3, facing: rp::Rotation) {
+        if let Some(b) = self.rapier.bodies.get_mut(h) {
+            b.set_position(rp::Pose::from_parts(vector(feet), facing), true);
+        }
+        self.sync_colliders(h);
+    }
+
     /// How far the character leaves its overlaps this tick: the shortest way out of solid
     /// geometry, half of it out of another character, at most [`MAX_PUSH_OUT_SPEED`].
     fn push_out(&self, h: rp::RigidBodyHandle) -> Vec3 {
@@ -316,7 +420,10 @@ impl PhysicsWorld {
         };
         let feet = vec3(body.translation());
         let pose = center(feet, c.height());
-        let queries = self.rapier.query_pipeline_with_filter(self.solid(h));
+        let touches = |_: rp::ColliderHandle, co: &rp::Collider| self.touches(h, co);
+        let queries = self
+            .rapier
+            .query_pipeline_with_filter(self.solid(h).predicate(&touches));
         let aabb = c.shape().compute_aabb(&pose);
         let mut push = Vec3::ZERO;
         for (_, other) in queries.intersect_aabb_conservative(aabb) {
@@ -432,7 +539,9 @@ impl PhysicsWorld {
 
         // The intent and gravity move the capsule in two passes, so walking against a steep
         // slope doesn't hold the character up on it.
-        let walked = self.slide(h, feet, velocity * dt, &s, on_ground);
+        let mut hits = Vec::new();
+        let walked = self.slide(h, feet, velocity * dt, &s, on_ground, Some(&mut hits));
+        self.push(velocity, &hits);
         feet += walked;
         // A step or an upward slope raised the capsule: it stays on the ground it climbed.
         let climbed = on_ground && walked.y > 1.0e-4;
@@ -443,7 +552,7 @@ impl PhysicsWorld {
             feet -= Vec3::Y * drop;
         }
         if !on_ground {
-            let fell = self.slide(h, feet, Vec3::Y * (vertical * dt), &s, false);
+            let fell = self.slide(h, feet, Vec3::Y * (vertical * dt), &s, false, None);
             feet += fell;
             if vertical > 0.0 {
                 // A ceiling stops the rise.
@@ -485,12 +594,44 @@ impl PhysicsWorld {
         self.place(h, feet, state);
     }
 
+    /// Raises the velocity along the contact normal of each loose object below the push limit
+    /// that the character walking at `velocity` ran into, to the character's speed along it,
+    /// never beyond (ENG-PHYS, Pushing loose objects). Heavier ones block it like a wall.
+    fn push(&mut self, velocity: Vec3, hits: &[CharacterCollision]) {
+        for hit in hits {
+            let Some(o) = self
+                .rapier
+                .colliders
+                .get(hit.handle)
+                .and_then(|c| c.parent())
+            else {
+                continue;
+            };
+            if self.loose.get(&o).is_none_or(|l| l.mass >= self.push_limit) {
+                continue;
+            }
+            // The hit's normal points out of the object, toward the character.
+            let normal = -vec3(hit.hit.normal1);
+            let wanted = velocity.dot(normal);
+            let Some(b) = self.rapier.bodies.get_mut(o) else {
+                continue;
+            };
+            let v = vec3(b.linvel());
+            let along = v.dot(normal);
+            if wanted > 0.0 && along < wanted {
+                b.set_linvel(vector(v + normal * (wanted - along)), true);
+            }
+        }
+    }
+
     /// Puts the character's capsule at `feet` with its new state, and clears its jump.
     fn place(&mut self, h: rp::RigidBodyHandle, feet: Vec3, state: CharacterState) {
-        if let Some(b) = self.rapier.bodies.get_mut(h) {
-            b.set_position(to_pose(Pose::at(feet)), true);
-        }
-        self.sync_colliders(h);
+        let facing = self
+            .rapier
+            .bodies
+            .get(h)
+            .map_or(rp::Rotation::IDENTITY, |b| *b.rotation());
+        self.set_feet(h, feet, facing);
         if let Some(c) = self.characters.get_mut(&h) {
             c.state = state;
             c.intent.jump = false;
@@ -514,7 +655,7 @@ impl PhysicsWorld {
         if velocity.length() > s.swimming_speed {
             velocity *= s.swimming_speed / velocity.length();
         }
-        let walked = self.slide(h, feet, velocity * dt, s, true);
+        let walked = self.slide(h, feet, velocity * dt, s, true, None);
         let feet = feet + walked;
         let sink = -s.swimming_speed * dt;
         let rise = intent.vertical.clamp(-1.0, 1.0) * s.swimming_speed * dt;
@@ -524,7 +665,7 @@ impl PhysicsWorld {
             None => sink,
         };
         if rise >= 0.0 {
-            feet + self.slide(h, feet, Vec3::Y * rise, s, false)
+            feet + self.slide(h, feet, Vec3::Y * rise, s, false, None)
         } else if walked.y > 1.0e-4 {
             // It stays on the step or slope it just climbed, as a walker does.
             feet
@@ -534,7 +675,8 @@ impl PhysicsWorld {
         }
     }
 
-    /// Collide and slide by `desired`, climbing steps when `on_ground`: the translation reached.
+    /// Collide and slide by `desired`, climbing steps when `on_ground`: the translation
+    /// reached. What it runs into goes to `hits`.
     fn slide(
         &self,
         h: rp::RigidBodyHandle,
@@ -542,6 +684,7 @@ impl PhysicsWorld {
         desired: Vec3,
         s: &CharacterSettings,
         on_ground: bool,
+        mut hits: Option<&mut Vec<CharacterCollision>>,
     ) -> Vec3 {
         let Some(c) = self.characters.get(&h) else {
             return Vec3::ZERO;
@@ -565,14 +708,21 @@ impl PhysicsWorld {
             snap_to_ground: None,
             normal_nudge_factor: 1.0e-4,
         };
-        let queries = self.rapier.query_pipeline_with_filter(self.solid(h));
+        let touches = |_: rp::ColliderHandle, co: &rp::Collider| self.touches(h, co);
+        let queries = self
+            .rapier
+            .query_pipeline_with_filter(self.solid(h).predicate(&touches));
         let movement = controller.move_shape(
             self.rapier.integration_parameters.dt,
             &queries,
             c.shape(),
             &center(feet, c.height()),
             vector(desired),
-            |_| {},
+            |hit| {
+                if let Some(hits) = hits.as_deref_mut() {
+                    hits.push(hit);
+                }
+            },
         );
         vec3(movement.translation)
     }
@@ -581,7 +731,10 @@ impl PhysicsWorld {
     /// `None` if nothing is that close.
     fn cast_down(&self, h: rp::RigidBodyHandle, feet: Vec3, distance: f32) -> Option<f32> {
         let c = self.characters.get(&h)?;
-        let queries = self.rapier.query_pipeline_with_filter(self.solid(h));
+        let touches = |_: rp::ColliderHandle, co: &rp::Collider| self.touches(h, co);
+        let queries = self
+            .rapier
+            .query_pipeline_with_filter(self.solid(h).predicate(&touches));
         let options = ShapeCastOptions {
             max_time_of_impact: distance,
             target_distance: SKIN,
@@ -603,6 +756,7 @@ impl PhysicsWorld {
         let not_character = |_: rp::ColliderHandle, co: &rp::Collider| -> bool {
             co.parent()
                 .is_none_or(|p| !self.characters.contains_key(&p))
+                && self.touches(h, co)
         };
         let filter = self.solid(h).predicate(&not_character);
         let queries = self.rapier.query_pipeline_with_filter(filter);
@@ -656,7 +810,10 @@ impl PhysicsWorld {
         let Some(c) = self.characters.get(&h) else {
             return false;
         };
-        let queries = self.rapier.query_pipeline_with_filter(self.solid(h));
+        let touches = |_: rp::ColliderHandle, co: &rp::Collider| self.touches(h, co);
+        let queries = self
+            .rapier
+            .query_pipeline_with_filter(self.solid(h).predicate(&touches));
         let pose = center(feet, c.settings.height);
         queries
             .intersect_shape(pose, &*c.standing.0)
@@ -682,5 +839,7 @@ impl PhysicsWorld {
     }
 }
 
+#[cfg(test)]
+mod push_tests;
 #[cfg(test)]
 mod tests;

@@ -166,7 +166,7 @@ The push limit is 80 kg by default, and a game may change it.
 
 #### Moving platforms
 
-A **moving platform** is an entity with a kinematic body that code or an effect moves, such as a lift, a ferry, or a drawbridge. A character standing on one moves with it, including the platform's rotation, and NPCs ride it as the player does. The engine has no vehicles that the player steers. Code and effects give a platform a **target pose** for each tick, before P1. In P1, the engine sweeps the platform from its current pose toward the target and applies the part it reaches, so in P3 a rider takes the platform's pose for the current tick, with no lag.
+A **moving platform** is an entity with a kinematic body that code or an effect moves, such as a lift, a ferry, or a drawbridge. A character standing on one moves with it, including the platform's rotation, and NPCs ride it as the player does. A platform carries the characters standing on it and the loose objects resting on it. The engine has no vehicles that the player steers. Code and effects give a platform a **target pose** for each tick, before P1. In P1, the engine sweeps the platform from its current pose toward the target and applies the part it reaches, so in P3 a rider takes the platform's pose for the current tick, with no lag.
 
 A platform that meets a character or loose object it doesn't carry acts by its **blocked mode**:
 
@@ -528,7 +528,7 @@ Development builds can draw colliders by layer, the navmesh and its links, each 
 - **ENG-PHYS-078** (MUST): A platform in stop mode halts while a character or loose object it doesn't carry blocks it, and reports a blocked state.
   - Accept: A test lift whose target pose descends at 4 m/s onto a crate stops at the pose where it touches the crate, without overlap, reports blocked in that tick, and continues within 1 tick after the crate is removed.
 - **ENG-PHYS-079** (MUST): A platform in crush mode sends a crushed event for each entity pinned against something solid, and stops colliding with it until they separate.
-  - Accept: A test lift in crush mode descending at 4 m/s onto a standing NPC moves the NPC down with it, sends one crushed event naming the lift and the NPC when the NPC meets the floor, reaches the bottom without stopping, and the NPC is not teleported by push-out.
+  - Accept: A test lift in crush mode descending at 4 m/s onto an NPC standing on the floor sends one crushed event naming the lift and the NPC, reaches the bottom without stopping, and the NPC is not teleported by push-out. A test platform in crush mode sliding at 4 m/s into a standing NPC moves the NPC with it, and sends one crushed event when the NPC meets a wall.
 - **ENG-PHYS-080** (MUST): At most 200 loose objects are awake at once; beyond that, the ones farthest from the player sleep first.
   - Accept: Spilling 1,000 test items near the player leaves at most 200 awake in every tick, and every item more than 30 m away sleeps once the count is reached.
 - **ENG-PHYS-081** (MUST): A trigger evaluates its condition only when an entity's overlap starts.

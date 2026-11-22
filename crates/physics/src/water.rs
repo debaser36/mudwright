@@ -48,7 +48,7 @@ pub struct WaterDesc {
 
 /// A loose object's volume per collider, which buoyancy needs (ENG-PHYS, Water and swimming).
 pub(crate) struct Loose {
-    mass: f32,
+    pub(crate) mass: f32,
     volume: f32,
     parts: Vec<(rp::ColliderHandle, f32)>,
 }

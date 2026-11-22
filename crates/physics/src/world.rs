@@ -11,6 +11,7 @@ use rapier3d::prelude as rp;
 
 use crate::character::{Character, Landing};
 use crate::layers::{Layer, LayerMask, Layers};
+use crate::platform::{Crushed, CrushedPairs, Platform};
 use crate::shape::{Pose, QueryShape, Shape, ShapeError, from_pose, to_pose, vec3, vector};
 use crate::water::Loose;
 
@@ -19,6 +20,9 @@ pub const GRAVITY: f32 = 9.81;
 
 /// A loose object's mass when nothing sets it, in kg.
 pub const DEFAULT_MASS: f32 = 1.0;
+
+/// The push limit when the game sets none, in kg (ENG-PHYS, Pushing loose objects).
+pub const DEFAULT_PUSH_LIMIT: f32 = 80.0;
 
 /// Kind marker of [`BodyId`].
 pub enum BodyMarker {}
@@ -133,6 +137,14 @@ pub struct PhysicsWorld {
     pub(crate) waters: HashMap<rp::RigidBodyHandle, f32>,
     /// Dynamic bodies: loose objects.
     pub(crate) loose: HashMap<rp::RigidBodyHandle, Loose>,
+    /// Kinematic bodies other than characters: moving platforms and doors.
+    pub(crate) platforms: HashMap<rp::RigidBodyHandle, Platform>,
+    /// Platforms and what they pinned, which don't collide until they separate.
+    pub(crate) crushed: CrushedPairs,
+    /// Crushed events not yet taken.
+    pub(crate) crushes: Vec<Crushed>,
+    /// Loose objects of this mass or more block characters instead of being pushed, in kg.
+    pub(crate) push_limit: f32,
 }
 
 impl PhysicsWorld {
@@ -149,7 +161,22 @@ impl PhysicsWorld {
             landings: Vec::new(),
             waters: HashMap::new(),
             loose: HashMap::new(),
+            platforms: HashMap::new(),
+            crushed: CrushedPairs::default(),
+            crushes: Vec::new(),
+            push_limit: DEFAULT_PUSH_LIMIT,
         }
+    }
+
+    /// Sets the push limit: a character pushes loose objects lighter than `kg` and is blocked
+    /// by heavier ones (ENG-PHYS-014, ENG-PHYS-069).
+    pub fn set_push_limit(&mut self, kg: f32) {
+        self.push_limit = kg;
+    }
+
+    /// The push limit, in kg.
+    pub fn push_limit(&self) -> f32 {
+        self.push_limit
     }
 
     /// The layer table.
@@ -189,9 +216,15 @@ impl PhysicsWorld {
             .into_iter()
             .map(|c| self.rapier.insert_collider(c, Some(handle)))
             .collect();
-        if desc.kind == BodyKind::Dynamic {
-            let loose = Loose::new(&self.rapier, desc.mass, &colliders);
-            self.loose.insert(handle, loose);
+        match desc.kind {
+            BodyKind::Dynamic => {
+                let loose = Loose::new(&self.rapier, desc.mass, &colliders);
+                self.loose.insert(handle, loose);
+            }
+            BodyKind::Kinematic => {
+                self.platforms.insert(handle, Platform::default());
+            }
+            BodyKind::Static => {}
         }
         self.owners.insert(handle, desc.owner);
         self.sync_colliders(handle);
@@ -217,8 +250,10 @@ impl PhysicsWorld {
             .user_data(u128::from(layer.index()));
         if kind == BodyKind::Dynamic {
             // The body's mass is set on the body; colliders give only its shape (ENG-PHYS,
-            // Loose objects).
-            c = c.density(0.0);
+            // Loose objects). The solver asks before it lets one touch a crushing platform.
+            c = c
+                .density(0.0)
+                .active_hooks(rp::ActiveHooks::FILTER_CONTACT_PAIRS);
         }
         if sensor {
             // Sensors sit on static bodies and detect kinematic characters as well as
@@ -239,6 +274,8 @@ impl PhysicsWorld {
         self.characters.remove(&handle);
         self.waters.remove(&handle);
         self.loose.remove(&handle);
+        self.platforms.remove(&handle);
+        self.crushed.forget(handle);
         self.rapier.remove_body(handle).is_some()
     }
 
@@ -275,7 +312,8 @@ impl PhysicsWorld {
         }
     }
 
-    /// Moves a kinematic body to `pose` over the next step, pushing loose objects in its way.
+    /// Moves a kinematic body to `pose` over the next step, pushing loose objects in its way,
+    /// without a platform's sweep and riders ([`Self::set_platform_target`]).
     pub fn move_kinematic(&mut self, id: BodyId, pose: Pose) {
         if let Some(b) = self.rapier.bodies.get_mut(rapier_handle(id)) {
             b.set_next_kinematic_position(to_pose(pose));
@@ -295,10 +333,18 @@ impl PhysicsWorld {
     /// Moves the body's colliders to its current pose in the query structure, so queries
     /// before the next step see them where the body is.
     pub(crate) fn sync_colliders(&mut self, handle: rp::RigidBodyHandle) {
+        if let Some(body) = self.rapier.bodies.get(handle) {
+            let pose = *body.position();
+            self.place_colliders(handle, pose);
+        }
+    }
+
+    /// Moves the body's colliders to `pose` in the query structure, leaving the body where
+    /// it is: a platform's colliders between its P1 move and the solver step.
+    pub(crate) fn place_colliders(&mut self, handle: rp::RigidBodyHandle, pose: rp::Pose) {
         let Some(body) = self.rapier.bodies.get(handle) else {
             return;
         };
-        let pose = *body.position();
         let prediction = self.rapier.integration_parameters.prediction_distance();
         for &c in body.colliders() {
             let Some(collider) = self.rapier.colliders.get_mut(c) else {
@@ -321,10 +367,20 @@ impl PhysicsWorld {
     }
 
     /// Advances the world by one tick, on the calling thread: physics step P4. Loose objects
-    /// in water float first.
+    /// in water float first. Platforms moved in P1 go from their old pose to their new one,
+    /// so the solver carries and pushes loose objects at their speed.
     pub fn step(&mut self) {
         self.float_loose_objects();
-        self.rapier.step();
+        let mut moved: Vec<_> = self
+            .platforms
+            .iter_mut()
+            .filter_map(|(&h, p)| p.moved.take().map(|_| h))
+            .collect();
+        moved.sort_unstable_by_key(|h| h.into_raw_parts());
+        for h in moved {
+            self.sync_colliders(h);
+        }
+        self.rapier.step_with_events(&self.crushed, &());
     }
 
     /// The first hit of a ray from `origin` along the unit vector `direction`, within

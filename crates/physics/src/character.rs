@@ -1,6 +1,7 @@
 //! The character controller (ENG-PHYS, Character movement): a kinematic capsule that a
 //! movement intent moves through the world by collide and slide, with steps, ground snapping,
-//! gravity, jumps, crouching, landing events, and the push-out of overlaps.
+//! gravity, jumps, crouching, wading and swimming, landing events, and the push-out of
+//! overlaps.
 //!
 //! Rapier's controller does collide and slide and climbs steps. This module owns the rest:
 //! what counts as ground, snapping down, gravity and jumps, and push-out (ENG-PHYS, Physics
@@ -16,6 +17,7 @@ use rapier3d::prelude as rp;
 
 use crate::layers::Layer;
 use crate::shape::{Pose, to_pose, vec3, vector};
+use crate::water::{FLOAT_HEIGHT, SWIM_DEPTH};
 use crate::world::{BodyId, BodyKind, Owner, PhysicsWorld, body_id, rapier_handle};
 
 /// The gap the controller keeps between a capsule and what it touches, in meters.
@@ -78,13 +80,14 @@ impl Default for CharacterSettings {
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct MovementIntent {
     /// Desired horizontal velocity in m/s; Y is ignored. The controller limits its length to
-    /// the running speed, or to the crouched speed while crouched.
+    /// the running speed, to the crouched speed while crouched, or to the swimming speed while
+    /// swimming. Wading slows it (ENG-PHYS-053).
     pub velocity: Vec3,
-    /// Swimming up (1) or down (−1).
+    /// Swimming up (1) or down (−1), at that share of the swimming speed.
     pub vertical: f32,
     /// Jump, if grounded. A request for one tick: [`PhysicsWorld::move_characters`] clears it.
     pub jump: bool,
-    /// Crouch, or stay crouched. False stands up once there is room.
+    /// Crouch, or stay crouched. False stands up once there is room, and so does swimming.
     pub crouch: bool,
 }
 
@@ -95,6 +98,8 @@ pub enum MovementMode {
     Grounded,
     /// In the air or sliding down a slope too steep to walk.
     Falling,
+    /// In water deeper than the swim depth (ENG-PHYS-012).
+    Swimming,
 }
 
 /// The ground a character stands on.
@@ -115,7 +120,7 @@ pub struct CharacterState {
     pub mode: MovementMode,
     /// Whether its capsule has the crouched height.
     pub crouched: bool,
-    /// Vertical speed in m/s, positive up; zero while grounded.
+    /// Vertical speed in m/s, positive up; zero while grounded or swimming.
     pub vertical_speed: f32,
     /// What it stands on, while grounded.
     pub ground: Option<Ground>,
@@ -245,11 +250,14 @@ impl PhysicsWorld {
             },
         );
         let ground = self.ground(handle, desc.position);
+        let swims = self.depth(desc.position) > SWIM_DEPTH * s.height;
         if let Some(c) = self.characters.get_mut(&handle) {
-            if ground.is_some() {
+            if swims {
+                c.state.mode = MovementMode::Swimming;
+            } else if ground.is_some() {
                 c.state.mode = MovementMode::Grounded;
+                c.state.ground = ground;
             }
-            c.state.ground = ground;
         }
         body_id(handle)
     }
@@ -363,12 +371,36 @@ impl PhysicsWorld {
         };
         let (s, intent, mut state) = (c.settings, c.intent, c.state.clone());
         let mut feet = vec3(body.translation()) + push;
+        let swim_depth = SWIM_DEPTH * s.height;
 
-        let crouched = intent.crouch || (state.crouched && !self.room_to_stand(h, feet));
+        let swimming = state.mode == MovementMode::Swimming;
+        let crouched =
+            (intent.crouch && !swimming) || (state.crouched && !self.room_to_stand(h, feet));
         if crouched != state.crouched {
             self.set_crouched(h, crouched);
         }
         state.crouched = crouched;
+
+        if swimming {
+            feet = self.swim(h, feet, &intent, &s);
+            // It stops swimming only on walkable ground shallower than the swim depth, or
+            // once it is out of the water, as when the water drains away beneath it.
+            let depth = self.depth(feet);
+            let ground = self.ground(h, feet);
+            state.mode = if depth > swim_depth {
+                MovementMode::Swimming
+            } else if ground.is_some() {
+                MovementMode::Grounded
+            } else if depth > 0.0 {
+                MovementMode::Swimming
+            } else {
+                MovementMode::Falling
+            };
+            state.ground = ground.filter(|_| state.mode == MovementMode::Grounded);
+            state.vertical_speed = 0.0;
+            self.place(h, feet, state);
+            return;
+        }
 
         let top = if crouched {
             s.crouched_speed
@@ -379,6 +411,8 @@ impl PhysicsWorld {
         if velocity.length() > top {
             velocity *= top / velocity.length();
         }
+        // Wading: the speed falls linearly with depth, to half at the swim depth.
+        velocity *= 1.0 - 0.5 * (self.depth(feet) / swim_depth).clamp(0.0, 1.0);
 
         let grounded = state.mode == MovementMode::Grounded;
         let jumped = grounded && intent.jump;
@@ -427,6 +461,13 @@ impl PhysicsWorld {
         } else {
             self.ground(h, feet)
         };
+        if self.depth(feet) > swim_depth {
+            state.mode = MovementMode::Swimming;
+            state.vertical_speed = 0.0;
+            state.ground = None;
+            self.place(h, feet, state);
+            return;
+        }
         if ground.is_some() {
             if !grounded {
                 self.landings.push(Landing {
@@ -441,7 +482,11 @@ impl PhysicsWorld {
         }
         state.vertical_speed = vertical;
         state.ground = ground;
+        self.place(h, feet, state);
+    }
 
+    /// Puts the character's capsule at `feet` with its new state, and clears its jump.
+    fn place(&mut self, h: rp::RigidBodyHandle, feet: Vec3, state: CharacterState) {
         if let Some(b) = self.rapier.bodies.get_mut(h) {
             b.set_position(to_pose(Pose::at(feet)), true);
         }
@@ -449,6 +494,43 @@ impl PhysicsWorld {
         if let Some(c) = self.characters.get_mut(&h) {
             c.state = state;
             c.intent.jump = false;
+        }
+    }
+
+    /// Moves a swimmer by its intent's horizontal velocity and vertical axis, at most at the
+    /// swimming speed, and never above the float height: one floating higher, because it just
+    /// entered the water or the surface fell, sinks at the swimming speed. Steps climb as on
+    /// foot, so a swimmer gets out wherever steps or a slope reach within step height of the
+    /// shore. Returns where its feet end.
+    fn swim(
+        &self,
+        h: rp::RigidBodyHandle,
+        feet: Vec3,
+        intent: &MovementIntent,
+        s: &CharacterSettings,
+    ) -> Vec3 {
+        let dt = self.rapier.integration_parameters.dt;
+        let mut velocity = Vec3::new(intent.velocity.x, 0.0, intent.velocity.z);
+        if velocity.length() > s.swimming_speed {
+            velocity *= s.swimming_speed / velocity.length();
+        }
+        let walked = self.slide(h, feet, velocity * dt, s, true);
+        let feet = feet + walked;
+        let sink = -s.swimming_speed * dt;
+        let rise = intent.vertical.clamp(-1.0, 1.0) * s.swimming_speed * dt;
+        let rise = match self.surface_over(feet) {
+            // The float height counts from the standing capsule's top, crouched or not.
+            Some(surface) => rise.min((surface + FLOAT_HEIGHT - (feet.y + s.height)).max(sink)),
+            None => sink,
+        };
+        if rise >= 0.0 {
+            feet + self.slide(h, feet, Vec3::Y * rise, s, false)
+        } else if walked.y > 1.0e-4 {
+            // It stays on the step or slope it just climbed, as a walker does.
+            feet
+        } else {
+            // Straight down until it touches something, so it doesn't slide off a step's edge.
+            feet - Vec3::Y * self.cast_down(h, feet, -rise).unwrap_or(-rise)
         }
     }
 

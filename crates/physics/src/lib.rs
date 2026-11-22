@@ -1,12 +1,13 @@
 //! The physics crate (ENG-PHYS): one physics world for the active region, with bodies and
-//! colliders, collision layers, queries, and the character controller. It builds on rapier3d,
-//! and no rapier or parry type appears in its public API (ADR-0019). It doesn't depend on the
-//! ECS; the world layer connects it to components (ENG-PHYS, Physics crate and the world
-//! layer).
+//! colliders, collision layers, queries, the character controller, and water bodies. It
+//! builds on rapier3d, and no rapier or parry type appears in its public API (ADR-0019). It
+//! doesn't depend on the ECS; the world layer connects it to components (ENG-PHYS, Physics
+//! crate and the world layer).
 
 mod character;
 mod layers;
 mod shape;
+mod water;
 mod world;
 
 pub use character::{
@@ -15,6 +16,7 @@ pub use character::{
 };
 pub use layers::{Layer, LayerError, LayerMask, Layers, MAX_LAYERS};
 pub use shape::{HeightField, Pose, QueryShape, Shape, ShapeError};
+pub use water::{FLOAT_HEIGHT, SWIM_DEPTH, WATER_DENSITY, WaterDesc};
 pub use world::{
     BodyDesc, BodyId, BodyKind, BodyMarker, DEFAULT_MASS, GRAVITY, Hit, Owner, PhysicsWorld,
     QueryFilter,

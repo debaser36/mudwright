@@ -12,6 +12,7 @@ use rapier3d::prelude as rp;
 use crate::character::{Character, Landing};
 use crate::layers::{Layer, LayerMask, Layers};
 use crate::shape::{Pose, QueryShape, Shape, ShapeError, from_pose, to_pose, vec3, vector};
+use crate::water::Loose;
 
 /// The engine's default gravity, in m/s² (ENG-PHYS, Character movement).
 pub const GRAVITY: f32 = 9.81;
@@ -128,6 +129,10 @@ pub struct PhysicsWorld {
     pub(crate) owners: HashMap<rp::RigidBodyHandle, Owner>,
     pub(crate) characters: HashMap<rp::RigidBodyHandle, Character>,
     pub(crate) landings: Vec<Landing>,
+    /// Water bodies and the heights of their surfaces.
+    pub(crate) waters: HashMap<rp::RigidBodyHandle, f32>,
+    /// Dynamic bodies: loose objects.
+    pub(crate) loose: HashMap<rp::RigidBodyHandle, Loose>,
 }
 
 impl PhysicsWorld {
@@ -142,6 +147,8 @@ impl PhysicsWorld {
             owners: HashMap::new(),
             characters: HashMap::new(),
             landings: Vec::new(),
+            waters: HashMap::new(),
+            loose: HashMap::new(),
         }
     }
 
@@ -178,8 +185,13 @@ impl PhysicsWorld {
         }
         .pose(to_pose(desc.pose));
         let handle = self.rapier.insert_body(body);
-        for collider in colliders {
-            self.rapier.insert_collider(collider, Some(handle));
+        let colliders: Vec<_> = colliders
+            .into_iter()
+            .map(|c| self.rapier.insert_collider(c, Some(handle)))
+            .collect();
+        if desc.kind == BodyKind::Dynamic {
+            let loose = Loose::new(&self.rapier, desc.mass, &colliders);
+            self.loose.insert(handle, loose);
         }
         self.owners.insert(handle, desc.owner);
         self.sync_colliders(handle);
@@ -225,6 +237,8 @@ impl PhysicsWorld {
         let handle = rapier_handle(id);
         self.owners.remove(&handle);
         self.characters.remove(&handle);
+        self.waters.remove(&handle);
+        self.loose.remove(&handle);
         self.rapier.remove_body(handle).is_some()
     }
 
@@ -306,8 +320,10 @@ impl PhysicsWorld {
         self.body(id).map(|b| b.is_sleeping())
     }
 
-    /// Advances the world by one tick, on the calling thread.
+    /// Advances the world by one tick, on the calling thread: physics step P4. Loose objects
+    /// in water float first.
     pub fn step(&mut self) {
+        self.float_loose_objects();
         self.rapier.step();
     }
 

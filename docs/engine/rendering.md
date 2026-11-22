@@ -47,7 +47,7 @@ Render keeps a retained scene: objects that persist between frames behind render
 | Camera, sky, weather, color grading | Retained | The main view's camera with a **cut** flag that the game sets for a frame in which the camera jumps, such as switching to a cutscene camera, the parameters in Sky and weather and Post-processing, and whether the engine is in Edit, where reflection probes are recaptured (see Lighting). |
 | Particle batch | Per frame | Particles to draw this frame, with positions, sizes, colors, and a material. |
 | Ribbon batch | Per frame | Connected strips to draw this frame, such as trails, each a list of points with a width and a color per point, and a material (ADR-0022). |
-| Preview view | Per frame | A camera, a light setup, and up to 32 instances it shows. A request beyond the fourth in a frame is refused and logged as a warning; instances beyond the 32nd are dropped, the last submitted first, and a size above 512×512 is clamped to it, each with a warning. |
+| Preview view | Per frame | A camera, a light setup, and up to 32 instances it shows, each with a mesh, materials, a transform, and hidden parts, and for skinned meshes its tick poses or the instance among them that wears it. A request beyond the fourth in a frame is refused and logged as a warning; instances beyond the 32nd are dropped, the last submitted first, and a size above 512×512 is clamped to it, each with a warning. |
 | 2D draw list | Per frame | Textured triangles with vertex colors, such as quads and egui's meshes (ADR-0029), clip rectangles, and the textures they use: texture assets, preview views, and 2D images that their owner creates and updates in place, such as glyph atlas pages. |
 | Debug drawing | Per frame | Lines, boxes, spheres, and text in world space, for development tools. |
 
@@ -71,7 +71,7 @@ Render limits its per-frame inputs, and drops the excess with a warning in devel
 | --- | --- | --- |
 | Particles | 65,536 | Batches submitted last are dropped. |
 | Ribbon points | 8,192 | Batches submitted last are dropped (ADR-0022). |
-| Skinned instances drawn in any pass | 256 | Counted over every pass, shadow maps included, and ranked by distance to the camera; the farthest are drawn in their bind pose without skinning. |
+| Skinned instances drawn in any pass | 256 | Counted over every pass, shadow maps and preview views included. The preview views' posed instances count first; the others are ranked by distance to the camera, and the farthest are drawn in their bind pose without skinning. |
 | Interior volumes in view | 64 | The farthest are left out. |
 
 Debug drawing is compiled into development builds only.

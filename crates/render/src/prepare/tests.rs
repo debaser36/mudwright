@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
-use mudwright_core::math::{Affine3A, Quat, Vec3, Vec4};
+use mudwright_core::math::{Affine3A, Mat4, Quat, Vec3, Vec4};
 
 use super::*;
-use crate::frame::{Particle, PreviewInstance, PreviewLight, RibbonPoint};
+use crate::frame::{
+    MAX_PREVIEW_INSTANCES, MAX_PREVIEW_VIEWS, Particle, PreviewInstance, PreviewLight, RibbonPoint,
+};
 use crate::scene::{
     Decal, DecalState, InteriorVolume, LightShape, LocalLight, MeshInfo, MeshInstance,
 };
@@ -459,10 +461,12 @@ fn preview(mesh: MeshHandle, instances: usize, size: u32) -> PreviewView {
             ambient: Vec3::splat(0.1),
         },
         instances: (0..instances)
-            .map(|i| PreviewInstance {
-                mesh,
-                transform: Affine3A::from_translation(Vec3::X * i as f32),
-                materials: Arc::from([]),
+            .map(|i| {
+                PreviewInstance::new(
+                    mesh,
+                    Affine3A::from_translation(Vec3::X * i as f32),
+                    Arc::from([]),
+                )
             })
             .collect(),
         size: [size, size],
@@ -707,4 +711,58 @@ fn a_caster_behind_the_camera_casts_into_a_cascade_like_one_in_front() {
         "20 m lies in the 12-43 m slice"
     );
     assert!(cascades_of(far).is_empty(), "beyond its draw distance");
+}
+
+// req: ENG-REN-078
+#[test]
+fn the_preview_views_posed_instances_count_first_against_the_skinned_limit() {
+    let mut scene = Scene::new();
+    let mesh = cube(&mut scene, 1.0, 1);
+    let root = crate::mesh::Bone {
+        name: "root".into(),
+        parent: None,
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+        inverse_bind: Mat4::IDENTITY,
+    };
+    let pose = Arc::from([crate::skin::BonePose::bind(&root)]);
+    let skeleton = crate::skin::Skeleton {
+        mesh: "figure.glb".into(),
+        bones: Arc::from([root]),
+    };
+    assert!(scene.set_skeleton(mesh, skeleton));
+    let mut far = Vec::new();
+    for i in 0..130 {
+        let h = scene.add_instance(skinned(mesh, spot(i)));
+        if i >= 128 {
+            far.push(h);
+        }
+    }
+    for _ in 0..MAX_PREVIEW_VIEWS {
+        let mut view = preview(mesh, MAX_PREVIEW_INSTANCES, 64);
+        for p in &mut view.instances {
+            p.poses = Some(crate::skin::TickPoses {
+                previous: Arc::clone(&pose),
+                current: Arc::clone(&pose),
+                teleported: false,
+            });
+        }
+        scene.request_preview(view).unwrap();
+    }
+    let p = prepare(&mut scene);
+    let skins = p.preview_skins.iter().flatten();
+    assert_eq!(
+        skins
+            .filter(|s| matches!(s, PreviewSkin::Skinned { .. }))
+            .count(),
+        128
+    );
+    assert_eq!(
+        in_bind_pose(&p.main),
+        far,
+        "the 2 farthest of the world's 130"
+    );
+    assert_eq!(p.stats.bind_pose, 2);
+    assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
 }

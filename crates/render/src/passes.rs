@@ -554,9 +554,10 @@ impl Passes {
                 image: &targets.image.texture,
                 ao: &targets.ssao.ao.texture,
             };
+            let shown = self.draw2d.shown_previews();
             timer.mark(&mut encoder, GpuPass::Uploads);
             self.opaque
-                .record_skinning(gpu, &mut encoder, scene, prepared);
+                .record_skinning(gpu, &mut encoder, scene, prepared, shown);
             timer.mark(&mut encoder, GpuPass::Sky);
             let image = &targets.image.texture;
             self.sky
@@ -609,17 +610,15 @@ impl Passes {
             );
             timer.mark(&mut encoder, GpuPass::Transparent);
             self.opaque.record_transparent(&mut encoder, &frame_targets);
-            let shown = self.draw2d.shown_previews();
             let shared = opaque::Shared {
                 clusters: &self.clusters,
                 shadows: &self.shadows,
                 sky: self.sky.cube(),
                 ao: &targets.ssao.ao.texture,
             };
-            let previews = &prepared.previews;
             timer.mark(&mut encoder, GpuPass::Previews);
             self.opaque
-                .record_previews(gpu, &mut encoder, scene, previews, shown, &shared);
+                .record_previews(gpu, &mut encoder, scene, prepared, shown, &shared);
             timer.mark(&mut encoder, GpuPass::Post);
             self.exposure
                 .record(gpu, &mut encoder, &targets.histogram, stats.image);

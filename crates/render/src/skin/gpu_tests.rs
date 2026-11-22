@@ -10,6 +10,8 @@ use super::tests::{
     skinned_as_character, tick_poses, walk,
 };
 use super::*;
+use crate::draw2d::{DrawList2d, Rect2d, Texture2d};
+use crate::frame::{PreviewInstance, PreviewLight, PreviewView};
 use crate::gpu::Gpu;
 use crate::material::{AlphaMode, Material, MaterialHandle};
 use crate::mesh::{Level, MeshData, MeshNode, Primitive};
@@ -17,7 +19,8 @@ use crate::passes::Passes;
 use crate::scene::{InstanceHandle, MeshHandle, MeshInstance, Scene};
 use crate::settings::{AntiAliasing, GraphicsSettings};
 use crate::sky::TimeOfDay;
-use crate::testing::{assert_no_gpu_errors, gpu, read_f16, read_f32};
+use crate::testing::{assert_no_gpu_errors, gpu, read_f16, read_f32, read_rgba8};
+use crate::view::Camera;
 
 const OUTPUT: (u32, u32) = (320, 180);
 /// The floats of a skinned vertex.
@@ -313,9 +316,9 @@ impl Figure {
     }
 
     /// The body and coat skinned on the CPU with the pose a frame at interpolation factor 0.5
-    /// shows, as static meshes.
-    fn static_meshes(&self) -> (MeshData, MeshData) {
-        let globals = bone_globals(&self.body_bones, &self.poses.blended(0.5));
+    /// shows of `poses`, as static meshes.
+    fn static_meshes(&self, poses: &TickPoses) -> (MeshData, MeshData) {
+        let globals = bone_globals(&self.body_bones, &poses.blended(0.5));
         let skin = |data: &MeshData, map: Option<&[u16]>| {
             let matrices = skin_matrices(&globals, &data.bones, map);
             let vertices = data.primitives[0].levels[0]
@@ -382,7 +385,7 @@ fn draw_figure(gpu: &mut Gpu, figure: &Figure, how: Draw) -> Vec<f32> {
         ..skinned_instance(floor, Vec3::ZERO, None, Some(grey))
     });
     if how == Draw::Static {
-        let (body, coat) = figure.static_meshes();
+        let (body, coat) = figure.static_meshes(&figure.poses);
         for (data, material) in [(body, grey), (coat, glass)] {
             let mesh = add_mesh(gpu, &mut passes, &mut scene, &data);
             scene.add_instance(MeshInstance {
@@ -447,4 +450,158 @@ fn every_pass_draws_a_posed_figure_and_its_worn_coat_where_the_pose_puts_them() 
         "{:.3} % of the pixels differ from the static figure",
         off * 100.0
     );
+}
+
+/// The side of the figure's preview in pixels.
+const PREVIEW: u32 = 128;
+
+/// The share of pixels of which a channel differs by more than 3 steps of 255.
+fn differing8(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
+    let off = a
+        .iter()
+        .zip(b)
+        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 3))
+        .count();
+    off as f64 / a.len() as f64
+}
+
+/// A frame drawing the figure in the world, posed and wearing its coat, and showing a preview
+/// of `instances`; returns the preview's pixels.
+fn preview_frame(
+    gpu: &mut Gpu,
+    passes: &mut Passes,
+    scene: &mut Scene,
+    instances: Vec<PreviewInstance>,
+) -> Vec<[u8; 4]> {
+    let view = PreviewView {
+        camera: Camera {
+            position: Vec3::new(0.5, 0.9, 3.0),
+            ..Camera::default()
+        },
+        light: PreviewLight {
+            direction: Vec3::new(-0.5, -1.0, -0.8),
+            color: Vec3::splat(1.5),
+            ambient: Vec3::splat(0.15),
+        },
+        instances,
+        size: [PREVIEW, PREVIEW],
+    };
+    assert_eq!(scene.request_preview(view), Ok(0));
+    let mut list = DrawList2d::new();
+    let place = Rect2d::new(Vec2::ZERO, Vec2::splat(PREVIEW as f32));
+    list.quad(place, Rect2d::UNIT, [255; 4], Texture2d::Preview(0));
+    passes.submit_2d(list);
+    draw(gpu, passes, scene);
+    assert_eq!(passes.previews_drawn(), 1);
+    let texture = passes.preview_texture(0).unwrap().clone();
+    read_rgba8(gpu, &texture)
+}
+
+// req: ENG-REN-028, ENG-REN-059, ENG-REN-076
+#[test]
+#[ignore = "device: GPU"]
+fn a_preview_draws_a_posed_figure_and_its_worn_coat_where_the_pose_puts_them() {
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    let figure = Figure::new();
+    let grey = scene.add_material(Material {
+        base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+        metallic: 0.0,
+        roughness: 1.0,
+        ..Material::default()
+    });
+    let glass = scene.add_material(Material {
+        base_color: Vec4::new(0.8, 0.2, 0.1, 0.5),
+        metallic: 0.0,
+        roughness: 0.5,
+        alpha: AlphaMode::Blend,
+        ..Material::default()
+    });
+    let body = add_mesh(&mut gpu, &mut passes, &mut scene, &figure.body);
+    let coat = add_mesh(&mut gpu, &mut passes, &mut scene, &figure.coat);
+    scene.set_skeleton(body, skeleton("figure.glb", figure.body.bones.clone()));
+    scene.set_skeleton(coat, skeleton("coat.glb", figure.coat.bones.clone()));
+    // The figure in the world too, so the preview's vertices follow the world's in the frame's
+    // skinned vertex buffer.
+    let at = Vec3::new(0.0, 0.0, -4.0);
+    let wearer = scene.add_instance(skinned_instance(body, at, None, Some(grey)));
+    scene.add_instance(skinned_instance(coat, at, Some(wearer), Some(glass)));
+    scene.set_poses(wearer, figure.poses.clone());
+    scene.interpolation = 0.5;
+
+    // A teleported figure: its current pose only.
+    let teleported = TickPoses {
+        teleported: true,
+        ..figure.poses.clone()
+    };
+    let mut statics = Vec::new();
+    for poses in [&figure.poses, &teleported] {
+        let (b, c) = figure.static_meshes(poses);
+        statics.push([&b, &c].map(|data| add_mesh(&mut gpu, &mut passes, &mut scene, data)));
+    }
+    let materials = |m: MaterialHandle| Arc::from([m]);
+    let posed = |poses: Option<&TickPoses>, hidden: &[u16]| {
+        vec![
+            PreviewInstance {
+                poses: poses.cloned(),
+                hidden: Arc::from(hidden),
+                ..PreviewInstance::new(body, Affine3A::IDENTITY, materials(grey))
+            },
+            PreviewInstance {
+                wears: Some(0),
+                ..PreviewInstance::new(coat, Affine3A::IDENTITY, materials(glass))
+            },
+        ]
+    };
+    let fixed = |[b, c]: [MeshHandle; 2], hidden: &[u16]| {
+        vec![
+            PreviewInstance {
+                hidden: Arc::from(hidden),
+                ..PreviewInstance::new(b, Affine3A::IDENTITY, materials(grey))
+            },
+            PreviewInstance::new(c, Affine3A::IDENTITY, materials(glass)),
+        ]
+    };
+    let mut frame = |instances| preview_frame(&mut gpu, &mut passes, &mut scene, instances);
+
+    let skinned = frame(posed(Some(&figure.poses), &[]));
+    let reference = frame(fixed(statics[0], &[]));
+    let bind_pose = frame(posed(None, &[]));
+    let jumped = frame(posed(Some(&teleported), &[]));
+    let jumped_reference = frame(fixed(statics[1], &[]));
+    let coat_only = frame(posed(Some(&figure.poses), &[0]));
+    let coat_reference = frame(fixed(statics[0], &[0]));
+
+    let covered = reference.iter().filter(|p| p[3] > 0).count();
+    assert!(covered > 1000, "the figure covers {covered} pixels");
+    // The pose, the teleport, and hiding the body each move a good part of the image.
+    for (what, a, b) in [
+        ("the pose", &bind_pose, &reference),
+        ("the teleport", &jumped_reference, &reference),
+        ("hiding the body", &coat_reference, &reference),
+    ] {
+        let moved = differing8(a, b);
+        assert!(
+            moved > 0.02,
+            "{what} changes {:.2} % of the preview",
+            moved * 100.0
+        );
+    }
+    // The skinned figure matches the one skinned on the CPU: blended by the frame's
+    // interpolation factor, in its current pose once teleported, and the coat still following
+    // the body's skeleton with the body hidden.
+    for (what, a, b) in [
+        ("the blended pose", &skinned, &reference),
+        ("the teleported pose", &jumped, &jumped_reference),
+        ("the coat alone", &coat_only, &coat_reference),
+    ] {
+        let off = differing8(a, b);
+        assert!(
+            off < 0.002,
+            "{what}: {:.3} % of the pixels differ",
+            off * 100.0
+        );
+    }
+    assert_no_gpu_errors(&gpu);
 }

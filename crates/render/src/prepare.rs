@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use mudwright_core::math::{Affine3A, Vec3};
 
-use crate::frame::{ParticleBatch, PreviewView, RibbonBatch};
+use crate::frame::{ParticleBatch, PreviewInstance, PreviewView, RibbonBatch};
 use crate::lod;
 use crate::scene::{
     Binding, DecalHandle, InstanceHandle, LightHandle, Scene, VolumeHandle, box_sphere,
@@ -77,6 +77,25 @@ pub struct SkinnedInstance {
     pub lod: u8,
 }
 
+/// How a preview view draws one of its instances this frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewSkin {
+    /// From its mesh's own vertices: a mesh without a skeleton, or a skinned mesh in its bind
+    /// pose, as one without poses, or worn by one without poses, shows.
+    Unskinned,
+    /// Deformed by the skinning pass with the skeleton and tick poses of the view's instance at
+    /// index `skeleton`: itself, or a worn mesh's wearer.
+    Skinned {
+        /// The index of the instance whose skeleton and poses move it.
+        skeleton: usize,
+        /// For a worn mesh, the wearer's bone that each of its bones follows (ENG-REN-028).
+        bones: Option<Arc<[u16]>>,
+    },
+    /// A worn mesh not drawn: its wearer isn't another instance of the view with a skeleton, or
+    /// lacks one of its bones (ENG-REN-047).
+    Hidden,
+}
+
 /// Render's draw statistics for one frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrawStats {
@@ -123,6 +142,8 @@ pub struct Prepared {
     pub ribbons: Vec<RibbonBatch>,
     /// Preview views, in request order.
     pub previews: Vec<PreviewView>,
+    /// How each preview view draws each of its instances, in their orders.
+    pub preview_skins: Vec<Vec<PreviewSkin>>,
     /// Instances teleported this frame (ENG-REN-054).
     pub teleported: Vec<InstanceHandle>,
     /// The sky and directional light at the scene's time.
@@ -247,6 +268,7 @@ impl Scene {
             lights: self.shadowed_lights(eye, settings.shadowed_local_lights, &out.lights),
         };
         self.bind_worn_meshes(&mut out);
+        self.prepare_previews(&mut out);
         self.prepare_instances(&frustum, &mut shadows, settings, &mut out);
         out.cascades = shadows.cascades;
         out.shadowed_lights = shadows.lights.into_iter().map(|(l, _)| l).collect();
@@ -413,8 +435,80 @@ impl Scene {
         }
     }
 
+    /// Decides how each preview view draws each of its instances: a skinned mesh with tick
+    /// poses, and a worn mesh whose wearer has them, are skinned; a worn mesh's bones are
+    /// matched to its wearer's once per pair of meshes, and one with a missing bone logs one
+    /// error and isn't drawn (ENG-REN-047).
+    fn prepare_previews(&mut self, out: &mut Prepared) {
+        let mut skins = Vec::with_capacity(out.previews.len());
+        for view in &out.previews {
+            let instances = &view.instances;
+            let list = (0..instances.len())
+                .map(|i| self.preview_skin(instances, i, &mut out.errors))
+                .collect();
+            skins.push(list);
+        }
+        out.preview_skins = skins;
+    }
+
+    /// How a preview view of `instances` draws its instance `i`.
+    fn preview_skin(
+        &mut self,
+        instances: &[PreviewInstance],
+        i: usize,
+        errors: &mut Vec<String>,
+    ) -> PreviewSkin {
+        let posed = |i: usize| {
+            instances
+                .get(i)
+                .is_some_and(|p| p.poses.is_some() && self.skeletons.contains_key(&p.mesh))
+        };
+        let Some(p) = instances.get(i) else {
+            return PreviewSkin::Hidden;
+        };
+        let Some(w) = p.wears else {
+            return if posed(i) {
+                PreviewSkin::Skinned {
+                    skeleton: i,
+                    bones: None,
+                }
+            } else {
+                PreviewSkin::Unskinned
+            };
+        };
+        let Some(wearer) = instances.get(w).filter(|_| w != i) else {
+            return PreviewSkin::Hidden;
+        };
+        let key = (p.mesh, wearer.mesh);
+        let binding = match self.preview_bindings.get(&key) {
+            Some(b) => b.clone(),
+            None => {
+                let (Some(worn), Some(skeleton)) = (
+                    self.skeletons.get(&p.mesh),
+                    self.skeletons.get(&wearer.mesh),
+                ) else {
+                    return PreviewSkin::Hidden;
+                };
+                let b = bind_worn(worn, skeleton)
+                    .map_err(|missing| error(errors, missing.to_string()))
+                    .ok();
+                self.preview_bindings.insert(key, b.clone());
+                b
+            }
+        };
+        match binding {
+            None => PreviewSkin::Hidden,
+            Some(map) if posed(w) => PreviewSkin::Skinned {
+                skeleton: w,
+                bones: Some(map),
+            },
+            Some(_) => PreviewSkin::Unskinned,
+        }
+    }
+
     /// Beyond [`MAX_SKINNED`] skinned instances drawn in any pass, the farthest from the
-    /// camera are drawn in their bind pose in every pass (ENG-REN-078).
+    /// camera are drawn in their bind pose in every pass (ENG-REN-078). The preview views'
+    /// skinned instances count first: at most 128, they are always skinned.
     fn limit_skinned(&mut self, candidates: &mut [Candidate], out: &mut Prepared) {
         let mut skinned: Vec<_> = candidates
             .iter()
@@ -422,20 +516,24 @@ impl Scene {
             .filter(|(_, c)| c.skinned)
             .map(|(i, c)| (i, c.distance))
             .collect();
-        let n = skinned.len();
+        let previews = out
+            .preview_skins
+            .iter()
+            .flatten()
+            .filter(|s| matches!(s, PreviewSkin::Skinned { .. }))
+            .count();
+        let n = skinned.len() + previews;
         if n <= MAX_SKINNED {
             return;
         }
+        let over = (n - MAX_SKINNED).min(skinned.len());
         skinned.sort_by(|&a, &b| by(b, a));
-        for &(i, _) in &skinned[..n - MAX_SKINNED] {
+        for &(i, _) in &skinned[..over] {
             candidates[i].bind_pose = true;
         }
-        out.stats.bind_pose = count(n - MAX_SKINNED);
+        out.stats.bind_pose = count(over);
         self.latches.skinned.hit(&mut out.warnings, || {
-            format!(
-                "{n} skinned instances drawn; the {} farthest are drawn in their bind pose",
-                n - MAX_SKINNED
-            )
+            format!("{n} skinned instances drawn; the {over} farthest are drawn in their bind pose")
         });
     }
 

@@ -14,8 +14,10 @@
 //! Each preview index has a slot: its texture and depth, made at the preview's size and made
 //! again when that changes, and its own frame and draw buffers, since a frame records all its
 //! previews before it is submitted. A slot whose preview a frame drawn with the world doesn't
-//! draw is freed. Instances draw at their finest level, and skinned meshes in their bind pose,
-//! since a preview instance carries no poses.
+//! draw is freed. Instances draw at their finest level without their hidden parts. A skinned
+//! instance with tick poses, and a worn mesh whose wearer has them, draw the vertices the
+//! frame's skinning pass deformed for them ([`crate::PreviewSkin`]); other skinned meshes draw
+//! in their bind pose.
 
 use std::collections::HashMap;
 
@@ -29,7 +31,9 @@ use crate::frame::{MAX_PREVIEW_VIEWS, PreviewView};
 use crate::gpu::{Gpu, GpuBuffer, GpuTexture};
 use crate::maps::TextureSet;
 use crate::passes::create_2d;
+use crate::prepare::{Prepared, PreviewSkin};
 use crate::scene::Scene;
+use crate::skin::SkinInput;
 
 /// A preview texture's format: premultiplied, sRGB-encoded values, as 2D draw lists sample.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -97,6 +101,9 @@ pub(crate) struct Previews {
     slots: [Option<Slot>; MAX_PREVIEW_VIEWS],
     /// The slots drawn in the frame being recorded.
     drawn: [bool; MAX_PREVIEW_VIEWS],
+    /// The first vertex in the frame's skinned vertex buffer of each primitive the skinning
+    /// pass deformed, by preview, instance, and primitive index.
+    skinned: HashMap<(usize, usize, u16), u32>,
 }
 
 impl Previews {
@@ -130,6 +137,7 @@ impl Previews {
             lights,
             slots: [const { None }; MAX_PREVIEW_VIEWS],
             drawn: [false; MAX_PREVIEW_VIEWS],
+            skinned: HashMap::new(),
         }
     }
 
@@ -151,6 +159,57 @@ impl OpaquePass {
         self.previews.drawn = [false; MAX_PREVIEW_VIEWS];
     }
 
+    /// Adds the skinned instances of the frame's preview views that `shown` marks to the
+    /// skinning pass's `input`: their finest level, without their hidden parts.
+    pub(crate) fn add_preview_skinning(
+        &mut self,
+        input: &mut SkinInput,
+        scene: &Scene,
+        prepared: &Prepared,
+        shown: [bool; MAX_PREVIEW_VIEWS],
+    ) {
+        self.previews.skinned.clear();
+        let views = prepared.previews.iter().zip(&prepared.preview_skins);
+        for (v, (view, skins)) in views.enumerate() {
+            if !shown.get(v).copied().unwrap_or(false) || view.size.contains(&0) {
+                continue;
+            }
+            let mut skeletons: HashMap<usize, u32> = HashMap::new();
+            for (i, skin) in skins.iter().enumerate() {
+                let PreviewSkin::Skinned { skeleton, bones } = skin else {
+                    continue;
+                };
+                let (Some(p), Some(wearer)) =
+                    (view.instances.get(i), view.instances.get(*skeleton))
+                else {
+                    continue;
+                };
+                let Some(mesh) = self.meshes.get(&p.mesh) else {
+                    continue;
+                };
+                let (Some(skin), Some(rig)) = (&mesh.skin, scene.skeletons.get(&wearer.mesh))
+                else {
+                    continue;
+                };
+                let first_bone = *skeletons.entry(*skeleton).or_insert_with(|| {
+                    input.add_skeleton(&rig.bones, wearer.poses.as_ref(), prepared.interpolation)
+                });
+                let refs = input.add_refs(skin.bones, first_bone, bones.as_deref());
+                for (part, primitive) in (0u16..).zip(&mesh.primitives) {
+                    if !primitive.skinned || p.hidden.contains(&part) {
+                        continue;
+                    }
+                    let Some(&range) = primitive.levels.first() else {
+                        continue;
+                    };
+                    let base = u32::try_from(range.base_vertex).unwrap_or(0);
+                    let first = input.add_range(p.mesh, skin, refs, base, range.vertices);
+                    self.previews.skinned.insert((v, i, part), first);
+                }
+            }
+        }
+    }
+
     /// Draws the frame's preview views whose index `shown` marks, and frees the slots of the
     /// others.
     pub(crate) fn record_previews(
@@ -158,15 +217,19 @@ impl OpaquePass {
         gpu: &mut Gpu,
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
-        previews: &[PreviewView],
+        prepared: &Prepared,
         shown: [bool; MAX_PREVIEW_VIEWS],
         shared: &Shared<'_>,
     ) {
         self.clear_previews();
         for (index, shown) in shown.into_iter().enumerate() {
-            match previews.get(index) {
+            match prepared.previews.get(index) {
                 Some(view) if shown && !view.size.contains(&0) => {
-                    self.record_preview(gpu, encoder, scene, index, view, shared);
+                    let skins = prepared
+                        .preview_skins
+                        .get(index)
+                        .map_or(&[][..], Vec::as_slice);
+                    self.record_preview(gpu, encoder, scene, (index, view, skins), shared);
                     self.previews.drawn[index] = true;
                 }
                 _ => {
@@ -195,28 +258,41 @@ impl OpaquePass {
         Some(&self.previews.slots.get(index)?.as_ref()?.color.texture)
     }
 
+    /// Draws preview `index`, which shows `view`, its instances drawn as `skins` says.
     fn record_preview(
         &mut self,
         gpu: &mut Gpu,
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
-        index: usize,
-        view: &PreviewView,
+        (index, view, skins): (usize, &PreviewView, &[PreviewSkin]),
         shared: &Shared<'_>,
     ) {
         let mut opaque = Vec::new();
         let mut blended = Vec::new();
-        for instance in &view.instances {
+        for (i, instance) in view.instances.iter().enumerate() {
+            if skins.get(i) == Some(&PreviewSkin::Hidden) {
+                continue;
+            }
             let parts = self
                 .meshes
                 .get(&instance.mesh)
                 .map_or(0, |m| m.primitives.len());
             for part in (0..parts).filter_map(|p| u16::try_from(p).ok()) {
+                if instance.hidden.contains(&part) {
+                    continue;
+                }
                 let what = (instance.mesh, &*instance.materials, instance.transform);
-                match self.resolve_mesh(scene, what, part, 0) {
-                    Some((r, true)) => blended.push(r),
-                    Some((r, false)) => opaque.push(r),
-                    None => {}
+                let Some((mut r, is_blended)) = self.resolve_mesh(scene, what, part, 0) else {
+                    continue;
+                };
+                if let Some(&first) = self.previews.skinned.get(&(index, i, part)) {
+                    r.recorded.skinned = true;
+                    r.recorded.range.base_vertex = i32::try_from(first).unwrap_or(i32::MAX);
+                }
+                if is_blended {
+                    blended.push(r);
+                } else {
+                    opaque.push(r);
                 }
             }
         }

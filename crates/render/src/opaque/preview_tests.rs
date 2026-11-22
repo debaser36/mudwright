@@ -54,13 +54,11 @@ fn item(mesh: MeshHandle, material: MaterialHandle, light: Vec3, angle: f32) -> 
             color: light,
             ambient: light * 0.1,
         },
-        instances: vec![PreviewInstance {
+        instances: vec![PreviewInstance::new(
             mesh,
-            transform: Affine3A::from_quat(
-                Quat::from_rotation_y(angle) * Quat::from_rotation_x(0.4),
-            ),
-            materials: Arc::from([material]),
-        }],
+            Affine3A::from_quat(Quat::from_rotation_y(angle) * Quat::from_rotation_x(0.4)),
+            Arc::from([material]),
+        )],
         size: [SIDE, SIDE],
     }
 }

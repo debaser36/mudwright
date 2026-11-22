@@ -151,11 +151,11 @@ fn objects_out_of_view_want_nothing_and_preview_objects_do() {
             color: Vec3::ONE,
             ambient: Vec3::splat(0.1),
         },
-        instances: vec![PreviewInstance {
-            mesh: q.mesh,
-            transform: Affine3A::from_translation(Vec3::new(0.0, 0.0, -3.0)),
-            materials: Arc::from([q.materials[1]]),
-        }],
+        instances: vec![PreviewInstance::new(
+            q.mesh,
+            Affine3A::from_translation(Vec3::new(0.0, 0.0, -3.0)),
+            Arc::from([q.materials[1]]),
+        )],
         size: [512, 512],
     };
     let mut wants = Vec::new();

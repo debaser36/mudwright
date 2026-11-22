@@ -7,6 +7,7 @@ use mudwright_core::math::{Affine3A, Vec3, Vec4};
 
 use crate::material::MaterialHandle;
 use crate::scene::{InstanceHandle, MeshHandle, Scene};
+use crate::skin::TickPoses;
 use crate::view::Camera;
 
 /// Particles drawn per frame at most (ENG-REN-075).
@@ -90,6 +91,29 @@ pub struct PreviewInstance {
     pub transform: Affine3A,
     /// The material of each primitive, as [`crate::MeshInstance::materials`].
     pub materials: Arc<[MaterialHandle]>,
+    /// The primitives of its mesh that it doesn't draw, as [`crate::MeshInstance::hidden`].
+    pub hidden: Arc<[u16]>,
+    /// For a skinned mesh that isn't worn, its tick poses, as [`Scene::set_poses`] sets an
+    /// instance's; without them it shows its bind pose.
+    pub poses: Option<TickPoses>,
+    /// For a worn mesh, the index among its view's instances of the one that wears it, whose
+    /// skeleton and poses it uses, as [`crate::MeshInstance::wears`]. It isn't drawn while
+    /// that index names no other instance with a skeleton.
+    pub wears: Option<usize>,
+}
+
+impl PreviewInstance {
+    /// An instance of `mesh` with no hidden parts, poses, or wearer.
+    pub fn new(mesh: MeshHandle, transform: Affine3A, materials: Arc<[MaterialHandle]>) -> Self {
+        Self {
+            mesh,
+            transform,
+            materials,
+            hidden: Arc::from([]),
+            poses: None,
+            wears: None,
+        }
+    }
 }
 
 /// A small offscreen view of a few objects (ENG-REN, Cameras and views), drawn into a texture

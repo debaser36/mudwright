@@ -315,3 +315,102 @@ fn a_worn_helmet_whose_bones_match_is_drawn_with_the_wearers_skeleton() {
     assert_eq!(s.skeleton, body);
     assert_eq!(s.bones.as_deref(), Some(&[4u16, 1][..]));
 }
+
+// req: ENG-REN-028, ENG-REN-047, ENG-REN-059
+#[test]
+fn preview_instances_are_skinned_with_their_own_or_their_wearers_poses() {
+    use crate::frame::{PreviewInstance, PreviewLight, PreviewView};
+    use crate::prepare::PreviewSkin;
+
+    let character = bones(&CHARACTER);
+    let fits = bones(&[
+        ("hand", None, [0.0, 1.3, 0.0]),
+        ("spine", Some(0), [0.0, 0.3, 0.1]),
+    ]);
+    let mut scene = Scene::new();
+    let info = MeshInfo {
+        bounds: Sphere {
+            center: Vec3::Y,
+            radius: 1.0,
+        },
+        levels: 1,
+        parts: 1,
+        uv_density: 1.0,
+    };
+    let [body, gloves, helmet, ring] = [0, 1, 2, 3].map(|_| scene.add_mesh(info));
+    scene.set_skeleton(body, skeleton("character.glb", character.clone()));
+    scene.set_skeleton(gloves, skeleton("gloves.glb", fits.clone()));
+    scene.set_skeleton(
+        helmet,
+        skeleton("helmet.glb", bones(&[("visor", None, [0.0; 3])])),
+    );
+    let posed = tick_poses(&character, 10);
+    let item = |mesh, poses: Option<&TickPoses>, wears| PreviewInstance {
+        poses: poses.cloned(),
+        wears,
+        ..PreviewInstance::new(mesh, Affine3A::IDENTITY, Arc::from([]))
+    };
+    let view = PreviewView {
+        camera: crate::view::Camera::default(),
+        light: PreviewLight {
+            direction: Vec3::NEG_Z,
+            color: Vec3::ONE,
+            ambient: Vec3::ZERO,
+        },
+        instances: vec![
+            item(body, Some(&posed), None),
+            item(gloves, None, Some(0)),
+            item(helmet, None, Some(0)),
+            item(gloves, None, Some(9)),
+            item(body, None, None),
+            item(gloves, None, Some(4)),
+            item(ring, Some(&posed), None),
+            item(gloves, None, Some(6)),
+            item(gloves, None, Some(8)),
+        ],
+        size: [64, 64],
+    };
+    let settings = GraphicsSettings::preset_values(Preset::High, true);
+    let mut errors = Vec::new();
+    for _ in 0..3 {
+        scene.request_preview(view.clone()).unwrap();
+        let out = scene.prepare(16.0 / 9.0, &settings);
+        let skinned = |skeleton, bones: Option<&[u16]>| PreviewSkin::Skinned {
+            skeleton,
+            bones: bones.map(Arc::from),
+        };
+        assert_eq!(
+            out.preview_skins,
+            [vec![
+                // The posed character, and the gloves it wears.
+                skinned(0, None),
+                skinned(0, Some(&[4, 1])),
+                // A helmet with a bone the character lacks.
+                PreviewSkin::Hidden,
+                // Worn by no instance of the view.
+                PreviewSkin::Hidden,
+                // A character without poses, and its gloves: their bind pose.
+                PreviewSkin::Unskinned,
+                PreviewSkin::Unskinned,
+                // A mesh without a skeleton.
+                PreviewSkin::Unskinned,
+                // Worn by a mesh without a skeleton, or by itself.
+                PreviewSkin::Hidden,
+                PreviewSkin::Hidden,
+            ]]
+        );
+        errors.extend(out.errors);
+    }
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("helmet.glb") && errors[0].contains("visor"));
+
+    // A new skeleton matches the bones again.
+    scene.set_skeleton(helmet, skeleton("helmet.glb", fits));
+    scene.request_preview(view).unwrap();
+    let out = scene.prepare(16.0 / 9.0, &settings);
+    assert!(matches!(
+        out.preview_skins[0][2],
+        PreviewSkin::Skinned { skeleton: 0, .. }
+    ));
+    assert!(out.errors.is_empty());
+}

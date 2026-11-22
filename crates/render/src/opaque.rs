@@ -44,6 +44,7 @@ use mudwright_core::math::{Affine3A, Mat4, Vec2, Vec3, Vec4};
 
 use crate::cluster::ClusterPass;
 use crate::custom::{self, CustomMaterialId, MaterialShader, ShaderError};
+use crate::frame::MAX_PREVIEW_VIEWS;
 use crate::gpu::{Gpu, GpuBuffer};
 use crate::interior::ranks;
 use crate::maps::{DEFAULT_SET, MaterialMaps, TextureSet, texture_set};
@@ -934,14 +935,16 @@ impl OpaquePass {
     /// Records the skinning pass (ENG-REN, Frame and passes, step 2) for the frame's skinned
     /// instances, ahead of every pass that draws them: blends each skeleton's tick poses by
     /// the frame's interpolation factor, and deforms each instance's skinned primitives at
-    /// its level of detail, except its hidden parts. A skinned instance whose mesh or skeleton
-    /// render doesn't have draws in its bind pose.
+    /// its level of detail, except its hidden parts, and so for the skinned instances of the
+    /// preview views that `shown` marks. A skinned instance whose mesh or skeleton render
+    /// doesn't have draws in its bind pose.
     pub(crate) fn record_skinning(
         &mut self,
         gpu: &mut Gpu,
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
         prepared: &Prepared,
+        shown: [bool; MAX_PREVIEW_VIEWS],
     ) {
         let last = std::mem::take(&mut self.skin_ranges);
         let mut input = SkinInput::default();
@@ -997,6 +1000,7 @@ impl OpaquePass {
                 );
             }
         }
+        self.add_preview_skinning(&mut input, scene, prepared, shown);
         let meshes = &self.meshes;
         self.skinning.record(gpu, encoder, &input, |h| {
             meshes.get(&h).and_then(|m| m.skin.as_ref())

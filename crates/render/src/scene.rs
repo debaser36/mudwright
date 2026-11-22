@@ -333,6 +333,9 @@ pub struct Scene {
     pub(crate) clusters: Slots<ClusterKind, ClusterState>,
     pub(crate) scenery: Slots<SceneryKind, BlockState>,
     pub(crate) skeletons: HashMap<MeshHandle, Skeleton>,
+    /// Preview worn meshes' bones matched to their wearers', by worn and wearing mesh: `None`
+    /// when a bone is missing, which was logged (ENG-REN-047).
+    pub(crate) preview_bindings: HashMap<(MeshHandle, MeshHandle), Option<Arc<[u16]>>>,
     pub(crate) materials: Slots<MaterialKind, Material>,
     pub(crate) textures: Slots<TextureKind, TextureInfo>,
     pub(crate) next_spawn: u64,
@@ -392,6 +395,7 @@ impl Scene {
             clusters: Slots::new(),
             scenery: Slots::new(),
             skeletons: HashMap::new(),
+            preview_bindings: HashMap::new(),
             materials: Slots::new(),
             textures: Slots::new(),
             next_spawn: 0,
@@ -431,6 +435,7 @@ impl Scene {
     /// data goes with [`crate::Passes::remove_mesh`]. False for a stale handle.
     pub fn remove_mesh(&mut self, h: MeshHandle) -> bool {
         self.skeletons.remove(&h);
+        self.preview_bindings.clear();
         self.meshes.remove(h).is_some()
     }
 
@@ -464,6 +469,7 @@ impl Scene {
             return false;
         }
         self.skeletons.insert(mesh, skeleton);
+        self.preview_bindings.clear();
         for (_, s) in self.instances.iter_mut() {
             s.binding = Binding::Unchecked;
         }

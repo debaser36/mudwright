@@ -83,8 +83,8 @@ pub use opaque::{MOON_ILLUMINANCE, SUN_ILLUMINANCE};
 pub use passes::{FrameStats, GRADING_SIZE, Passes};
 pub use prepare::{
     DEFAULT_DRAW_RADII, Draw, DrawStats, MAX_DECALS_IN_VIEW, MAX_LIGHTS_IN_VIEW, MAX_SKINNED,
-    MAX_VOLUMES_IN_VIEW, MIN_DEFAULT_DRAW_DISTANCE, Prepared, SkinnedInstance, WIND_PERIOD,
-    max_draw_distance, reach,
+    MAX_VOLUMES_IN_VIEW, MIN_DEFAULT_DRAW_DISTANCE, Prepared, PreviewSkin, SkinnedInstance,
+    WIND_PERIOD, max_draw_distance, reach,
 };
 pub use present::{
     OUTPUT_TEXTURES, OutputFrame, OutputWait, PRESENT_DEADLINE, PresentMode, PresentTarget,

@@ -58,7 +58,7 @@ Within the tick phase, physics runs these engine systems, in this order (ENG-ARC
 3. **P3, Characters**: each character controller moves its capsule by the character's movement intent.
 4. **P4, Step**: the solver advances loose objects and moving platforms by one tick.
 5. **P5, Triggers**: enter and exit are detected, and their effects queued.
-6. **P6, Sync out**: the new transforms of characters and loose objects are written to their components.
+6. **P6, Sync out**: the new transforms of characters, loose objects, and moving platforms are written to their components, with the state a save holds (see Determinism and saves).
 
 Game systems that decide movement run before P1: AI sets an NPC's navigation target or its intent, and the player-movement system sets the player's intent. Transform propagation runs in post-tick as usual (ENG-ARCH, Frame sequence).
 
@@ -167,6 +167,8 @@ The push limit is 80 kg by default, and a game may change it.
 #### Moving platforms
 
 A **moving platform** is an entity with a kinematic body that code or an effect moves, such as a lift, a ferry, or a drawbridge. A character standing on one moves with it, including the platform's rotation, and NPCs ride it as the player does. A platform carries the characters standing on it and the loose objects resting on it. The engine has no vehicles that the player steers. Code and effects give a platform a **target pose** for each tick, before P1. In P1, the engine sweeps the platform from its current pose toward the target and applies the part it reaches, so in P3 a rider takes the platform's pose for the current tick, with no lag.
+
+Content makes an entity a moving platform with the component `moving_platform`, whose `crush` flag selects the crush mode below. Its body comes from the collision asset of its mesh's file, as a door's does (see Doors). The target pose is the transform that code or an effect sets before P1, and P6 writes back the pose the platform reached.
 
 A platform that meets a character or loose object it doesn't carry acts by its **blocked mode**:
 

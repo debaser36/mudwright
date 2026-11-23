@@ -308,14 +308,22 @@ impl PhysicsWorld {
         self.body(id).map(|b| from_pose(b.position()))
     }
 
-    /// The body's linear velocity, in m/s.
+    /// The body's linear velocity, in m/s; a platform's or a door's is that of its move in
+    /// the last step.
     pub fn linear_velocity(&self, id: BodyId) -> Option<Vec3> {
-        self.body(id).map(|b| vec3(b.linvel()))
+        match self.platforms.get(&rapier_handle(id)) {
+            Some(p) => Some(p.velocity.0),
+            None => self.body(id).map(|b| vec3(b.linvel())),
+        }
     }
 
-    /// The body's angular velocity, in rad/s about each axis.
+    /// The body's angular velocity, in rad/s about each axis; a platform's or a door's is that
+    /// of its move in the last step.
     pub fn angular_velocity(&self, id: BodyId) -> Option<Vec3> {
-        self.body(id).map(|b| vec3(b.angvel()))
+        match self.platforms.get(&rapier_handle(id)) {
+            Some(p) => Some(p.velocity.1),
+            None => self.body(id).map(|b| vec3(b.angvel())),
+        }
     }
 
     /// Sets a dynamic body's linear and angular velocity, waking it. A held loose object goes
@@ -398,10 +406,17 @@ impl PhysicsWorld {
     pub fn step(&mut self) {
         self.cap_awake();
         self.float_loose_objects();
+        let dt = self.tick_length();
         let mut moved: Vec<_> = self
             .platforms
             .iter_mut()
-            .filter_map(|(&h, p)| p.moved.take().map(|_| h))
+            .filter_map(|(&h, p)| {
+                let m = p.moved.take();
+                p.velocity = m.map_or((Vec3::ZERO, Vec3::ZERO), |(from, to)| {
+                    crate::platform::velocity(&from, &to, dt)
+                });
+                m.map(|_| h)
+            })
             .collect();
         moved.sort_unstable_by_key(|h| h.into_raw_parts());
         for h in moved {

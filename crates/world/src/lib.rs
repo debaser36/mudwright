@@ -102,9 +102,10 @@ pub use npc::{
     register_simulation, select, select_engaged,
 };
 pub use physics::{
-    BodyCollision, COLLIDER_SLICE, CharacterDefaults, DynamicBody, Landed, LooseObject,
-    MIN_COLLIDERS_PER_FRAME, Mass, MovementCamera, Physics, Player, PlayerActions, TRIGGERS,
-    TickInput, load_body_collision, register_physics, register_player_movement,
+    BodyCollision, COLLIDER_SLICE, CharacterDefaults, CharacterMotion, DynamicBody, Landed,
+    LooseObject, MIN_COLLIDERS_PER_FRAME, Mass, MovementCamera, MovingPlatform, Physics,
+    PlatformCrushed, Player, PlayerActions, TRIGGERS, TickInput, Velocity, load_body_collision,
+    register_physics, register_player_movement,
 };
 pub use place::{
     BoundsSource, DEFAULT_LOAD_DISTANCE, DEFAULT_VIEW_DISTANCE, IdFn, NoBounds, PLACE_KIND,

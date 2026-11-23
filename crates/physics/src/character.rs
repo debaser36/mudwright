@@ -320,6 +320,37 @@ impl PhysicsWorld {
         }
     }
 
+    /// Restores a character's movement mode and vertical speed, as a save holds them
+    /// (ENG-PHYS, Determinism and saves), so a loaded jump goes on. Grounded takes the ground
+    /// under its feet, and falls without any; only falling keeps a vertical speed.
+    pub fn restore_motion(&mut self, id: BodyId, mode: MovementMode, vertical_speed: f32) {
+        let h = rapier_handle(id);
+        let Some(feet) = self.rapier.bodies.get(h).map(|b| vec3(b.translation())) else {
+            return;
+        };
+        let ground = match mode {
+            MovementMode::Grounded => self.ground(h, feet),
+            MovementMode::Falling | MovementMode::Swimming => None,
+        };
+        let Some(c) = self.characters.get_mut(&h) else {
+            return;
+        };
+        c.state.ground = None;
+        c.state.vertical_speed = 0.0;
+        match (mode, ground) {
+            (MovementMode::Grounded, Some(ground)) => {
+                c.state.mode = MovementMode::Grounded;
+                c.state.ground = Some(ground);
+            }
+            (MovementMode::Grounded, None) => c.state.mode = MovementMode::Falling,
+            (MovementMode::Falling, _) => {
+                c.state.mode = MovementMode::Falling;
+                c.state.vertical_speed = vertical_speed;
+            }
+            (MovementMode::Swimming, _) => c.state.mode = MovementMode::Swimming,
+        }
+    }
+
     /// Whether the character or loose object is held; `None` if `id` is neither.
     pub fn is_held(&self, id: BodyId) -> Option<bool> {
         let h = rapier_handle(id);

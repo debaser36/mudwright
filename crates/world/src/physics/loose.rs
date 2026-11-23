@@ -16,7 +16,7 @@ use mudwright_physics::{
     Pose, Shape,
 };
 
-use super::{Physics, Synced, pose_of};
+use super::{MovingPlatform, Physics, Synced, Velocity, pose_of};
 use crate::bounds::Aabb;
 use crate::door::Door;
 use crate::models::{MODEL_PRIORITY, ModelAsset};
@@ -70,10 +70,11 @@ fn is_loose(world: &World, e: Entity) -> bool {
     world.has::<LooseObject>(e) || world.has::<DynamicBody>(e)
 }
 
-/// The kind of body an entity's collision asset makes: a door's is kinematic, a loose
-/// object's dynamic; `None` for an entity that has no body from its mesh's file.
+/// The kind of body an entity's collision asset makes: a door's and a moving platform's is
+/// kinematic, a loose object's dynamic; `None` for an entity that has no body from its mesh's
+/// file.
 fn body_kind(world: &World, e: Entity) -> Option<BodyKind> {
-    if world.has::<Door>(e) {
+    if world.has::<Door>(e) || world.has::<MovingPlatform>(e) {
         Some(BodyKind::Kinematic)
     } else {
         is_loose(world, e).then_some(BodyKind::Dynamic)
@@ -85,8 +86,9 @@ fn collision_of(mesh: &AssetRef) -> Option<AssetRef> {
     AssetRef::parse(&format!("{}#{COLLISION_SUB_ASSET}", mesh.path())).ok()
 }
 
-/// Step 2's part of loose objects and doors: requests the collision asset of each loose
-/// object with world presence, and each door, that has none yet, attaches it once loaded, and
+/// Step 2's part of loose objects, doors, and moving platforms: requests the collision asset
+/// of each loose object with world presence, and each door and platform, that has none yet,
+/// attaches it once loaded, and
 /// releases the assets that none of them uses any more. A collision asset that fails leaves
 /// its users without a body, with one warning.
 pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mut Assets) {
@@ -164,9 +166,10 @@ pub(crate) fn waits_for_body(world: &World, e: Entity) -> bool {
 }
 
 /// Part of P1: creates the bodies of loose objects that gained world presence and collision,
-/// in persistent ID order; removes those of loose objects that despawned or were picked up;
-/// copies transforms that code changed; and holds each one whose position lies in `unloaded`.
-pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]) {
+/// in persistent ID order, with the velocity they have, as from a save; removes those of
+/// loose objects that despawned or were picked up, and returns them; copies transforms that
+/// code changed; and holds each one whose position lies in `unloaded`.
+pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]) -> Vec<Entity> {
     let streaming = world.try_resource::<Streaming>();
     let carried = |id: u64| {
         streaming
@@ -181,10 +184,14 @@ pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]
     drop(streaming);
     wanted.sort_unstable_by_key(|(id, ..)| *id);
     let keep: BTreeSet<Entity> = wanted.iter().map(|(_, e, ..)| *e).collect();
+    let mut removed = Vec::new();
     physics.loose.retain(|e, body| {
         let kept = keep.contains(e);
-        if !kept && let Some(id) = body.body() {
-            physics.world.remove_body(id);
+        if !kept {
+            removed.push(*e);
+            if let Some(id) = body.body() {
+                physics.world.remove_body(id);
+            }
         }
         kept
     });
@@ -213,6 +220,9 @@ pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]
                 }
                 let mass = world.get::<Mass>(e).map_or(DEFAULT_MASS, |m| m.kg);
                 let body = add_body(physics, id, e, &t, &collision, mass);
+                if let (Some(body), Some(v)) = (body, world.get::<Velocity>(e)) {
+                    physics.world.set_velocity(body, v.linear, v.angular);
+                }
                 physics.loose.insert(
                     e,
                     LooseBody {
@@ -227,6 +237,7 @@ pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]
             physics.world.set_held(body, held);
         }
     }
+    removed
 }
 
 /// The dynamic body of a loose object; `None`, with a warning, if its shapes can't be one.

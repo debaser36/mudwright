@@ -1,7 +1,8 @@
 //! The world layer's side of physics (ENG-PHYS, Physics crate and the world layer): the
 //! physics world as a resource, the colliders of each area's scenery, the capsules of
-//! characters and the bodies of loose objects and their sync with the ECS, holding them in
-//! areas that aren't loaded, the movement intent, and the player-movement system.
+//! characters and the bodies of loose objects and moving platforms and their sync with the
+//! ECS, holding them in areas that aren't loaded, the physics state a save holds, the
+//! movement intent, and the player-movement system.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -20,17 +21,19 @@ use crate::npc::{FullySimulated, Inert, Npc};
 use crate::stream::{Persistent, SceneryItem, Streaming};
 
 mod loose;
+mod saved;
 mod scenery;
 
 pub(crate) use loose::waits_for_body;
 pub use loose::{BodyCollision, DynamicBody, LooseObject, Mass, load_body_collision};
+pub use saved::{CharacterMotion, MovingPlatform, PlatformCrushed, Velocity};
 pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
 pub(crate) use scenery::{ColliderSlice, SceneryColliders};
 
 /// P1: creates and removes character capsules, loose object bodies, trigger sensors, and door
-/// bodies, copies transforms that code changed, holds the loose objects and the characters
-/// other than the player that stand in an area that isn't loaded, applies door requests, and
-/// moves platforms toward their targets.
+/// and platform bodies, copies transforms that code changed, holds the loose objects and the
+/// characters other than the player that stand in an area that isn't loaded, applies door
+/// requests, and moves platforms toward their targets.
 pub const SYNC_IN: &str = "physics_sync_in";
 /// P3: each character controller moves its capsule by the character's movement intent.
 pub const CHARACTERS: &str = "physics_characters";
@@ -38,7 +41,8 @@ pub const CHARACTERS: &str = "physics_characters";
 pub const STEP: &str = "physics_step";
 /// P5: triggers detect enter and exit and queue their effects.
 pub const TRIGGERS: &str = "physics_triggers";
-/// P6: the new transforms of characters and loose objects are written to their components.
+/// P6: the new transforms of characters, loose objects, and moving platforms are written to
+/// their components, with the state a save holds, and crushed events are sent.
 pub const SYNC_OUT: &str = "physics_sync_out";
 /// The engine's player-movement system, which a game may remove and replace (ENG-PHYS-016).
 pub const PLAYER_MOVEMENT: &str = "player_movement";
@@ -71,6 +75,7 @@ pub struct Physics {
     loads: loose::CollisionLoads,
     pub(crate) triggers: BTreeMap<Entity, crate::trigger::TriggerState>,
     pub(crate) doors: BTreeMap<Entity, crate::door::DoorBody>,
+    platforms: BTreeMap<Entity, saved::PlatformBody>,
     pub(crate) scenery: SceneryColliders,
 }
 
@@ -91,6 +96,7 @@ impl Physics {
             loads: loose::CollisionLoads::default(),
             triggers: BTreeMap::new(),
             doors: BTreeMap::new(),
+            platforms: BTreeMap::new(),
             scenery: SceneryColliders::default(),
         }
     }
@@ -110,6 +116,21 @@ impl Physics {
         self.doors
             .get(&entity)
             .and_then(crate::door::DoorBody::body)
+    }
+
+    /// The kinematic body of a moving platform, if it has one.
+    pub fn platform_body(&self, entity: Entity) -> Option<BodyId> {
+        self.platforms
+            .get(&entity)
+            .and_then(saved::PlatformBody::body)
+    }
+
+    /// Whether the moving platform stopped short of its target in this tick's P1, at a
+    /// character or loose object it doesn't carry (ENG-PHYS-078).
+    pub fn platform_blocked(&self, entity: Entity) -> bool {
+        self.platform_body(entity)
+            .and_then(|b| self.world.platform_blocked(b))
+            .unwrap_or(false)
     }
 
     fn entity_of(&self, body: BodyId) -> Option<Entity> {
@@ -151,6 +172,7 @@ pub(crate) fn register_physics_components(world: &mut World) {
     world.register_transient::<Player>("player");
     world.register_transient::<MovementIntent>("movement_intent");
     loose::register_loose_components(world);
+    saved::register_saved_components(world);
     world.register_event::<Landed>("landed");
     crate::trigger::register_trigger_components(world);
     crate::door::register_door_components(world);
@@ -257,8 +279,8 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
         .filter(|e| !wanted.contains_key(e))
         .copied()
         .collect();
-    for e in gone {
-        if let Some(c) = physics.characters.remove(&e) {
+    for e in &gone {
+        if let Some(c) = physics.characters.remove(e) {
             physics.world.remove_body(c.body);
         }
     }
@@ -285,6 +307,11 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
                 if t.rotation != Quat::IDENTITY {
                     physics.world.set_pose(body, pose_of(&t));
                 }
+                if let Some(m) = world.get::<CharacterMotion>(e) {
+                    physics
+                        .world
+                        .restore_motion(body, m.mode(), m.vertical_speed);
+                }
                 physics.characters.insert(e, Synced { body, written: t });
             }
         }
@@ -295,10 +322,19 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
     if let Some(focus) = focus {
         physics.world.set_focus(focus);
     }
-    loose::sync_loose(world, physics, &unloaded);
+    let bodiless = loose::sync_loose(world, physics, &unloaded);
     crate::trigger::sync_triggers(world, &mut physics.world, &mut physics.triggers);
     crate::door::sync_doors(world, cx, physics);
+    saved::sync_platforms(world, physics);
     physics.world.move_platforms();
+    drop(guard);
+    // What a save holds of a capsule or body that is gone no longer applies.
+    for e in gone {
+        world.remove::<CharacterMotion>(e);
+    }
+    for e in bodiless {
+        world.remove::<Velocity>(e);
+    }
 }
 
 /// P3, Characters.
@@ -331,16 +367,63 @@ fn move_characters(world: &mut World) {
 
 /// P6, Sync out.
 fn sync_out(world: &mut World) {
-    let Some(mut physics) = world.try_resource_mut::<Physics>() else {
-        return;
+    let mut motions = Vec::new();
+    let mut velocities = Vec::new();
+    let crushed = {
+        let Some(mut physics) = world.try_resource_mut::<Physics>() else {
+            return;
+        };
+        let physics = &mut *physics;
+        for (&e, c) in &mut physics.characters {
+            write_back(world, &physics.world, e, c);
+            if let Some(state) = physics.world.character(c.body) {
+                motions.push((e, CharacterMotion::new(state.mode, state.vertical_speed)));
+            }
+        }
+        for (&e, l) in &mut physics.loose {
+            if let Some(s) = l.synced() {
+                write_back(world, &physics.world, e, s);
+                if let Some(v) = saved::loose_velocity(&physics.world, s.body) {
+                    velocities.push((e, v));
+                }
+            }
+        }
+        for (&e, p) in &mut physics.platforms {
+            if let Some(s) = p.synced() {
+                write_back(world, &physics.world, e, s);
+                velocities.push((e, saved::velocity(&physics.world, s.body)));
+            }
+        }
+        saved::crushed(&mut physics.world)
     };
-    let physics = &mut *physics;
-    for (&e, c) in &mut physics.characters {
-        write_back(world, &physics.world, e, c);
+    for (e, m) in motions {
+        set(world, e, Some(m));
     }
-    for (&e, l) in &mut physics.loose {
-        if let Some(s) = l.synced() {
-            write_back(world, &physics.world, e, s);
+    for (e, v) in velocities {
+        set(world, e, v);
+    }
+    for c in crushed {
+        world.send_event(c);
+    }
+}
+
+/// Gives `e` the component `value`, or takes it away for `None`, changing nothing that is
+/// already so.
+fn set<T: PartialEq + 'static>(world: &mut World, e: Entity, value: Option<T>) {
+    match value {
+        Some(v) => {
+            if let Some(mut c) = world.get_mut::<T>(e) {
+                if *c != v {
+                    *c = v;
+                }
+                return;
+            }
+            world.insert(e, v);
+        }
+        None => {
+            if world.has::<T>(e) {
+                world.remove::<T>(e);
+            }
         }
     }
 }

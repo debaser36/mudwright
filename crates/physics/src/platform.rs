@@ -47,6 +47,8 @@ pub(crate) struct Platform {
     blocked: bool,
     /// The pose before and after this tick's P1 move, until the solver step.
     pub(crate) moved: Option<(rp::Pose, rp::Pose)>,
+    /// The linear and angular velocity of the last step's move.
+    pub(crate) velocity: (Vec3, Vec3),
 }
 
 /// Platforms and the bodies they pinned: the pairs that don't collide until they separate.
@@ -443,6 +445,15 @@ impl PhysicsWorld {
         }
         reached
     }
+}
+
+/// The linear and angular velocity of a move from `from` to `to` in `dt` seconds.
+pub(crate) fn velocity(from: &rp::Pose, to: &rp::Pose, dt: f32) -> (Vec3, Vec3) {
+    let turn = (to.rotation * from.rotation.inverse()).to_scaled_axis();
+    (
+        vec3(to.translation - from.translation) / dt,
+        vec3(turn) / dt,
+    )
 }
 
 /// The motion from `from` to `to` over one unit of time, turning about the body's origin.

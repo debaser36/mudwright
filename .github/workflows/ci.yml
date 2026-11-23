@@ -26,6 +26,8 @@ jobs:
         run: nix develop --command just gate
       - name: Device tests on the simulated GPU and displays
         run: nix develop --command just test-devices
+      - name: No rapier, parry, or Recast type in the physics crate's public API, on the pinned nightly
+        run: nix develop .#public-api --command tools/public-api.sh
 
   windows:
     runs-on: windows-latest

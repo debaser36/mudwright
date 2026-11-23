@@ -12,6 +12,7 @@ use rapier3d::prelude as rp;
 use crate::character::{Character, Landing};
 use crate::layers::{Layer, LayerMask, Layers};
 use crate::loose::{Frozen, Touches};
+use crate::nav::Navmesh;
 use crate::platform::{Crushed, CrushedPairs, Platform};
 use crate::shape::{Pose, QueryShape, Shape, ShapeError, from_pose, to_pose, vec3, vector};
 use crate::water::Loose;
@@ -150,6 +151,8 @@ pub struct PhysicsWorld {
     pub(crate) focus: Vec3,
     /// The contacts that started in the last step.
     pub(crate) touches: Touches,
+    /// The navmesh of built tiles.
+    pub(crate) navmesh: Navmesh,
 }
 
 impl PhysicsWorld {
@@ -172,6 +175,7 @@ impl PhysicsWorld {
             push_limit: DEFAULT_PUSH_LIMIT,
             focus: Vec3::ZERO,
             touches: Touches::default(),
+            navmesh: Navmesh::default(),
         }
     }
 

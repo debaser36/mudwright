@@ -1,10 +1,17 @@
-//! Checks of the CI configuration that ENG-PLAT names.
+//! Checks of the CI configuration that ENG-PLAT and ENG-PHYS name.
 
 use std::path::Path;
 
 fn ci() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml");
-    std::fs::read_to_string(path).expect("the CI workflow exists")
+    read(".github/workflows/ci.yml")
+}
+
+/// A file of the workspace, by its path from the root.
+fn read(path: &str) -> String {
+    let full = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path);
+    std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 /// The lines of one job of the workflow, from its key to the next job.
@@ -32,4 +39,36 @@ fn a_windows_runner_builds_and_tests_the_workspace_natively() {
     assert!(has("tools/fetch-sdl.ps1"));
     // CI runs on every push to main, so a change that breaks only Windows fails it.
     assert!(ci.contains("branches: [main]"));
+}
+
+// req: ENG-PHYS-001
+#[test]
+fn ci_checks_the_physics_public_api_on_a_pinned_nightly() {
+    let ci = ci();
+    let linux = job(&ci, "linux");
+    assert!(
+        linux
+            .iter()
+            .any(|l| l.contains("nix develop .#public-api --command tools/public-api.sh")),
+        "the linux job doesn't run the public API check"
+    );
+    // The nightly sits in a shell of its own, pinned to a date; the engine stays on stable.
+    let flake = read("flake.nix");
+    let shell: String = flake
+        .lines()
+        .skip_while(|l| !l.contains("public-api = pkgs.mkShell"))
+        .take(8)
+        .collect();
+    assert!(
+        shell.contains("rust-bin.nightly.\"20"),
+        "no dated nightly: {shell}"
+    );
+    assert!(shell.contains("cargo-public-api"));
+    assert!(!read("rust-toolchain.toml").contains("nightly"));
+    // The check reads the physics crate's API and fails on any path into the three crates.
+    let script = read("tools/public-api.sh");
+    assert!(script.contains("cargo public-api --package mudwright-physics"));
+    for name in ["rapier3d", "parry3d", "mudwright_navigation"] {
+        assert!(script.contains(name), "the check misses {name}");
+    }
 }

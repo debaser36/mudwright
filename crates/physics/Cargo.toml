@@ -1,6 +1,6 @@
 [package]
 name = "mudwright-physics"
-description = "The physics crate: bodies and colliders, collision layers, queries (ENG-PHYS)"
+description = "The physics crate: bodies and colliders, collision layers, queries, navmesh tiles (ENG-PHYS)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ layer = 2
 mudwright-core.workspace = true
 mudwright-assets.workspace = true
 mudwright-gltf.workspace = true
+mudwright-navigation.workspace = true
 meshopt-pure.workspace = true
 rapier3d.workspace = true
 parry3d.workspace = true

@@ -67,7 +67,8 @@
             sdl3
             pkg-config
 
-            # Other native libraries (cmake for Recast) and cargo-xwin are added with the
+            # Recast and Detour (ADR-0020) build with mkShell's C++ compiler through the `cc`
+            # crate, with no CMake. Other native libraries and cargo-xwin are added with the
             # milestone that first needs them (impl/plan.md).
           ];
 
@@ -81,6 +82,16 @@
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
             pkgs.vulkan-loader
             pkgs.sdl3
+          ];
+        };
+
+        # ENG-PHYS-001's check (tools/public-api.sh): `cargo public-api` reads nightly rustdoc
+        # JSON, so this shell, and only this one, has a pinned nightly. The engine itself builds
+        # on the stable toolchain of rust-toolchain.toml (ADR-0001).
+        public-api = pkgs.mkShell {
+          packages = [
+            pkgs.rust-bin.nightly."2026-11-05".minimal
+            pkgs.cargo-public-api
           ];
         };
       });

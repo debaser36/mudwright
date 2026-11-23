@@ -179,6 +179,8 @@ pub(crate) struct Placed {
     /// definitions change.
     pub(crate) rows: Vec<crate::items::Row>,
     pub(crate) key: String,
+    /// The compiled logic of its components, such as a trigger's.
+    pub(crate) logic: Option<Arc<crate::trigger::EntityLogic>>,
 }
 
 /// A starting item as content gives it: its carrier, item entry, and count.
@@ -307,6 +309,7 @@ fn placed_entities(entry: &Checked, defs: &Definitions) -> Vec<Placed> {
                 } else {
                     String::new()
                 },
+                logic: crate::trigger::EntityLogic::of_placed(entry, name),
             },
             depth(name),
         ));
@@ -510,6 +513,9 @@ impl Streaming {
             if let Err(err) = world.deserialize_component(e, &name, &value) {
                 log::warn!("{id:#x}: {err}");
             }
+        }
+        if let Some(logic) = self.content_placed(id).and_then(|p| p.logic) {
+            world.insert(e, crate::trigger::PlacedLogic(logic));
         }
         let entry = self.entry_of(id);
         // The mesh it draws, which the world layer's models attach once loaded.
@@ -1160,6 +1166,8 @@ impl Streaming {
         let e = world.spawn();
         world.insert(e, Persistent(id));
         world.insert(e, transform);
+        // Spawned with its area, or from a save: no trigger it is already inside runs enter.
+        world.insert(e, crate::trigger::QuietArrival);
         self.apply_content(world, id, e);
         if let Some(parent) = placed.and_then(|p| p.parent)
             && let Some(&pe) = self.entities.get(&parent)
@@ -1602,6 +1610,7 @@ impl Streaming {
                             .stacks(&format!("{}#{}", n.place, n.name), &rows),
                         rows: n.items.clone(),
                         key: format!("{}#{}", n.place, n.name),
+                        logic: None,
                     }
                 })
             })
@@ -1627,6 +1636,7 @@ impl Streaming {
             items: defs.items().stacks(&n.name, &rows),
             rows: n.items.clone(),
             key: n.name.clone(),
+            logic: None,
         })
     }
 

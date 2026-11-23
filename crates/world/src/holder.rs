@@ -254,6 +254,7 @@ impl Streaming {
         let e = world.spawn();
         world.insert(e, Persistent(id));
         world.insert(e, crate::physics::Player);
+        world.insert(e, crate::trigger::QuietArrival);
         world.insert(e, transform);
         world.teleport(e, transform);
         self.states.insert(id, EntityState::Live(e));

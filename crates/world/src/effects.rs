@@ -351,6 +351,7 @@ pub fn register_world_effects(logic: &mut mudwright_content::LogicRegistry, fns:
             r.0 = true;
         }
     }));
+    crate::trigger::register_trigger_logic(logic, fns);
 }
 
 /// Whether a compiled condition holds in the world, against its world-state variables.

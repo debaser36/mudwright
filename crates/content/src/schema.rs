@@ -189,6 +189,17 @@ pub struct KindRegistry {
     checks_kinds: Vec<CheckKindsFn>,
     bound: Vec<(String, Vec<(String, crate::logic::Type)>)>,
     uncooked: Vec<(String, String)>,
+    component_logic: Vec<(String, ComponentLogic)>,
+}
+
+/// The logic in a component's content form: its condition and effect-list fields, and the
+/// names they bind (ADR-0013), such as a trigger's entering entity.
+#[derive(Debug, Clone, Default)]
+pub struct ComponentLogic {
+    /// The fields that hold logic, typed [`FieldType::Condition`] or [`FieldType::Effects`].
+    pub fields: Schema,
+    /// The names its logic binds, besides those the entry's kind binds.
+    pub names: Vec<(String, crate::logic::Type)>,
 }
 
 impl std::fmt::Debug for KindRegistry {
@@ -197,6 +208,7 @@ impl std::fmt::Debug for KindRegistry {
         f.debug_struct("KindRegistry")
             .field("kinds", &self.kinds)
             .field("checks_across", &across)
+            .field("component_logic", &self.component_logic)
             .finish()
     }
 }
@@ -298,7 +310,21 @@ impl KindRegistry {
             .collect()
     }
 
-    /// Adds a check across the entries of every kind.
+    /// Registers the logic in a component's content form: wherever a component table sets
+    /// the component, these fields compile as conditions and effect lists, at the path
+    /// `<component table's path>.<component>.<field>`.
+    pub fn register_component_logic(&mut self, component: &str, logic: ComponentLogic) {
+        self.component_logic.push((component.to_owned(), logic));
+    }
+
+    /// The logic in a component's content form, if it has any.
+    pub fn component_logic(&self, component: &str) -> Option<&ComponentLogic> {
+        self.component_logic
+            .iter()
+            .find(|(c, _)| c == component)
+            .map(|(_, l)| l)
+    }
+
     /// Registers the marks a kind gives sub-entries, collected with the index (stage 3).
     pub fn register_sub_marks(&mut self, kind: &str, marks: MarkFn) {
         self.sub_marks.push((kind.to_owned(), marks));

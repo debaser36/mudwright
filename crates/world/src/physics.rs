@@ -15,13 +15,15 @@ use mudwright_platform::{ActionId, InputSnapshot};
 use crate::npc::{FullySimulated, Inert, Npc};
 use crate::stream::Persistent;
 
-/// P1: creates and removes character capsules, copies transforms that code changed, and
-/// moves platforms toward their targets.
+/// P1: creates and removes character capsules and trigger sensors, copies transforms that
+/// code changed, and moves platforms toward their targets.
 pub const SYNC_IN: &str = "physics_sync_in";
 /// P3: each character controller moves its capsule by the character's movement intent.
 pub const CHARACTERS: &str = "physics_characters";
 /// P4: the solver advances loose objects and moving platforms by one tick.
 pub const STEP: &str = "physics_step";
+/// P5: triggers detect enter and exit and queue their effects.
+pub const TRIGGERS: &str = "physics_triggers";
 /// P6: the new transforms of characters are written to their components.
 pub const SYNC_OUT: &str = "physics_sync_out";
 /// The engine's player-movement system, which a game may remove and replace (ENG-PHYS-016).
@@ -50,6 +52,7 @@ pub struct Physics {
     /// The physics world.
     pub world: PhysicsWorld,
     characters: BTreeMap<Entity, Capsule>,
+    pub(crate) triggers: BTreeMap<Entity, crate::trigger::TriggerState>,
 }
 
 /// A character's capsule, and the transform the last sync left on its entity.
@@ -65,6 +68,7 @@ impl Physics {
         Self {
             world,
             characters: BTreeMap::new(),
+            triggers: BTreeMap::new(),
         }
     }
 
@@ -86,10 +90,11 @@ pub(crate) fn register_physics_components(world: &mut World) {
     world.register_transient::<Player>("player");
     world.register_transient::<MovementIntent>("movement_intent");
     world.register_event::<Landed>("landed");
+    crate::trigger::register_trigger_components(world);
 }
 
 /// Puts `physics` in the world and registers the physics steps that exist so far, at the end
-/// of the tick phase: P1, P3, P4, and P6 (ENG-PHYS, Physics crate and the world layer). Game
+/// of the tick phase: P1, P3, P4, P5, and P6 (ENG-PHYS, Physics crate and the world layer). Game
 /// systems that decide movement go before [`SYNC_IN`].
 pub fn register_physics(world: &mut World, schedule: &mut ScheduleBuilder, physics: PhysicsWorld) {
     world.insert_resource(Physics::new(physics));
@@ -105,6 +110,9 @@ pub fn register_physics(world: &mut World, schedule: &mut ScheduleBuilder, physi
                 p.world.step();
             }
         })
+        .counts_toward(BudgetRow::Physics);
+    schedule
+        .add(Phase::Tick, TRIGGERS, crate::trigger::detect_triggers)
         .counts_toward(BudgetRow::Physics);
     schedule
         .add(Phase::Tick, SYNC_OUT, |world, _| sync_out(world))
@@ -188,6 +196,7 @@ fn sync_in(world: &mut World) {
             }
         }
     }
+    crate::trigger::sync_triggers(world, &mut physics.world, &mut physics.triggers);
     physics.world.move_platforms();
 }
 

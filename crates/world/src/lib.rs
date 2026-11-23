@@ -37,12 +37,18 @@ pub mod stream;
 mod testkit;
 pub mod timeskip;
 pub mod tracked;
+pub mod trigger;
 pub mod ui_commands;
 pub use timeskip::{
     TimeSkipped, TimeSkips, register_time_skip, register_time_skip_event, register_time_skip_logic,
     skip_time,
 };
 pub use tracked::{Chunked, SharedChunks, Tracked};
+pub use trigger::{
+    DISABLE_TRIGGER, ENABLE_TRIGGER, EntityLogic, OTHER, PlacedLogic, QuietArrival,
+    TRIGGER_COMPONENT, TRIGGER_DISABLED, Trigger, TriggerDisabled, register_trigger_logic,
+    trigger_logic,
+};
 pub mod writer;
 
 pub use access::{entity_of, exists, id_of, lend, read, read_as, register_access_logic, write};
@@ -91,7 +97,7 @@ pub use npc::{
     register_simulation, select, select_engaged,
 };
 pub use physics::{
-    CharacterDefaults, Landed, MovementCamera, Physics, Player, PlayerActions, TickInput,
+    CharacterDefaults, Landed, MovementCamera, Physics, Player, PlayerActions, TRIGGERS, TickInput,
     register_physics, register_player_movement,
 };
 pub use place::{

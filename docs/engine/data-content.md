@@ -96,7 +96,7 @@ Schema field types form a closed set, which the editor's generic inspector (ENG-
 | List | Array of one element type; a list of sub-entries is an array of tables | Schema |
 | Table | Inline or standard table with its own fields | Schema |
 | Map | Table whose keys are names the kind's check function validates, such as `actions` in `bindings` | Schema and Kind |
-| Component table | Table of components by registered name, each value in its component's form, such as `components` in a defining entry (ENG-ARCH-015) | Schema and Kind |
+| Component table | Table of components by registered name, each value in its component's form, such as `components` in a defining entry (ENG-ARCH-015). A form may hold conditions and effect lists, which may use names its component binds, such as a trigger's entering entity | Schema, Logic, and Kind |
 
 A kind can mark fields that the cooker leaves out of cooked content, such as a character's notes, which only the editor reads (ENG-ENT, Entity definitions).
 

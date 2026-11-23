@@ -217,7 +217,7 @@ Which entities are inside is transient and not saved. How each event affects it:
 | An NPC loses its capsule inside the trigger, by leaving full simulation or being marked inert | Exit runs, as if it had moved out, so enter and exit stay balanced. |
 | An NPC gains its capsule inside the trigger, by entering full simulation | Enter runs. An NPC that arrives under reduced simulation (ENG-SIM, Unloaded NPCs) has no capsule until then. |
 
-The shape is a box, a sphere, a capsule, or a collision asset. The condition and the effects can name the entering entity as an entity value (ADR-0013); the exit effects of a despawned entity can't, since it no longer exists. The disabled state is a saved component.
+The shape is a box, a sphere, a capsule, or a collision asset, centred on the entity. In content the component is `trigger`: `shape` is `box` with a `size` (the full size), `sphere` with a `radius`, or `capsule` with a `radius` and a `height` that includes the caps, along Y; `condition`, `enter`, and `exit` hold the logic. The condition and the effects name the entering or leaving entity `other`, an entity value (ADR-0013); in the exit effects of a despawned entity it names an absent entity, since that no longer exists. The disabled state is the saved component `trigger_disabled`, which the effects `disable_trigger(t)` and `enable_trigger(t)` set and clear.
 
 ### Navigation
 

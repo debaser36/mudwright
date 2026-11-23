@@ -62,6 +62,7 @@ impl Validated {
 }
 
 struct Pipeline<'a> {
+    kinds: &'a KindRegistry,
     texts: BTreeMap<&'a str, (&'a str, LineIndex)>,
     errors: BTreeMap<(String, String), Vec<ContentError>>,
     file_errors: Vec<ContentError>,
@@ -411,6 +412,30 @@ fn logic_value(
                 p, entry, schema, t, path, logic, names, scope, checked, refs,
             );
         }
+        // A component whose form holds logic compiles it with the names it binds.
+        (FieldType::Components, ValueKind::Table(items)) => {
+            let kinds = p.kinds;
+            for (name, _, v) in items {
+                let (Some(form), ValueKind::Table(t)) = (kinds.component_logic(name), &v.kind)
+                else {
+                    continue;
+                };
+                let mut inner = scope.clone();
+                inner.kind_names.extend(form.names.iter().cloned());
+                logic_fields(
+                    p,
+                    entry,
+                    &form.fields,
+                    t,
+                    &format!("{path}.{name}"),
+                    logic,
+                    names,
+                    &inner,
+                    checked,
+                    refs,
+                );
+            }
+        }
         _ => {}
     }
 }
@@ -444,6 +469,7 @@ pub fn validate_entries(
         warnings: Vec::new(),
     };
     let mut p = Pipeline {
+        kinds,
         texts: files
             .iter()
             .map(|(n, t)| (n.as_str(), (t.as_str(), LineIndex::new(t))))

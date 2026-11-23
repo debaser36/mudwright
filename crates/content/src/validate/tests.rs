@@ -1,5 +1,5 @@
 use super::*;
-use crate::schema::{ContentKind, Field};
+use crate::schema::{ComponentLogic, ContentKind, Field};
 
 fn kinds() -> KindRegistry {
     let mut kinds = KindRegistry::with_engine_kinds();
@@ -351,4 +351,53 @@ fn logic_errors_fail_validation_giving_the_position() {
     ]);
     let e = v.errors.iter().find(|e| e.location.entry() == "q").unwrap();
     assert_eq!(line_col(e), (3, 33), "{e}");
+}
+
+#[test]
+fn a_component_s_logic_compiles_where_a_component_table_sets_it_with_its_own_names() {
+    let mut kinds = kinds();
+    kinds.register(ContentKind {
+        name: "spot".to_owned(),
+        schema: Schema::new(vec![Field::optional(
+            "entities",
+            FieldType::SubEntries(Schema::new(vec![Field::optional(
+                "components",
+                FieldType::Components,
+            )])),
+        )]),
+        cook_version: 1,
+        check: None,
+    });
+    kinds.register_component_logic(
+        "zone",
+        ComponentLogic {
+            fields: Schema::new(vec![
+                Field::optional("condition", FieldType::Condition),
+                Field::optional("enter", FieldType::Effects),
+            ]),
+            names: vec![("other".to_owned(), Type::Entity)],
+        },
+    );
+    let text = "[[spot]]\nid = \"s\"\nentities = [{ id = \"gate\", components = { zone = { condition = \"is_hostile(other)\", enter = ['log(1)'], size = 2 }, plain = { when = \"nonsense(\" } } }]\n";
+    let v = validate(&files(&[("s.toml", text)]), &kinds, &logic());
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
+    let c = v.get("spot", "s").unwrap();
+    let conditions: Vec<&str> = c.conditions.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(conditions, ["entities#gate.components.zone.condition"]);
+    let effects: Vec<(&str, usize)> = c
+        .effects
+        .iter()
+        .map(|(p, l)| (p.as_str(), l.len()))
+        .collect();
+    assert_eq!(effects, [("entities#gate.components.zone.enter", 1)]);
+    // The component's names are its own: the rest of the entry can't use them.
+    let v = validate(
+        &files(&[(
+            "q.toml",
+            "[[quest]]\nid = \"q\"\nwhen = \"is_hostile(other)\"\n",
+        )]),
+        &kinds,
+        &logic(),
+    );
+    assert_eq!(v.errors.len(), 1, "{:?}", v.errors);
 }

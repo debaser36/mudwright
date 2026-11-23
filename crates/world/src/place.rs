@@ -227,6 +227,13 @@ fn check_place(entry: &Entry, source: &dyn BoundsSource) -> Vec<(usize, String)>
                     }
                 }
             }
+            if field == "entities"
+                && let Some(trigger) = item
+                    .get("components")
+                    .and_then(|c| c.get(crate::trigger::TRIGGER_COMPONENT))
+            {
+                problems.extend(crate::trigger::check_trigger(&what, trigger));
+            }
             if let Some(parent) = item.get("parent")
                 && let Some(name) = parent.as_str()
             {
@@ -402,6 +409,10 @@ pub fn register_world_kinds_with(
 ) {
     kinds.register(region_kind());
     kinds.register(place_kind(source));
+    kinds.register_component_logic(
+        crate::trigger::TRIGGER_COMPONENT,
+        crate::trigger::trigger_logic(),
+    );
     kinds.register_check_across(
         PLACE_KIND,
         Arc::new(move |entries| check_ids(entries, &derive)),

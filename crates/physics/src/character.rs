@@ -161,6 +161,8 @@ pub(crate) struct Character {
     crouching: rp::SharedShape,
     intent: MovementIntent,
     state: CharacterState,
+    /// Held: it takes no gravity and no intent, and stays where it is (ENG-PHYS-095).
+    held: bool,
 }
 
 impl Character {
@@ -262,6 +264,7 @@ impl PhysicsWorld {
                     vertical_speed: 0.0,
                     ground: None,
                 },
+                held: false,
             },
         );
         let ground = self.ground(handle, desc.position);
@@ -284,6 +287,39 @@ impl PhysicsWorld {
         }
     }
 
+    /// Holds or releases the character (ENG-PHYS, Loose objects): a held character takes no
+    /// gravity and no intent and stays where it is, as an obstacle. Released, a falling one
+    /// stands on the ground under its feet, if there is any.
+    pub fn set_held(&mut self, id: BodyId, held: bool) {
+        let h = rapier_handle(id);
+        let Some(c) = self.characters.get_mut(&h) else {
+            return;
+        };
+        if c.held == held {
+            return;
+        }
+        c.held = held;
+        if held || c.state.mode != MovementMode::Falling {
+            return;
+        }
+        let Some(feet) = self.rapier.bodies.get(h).map(|b| vec3(b.translation())) else {
+            return;
+        };
+        let ground = self.ground(h, feet);
+        if let Some(c) = self.characters.get_mut(&h)
+            && ground.is_some()
+        {
+            c.state.mode = MovementMode::Grounded;
+            c.state.vertical_speed = 0.0;
+            c.state.ground = ground;
+        }
+    }
+
+    /// Whether the character is held; `None` if `id` is no character.
+    pub fn is_held(&self, id: BodyId) -> Option<bool> {
+        self.characters.get(&rapier_handle(id)).map(|c| c.held)
+    }
+
     /// The character's state after the last move; `None` if `id` is no character.
     pub fn character(&self, id: BodyId) -> Option<&CharacterState> {
         self.characters.get(&rapier_handle(id)).map(|c| &c.state)
@@ -297,11 +333,12 @@ impl PhysicsWorld {
     /// Moves every character by its intent, in order of persistent ID: physics step P3. Each
     /// first moves with the platforms that moved in P1: the one it stands on carries it, and
     /// one in crush mode that it touches pushes it. Then each leaves any overlap it is in,
-    /// measured before any character moves by its intent.
+    /// measured before any character moves by its intent. Held characters don't move.
     pub fn move_characters(&mut self) {
         let mut order: Vec<_> = self
             .characters
             .iter()
+            .filter(|(_, c)| !c.held)
             .map(|(&h, c)| (c.order(h), h))
             .collect();
         order.sort_unstable_by_key(|(key, _)| *key);

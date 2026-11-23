@@ -14,7 +14,7 @@ use mudwright_core::WorkerPool;
 
 use crate::area::AreaTable;
 use crate::area::area_tables;
-use crate::place::{NoBounds, register_world_kinds};
+use crate::place::{BoundsSource, NoBounds, register_world_kinds};
 use crate::stream::*;
 use mudwright_assets::Assets;
 use mudwright_content::Checked;
@@ -75,6 +75,26 @@ pub(crate) fn render_kinds() -> AssetKinds {
     kinds.register(mudwright_render::material_kind());
     kinds.register(test_kind("collision", false));
     kinds
+}
+
+/// The test texture kind, with physics' own collision kind.
+pub(crate) fn physics_kinds() -> AssetKinds {
+    let mut kinds = AssetKinds::new();
+    kinds.register(test_kind("texture", true));
+    kinds.register(mudwright_physics::collision_kind());
+    kinds
+}
+
+/// What a fixture is built with besides its content.
+struct Setup<'a> {
+    /// Cooked assets that replace or join the fixture's own.
+    extra: Vec<CookedAsset>,
+    /// Render's asset kinds, with real meshes and textures.
+    rendered: bool,
+    /// Physics' collision kind.
+    physical: bool,
+    /// The cooker's knowledge of assets, for the area tables.
+    source: &'a dyn BoundsSource,
 }
 
 pub(crate) fn cooked(name: &str, kind: &str) -> CookedAsset {
@@ -147,6 +167,52 @@ impl Fixture {
         extra: Option<Vec<CookedAsset>>,
     ) -> Self {
         let rendered = extra.is_some();
+        Self::build_with(
+            places,
+            register,
+            logic,
+            Setup {
+                extra: extra.unwrap_or_default(),
+                rendered,
+                physical: false,
+                source: &NoBounds,
+            },
+        )
+    }
+
+    /// A fixture whose package also holds `extra`, whose collision kind is physics' own, and
+    /// whose area tables come from what `source` says, as the cooker's would.
+    pub(crate) fn physical(
+        places: &str,
+        register: impl FnOnce(&mut World),
+        extra: Vec<CookedAsset>,
+        source: &dyn BoundsSource,
+    ) -> Self {
+        Self::build_with(
+            places,
+            register,
+            &LogicRegistry::new(),
+            Setup {
+                extra,
+                rendered: false,
+                physical: true,
+                source,
+            },
+        )
+    }
+
+    fn build_with(
+        places: &str,
+        register: impl FnOnce(&mut World),
+        logic: &LogicRegistry,
+        setup: Setup<'_>,
+    ) -> Self {
+        let Setup {
+            extra,
+            rendered,
+            physical,
+            source,
+        } = setup;
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
         let cook = |n: &str, k: &str| match (rendered, k) {
@@ -173,16 +239,16 @@ impl Fixture {
         }
         let kind = if rendered { "mesh" } else { "texture" };
         list.extend(named.into_iter().map(|n| cook(n, kind)));
-        if let Some(extra) = extra {
-            list.retain(|a| extra.iter().all(|x| x.id != a.id));
-            list.extend(extra);
-        }
+        list.retain(|a| extra.iter().all(|x| x.id != a.id));
+        list.extend(extra);
         write_package(&path, &list).unwrap();
         let mut stack = PackageStack::new();
         stack.push(Package::open(&path).unwrap());
         let stack = Arc::new(stack);
         let kinds = if rendered {
             render_kinds()
+        } else if physical {
+            physics_kinds()
         } else {
             asset_kinds()
         };
@@ -195,7 +261,7 @@ impl Fixture {
         register(&mut world);
         world.end_startup();
         let (v, definitions) = validated(&world, places, logic);
-        let tables = area_tables(v.entries.values(), &NoBounds);
+        let tables = area_tables(v.entries.values(), source);
         let table = tables.get("vale").cloned().unwrap_or_default();
         let active = table.areas.keys().cloned().collect();
         let all = v.entries.clone();

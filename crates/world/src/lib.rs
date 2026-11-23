@@ -97,8 +97,8 @@ pub use npc::{
     register_simulation, select, select_engaged,
 };
 pub use physics::{
-    CharacterDefaults, Landed, MovementCamera, Physics, Player, PlayerActions, TRIGGERS, TickInput,
-    register_physics, register_player_movement,
+    COLLIDER_SLICE, CharacterDefaults, Landed, MIN_COLLIDERS_PER_FRAME, MovementCamera, Physics,
+    Player, PlayerActions, TRIGGERS, TickInput, register_physics, register_player_movement,
 };
 pub use place::{
     BoundsSource, DEFAULT_LOAD_DISTANCE, DEFAULT_VIEW_DISTANCE, IdFn, NoBounds, PLACE_KIND,

@@ -508,3 +508,46 @@ fn a_character_walks_through_a_trigger_and_a_water_body_detected_by_both() {
         feet(&w, c)
     );
 }
+
+// req: ENG-PHYS-095
+#[test]
+fn a_held_character_takes_no_gravity_and_no_intent_and_walks_once_released() {
+    let mut w = world();
+    let start = Vec3::new(0.0, 1.0, 0.0);
+    let c = character(&mut w, start, 1);
+    w.set_held(c, true);
+    w.set_intent(c, walk(Vec3::X * 4.0));
+    for _ in 0..60 {
+        tick(&mut w);
+    }
+    assert!(feet(&w, c).distance(start) < 0.01, "{}", feet(&w, c));
+    assert_eq!(w.is_held(c), Some(true));
+    // The floor arrives 1 m under it; released, it falls onto it and walks.
+    block(
+        &mut w,
+        Vec3::new(-20.0, -0.2, -20.0),
+        Vec3::new(20.0, 0.0, 20.0),
+    );
+    w.set_held(c, false);
+    for _ in 0..60 {
+        tick(&mut w);
+    }
+    assert_eq!(mode(&w, c), MovementMode::Grounded);
+    assert!(feet(&w, c).x > 3.0, "it walks: {}", feet(&w, c));
+    assert!(feet(&w, c).y.abs() < 0.05, "on the floor: {}", feet(&w, c));
+    // Held while another walks into it, it stays put as an obstacle.
+    let ahead = feet(&w, c) + Vec3::X * 2.0;
+    let wall = character(&mut w, ahead, 2);
+    w.set_held(wall, true);
+    let at = feet(&w, wall);
+    for _ in 0..60 {
+        tick(&mut w);
+    }
+    assert!(feet(&w, wall).distance(at) < 0.01, "{}", feet(&w, wall));
+    assert!(feet(&w, c).x < at.x - 0.5, "blocked: {}", feet(&w, c));
+    // One released while standing on ground is grounded at once.
+    let d = character(&mut w, Vec3::new(-8.0, SKIN, 0.0), 3);
+    w.set_held(d, true);
+    w.set_held(d, false);
+    assert_eq!(mode(&w, d), MovementMode::Grounded);
+}

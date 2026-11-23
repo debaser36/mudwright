@@ -221,6 +221,23 @@ fn collect_assets(v: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The collision sub-assets of a place entry's scenery items whose files have one, so the
+/// area's load group loads them with its meshes (ENG-PHYS, Physics crate and the world layer).
+fn scenery_collision(fields: &Value, source: &dyn BoundsSource) -> Vec<String> {
+    let Some(ValueKind::Array(items)) = fields.get("scenery").map(|v| &v.kind) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| item.get("asset").and_then(Value::as_str))
+        .filter(|path| source.has_collision(path))
+        .map(|path| {
+            let file = path.split_once('#').map_or(path, |(file, _)| file);
+            format!("{file}#{}", mudwright_physics::COLLISION_SUB_ASSET)
+        })
+        .collect()
+}
+
 /// The area tables of every region, from validated place entries, with the default clock
 /// and straight routes for the routines.
 pub fn area_tables<'a>(
@@ -303,6 +320,7 @@ fn area_tables_plain<'a>(
             });
         let mut assets = BTreeSet::new();
         collect_assets(&e.fields, &mut assets);
+        assets.extend(scenery_collision(&e.fields, source));
 
         let condition = c
             .conditions

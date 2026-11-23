@@ -915,6 +915,7 @@ impl Streaming {
             Slice::Unlimited => false,
         };
         self.store_far_region_entities(world);
+        let mut scenery = crate::physics::ColliderSlice::new(slice);
         let focus = self.focus;
         let ids: Vec<String> = self.areas.keys().cloned().collect();
         for id in ids {
@@ -978,6 +979,9 @@ impl Streaming {
                 }
             }
             if area.stage == AreaStage::Spawning {
+                // Scenery colliders go in first, in the same frames as the entities.
+                let colliders =
+                    crate::physics::insert_scenery(world, assets, &id, &area.scenery, &mut scenery);
                 while let Some(&next) = area.queue.first() {
                     if over(start) {
                         break;
@@ -985,11 +989,13 @@ impl Streaming {
                     area.queue.remove(0);
                     self.spawn_one(world, &id, &mut area, next);
                 }
-                if area.queue.is_empty() {
+                if area.queue.is_empty() && colliders {
                     area.stage = AreaStage::Loaded;
                 }
             }
             if area.stage == AreaStage::Loaded {
+                // A reloaded entry's scenery replaces the colliders of the one before it.
+                crate::physics::insert_scenery(world, assets, &id, &area.scenery, &mut scenery);
                 let id_area = id.clone();
                 for id in std::mem::take(&mut area.arrivals) {
                     let name = id_area.clone();
@@ -1042,6 +1048,9 @@ impl Streaming {
             }
             self.areas.insert(id, area);
         }
+        // The colliders of areas that have unloaded go, in slices too.
+        let present: BTreeSet<&str> = self.present_scenery().map(|(id, _)| id).collect();
+        crate::physics::sweep_scenery(world, &present, scenery);
     }
 
     /// What an area spawns: its placed entities that are pristine or stored here, and

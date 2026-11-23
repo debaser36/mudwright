@@ -26,13 +26,19 @@ pub const DEFAULT_VIEW_DISTANCE: f32 = 250.0;
 /// force collisions (ENG-ARCH-032).
 pub type IdFn = Arc<dyn Fn(&str, &str) -> u64 + Send + Sync>;
 
-/// The local bounding boxes the cooker knows: of an asset, and of an entity defined by an
-/// entry, such as a character or item. Unknown ones count as a point.
+/// What the cooker knows about assets and entries: the local bounding boxes of an asset and
+/// of an entity defined by an entry, such as a character or item, where unknown ones count
+/// as a point; and which assets' files have a collision sub-asset.
 pub trait BoundsSource: Send + Sync {
     /// An asset's local box, by logical path.
     fn asset(&self, path: &str) -> Option<Aabb>;
     /// The local box of an entity that an entry defines, by entry ID.
     fn entry(&self, id: &str) -> Option<Aabb>;
+    /// Whether the file of the asset at `path` has a collision sub-asset, as every glTF file
+    /// has (ENG-PHYS, Collision shapes).
+    fn has_collision(&self, _path: &str) -> bool {
+        false
+    }
 }
 
 /// A source that knows no boxes, so every item counts as its position.

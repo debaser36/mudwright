@@ -1,9 +1,12 @@
 //! The world layer's side of physics (ENG-PHYS, Physics crate and the world layer): the
-//! physics world as a resource, the capsules of characters and their sync with the ECS, the
-//! movement intent, and the player-movement system.
+//! physics world as a resource, the colliders of each area's scenery, the capsules of
+//! characters and their sync with the ECS, holding characters in areas that aren't loaded,
+//! the movement intent, and the player-movement system.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use mudwright_assets::Assets;
 use mudwright_core::BudgetRow;
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Transform, With, World};
@@ -12,11 +15,18 @@ use mudwright_physics::{
 };
 use mudwright_platform::{ActionId, InputSnapshot};
 
+use crate::bounds::Aabb;
 use crate::npc::{FullySimulated, Inert, Npc};
-use crate::stream::Persistent;
+use crate::stream::{Persistent, SceneryItem, Streaming};
+
+mod scenery;
+
+pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
+pub(crate) use scenery::{ColliderSlice, SceneryColliders};
 
 /// P1: creates and removes character capsules and trigger sensors, copies transforms that
-/// code changed, and moves platforms toward their targets.
+/// code changed, holds the characters other than the player that stand in an area that isn't
+/// loaded, and moves platforms toward their targets.
 pub const SYNC_IN: &str = "physics_sync_in";
 /// P3: each character controller moves its capsule by the character's movement intent.
 pub const CHARACTERS: &str = "physics_characters";
@@ -53,6 +63,7 @@ pub struct Physics {
     pub world: PhysicsWorld,
     characters: BTreeMap<Entity, Capsule>,
     pub(crate) triggers: BTreeMap<Entity, crate::trigger::TriggerState>,
+    pub(crate) scenery: SceneryColliders,
 }
 
 /// A character's capsule, and the transform the last sync left on its entity.
@@ -69,6 +80,7 @@ impl Physics {
             world,
             characters: BTreeMap::new(),
             triggers: BTreeMap::new(),
+            scenery: SceneryColliders::default(),
         }
     }
 
@@ -82,6 +94,32 @@ impl Physics {
             .iter()
             .find(|(_, c)| c.body == body)
             .map(|(&e, _)| e)
+    }
+}
+
+/// Step 2's part of spawning an area (ENG-PHYS, Physics crate and the world layer): inserts
+/// colliders of its scenery `items` within the frame's slice, and returns whether all of
+/// them are in. Without physics there is nothing to insert.
+pub(crate) fn insert_scenery(
+    world: &mut World,
+    assets: &Assets,
+    area: &str,
+    items: &Arc<[SceneryItem]>,
+    slice: &mut ColliderSlice,
+) -> bool {
+    let Some(mut guard) = world.try_resource_mut::<Physics>() else {
+        return true;
+    };
+    let p = &mut *guard;
+    p.scenery.insert(&mut p.world, assets, area, items, slice)
+}
+
+/// Step 2's part of unloading: removes the colliders of areas whose scenery is no longer
+/// `present`, within what is left of the frame's slice.
+pub(crate) fn sweep_scenery(world: &mut World, present: &BTreeSet<&str>, slice: ColliderSlice) {
+    if let Some(mut guard) = world.try_resource_mut::<Physics>() {
+        let p = &mut *guard;
+        p.scenery.sweep(&mut p.world, present, slice);
     }
 }
 
@@ -146,9 +184,33 @@ fn pose_of(t: &Transform) -> Pose {
     }
 }
 
+/// The bounds of the active areas that don't count as loaded. A character other than the
+/// player whose position lies in one is held (ENG-PHYS, Loose objects); an area that isn't
+/// active never loads, so it holds nothing.
+fn unloaded_bounds(world: &World) -> Vec<Aabb> {
+    let Some(s) = world.try_resource::<Streaming>() else {
+        return Vec::new();
+    };
+    s.table()
+        .areas
+        .values()
+        .filter(|a| s.is_active(&a.id) && !s.is_loaded(&a.id))
+        .filter_map(|a| a.bounds)
+        .collect()
+}
+
 /// P1, Sync in.
 fn sync_in(world: &mut World) {
     let wanted = solid_characters(world);
+    let unloaded = unloaded_bounds(world);
+    let held: BTreeSet<Entity> = wanted
+        .iter()
+        .filter(|(e, (_, t))| {
+            !world.has::<Player>(**e)
+                && unloaded.iter().any(|b| b.distance_to(t.translation) <= 0.0)
+        })
+        .map(|(e, _)| *e)
+        .collect();
     let settings = world
         .try_resource::<CharacterDefaults>()
         .map(|d| d.0)
@@ -194,6 +256,9 @@ fn sync_in(world: &mut World) {
                 }
                 physics.characters.insert(e, Capsule { body, written: t });
             }
+        }
+        if let Some(c) = physics.characters.get(&e) {
+            physics.world.set_held(c.body, held.contains(&e));
         }
     }
     crate::trigger::sync_triggers(world, &mut physics.world, &mut physics.triggers);

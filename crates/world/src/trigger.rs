@@ -117,7 +117,8 @@ impl EntityLogic {
 pub struct PlacedLogic(pub Arc<EntityLogic>);
 
 /// An entity that spawned with its area or from a loaded save: inside a trigger at the
-/// next P5, it counts as inside without an enter. P5 removes the mark.
+/// next P5, it counts as inside without an enter. P5 removes the mark, except from a loose
+/// object whose body waits for its collision to load.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QuietArrival;
 
@@ -364,8 +365,11 @@ pub(crate) fn detect_triggers(world: &mut World, cx: &mut Context<'_>) {
         .query::<(Entity, &QuietArrival)>()
         .map(|(e, _)| e)
         .collect();
+    // A loose object whose collision is still loading arrives once its body does.
     for &e in &quiet {
-        world.remove::<QuietArrival>(e);
+        if !crate::physics::waits_for_body(world, e) {
+            world.remove::<QuietArrival>(e);
+        }
     }
     let (mut triggers, detected) = {
         let Some(mut physics) = world.try_resource_mut::<Physics>() else {

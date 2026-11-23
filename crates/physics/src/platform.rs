@@ -129,6 +129,10 @@ impl PhysicsWorld {
                 continue;
             };
             let (from, mode) = (*body.position(), p.mode);
+            // The loose objects resting on it that the cap put to sleep go with it.
+            for o in self.carried(h) {
+                self.wake_capped(o);
+            }
             let (to, blocked) = match mode {
                 BlockedMode::Crush => (target, false),
                 BlockedMode::Stop => match self.sweep(h, &from, &target) {

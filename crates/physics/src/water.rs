@@ -5,6 +5,7 @@ use mudwright_core::math::Vec3;
 use rapier3d::prelude as rp;
 
 use crate::layers::Layer;
+use crate::loose::Frozen;
 use crate::shape::{Pose, Shape, ShapeError, vector};
 use crate::world::{BodyDesc, BodyId, BodyKind, DEFAULT_MASS, Owner, PhysicsWorld, rapier_handle};
 
@@ -46,11 +47,13 @@ pub struct WaterDesc {
     pub owner: Owner,
 }
 
-/// A loose object's volume per collider, which buoyancy needs (ENG-PHYS, Water and swimming).
+/// A loose object's volume per collider, which buoyancy needs (ENG-PHYS, Water and swimming),
+/// and why it is frozen, if it is (ENG-PHYS, Loose objects).
 pub(crate) struct Loose {
     pub(crate) mass: f32,
     volume: f32,
     parts: Vec<(rp::ColliderHandle, f32)>,
+    pub(crate) frozen: Option<Frozen>,
 }
 
 impl Loose {
@@ -71,6 +74,7 @@ impl Loose {
             mass,
             volume: parts.iter().map(|(_, v)| v).sum(),
             parts,
+            frozen: None,
         }
     }
 }
@@ -100,7 +104,7 @@ impl PhysicsWorld {
         *s = surface;
         for (body, _) in self.detected(id) {
             let h = rapier_handle(body);
-            if self.loose.contains_key(&h)
+            if self.loose.get(&h).is_some_and(|l| l.frozen.is_none())
                 && let Some(b) = self.rapier.bodies.get_mut(h)
             {
                 b.wake_up(true);
@@ -156,7 +160,11 @@ impl PhysicsWorld {
             let Some(body) = self.rapier.bodies.get(h) else {
                 continue;
             };
-            if body.is_sleeping() || loose.volume <= 0.0 || loose.mass <= 0.0 {
+            if body.is_sleeping()
+                || loose.frozen.is_some()
+                || loose.volume <= 0.0
+                || loose.mass <= 0.0
+            {
                 continue;
             }
             let mut submerged = 0.0;

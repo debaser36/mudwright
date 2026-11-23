@@ -11,6 +11,7 @@ use rapier3d::prelude as rp;
 
 use crate::character::{Character, Landing};
 use crate::layers::{Layer, LayerMask, Layers};
+use crate::loose::{Frozen, Touches};
 use crate::platform::{Crushed, CrushedPairs, Platform};
 use crate::shape::{Pose, QueryShape, Shape, ShapeError, from_pose, to_pose, vec3, vector};
 use crate::water::Loose;
@@ -145,6 +146,10 @@ pub struct PhysicsWorld {
     pub(crate) crushes: Vec<Crushed>,
     /// Loose objects of this mass or more block characters instead of being pushed, in kg.
     pub(crate) push_limit: f32,
+    /// Where the player is, for the cap on awake loose objects.
+    pub(crate) focus: Vec3,
+    /// The contacts that started in the last step.
+    pub(crate) touches: Touches,
 }
 
 impl PhysicsWorld {
@@ -165,6 +170,8 @@ impl PhysicsWorld {
             crushed: CrushedPairs::default(),
             crushes: Vec::new(),
             push_limit: DEFAULT_PUSH_LIMIT,
+            focus: Vec3::ZERO,
+            touches: Touches::default(),
         }
     }
 
@@ -250,10 +257,12 @@ impl PhysicsWorld {
             .user_data(u128::from(layer.index()));
         if kind == BodyKind::Dynamic {
             // The body's mass is set on the body; colliders give only its shape (ENG-PHYS,
-            // Loose objects). The solver asks before it lets one touch a crushing platform.
+            // Loose objects). The solver asks before it lets one touch a crushing platform,
+            // and reports the contacts it starts, which wake a capped one.
             c = c
                 .density(0.0)
-                .active_hooks(rp::ActiveHooks::FILTER_CONTACT_PAIRS);
+                .active_hooks(rp::ActiveHooks::FILTER_CONTACT_PAIRS)
+                .active_events(rp::ActiveEvents::COLLISION_EVENTS);
         }
         if sensor {
             // Sensors sit on static bodies and detect kinematic characters as well as
@@ -304,8 +313,13 @@ impl PhysicsWorld {
         self.body(id).map(|b| vec3(b.angvel()))
     }
 
-    /// Sets a dynamic body's linear and angular velocity, waking it.
+    /// Sets a dynamic body's linear and angular velocity, waking it. A held loose object goes
+    /// on with it once released.
     pub fn set_velocity(&mut self, id: BodyId, linear: Vec3, angular: Vec3) {
+        if self.set_held_velocity(id, linear, angular) {
+            return;
+        }
+        self.wake_capped(rapier_handle(id));
         if let Some(b) = self.rapier.bodies.get_mut(rapier_handle(id)) {
             b.set_linvel(vector(linear), true);
             b.set_angvel(vector(angular), true);
@@ -361,15 +375,23 @@ impl PhysicsWorld {
         }
     }
 
-    /// Whether a dynamic body is asleep.
+    /// Whether a dynamic body is asleep: a loose object put to sleep by the cap on awake loose
+    /// objects is; a held one isn't.
     pub fn is_sleeping(&self, id: BodyId) -> Option<bool> {
-        self.body(id).map(|b| b.is_sleeping())
+        match self.loose.get(&rapier_handle(id)).and_then(|l| l.frozen) {
+            Some(Frozen::Capped) => Some(true),
+            Some(Frozen::Held { .. }) => Some(false),
+            None => self.body(id).map(|b| b.is_sleeping()),
+        }
     }
 
     /// Advances the world by one tick, on the calling thread: physics step P4. Loose objects
     /// in water float first. Platforms moved in P1 go from their old pose to their new one,
-    /// so the solver carries and pushes loose objects at their speed.
+    /// so the solver carries and pushes loose objects at their speed. At most
+    /// [`crate::MAX_AWAKE`] loose objects are awake before and after it; one that the cap put
+    /// to sleep wakes when something moving starts touching it.
     pub fn step(&mut self) {
+        self.cap_awake();
         self.float_loose_objects();
         let mut moved: Vec<_> = self
             .platforms
@@ -380,7 +402,9 @@ impl PhysicsWorld {
         for h in moved {
             self.sync_colliders(h);
         }
-        self.rapier.step_with_events(&self.crushed, &());
+        self.rapier.step_with_events(&self.crushed, &self.touches);
+        self.wake_touched();
+        self.cap_awake();
     }
 
     /// The first hit of a ray from `origin` along the unit vector `direction`, within

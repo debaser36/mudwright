@@ -16,14 +16,14 @@ use crate::place::BoundsSource;
 use crate::stream::{AreaStage, Persistent};
 use crate::testkit::*;
 
-const TICK: f32 = 1.0 / 60.0;
-const ROCKS: usize = 3000;
+pub(crate) const TICK: f32 = 1.0 / 60.0;
+pub(crate) const ROCKS: usize = 3000;
 /// Play's step-2 slice.
-const PLAY: Slice = Slice::Budget(Duration::from_millis(1));
+pub(crate) const PLAY: Slice = Slice::Budget(Duration::from_millis(1));
 
 /// What the cooker knows: rocks are 1 m boxes, slabs 40 × 0.2 × 40 m floors whose top is at
 /// their position, and both come from glTF files, which have collision.
-struct Cooked;
+pub(crate) struct Cooked;
 
 impl BoundsSource for Cooked {
     fn asset(&self, path: &str) -> Option<Aabb> {
@@ -44,12 +44,12 @@ impl BoundsSource for Cooked {
     }
 }
 
-fn collision_ref(path: &str) -> AssetRef {
+pub(crate) fn collision_ref(path: &str) -> AssetRef {
     AssetRef::parse(&format!("{path}#{COLLISION_SUB_ASSET}")).unwrap()
 }
 
 /// A model file and its collision sub-asset, whose cooked bytes are `bytes`.
-fn model(path: &str, bytes: Vec<u8>) -> [CookedAsset; 2] {
+pub(crate) fn model(path: &str, bytes: Vec<u8>) -> [CookedAsset; 2] {
     let sub = collision_ref(path);
     [
         CookedAsset {
@@ -68,7 +68,7 @@ fn model(path: &str, bytes: Vec<u8>) -> [CookedAsset; 2] {
     ]
 }
 
-fn shape(pose: Pose, shape: Shape) -> Vec<u8> {
+pub(crate) fn shape(pose: Pose, shape: Shape) -> Vec<u8> {
     CollisionAsset {
         parts: vec![(pose, shape)],
         hull: None,
@@ -77,7 +77,7 @@ fn shape(pose: Pose, shape: Shape) -> Vec<u8> {
 }
 
 /// The rock and the slab, with their collision.
-fn models() -> Vec<CookedAsset> {
+pub(crate) fn models() -> Vec<CookedAsset> {
     let rock = shape(
         Pose::IDENTITY,
         Shape::Box {
@@ -98,7 +98,13 @@ fn models() -> Vec<CookedAsset> {
 
 /// A place whose scenery is `rocks` rocks in rows of 60, 2 m apart, starting at `corner`,
 /// then the slabs at `slabs`.
-fn place_of(id: &str, extra: &str, corner: Vec3, rocks: usize, slabs: &[Vec3]) -> String {
+pub(crate) fn place_of(
+    id: &str,
+    extra: &str,
+    corner: Vec3,
+    rocks: usize,
+    slabs: &[Vec3],
+) -> String {
     let at = |p: Vec3, asset: &str| {
         format!(
             "{{ position = [{}, {}, {}], asset = \"models/{asset}\" }}",
@@ -119,7 +125,7 @@ fn place_of(id: &str, extra: &str, corner: Vec3, rocks: usize, slabs: &[Vec3]) -
 }
 
 /// Applies asset and job results until nothing is pending, without stepping streaming.
-fn pump(f: &mut Fixture) {
+pub(crate) fn pump(f: &mut Fixture) {
     for _ in 0..10_000 {
         step2(&mut f.pool, &mut f.assets);
         if f.pool.pending() == 0 {
@@ -137,7 +143,7 @@ fn bodies(world: &World) -> usize {
 }
 
 /// Physics over the content, with its steps scheduled.
-fn physical(content: &str, extra: Vec<CookedAsset>) -> (Fixture, Schedule) {
+pub(crate) fn physical(content: &str, extra: Vec<CookedAsset>) -> (Fixture, Schedule) {
     let mut b = ScheduleBuilder::new();
     let mut f = Fixture::physical(
         content,
@@ -149,7 +155,7 @@ fn physical(content: &str, extra: Vec<CookedAsset>) -> (Fixture, Schedule) {
     (f, schedule)
 }
 
-fn tick(f: &mut Fixture, schedule: &mut Schedule) {
+pub(crate) fn tick(f: &mut Fixture, schedule: &mut Schedule) {
     lend(&mut f.world, &mut f.streaming, |w| {
         for phase in [Phase::PreTick, Phase::Tick, Phase::PostTick] {
             schedule.run_phase(w, phase);
@@ -174,7 +180,7 @@ fn npc(f: &mut Fixture, id: u64, at: Vec3, velocity: Vec3) -> Entity {
     e
 }
 
-fn position(f: &Fixture, e: Entity) -> Vec3 {
+pub(crate) fn position(f: &Fixture, e: Entity) -> Vec3 {
     f.world.get::<Transform>(e).unwrap().translation
 }
 

@@ -526,6 +526,13 @@ impl Streaming {
         {
             world.insert(e, crate::models::ModelAsset(mesh));
         }
+        // An item is a loose object while it has world presence (ENG-PHYS, Loose objects).
+        if entry
+            .as_ref()
+            .is_some_and(|e| e.kind == crate::define::ITEM_KIND)
+        {
+            world.insert(e, crate::physics::LooseObject);
+        }
         // An entity from a character entry, other than the player, is an NPC; a placed one
         // with a routine follows it.
         if self.player != Some(id) && entry.is_some_and(|e| e.kind == crate::define::CHARACTER_KIND)

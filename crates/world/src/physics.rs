@@ -1,7 +1,7 @@
 //! The world layer's side of physics (ENG-PHYS, Physics crate and the world layer): the
 //! physics world as a resource, the colliders of each area's scenery, the capsules of
-//! characters and their sync with the ECS, holding characters in areas that aren't loaded,
-//! the movement intent, and the player-movement system.
+//! characters and the bodies of loose objects and their sync with the ECS, holding them in
+//! areas that aren't loaded, the movement intent, and the player-movement system.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -19,14 +19,18 @@ use crate::bounds::Aabb;
 use crate::npc::{FullySimulated, Inert, Npc};
 use crate::stream::{Persistent, SceneryItem, Streaming};
 
+mod loose;
 mod scenery;
 
+pub(crate) use loose::waits_for_body;
+pub use loose::{DynamicBody, LooseCollision, LooseObject, Mass, load_loose_collision};
 pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
 pub(crate) use scenery::{ColliderSlice, SceneryColliders};
 
-/// P1: creates and removes character capsules and trigger sensors, copies transforms that
-/// code changed, holds the characters other than the player that stand in an area that isn't
-/// loaded, and moves platforms toward their targets.
+/// P1: creates and removes character capsules, loose object bodies, and trigger sensors,
+/// copies transforms that code changed, holds the loose objects and the characters other than
+/// the player that stand in an area that isn't loaded, and moves platforms toward their
+/// targets.
 pub const SYNC_IN: &str = "physics_sync_in";
 /// P3: each character controller moves its capsule by the character's movement intent.
 pub const CHARACTERS: &str = "physics_characters";
@@ -34,7 +38,7 @@ pub const CHARACTERS: &str = "physics_characters";
 pub const STEP: &str = "physics_step";
 /// P5: triggers detect enter and exit and queue their effects.
 pub const TRIGGERS: &str = "physics_triggers";
-/// P6: the new transforms of characters are written to their components.
+/// P6: the new transforms of characters and loose objects are written to their components.
 pub const SYNC_OUT: &str = "physics_sync_out";
 /// The engine's player-movement system, which a game may remove and replace (ENG-PHYS-016).
 pub const PLAYER_MOVEMENT: &str = "player_movement";
@@ -57,28 +61,33 @@ pub struct Landed {
     pub impact_speed: f32,
 }
 
-/// The physics world of the active region, and the capsules of the world's characters.
+/// The physics world of the active region, the capsules of the world's characters, and the
+/// bodies of its loose objects.
 pub struct Physics {
     /// The physics world.
     pub world: PhysicsWorld,
-    characters: BTreeMap<Entity, Capsule>,
+    characters: BTreeMap<Entity, Synced>,
+    loose: BTreeMap<Entity, loose::LooseBody>,
+    loads: loose::CollisionLoads,
     pub(crate) triggers: BTreeMap<Entity, crate::trigger::TriggerState>,
     pub(crate) scenery: SceneryColliders,
 }
 
-/// A character's capsule, and the transform the last sync left on its entity.
+/// An entity's body, and the transform the last sync left on the entity.
 #[derive(Debug, Clone, Copy)]
-struct Capsule {
+struct Synced {
     body: BodyId,
     written: Transform,
 }
 
 impl Physics {
-    /// The physics world `world`, with no character capsules yet.
+    /// The physics world `world`, with no character capsules or loose objects yet.
     pub fn new(world: PhysicsWorld) -> Self {
         Self {
             world,
             characters: BTreeMap::new(),
+            loose: BTreeMap::new(),
+            loads: loose::CollisionLoads::default(),
             triggers: BTreeMap::new(),
             scenery: SceneryColliders::default(),
         }
@@ -87,6 +96,11 @@ impl Physics {
     /// The body of the entity's capsule, if it has one.
     pub fn capsule(&self, entity: Entity) -> Option<BodyId> {
         self.characters.get(&entity).map(|c| c.body)
+    }
+
+    /// The body of a loose object, if it has one.
+    pub fn loose_body(&self, entity: Entity) -> Option<BodyId> {
+        self.loose.get(&entity).and_then(loose::LooseBody::body)
     }
 
     fn entity_of(&self, body: BodyId) -> Option<Entity> {
@@ -127,6 +141,7 @@ pub(crate) fn sweep_scenery(world: &mut World, present: &BTreeSet<&str>, slice: 
 pub(crate) fn register_physics_components(world: &mut World) {
     world.register_transient::<Player>("player");
     world.register_transient::<MovementIntent>("movement_intent");
+    loose::register_loose_components(world);
     world.register_event::<Landed>("landed");
     crate::trigger::register_trigger_components(world);
 }
@@ -184,9 +199,10 @@ fn pose_of(t: &Transform) -> Pose {
     }
 }
 
-/// The bounds of the active areas that don't count as loaded. A character other than the
-/// player whose position lies in one is held (ENG-PHYS, Loose objects); an area that isn't
-/// active never loads, so it holds nothing.
+/// The bounds of the active areas that don't count as loaded. A loose object or a character
+/// other than the player whose position lies in one is held (ENG-PHYS, Loose objects); an area
+/// that isn't active never loads, so it holds nothing. An area that starts unloading no longer
+/// counts as loaded, so what it holds is held before any of its colliders is removed.
 fn unloaded_bounds(world: &World) -> Vec<Aabb> {
     let Some(s) = world.try_resource::<Streaming>() else {
         return Vec::new();
@@ -215,6 +231,10 @@ fn sync_in(world: &mut World) {
         .try_resource::<CharacterDefaults>()
         .map(|d| d.0)
         .unwrap_or_default();
+    let focus = world
+        .query::<(&Transform, With<Player>)>()
+        .map(|(t, _)| t.translation)
+        .next();
     let Some(mut guard) = world.try_resource_mut::<Physics>() else {
         return;
     };
@@ -254,13 +274,17 @@ fn sync_in(world: &mut World) {
                 if t.rotation != Quat::IDENTITY {
                     physics.world.set_pose(body, pose_of(&t));
                 }
-                physics.characters.insert(e, Capsule { body, written: t });
+                physics.characters.insert(e, Synced { body, written: t });
             }
         }
         if let Some(c) = physics.characters.get(&e) {
             physics.world.set_held(c.body, held.contains(&e));
         }
     }
+    if let Some(focus) = focus {
+        physics.world.set_focus(focus);
+    }
+    loose::sync_loose(world, physics, &unloaded);
     crate::trigger::sync_triggers(world, &mut physics.world, &mut physics.triggers);
     physics.world.move_platforms();
 }
@@ -300,18 +324,28 @@ fn sync_out(world: &mut World) {
     };
     let physics = &mut *physics;
     for (&e, c) in &mut physics.characters {
-        let Some(pose) = physics.world.pose(c.body) else {
-            continue;
-        };
-        let Some(mut t) = world.get_mut::<Transform>(e) else {
-            continue;
-        };
-        if t.translation != pose.position || t.rotation != pose.rotation {
-            t.translation = pose.position;
-            t.rotation = pose.rotation;
-        }
-        c.written = *t;
+        write_back(world, &physics.world, e, c);
     }
+    for (&e, l) in &mut physics.loose {
+        if let Some(s) = l.synced() {
+            write_back(world, &physics.world, e, s);
+        }
+    }
+}
+
+/// Writes a body's pose to its entity's transform, if it moved.
+fn write_back(world: &World, physics: &PhysicsWorld, e: Entity, s: &mut Synced) {
+    let Some(pose) = physics.pose(s.body) else {
+        return;
+    };
+    let Some(mut t) = world.get_mut::<Transform>(e) else {
+        return;
+    };
+    if t.translation != pose.position || t.rotation != pose.rotation {
+        t.translation = pose.position;
+        t.rotation = pose.rotation;
+    }
+    s.written = *t;
 }
 
 /// The actions the player-movement system reads: a 2D move axis, and jump, crouch, and run

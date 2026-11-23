@@ -262,7 +262,15 @@ fn walking_through_a_trigger_runs_enter_once_and_exit_once_for_what_it_counts() 
 // req: ENG-PHYS-043
 #[test]
 fn a_counted_entity_teleported_out_or_despawning_inside_runs_exit_once() {
-    let mut s = Sim::new(&gate(", condition = \"true\""));
+    let coin = "{ id = \"coin\", position = [0.3, 0.5, 0.3], defines = \"coin\" }";
+    let content = format!(
+        "[[item]]\nid = \"coin\"\nname = \"Coin\"\nmesh = \"items/coin\"\n\n{}",
+        yard(&[
+            trigger("gate", 0.0, ", condition = \"true\"", 1, 2),
+            coin.to_owned()
+        ])
+    );
+    let mut s = Sim::new(&content);
     let p = s.player(-5.0);
     s.walk(p, 1.0, 75);
     assert_eq!(s.fired(), [(PLAYER, 1)]);
@@ -279,6 +287,38 @@ fn a_counted_entity_teleported_out_or_despawning_inside_runs_exit_once() {
         [(0x10, 2)],
         "exit runs once, naming the gone NPC"
     );
+    // An item that spawned with the area inside it: its body comes once its collision has
+    // loaded, without an enter.
+    let coin = s.live("coin");
+    let parts = vec![(
+        Pose::IDENTITY,
+        Shape::Box {
+            half_extents: Vec3::splat(0.1),
+        },
+    )];
+    let collision = crate::physics::LooseCollision {
+        asset: AssetId::of("items/coin#collision"),
+        parts: parts.into(),
+    };
+    s.f.world.insert(coin, collision);
+    s.ticks(30);
+    assert!(s.f.world.resource::<Physics>().loose_body(coin).is_some());
+    assert_eq!(s.fired(), [], "it arrived with its area");
+    // Picked up, it runs exit once.
+    s.f.world.insert(p, crate::items::Carrier {});
+    let id = placed_id("yard", "coin");
+    let mut ids = || 1_000;
+    s.f.streaming
+        .transfer(
+            &mut s.f.world,
+            &mut ids,
+            id,
+            crate::inventory::Dest::Carrier(PLAYER),
+            1,
+        )
+        .unwrap();
+    s.ticks(30);
+    assert_eq!(s.fired(), [(id, 2)]);
 }
 
 // req: ENG-PHYS-044

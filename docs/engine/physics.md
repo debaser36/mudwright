@@ -179,7 +179,7 @@ The engine has no health (ENG-ENT, Engine and game), so a crush has no consequen
 
 ### Loose objects
 
-An item entity with world presence is a loose object, and content can make any other entity one by giving it a dynamic body component, such as a barrel or a chair. Its collision is the convex hull of its collision asset unless the asset has authored shapes. A dropped item is placed as ENG-ENT (Transfers) says and then falls.
+An item entity with world presence is a loose object, and content can make any other entity one by giving it the dynamic body component `dynamic_body`, such as a barrel or a chair. Its collision is the convex hull of its collision asset, the sub-asset of its mesh's file, unless the asset has authored shapes. Its body exists once that asset is loaded; until then it stays where it is, as a held one does, and it arrives for triggers only when its body does, so one that spawned with its area inside a trigger counts as inside without an enter. A dropped item is placed as ENG-ENT (Transfers) says and then falls.
 
 A loose object at rest goes to sleep and costs nothing until something touches it.
 
@@ -195,7 +195,7 @@ Sleep state isn't saved, so held release is what wakes loose objects after a loa
 
 One that falls through the world anyway falls until it leaves the region's bound, which ENG-WORLD (Leaving the bound) handles. The controller's grounded state is what ENG-WORLD samples for the player's last safe position.
 
-A loose object's mass comes from a component, by default 1 kg; a game may derive it from its own weight component. Loose objects use continuous collision detection, so a small fast object doesn't pass through a thin wall. At most 200 loose objects are awake at once. When more would wake, for example after a chest spills 1,000 items, the ones farthest from the player are put to sleep first, so the solver's cost stays bounded. A loose object put to sleep this way stays where it is until something touches it again.
+A loose object's mass comes from the `kg` of its `mass` component, by default 1 kg; a game may derive it from its own weight component. Loose objects use continuous collision detection, so a small fast object doesn't pass through a thin wall. At most 200 loose objects are awake at once. When more would wake, for example after a chest spills 1,000 items, the ones farthest from the player are put to sleep first, so the solver's cost stays bounded. A loose object put to sleep this way stays where it is until something touches it again.
 
 ### Triggers
 

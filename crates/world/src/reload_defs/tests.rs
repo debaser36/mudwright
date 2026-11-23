@@ -17,12 +17,12 @@ serial_struct! {
 
 serial_struct! {
     #[derive(Debug, Clone, PartialEq)]
-    pub struct Mass { pub kg: i32 }
+    pub struct Heft { pub kg: i32 }
 }
 
 fn register(w: &mut World) {
     w.register_serial::<Edge>("edge");
-    w.register_serial::<Mass>("mass");
+    w.register_serial::<Heft>("heft");
 }
 
 const KIT: &str = r#"[[slot]]
@@ -34,7 +34,7 @@ id = "sword"
 name = "Sword"
 mesh = "items/sword"
 slots = ["hand"]
-components = { edge = { sharp = 5 }, mass = { kg = 1 } }
+components = { edge = { sharp = 5 }, heft = { kg = 1 } }
 
 [[item]]
 id = "gold"
@@ -139,7 +139,7 @@ fn a_changed_definition_reaches_live_carried_and_stored_entities_and_rows() {
     f.update(600.0);
     f.settle();
     let stored = derived_id("far#chest/sword");
-    f.world.get_mut::<Mass>(live(&f, stored)).unwrap().kg = 9;
+    f.world.get_mut::<Heft>(live(&f, stored)).unwrap().kg = 9;
     f.update(0.0);
     f.settle();
     assert_eq!(f.streaming.resolve(stored), Resolved::NotLoaded);
@@ -156,12 +156,12 @@ fn a_changed_definition_reaches_live_carried_and_stored_entities_and_rows() {
     assert_eq!(sharp(&f, blade), Some(7), "live");
     assert_eq!(sharp(&f, carried), Some(7), "carried");
     assert_eq!(sharp(&f, stored), Some(7), "stored");
-    let mass = f
+    let heft = f
         .streaming
-        .stored_component(stored, "mass")
+        .stored_component(stored, "heft")
         .and_then(|v| v.field("kg").cloned());
     assert_eq!(
-        mass,
+        heft,
         Some(mudwright_core::serial::Value::I32(9)),
         "its own state stays"
     );

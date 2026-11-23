@@ -1,0 +1,266 @@
+//! Loose objects in the world layer (ENG-PHYS, Loose objects): an item entity with world
+//! presence, or an entity with a dynamic body component, gets a dynamic body once the
+//! collision asset of its mesh's file is loaded. Step 2 requests that asset and attaches it,
+//! Sync in creates and removes the bodies and holds those in an area that isn't loaded, and
+//! Sync out writes where the solver moved them. A carried item has no body; a dropped one
+//! gets it again.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use mudwright_assets::{AssetId, AssetRef, AssetState, Assets, OwningHandle};
+use mudwright_core::serial_struct;
+use mudwright_ecs::{Entity, Transform, Without, World};
+use mudwright_physics::{
+    BodyDesc, BodyId, BodyKind, COLLISION_SUB_ASSET, CollisionAsset, DEFAULT_MASS, Layer, Owner,
+    Pose, Shape,
+};
+
+use super::{Physics, Synced, pose_of};
+use crate::bounds::Aabb;
+use crate::models::{MODEL_PRIORITY, ModelAsset};
+use crate::stream::{Persistent, Streaming};
+
+/// Marks an item entity, which is a loose object while it has world presence. Transient; the
+/// world layer gives it when the entity spawns.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LooseObject;
+
+serial_struct! {
+    /// Makes an entity other than an item a loose object, such as a barrel or a chair.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct DynamicBody {}
+}
+
+serial_struct! {
+    /// A loose object's mass, in kg; without it, [`DEFAULT_MASS`].
+    #[derive(Debug, Clone, Copy, PartialEq, Default)]
+    pub struct Mass {
+        pub kg: f32,
+    }
+}
+
+/// The shapes of a loose object's body, from the collision asset of its mesh's file. Transient;
+/// step 2 attaches it once the asset is loaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LooseCollision {
+    /// The collision asset.
+    pub asset: AssetId,
+    /// Its parts for a dynamic body.
+    pub parts: Arc<[(Pose, Shape)]>,
+}
+
+/// The collision assets loose objects use, and those that failed.
+#[derive(Default)]
+pub(crate) struct CollisionLoads {
+    handles: BTreeMap<AssetId, OwningHandle>,
+    failed: BTreeSet<AssetId>,
+}
+
+/// Registers the loose object components.
+pub(crate) fn register_loose_components(world: &mut World) {
+    world.register_transient::<LooseObject>("loose_object");
+    world.register_transient::<LooseCollision>("loose_collision");
+    world.register_serial::<DynamicBody>("dynamic_body");
+    world.register_serial::<Mass>("mass");
+}
+
+fn is_loose(world: &World, e: Entity) -> bool {
+    world.has::<LooseObject>(e) || world.has::<DynamicBody>(e)
+}
+
+/// The collision sub-asset of a mesh's file.
+fn collision_of(mesh: &AssetRef) -> Option<AssetRef> {
+    AssetRef::parse(&format!("{}#{COLLISION_SUB_ASSET}", mesh.path())).ok()
+}
+
+/// Step 2's part of loose objects: requests the collision asset of each loose object with
+/// world presence that has none yet, attaches it once loaded, and releases the assets that no
+/// loose object uses any more. A collision asset that fails leaves its users without a body,
+/// with one warning.
+pub fn load_loose_collision(world: &mut World, streaming: &Streaming, assets: &mut Assets) {
+    let Some(mut loads) = world
+        .try_resource_mut::<Physics>()
+        .map(|mut p| std::mem::take(&mut p.loads))
+    else {
+        return;
+    };
+    let waiting: Vec<(Entity, AssetRef)> = world
+        .query::<(Entity, &Persistent, &ModelAsset, Without<LooseCollision>)>()
+        .filter(|(e, p, ..)| is_loose(world, *e) && streaming.carrier_of(p.0).is_none())
+        .filter_map(|(e, _, m, _)| Some((e, collision_of(&m.0)?)))
+        .collect();
+    let mut used: BTreeSet<AssetId> = world
+        .query::<(Entity, &LooseCollision)>()
+        .map(|(_, c)| c.asset)
+        .collect();
+    for (e, r) in waiting {
+        let id = r.id();
+        if loads.failed.contains(&id) {
+            continue;
+        }
+        used.insert(id);
+        loads
+            .handles
+            .entry(id)
+            .or_insert_with(|| assets.request(&r, MODEL_PRIORITY));
+        match assets.state(id) {
+            AssetState::Loading => {}
+            AssetState::Ready => {
+                let value = assets.value(id);
+                match value
+                    .as_ref()
+                    .and_then(|v| v.downcast_ref::<CollisionAsset>())
+                {
+                    Some(asset) => {
+                        let parts = asset.parts_for(BodyKind::Dynamic).into();
+                        world.insert(e, LooseCollision { asset: id, parts });
+                    }
+                    None => {
+                        log::warn!("`{r}` isn't a collision asset; its loose objects have no body");
+                        loads.failed.insert(id);
+                    }
+                }
+            }
+            AssetState::Failed(err) => {
+                log::warn!("`{r}` failed, so its loose objects have no body: {err}");
+                loads.failed.insert(id);
+            }
+        }
+    }
+    loads.handles.retain(|id, _| used.contains(id));
+    if let Some(mut p) = world.try_resource_mut::<Physics>() {
+        p.loads = loads;
+    }
+}
+
+/// Whether `e` is a loose object with world presence that has no body yet, because its
+/// collision is still loading.
+pub(crate) fn waits_for_body(world: &World, e: Entity) -> bool {
+    if !is_loose(world, e)
+        || world
+            .try_resource::<Physics>()
+            .is_none_or(|p| p.loose.contains_key(&e))
+    {
+        return false;
+    }
+    let carried = world.get::<Persistent>(e).is_some_and(|p| {
+        world
+            .try_resource::<Streaming>()
+            .is_some_and(|s| s.carrier_of(p.0).is_some())
+    });
+    !carried
+}
+
+/// Part of P1: creates the bodies of loose objects that gained world presence and collision,
+/// in persistent ID order; removes those of loose objects that despawned or were picked up;
+/// copies transforms that code changed; and holds each one whose position lies in `unloaded`.
+pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]) {
+    let streaming = world.try_resource::<Streaming>();
+    let carried = |id: u64| {
+        streaming
+            .as_ref()
+            .is_some_and(|s| s.carrier_of(id).is_some())
+    };
+    let mut wanted: Vec<(u64, Entity, Transform, LooseCollision)> = world
+        .query::<(Entity, &Persistent, &Transform, &LooseCollision)>()
+        .filter(|(e, p, ..)| is_loose(world, *e) && !carried(p.0))
+        .map(|(e, p, t, c)| (p.0, e, *t, c.clone()))
+        .collect();
+    drop(streaming);
+    wanted.sort_unstable_by_key(|(id, ..)| *id);
+    let keep: BTreeSet<Entity> = wanted.iter().map(|(_, e, ..)| *e).collect();
+    physics.loose.retain(|e, body| {
+        let kept = keep.contains(e);
+        if !kept && let Some(id) = body.body() {
+            physics.world.remove_body(id);
+        }
+        kept
+    });
+    for (id, e, t, collision) in wanted {
+        let held = unloaded.iter().any(|b| b.distance_to(t.translation) <= 0.0);
+        let body = match physics.loose.get_mut(&e) {
+            // A body made from this collision, at this scale.
+            Some(LooseBody {
+                asset,
+                synced: Some(s),
+            }) if *asset == collision.asset && s.written.scale == t.scale => {
+                if s.written != t {
+                    physics.world.set_pose(s.body, pose_of(&t));
+                    s.written = t;
+                }
+                Some(s.body)
+            }
+            Some(LooseBody {
+                asset,
+                synced: None,
+            }) if *asset == collision.asset => None,
+            // A new one, or one whose collision or scale changed.
+            _ => {
+                if let Some(old) = physics.loose.remove(&e).and_then(|b| b.body()) {
+                    physics.world.remove_body(old);
+                }
+                let mass = world.get::<Mass>(e).map_or(DEFAULT_MASS, |m| m.kg);
+                let body = add_body(physics, id, e, &t, &collision, mass);
+                physics.loose.insert(
+                    e,
+                    LooseBody {
+                        asset: collision.asset,
+                        synced: body.map(|body| Synced { body, written: t }),
+                    },
+                );
+                body
+            }
+        };
+        if let Some(body) = body {
+            physics.world.set_held(body, held);
+        }
+    }
+}
+
+/// The dynamic body of a loose object; `None`, with a warning, if its shapes can't be one.
+fn add_body(
+    physics: &mut Physics,
+    id: u64,
+    e: Entity,
+    t: &Transform,
+    collision: &LooseCollision,
+    mass: f32,
+) -> Option<BodyId> {
+    let desc = BodyDesc {
+        kind: BodyKind::Dynamic,
+        pose: pose_of(t),
+        parts: collision.parts.to_vec(),
+        scale: t.scale,
+        layer: Layer::LOOSE_OBJECT,
+        owner: Owner::Entity(e.to_bits()),
+        mass,
+    };
+    match physics.world.add_body(desc) {
+        Ok(body) => Some(body),
+        Err(err) => {
+            log::warn!("the loose object {id:#x} has no body: {err}");
+            None
+        }
+    }
+}
+
+/// A loose object's body: the collision asset it was made from, and the body with the
+/// transform last synced; no body if its shapes can't make one.
+pub(crate) struct LooseBody {
+    asset: AssetId,
+    synced: Option<Synced>,
+}
+
+impl LooseBody {
+    pub(crate) fn synced(&mut self) -> Option<&mut Synced> {
+        self.synced.as_mut()
+    }
+
+    pub(crate) fn body(&self) -> Option<BodyId> {
+        self.synced.map(|s| s.body)
+    }
+}
+
+#[cfg(test)]
+mod tests;

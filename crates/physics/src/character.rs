@@ -287,11 +287,16 @@ impl PhysicsWorld {
         }
     }
 
-    /// Holds or releases the character (ENG-PHYS, Loose objects): a held character takes no
-    /// gravity and no intent and stays where it is, as an obstacle. Released, a falling one
-    /// stands on the ground under its feet, if there is any.
+    /// Holds or releases a character or loose object (ENG-PHYS, Loose objects): a held
+    /// character takes no gravity and no intent and stays where it is, as an obstacle.
+    /// Released, a falling one stands on the ground under its feet, if there is any. A held
+    /// loose object is frozen in place and acts as a static body; released, it wakes and goes
+    /// on with the velocity it had.
     pub fn set_held(&mut self, id: BodyId, held: bool) {
         let h = rapier_handle(id);
+        if self.hold_loose(h, held) {
+            return;
+        }
         let Some(c) = self.characters.get_mut(&h) else {
             return;
         };
@@ -315,9 +320,13 @@ impl PhysicsWorld {
         }
     }
 
-    /// Whether the character is held; `None` if `id` is no character.
+    /// Whether the character or loose object is held; `None` if `id` is neither.
     pub fn is_held(&self, id: BodyId) -> Option<bool> {
-        self.characters.get(&rapier_handle(id)).map(|c| c.held)
+        let h = rapier_handle(id);
+        self.characters
+            .get(&h)
+            .map(|c| c.held)
+            .or_else(|| self.loose_held(h))
     }
 
     /// The character's state after the last move; `None` if `id` is no character.
@@ -633,7 +642,8 @@ impl PhysicsWorld {
 
     /// Raises the velocity along the contact normal of each loose object below the push limit
     /// that the character walking at `velocity` ran into, to the character's speed along it,
-    /// never beyond (ENG-PHYS, Pushing loose objects). Heavier ones block it like a wall.
+    /// never beyond (ENG-PHYS, Pushing loose objects). Heavier ones block it like a wall, and
+    /// so do held ones; one the cap put to sleep wakes.
     fn push(&mut self, velocity: Vec3, hits: &[CharacterCollision]) {
         for hit in hits {
             let Some(o) = self
@@ -645,6 +655,10 @@ impl PhysicsWorld {
                 continue;
             };
             if self.loose.get(&o).is_none_or(|l| l.mass >= self.push_limit) {
+                continue;
+            }
+            self.wake_capped(o);
+            if self.loose_held(o) == Some(true) {
                 continue;
             }
             // The hit's normal points out of the object, toward the character.

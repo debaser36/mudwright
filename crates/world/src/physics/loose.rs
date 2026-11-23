@@ -1,9 +1,9 @@
 //! Loose objects in the world layer (ENG-PHYS, Loose objects): an item entity with world
 //! presence, or an entity with a dynamic body component, gets a dynamic body once the
 //! collision asset of its mesh's file is loaded. Step 2 requests that asset and attaches it,
-//! Sync in creates and removes the bodies and holds those in an area that isn't loaded, and
-//! Sync out writes where the solver moved them. A carried item has no body; a dropped one
-//! gets it again.
+//! as it does for doors (ENG-PHYS, Doors); Sync in creates and removes the bodies and holds
+//! those in an area that isn't loaded, and Sync out writes where the solver moved them. A
+//! carried item has no body; a dropped one gets it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use mudwright_physics::{
 
 use super::{Physics, Synced, pose_of};
 use crate::bounds::Aabb;
+use crate::door::Door;
 use crate::models::{MODEL_PRIORITY, ModelAsset};
 use crate::stream::{Persistent, Streaming};
 
@@ -40,13 +41,13 @@ serial_struct! {
     }
 }
 
-/// The shapes of a loose object's body, from the collision asset of its mesh's file. Transient;
-/// step 2 attaches it once the asset is loaded.
+/// The shapes of a loose object's or a door's body, from the collision asset of its mesh's
+/// file. Transient; step 2 attaches it once the asset is loaded.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LooseCollision {
+pub struct BodyCollision {
     /// The collision asset.
     pub asset: AssetId,
-    /// Its parts for a dynamic body.
+    /// Its parts for the body: dynamic for a loose object, kinematic for a door.
     pub parts: Arc<[(Pose, Shape)]>,
 }
 
@@ -60,7 +61,7 @@ pub(crate) struct CollisionLoads {
 /// Registers the loose object components.
 pub(crate) fn register_loose_components(world: &mut World) {
     world.register_transient::<LooseObject>("loose_object");
-    world.register_transient::<LooseCollision>("loose_collision");
+    world.register_transient::<BodyCollision>("loose_collision");
     world.register_serial::<DynamicBody>("dynamic_body");
     world.register_serial::<Mass>("mass");
 }
@@ -69,32 +70,42 @@ fn is_loose(world: &World, e: Entity) -> bool {
     world.has::<LooseObject>(e) || world.has::<DynamicBody>(e)
 }
 
+/// The kind of body an entity's collision asset makes: a door's is kinematic, a loose
+/// object's dynamic; `None` for an entity that has no body from its mesh's file.
+fn body_kind(world: &World, e: Entity) -> Option<BodyKind> {
+    if world.has::<Door>(e) {
+        Some(BodyKind::Kinematic)
+    } else {
+        is_loose(world, e).then_some(BodyKind::Dynamic)
+    }
+}
+
 /// The collision sub-asset of a mesh's file.
 fn collision_of(mesh: &AssetRef) -> Option<AssetRef> {
     AssetRef::parse(&format!("{}#{COLLISION_SUB_ASSET}", mesh.path())).ok()
 }
 
-/// Step 2's part of loose objects: requests the collision asset of each loose object with
-/// world presence that has none yet, attaches it once loaded, and releases the assets that no
-/// loose object uses any more. A collision asset that fails leaves its users without a body,
-/// with one warning.
-pub fn load_loose_collision(world: &mut World, streaming: &Streaming, assets: &mut Assets) {
+/// Step 2's part of loose objects and doors: requests the collision asset of each loose
+/// object with world presence, and each door, that has none yet, attaches it once loaded, and
+/// releases the assets that none of them uses any more. A collision asset that fails leaves
+/// its users without a body, with one warning.
+pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mut Assets) {
     let Some(mut loads) = world
         .try_resource_mut::<Physics>()
         .map(|mut p| std::mem::take(&mut p.loads))
     else {
         return;
     };
-    let waiting: Vec<(Entity, AssetRef)> = world
-        .query::<(Entity, &Persistent, &ModelAsset, Without<LooseCollision>)>()
-        .filter(|(e, p, ..)| is_loose(world, *e) && streaming.carrier_of(p.0).is_none())
-        .filter_map(|(e, _, m, _)| Some((e, collision_of(&m.0)?)))
+    let waiting: Vec<(Entity, BodyKind, AssetRef)> = world
+        .query::<(Entity, &Persistent, &ModelAsset, Without<BodyCollision>)>()
+        .filter(|(_, p, ..)| streaming.carrier_of(p.0).is_none())
+        .filter_map(|(e, _, m, _)| Some((e, body_kind(world, e)?, collision_of(&m.0)?)))
         .collect();
     let mut used: BTreeSet<AssetId> = world
-        .query::<(Entity, &LooseCollision)>()
+        .query::<(Entity, &BodyCollision)>()
         .map(|(_, c)| c.asset)
         .collect();
-    for (e, r) in waiting {
+    for (e, kind, r) in waiting {
         let id = r.id();
         if loads.failed.contains(&id) {
             continue;
@@ -113,8 +124,8 @@ pub fn load_loose_collision(world: &mut World, streaming: &Streaming, assets: &m
                     .and_then(|v| v.downcast_ref::<CollisionAsset>())
                 {
                     Some(asset) => {
-                        let parts = asset.parts_for(BodyKind::Dynamic).into();
-                        world.insert(e, LooseCollision { asset: id, parts });
+                        let parts = asset.parts_for(kind).into();
+                        world.insert(e, BodyCollision { asset: id, parts });
                     }
                     None => {
                         log::warn!("`{r}` isn't a collision asset; its loose objects have no body");
@@ -162,8 +173,8 @@ pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]
             .as_ref()
             .is_some_and(|s| s.carrier_of(id).is_some())
     };
-    let mut wanted: Vec<(u64, Entity, Transform, LooseCollision)> = world
-        .query::<(Entity, &Persistent, &Transform, &LooseCollision)>()
+    let mut wanted: Vec<(u64, Entity, Transform, BodyCollision)> = world
+        .query::<(Entity, &Persistent, &Transform, &BodyCollision)>()
         .filter(|(e, p, ..)| is_loose(world, *e) && !carried(p.0))
         .map(|(e, p, t, c)| (p.0, e, *t, c.clone()))
         .collect();
@@ -224,7 +235,7 @@ fn add_body(
     id: u64,
     e: Entity,
     t: &Transform,
-    collision: &LooseCollision,
+    collision: &BodyCollision,
     mass: f32,
 ) -> Option<BodyId> {
     let desc = BodyDesc {

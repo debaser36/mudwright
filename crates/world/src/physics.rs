@@ -9,7 +9,7 @@ use std::sync::Arc;
 use mudwright_assets::Assets;
 use mudwright_core::BudgetRow;
 use mudwright_core::math::{Quat, Vec3};
-use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Transform, With, World};
+use mudwright_ecs::{Context, Entity, Phase, ScheduleBuilder, Transform, With, World};
 use mudwright_physics::{
     BodyId, CharacterDesc, CharacterSettings, MovementIntent, Owner, PhysicsWorld, Pose,
 };
@@ -23,14 +23,14 @@ mod loose;
 mod scenery;
 
 pub(crate) use loose::waits_for_body;
-pub use loose::{DynamicBody, LooseCollision, LooseObject, Mass, load_loose_collision};
+pub use loose::{BodyCollision, DynamicBody, LooseObject, Mass, load_body_collision};
 pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
 pub(crate) use scenery::{ColliderSlice, SceneryColliders};
 
-/// P1: creates and removes character capsules, loose object bodies, and trigger sensors,
-/// copies transforms that code changed, holds the loose objects and the characters other than
-/// the player that stand in an area that isn't loaded, and moves platforms toward their
-/// targets.
+/// P1: creates and removes character capsules, loose object bodies, trigger sensors, and door
+/// bodies, copies transforms that code changed, holds the loose objects and the characters
+/// other than the player that stand in an area that isn't loaded, applies door requests, and
+/// moves platforms toward their targets.
 pub const SYNC_IN: &str = "physics_sync_in";
 /// P3: each character controller moves its capsule by the character's movement intent.
 pub const CHARACTERS: &str = "physics_characters";
@@ -70,6 +70,7 @@ pub struct Physics {
     loose: BTreeMap<Entity, loose::LooseBody>,
     loads: loose::CollisionLoads,
     pub(crate) triggers: BTreeMap<Entity, crate::trigger::TriggerState>,
+    pub(crate) doors: BTreeMap<Entity, crate::door::DoorBody>,
     pub(crate) scenery: SceneryColliders,
 }
 
@@ -89,6 +90,7 @@ impl Physics {
             loose: BTreeMap::new(),
             loads: loose::CollisionLoads::default(),
             triggers: BTreeMap::new(),
+            doors: BTreeMap::new(),
             scenery: SceneryColliders::default(),
         }
     }
@@ -101,6 +103,13 @@ impl Physics {
     /// The body of a loose object, if it has one.
     pub fn loose_body(&self, entity: Entity) -> Option<BodyId> {
         self.loose.get(&entity).and_then(loose::LooseBody::body)
+    }
+
+    /// The kinematic body of a door, if it has one.
+    pub fn door_body(&self, entity: Entity) -> Option<BodyId> {
+        self.doors
+            .get(&entity)
+            .and_then(crate::door::DoorBody::body)
     }
 
     fn entity_of(&self, body: BodyId) -> Option<Entity> {
@@ -137,13 +146,14 @@ pub(crate) fn sweep_scenery(world: &mut World, present: &BTreeSet<&str>, slice: 
     }
 }
 
-/// Registers the world layer's physics components and the landing event.
+/// Registers the world layer's physics components and events.
 pub(crate) fn register_physics_components(world: &mut World) {
     world.register_transient::<Player>("player");
     world.register_transient::<MovementIntent>("movement_intent");
     loose::register_loose_components(world);
     world.register_event::<Landed>("landed");
     crate::trigger::register_trigger_components(world);
+    crate::door::register_door_components(world);
 }
 
 /// Puts `physics` in the world and registers the physics steps that exist so far, at the end
@@ -152,7 +162,7 @@ pub(crate) fn register_physics_components(world: &mut World) {
 pub fn register_physics(world: &mut World, schedule: &mut ScheduleBuilder, physics: PhysicsWorld) {
     world.insert_resource(Physics::new(physics));
     schedule
-        .add(Phase::Tick, SYNC_IN, |world, _| sync_in(world))
+        .add(Phase::Tick, SYNC_IN, sync_in)
         .counts_toward(BudgetRow::Physics);
     schedule
         .add(Phase::Tick, CHARACTERS, |world, _| move_characters(world))
@@ -216,7 +226,8 @@ fn unloaded_bounds(world: &World) -> Vec<Aabb> {
 }
 
 /// P1, Sync in.
-fn sync_in(world: &mut World) {
+fn sync_in(world: &mut World, cx: &mut Context<'_>) {
+    crate::door::record_closed_poses(world);
     let wanted = solid_characters(world);
     let unloaded = unloaded_bounds(world);
     let held: BTreeSet<Entity> = wanted
@@ -286,6 +297,7 @@ fn sync_in(world: &mut World) {
     }
     loose::sync_loose(world, physics, &unloaded);
     crate::trigger::sync_triggers(world, &mut physics.world, &mut physics.triggers);
+    crate::door::sync_doors(world, cx, physics);
     physics.world.move_platforms();
 }
 

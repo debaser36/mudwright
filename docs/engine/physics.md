@@ -286,6 +286,8 @@ A door is an entity with the engine's door component and a kinematic collider fr
 | Opening | A box in the entity's space that covers the door's opening; the doorway and the navmesh polygons marked as a door are derived from it. |
 | Open transform | The door's pose when open, relative to its closed pose, which the engine snaps to when no game animates the swing. |
 
+A door's transform where it first appears is its closed pose, which the engine records in a saved component; one that appears Open is snapped to its open transform.
+
 Its collider is left out of tile building, so the opening is walkable. The navmesh polygons in the opening are marked as a door. Their passability follows whether the door is effectively locked (see below), updated on every change of the door's state or locked flag, with no rebuild.
 
 | State | Collider | Next state |
@@ -297,7 +299,7 @@ Its collider is left out of tile building, so the opening is walkable. The navme
 
 A request in a state it doesn't change is a no-op: an open request in Opening or Open, and a close request in Closing or Closed. An open request in Closing reverses the door to Opening, and a close request in Opening reverses it to Closing.
 
-Anything may send an open or close request: an NPC, an effect, or a game system acting for the player. An open request to an effectively locked door is rejected: the door stays Closed, and the engine sends a **door locked** event naming the door and the requester, so the game can show a message or start lockpicking. An accepted request sends a swing event. A game handles it by animating the door's transform and reporting when the swing is done. A game declares at registration whether it animates doors. One that doesn't, such as a test, gets the door snapped to its open transform or closed pose in the same tick. A swing not reported done within the **maximum swing time** is completed by the engine, which snaps the door and logs a warning, so a missing report never leaves an NPC waiting. A door saved while Opening or Closing loads in the state it was moving to, Open or Closed. The engine owns the states and the NPC behavior; the game owns only how the swing looks.
+Anything may send an open or close request: an NPC, an effect, or a game system acting for the player. An open request to an effectively locked door is rejected: the door stays Closed, and the engine sends a **door locked** event naming the door and the requester, so the game can show a message or start lockpicking. An accepted request sends a swing event. A game handles it by animating the door's transform and reporting when the swing is done. The report names the swing's direction, so one for a swing the door has since reversed is ignored. A game declares at registration whether it animates doors. One that doesn't, such as a test, gets the door snapped to its open transform or closed pose in the same tick. A swing not reported done within the **maximum swing time** is completed by the engine, which snaps the door and logs a warning, so a missing report never leaves an NPC waiting. A door saved while Opening or Closing loads in the state it was moving to, Open or Closed, as does one respawned with its area, snapped to that state's pose. The engine owns the states and the NPC behavior; the game owns only how the swing looks.
 
 A door is **effectively locked** when its locked flag is set and its state is Closed. Setting the flag on a door in any other state locks it once it next closes; until then it stays passable, to any NPC. An NPC already in the doorway therefore always finishes passing.
 
@@ -308,7 +310,7 @@ A door is **effectively locked** when its locked flag is set and its state is Cl
 
 The route graph ignores door state (ENG-SIM, Routes), so only fully simulated NPCs see locks. The door's state and locked flag are saved components. How a door gets unlocked, by key, lockpick, or quest, is the game's.
 
-The doorway is the door's opening extended 0.5 m to each side, and the maximum swing time is 3 s. A door has at most one open request per open cycle: NPCs that arrive while one is pending wait for it. If the opener leaves the door open because another NPC was coming, no one closes it; doors left open are the cost of never closing one in someone's face.
+The doorway is the door's opening extended 0.5 m on each horizontal side, and the maximum swing time is 3 s. A door has at most one open request per open cycle: NPCs that arrive while one is pending wait for it. If the opener leaves the door open because another NPC was coming, no one closes it; doors left open are the cost of never closing one in someone's face.
 
 #### Deep water
 

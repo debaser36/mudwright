@@ -296,7 +296,7 @@ fn a_counted_entity_teleported_out_or_despawning_inside_runs_exit_once() {
             half_extents: Vec3::splat(0.1),
         },
     )];
-    let collision = crate::physics::LooseCollision {
+    let collision = crate::physics::BodyCollision {
         asset: AssetId::of("items/coin#collision"),
         parts: parts.into(),
     };

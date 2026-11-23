@@ -10,6 +10,7 @@ pub mod check;
 pub mod clock;
 pub mod define;
 pub mod dialogue;
+pub mod door;
 pub mod effects;
 pub mod entity_logic;
 pub mod equipment;
@@ -39,6 +40,10 @@ pub mod timeskip;
 pub mod tracked;
 pub mod trigger;
 pub mod ui_commands;
+pub use door::{
+    AnimatedDoors, DOOR_CLOSED_POSE, DOOR_COMPONENT, DOORWAY_MARGIN, Door, DoorClosedPose,
+    DoorLocked, DoorRequest, DoorState, DoorSwing, DoorSwingDone, MAX_SWING_TIME, swing_target,
+};
 pub use timeskip::{
     TimeSkipped, TimeSkips, register_time_skip, register_time_skip_event, register_time_skip_logic,
     skip_time,
@@ -97,9 +102,9 @@ pub use npc::{
     register_simulation, select, select_engaged,
 };
 pub use physics::{
-    COLLIDER_SLICE, CharacterDefaults, DynamicBody, Landed, LooseCollision, LooseObject,
+    BodyCollision, COLLIDER_SLICE, CharacterDefaults, DynamicBody, Landed, LooseObject,
     MIN_COLLIDERS_PER_FRAME, Mass, MovementCamera, Physics, Player, PlayerActions, TRIGGERS,
-    TickInput, load_loose_collision, register_physics, register_player_movement,
+    TickInput, load_body_collision, register_physics, register_player_movement,
 };
 pub use place::{
     BoundsSource, DEFAULT_LOAD_DISTANCE, DEFAULT_VIEW_DISTANCE, IdFn, NoBounds, PLACE_KIND,

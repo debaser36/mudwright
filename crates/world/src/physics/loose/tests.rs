@@ -47,7 +47,7 @@ fn with_coins(place: String, coins: &[(String, Vec3)]) -> String {
 /// One frame: step 2 within `slice`, with the coins' collision, then a tick.
 fn frame(f: &mut Fixture, schedule: &mut Schedule, slice: Slice) {
     f.streaming.step(&mut f.world, &f.assets, slice);
-    load_loose_collision(&mut f.world, &f.streaming, &mut f.assets);
+    load_body_collision(&mut f.world, &f.streaming, &mut f.assets);
     pump(f);
     tick(f, schedule);
 }
@@ -246,4 +246,28 @@ fn a_picked_up_item_no_longer_collides_and_a_dropped_one_does_near_its_carrier()
     assert!((at.y - 0.1).abs() < 0.01, "it fell to the floor: {at}");
     let horizontal = Vec3::new(at.x - carrier.x, 0.0, at.z - carrier.z).length();
     assert!(horizontal <= 1.0, "{horizontal} m from its carrier");
+}
+
+#[test]
+fn a_door_gets_the_parts_of_its_mesh_file_s_collision_and_a_kinematic_body() {
+    let (mut f, mut schedule) = physical("", models());
+    let e = f.world.spawn();
+    f.world.insert(e, Persistent(0x40));
+    f.world.insert(e, Transform::IDENTITY);
+    f.world.insert(e, crate::door::Door::default());
+    let rock = AssetRef::parse("models/rock").unwrap();
+    f.world.insert(e, ModelAsset(rock));
+    for _ in 0..100 {
+        load_body_collision(&mut f.world, &f.streaming, &mut f.assets);
+        pump(&mut f);
+        if f.world.has::<BodyCollision>(e) {
+            break;
+        }
+    }
+    let parts = f.world.get::<BodyCollision>(e).unwrap().parts.clone();
+    assert_eq!(parts.len(), 1);
+    tick(&mut f, &mut schedule);
+    let physics = f.world.resource::<Physics>();
+    let body = physics.door_body(e).unwrap();
+    assert_eq!(physics.world.pose(body), Some(Pose::IDENTITY));
 }

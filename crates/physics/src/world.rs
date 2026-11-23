@@ -186,6 +186,11 @@ impl PhysicsWorld {
         self.push_limit
     }
 
+    /// The length of one step, in seconds.
+    pub fn tick_length(&self) -> f32 {
+        self.rapier.integration_parameters.dt
+    }
+
     /// The layer table.
     pub fn layers(&self) -> &Layers {
         &self.layers

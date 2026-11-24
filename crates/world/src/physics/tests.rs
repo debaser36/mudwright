@@ -4,8 +4,8 @@ use mudwright_assets::AssetId;
 use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, World};
 use mudwright_physics::{
-    BodyDesc, BodyKind, Layer, Layers, MAX_PUSH_OUT_SPEED, MovementIntent, MovementMode, Owner,
-    PhysicsWorld, Pose, Shape,
+    BodyDesc, BodyKind, Layer, Layers, MAX_PUSH_OUT_SPEED, MovementIntent, MovementMode, NavAgent,
+    NavState, Owner, PhysicsWorld, Pose, Shape, TileCoord,
 };
 use mudwright_platform::{ActionRegistry, ActionValue, ButtonState, InputSnapshot, ValueType};
 
@@ -441,4 +441,41 @@ fn a_landing_sends_an_event_naming_the_character() {
         .character(physics.capsule(p).unwrap())
         .map(|s| s.mode);
     assert_eq!(mode, Some(MovementMode::Grounded));
+}
+
+/// Builds navmesh tiles from the static collision there, as frame step 2 would add them.
+fn build_tiles(world: &mut World, coords: impl IntoIterator<Item = (i32, i32)>) {
+    let mut p = world.resource_mut::<Physics>();
+    for (x, z) in coords {
+        let input = p.world.tile_input(TileCoord { x, z }, NavAgent::default());
+        p.world.insert_tile(input.build().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn the_crowd_walks_an_npc_to_its_navigation_target_and_ignores_the_players() {
+    let (mut world, mut schedule) = sim(floor, |_, _| {});
+    build_tiles(&mut world, [(-1, -1), (-1, 0), (0, -1), (0, 0)]);
+    let n = npc(&mut world, 5, Vec3::new(-4.0, SKIN, -4.0), true);
+    let target = Vec3::new(6.0, 0.0, 3.0);
+    world.insert(n, NavTarget(target));
+    let p = player(&mut world, Vec3::new(10.0, SKIN, -10.0));
+    world.insert(p, NavTarget(Vec3::new(0.0, 0.0, 0.0)));
+    tick(&mut world, &mut schedule);
+    assert!(world.get::<MovementIntent>(n).unwrap().velocity.length() > 0.0);
+    for _ in 0..20 * 60 {
+        tick(&mut world, &mut schedule);
+    }
+    let physics = world.resource::<Physics>();
+    assert_eq!(physics.nav_state(n), Some(NavState::Arrived));
+    assert_eq!(physics.nav_state(p), None);
+    drop(physics);
+    let at_n = at(&world, n);
+    assert!((at_n - target).with_y(0.0).length() <= 0.1, "at {at_n}");
+    assert_eq!(at(&world, p).with_y(0.0), Vec3::new(10.0, 0.0, -10.0));
+    // Without its target, the crowd no longer sets its intent.
+    world.remove::<NavTarget>(n);
+    world.insert(n, walk(Vec3::new(1.0, 0.0, 0.0)));
+    tick(&mut world, &mut schedule);
+    assert_eq!(world.get::<MovementIntent>(n).unwrap().velocity, Vec3::X);
 }

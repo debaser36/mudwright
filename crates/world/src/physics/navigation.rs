@@ -1,17 +1,70 @@
-//! Navmesh tiles in the world layer (ENG-PHYS, Navmesh tiles): frame step 2 hands the physics
-//! crate's tiles the navigation invokers, which are the player and every fully simulated NPC,
-//! and the tiles under areas whose scenery or entities are still going in, which are pending.
+//! Navigation in the world layer (ENG-PHYS, Navmesh tiles and Local avoidance): frame step 2
+//! hands the physics crate's tiles the navigation invokers, which are the player and every
+//! fully simulated NPC, and the tiles under areas whose scenery or entities are still going
+//! in, which are pending. P2 hands the crowd each NPC's navigation target and writes the
+//! velocity it steers by to the NPC's movement intent.
 
 use std::collections::BTreeSet;
 
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
-use mudwright_ecs::{Transform, With, World};
-use mudwright_physics::{Invoker, NAV_SLICE, NavAgent, TileCoord};
+use mudwright_ecs::{Entity, Transform, With, World};
+use mudwright_physics::{Invoker, MovementIntent, NAV_SLICE, NavAgent, NavState, TileCoord};
 
 use super::{CharacterDefaults, Physics, Player};
 use crate::npc::{FullySimulated, SimSettings};
 use crate::stream::{AreaStage, Slice, Streaming};
+
+/// P2: queued paths are planned, and the crowd steers every NPC with a navigation target,
+/// writing its movement intent.
+pub const NAVIGATION: &str = "physics_navigation";
+
+/// An NPC's navigation target: where the crowd walks it (ENG-PHYS, Local avoidance). The
+/// player's is ignored. AI that sets the intent itself removes it. Transient: a save holds no
+/// paths (ENG-PHYS, Determinism and saves).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NavTarget(pub Vec3);
+
+impl Physics {
+    /// Where an NPC with a navigation target stands with it; `None` without one.
+    pub fn nav_state(&self, entity: Entity) -> Option<NavState> {
+        self.world.nav_state(self.capsule(entity)?)
+    }
+}
+
+/// P2, Navigation: the crowd gets each character's navigation target, plans and steers, and
+/// its velocity becomes the movement intent of each NPC it steers.
+pub(super) fn navigate(world: &mut World) {
+    let Some(mut guard) = world.try_resource_mut::<Physics>() else {
+        return;
+    };
+    let p = &mut *guard;
+    for (&e, c) in &p.characters {
+        let target = world
+            .get::<NavTarget>(e)
+            .filter(|_| !world.has::<Player>(e))
+            .map(|t| t.0);
+        p.world.set_nav_target(c.body, target);
+    }
+    p.world.navigate();
+    let steered: Vec<(Entity, Vec3)> = p
+        .characters
+        .iter()
+        .filter_map(|(&e, c)| Some((e, p.world.nav_velocity(c.body)?)))
+        .collect();
+    drop(guard);
+    for (e, velocity) in steered {
+        if let Some(mut intent) = world.get_mut::<MovementIntent>(e) {
+            intent.velocity = velocity;
+            continue;
+        }
+        let intent = MovementIntent {
+            velocity,
+            ..MovementIntent::default()
+        };
+        world.insert(e, intent);
+    }
+}
 
 /// How far the navigation radius reaches beyond the full-simulation radius, in meters.
 pub const NAVIGATION_RADIUS_BEYOND_FULL: f32 = 20.0;

@@ -5,11 +5,12 @@ use mudwright_core::WorkerPool;
 use mudwright_core::math::{Quat, Vec3};
 
 use super::*;
+use crate::nav::crowd::tests::{at, npc, step};
 use crate::nav::tests::{
     EAST, SHORE_EAST, SHORE_WEST, T00, WEST, block, body, crosses, ground, lake_and_water, samples,
     wall, world,
 };
-use crate::{BodyKind, Layer, NavPath, Owner};
+use crate::{BodyKind, Layer, NavPath, NavState, Owner};
 
 /// The middle of tile (0, 0).
 const CENTER: Vec3 = Vec3::new(12.8, 0.0, 12.8);
@@ -173,12 +174,32 @@ fn a_tile_whose_barricade_goes_is_rebuilt_and_paths_pass_the_gap_within_2_s() {
     rig.nav.take_builds();
     assert!(complete(&mut w, WEST, EAST).is_none());
 
+    // An NPC bound for the far side waits at the barricade.
+    let id = npc(&mut w, 10, WEST);
+    w.set_nav_target(id, Some(EAST));
+    for _ in 0..600 {
+        step(&mut w);
+    }
+    assert_eq!(w.nav_state(id), Some(NavState::Waiting));
+    let plans = w.nav_plans(id);
+
     let removed = Instant::now();
     w.remove_body(barricade);
     rig.until(&mut w, &invokers, &BTreeSet::new(), |w, _| {
-        complete(w, WEST, EAST).is_some_and(|p| crosses(&p, [12.0, 9.0], [13.0, 11.0]))
+        step(w);
+        w.nav_plans(id) > plans
+            && complete(w, WEST, EAST).is_some_and(|p| crosses(&p, [12.0, 9.0], [13.0, 11.0]))
     });
     assert!(removed.elapsed() <= FOLLOW, "{:?}", removed.elapsed());
+    // It walks on through the gap.
+    for _ in 0..1200 {
+        step(&mut w);
+        let p = at(&w, id);
+        if p.x > 11.7 && p.x < 13.3 {
+            assert!(p.z > 9.0 && p.z < 11.0, "passed the wall at {p}");
+        }
+    }
+    assert_eq!(w.nav_state(id), Some(NavState::Arrived));
     // Only the tile under it was built again.
     let builds = rig.nav.take_builds();
     assert_eq!(
@@ -243,13 +264,31 @@ fn a_raised_ford_turns_paths_to_the_bridge_within_2_s_and_a_lowered_one_back() {
     let path = complete(&mut w, SHORE_WEST, SHORE_EAST).unwrap();
     assert!(wades(&path), "{path:?}");
 
+    // An NPC sets out to cross it, and the ford rises before it reaches the water.
+    let id = npc(&mut w, 10, SHORE_WEST);
+    w.set_nav_target(id, Some(SHORE_EAST));
+    while at(&w, id).x < 8.5 {
+        step(&mut w);
+    }
+    let plans = w.nav_plans(id);
+
     // 1.5 m: swimming depth, above the default capsule's 1.26 m.
     let raised = Instant::now();
     w.set_water_surface(ford, 1.5);
     rig.until(&mut w, &invokers, &BTreeSet::new(), |w, _| {
-        complete(w, SHORE_WEST, SHORE_EAST).is_some_and(|p| !wades(&p))
+        step(w);
+        w.nav_plans(id) > plans && complete(w, SHORE_WEST, SHORE_EAST).is_some_and(|p| !wades(&p))
     });
     assert!(raised.elapsed() <= FOLLOW, "{:?}", raised.elapsed());
+    // It takes the bridge, never the water.
+    for _ in 0..3600 {
+        step(&mut w);
+        let p = at(&w, id);
+        if p.x > 10.0 && p.x < 16.0 {
+            assert!(p.z > 18.0 && p.z < 20.0, "in the water at {p}");
+        }
+    }
+    assert_eq!(w.nav_state(id), Some(NavState::Arrived));
 
     let lowered = Instant::now();
     w.set_water_surface(ford, 0.5);

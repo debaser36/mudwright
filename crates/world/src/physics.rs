@@ -2,8 +2,8 @@
 //! physics world as a resource, the colliders of each area's scenery, the capsules of
 //! characters and the bodies of loose objects and moving platforms and their sync with the
 //! ECS, holding them in areas that aren't loaded, the physics state a save holds, the
-//! movement intent, and the player-movement system, and the navmesh tiles around
-//! navigation invokers.
+//! movement intent, and the player-movement system, the navmesh tiles around navigation
+//! invokers, and the navigation targets the crowd steers NPCs to.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -30,7 +30,7 @@ mod statics;
 
 pub(crate) use loose::waits_for_body;
 pub use loose::{BodyCollision, DynamicBody, LooseObject, Mass, load_body_collision};
-pub use navigation::{NAVIGATION_RADIUS_BEYOND_FULL, step_navigation};
+pub use navigation::{NAVIGATION, NAVIGATION_RADIUS_BEYOND_FULL, NavTarget, step_navigation};
 pub use saved::{CharacterMotion, MovingPlatform, PlatformCrushed, Velocity};
 pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
 pub(crate) use scenery::{ColliderSlice, SceneryColliders};
@@ -182,6 +182,7 @@ pub(crate) fn sweep_scenery(world: &mut World, present: &BTreeSet<&str>, slice: 
 pub(crate) fn register_physics_components(world: &mut World) {
     world.register_transient::<Player>("player");
     world.register_transient::<MovementIntent>("movement_intent");
+    world.register_transient::<NavTarget>("nav_target");
     loose::register_loose_components(world);
     saved::register_saved_components(world);
     world.register_serial::<StaticBody>("static_body");
@@ -190,13 +191,18 @@ pub(crate) fn register_physics_components(world: &mut World) {
     crate::door::register_door_components(world);
 }
 
-/// Puts `physics` in the world and registers the physics steps that exist so far, at the end
-/// of the tick phase: P1, P3, P4, P5, and P6 (ENG-PHYS, Physics crate and the world layer). Game
+/// Puts `physics` in the world and registers the physics steps, at the end
+/// of the tick phase: P1 to P6 (ENG-PHYS, Physics crate and the world layer). Game
 /// systems that decide movement go before [`SYNC_IN`].
 pub fn register_physics(world: &mut World, schedule: &mut ScheduleBuilder, physics: PhysicsWorld) {
     world.insert_resource(Physics::new(physics));
     schedule
         .add(Phase::Tick, SYNC_IN, sync_in)
+        .counts_toward(BudgetRow::Physics);
+    schedule
+        .add(Phase::Tick, NAVIGATION, |world, _| {
+            navigation::navigate(world)
+        })
         .counts_toward(BudgetRow::Physics);
     schedule
         .add(Phase::Tick, CHARACTERS, |world, _| move_characters(world))

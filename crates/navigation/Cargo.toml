@@ -1,6 +1,6 @@
 [package]
 name = "mudwright-navigation"
-description = "The navigation crate: the Recast and Detour wrapper, with navmesh tile builds, the tiled navmesh, and path queries (ADR-0020)"
+description = "The navigation crate: the Recast and Detour wrapper, with navmesh tile builds, the tiled navmesh, path queries, and the crowd (ADR-0020)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

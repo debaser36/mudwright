@@ -182,8 +182,16 @@ impl Character {
         }
     }
 
-    fn order(&self, handle: rp::RigidBodyHandle) -> (u64, (u32, u32)) {
+    pub(crate) fn order(&self, handle: rp::RigidBodyHandle) -> (u64, (u32, u32)) {
         (self.persistent_id, handle.into_raw_parts())
+    }
+
+    pub(crate) fn settings(&self) -> &CharacterSettings {
+        &self.settings
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
     }
 
     /// The body it stands on, while grounded.

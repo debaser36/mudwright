@@ -1,6 +1,7 @@
 //! Navmesh tiles (ENG-PHYS, Navigation; ADR-0020): a tile's input, gathered on the main thread
 //! from the static collision and water bodies; its build, a worker job through the Recast
-//! wrapper crate; and the navmesh of built tiles with its path and point queries.
+//! wrapper crate; the navmesh of built tiles with its path and point queries; and path planning
+//! and the crowd.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -51,8 +52,10 @@ const ROUND_SUBDIVISIONS: (u32, u32) = (16, 8);
 /// The most changed rectangles kept between two drains; more merge into one.
 const MAX_CHANGES: usize = 1024;
 
+mod crowd;
 mod tiles;
 
+pub use crowd::{ARRIVAL_DISTANCE, NavState, PLANS_PER_TICK};
 pub use tiles::{DROP_MARGIN, Invoker, MAX_TILE_JOBS, NAV_SLICE, NavTiles, TileBuild};
 
 /// A navmesh tile's place in the grid of tiles: tile (x, z) covers x × [`TILE_SIZE`] to
@@ -214,14 +217,25 @@ pub struct NavPath {
     pub complete: bool,
 }
 
-/// The navmesh of built tiles, created with the first tile, and where tile inputs changed
-/// since the last drain.
+/// The navmesh of built tiles, created with the first tile or crowd agent, where tile inputs
+/// changed since the last drain, and the crowd.
 #[derive(Default)]
 pub(crate) struct Navmesh {
     mesh: Option<recast::NavMesh>,
     built: BTreeSet<TileCoord>,
     /// Rectangles seen from above, as (min x, min z, max x, max z).
     changed: Vec<[f32; 4]>,
+    crowd: crowd::Crowd,
+}
+
+/// The navmesh in `mesh`, created empty if there is none yet.
+fn mesh_or_new(mesh: &mut Option<recast::NavMesh>) -> Result<&mut recast::NavMesh, NavError> {
+    match mesh {
+        Some(mesh) => Ok(mesh),
+        None => Ok(mesh.insert(
+            recast::NavMesh::new([0.0; 3], TILE_SIZE, MAX_TILES, MAX_NODES).map_err(nav_error)?,
+        )),
+    }
 }
 
 impl TileInput {
@@ -385,20 +399,16 @@ impl PhysicsWorld {
         std::mem::take(&mut self.navmesh.changed)
     }
 
-    /// Adds a built tile to the navmesh, replacing the one at its place.
+    /// Adds a built tile to the navmesh, replacing the one at its place. Paths through the
+    /// tile it replaces, and paths waiting for it, are planned again in the next P2.
     pub fn insert_tile(&mut self, tile: NavTile) -> Result<(), NavError> {
         let nav = &mut self.navmesh;
         let coord = tile.coord;
         match tile.data {
             Some(data) => {
-                let mesh = match &mut nav.mesh {
-                    Some(mesh) => mesh,
-                    None => nav.mesh.insert(
-                        recast::NavMesh::new([0.0; 3], TILE_SIZE, MAX_TILES, MAX_NODES)
-                            .map_err(nav_error)?,
-                    ),
-                };
-                mesh.add_tile(data).map_err(nav_error)?;
+                mesh_or_new(&mut nav.mesh)?
+                    .add_tile(data)
+                    .map_err(nav_error)?;
             }
             None => {
                 if let Some(mesh) = &mut nav.mesh {
@@ -407,6 +417,7 @@ impl PhysicsWorld {
             }
         }
         nav.built.insert(coord);
+        nav.crowd.tile_changed(coord);
         Ok(())
     }
 
@@ -416,6 +427,7 @@ impl PhysicsWorld {
         if let Some(mesh) = &mut nav.mesh {
             mesh.remove_tile(coord.x, coord.z);
         }
+        nav.crowd.tile_changed(coord);
         nav.built.remove(&coord)
     }
 

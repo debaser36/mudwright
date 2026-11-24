@@ -4,6 +4,8 @@
 [default.extend-words]
 # Level of detail, a rendering term (ENG-REN).
 lod = "lod"
+# Time of impact: DetourCrowd's `weightToi`, which the navigation shim sets.
+toi = "toi"
 
 [files]
 # Generated fixtures of hashes, which hold random letter runs.

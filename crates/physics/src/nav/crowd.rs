@@ -1,0 +1,359 @@
+//! Path planning and the crowd (ENG-PHYS, Navmesh tiles and Local avoidance): every character
+//! is a crowd agent. One with a navigation target gets a path, planned in P2 within the
+//! per-tick limit and in persistent-ID order, and the crowd steers it along that path around
+//! the others; the rest are obstacles that move by their own intent.
+
+use std::collections::{BTreeSet, HashMap};
+
+use mudwright_core::math::Vec3;
+use mudwright_navigation as recast;
+use rapier3d::prelude as rp;
+
+use super::{Navmesh, PATH_EXTENTS, TILE_SIZE, TileCoord, mesh_or_new};
+use crate::shape::vec3;
+use crate::world::{BodyId, PhysicsWorld, body_id, rapier_handle};
+
+/// The most paths planned in one tick; the rest wait for the next, in persistent-ID order.
+pub const PLANS_PER_TICK: usize = 10;
+
+/// How close to its path's end a navigating character stops, in meters.
+pub const ARRIVAL_DISTANCE: f32 = 0.1;
+
+/// How far beyond its capsule's radius an agent's avoidance keeps others, in meters, so
+/// capsules pass with a gap instead of grazing.
+const CLEARANCE: f32 = 0.1;
+
+/// How far an arrived or waiting character may be pushed from its path's end before it walks
+/// back, in meters.
+const STRAY: f32 = 0.5;
+
+/// How far a target with no navmesh point nearby is looked for, along each axis: a target on
+/// a tile that isn't built yet leads to the built navmesh nearest it.
+const FAR_EXTENTS: [f32; 3] = [TILE_SIZE, 8.0, TILE_SIZE];
+
+/// The crowd's avoidance: DetourCrowd's sample settings for good quality, with its maximum
+/// acceleration.
+const AVOIDANCE: recast::Avoidance = recast::Avoidance {
+    max_acceleration: 8.0,
+    vel_bias: 0.4,
+    weight_desired: 2.0,
+    weight_current: 0.75,
+    weight_side: 0.75,
+    weight_impact: 2.5,
+    horizon: 2.5,
+    divisions: 7,
+    rings: 2,
+    depth: 5,
+};
+
+/// Where a character with a navigation target stands with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NavState {
+    /// Its path waits to be planned.
+    Planning,
+    /// Walking its path.
+    Walking,
+    /// At the end of a path that doesn't reach the target, or with no path: waiting for a
+    /// tile, or for a way to open (ENG-SIM-033).
+    Waiting,
+    /// At the target.
+    Arrived,
+}
+
+/// The crowd's agents, and the tiles that changed since the last [`PhysicsWorld::navigate`].
+#[derive(Default)]
+pub(crate) struct Crowd {
+    agents: HashMap<rp::RigidBodyHandle, Agent>,
+    changed: BTreeSet<TileCoord>,
+}
+
+impl Crowd {
+    /// Records that a tile was added, replaced, or removed.
+    pub(crate) fn tile_changed(&mut self, coord: TileCoord) {
+        self.changed.insert(coord);
+    }
+}
+
+#[derive(Default)]
+struct Agent {
+    slot: Option<recast::AgentSlot>,
+    /// Where it stood at the last navigate.
+    last: Option<Vec3>,
+    target: Option<Vec3>,
+    queued: bool,
+    path: Option<Path>,
+    velocity: Vec3,
+    plans: u32,
+}
+
+struct Path {
+    end: Vec3,
+    complete: bool,
+    state: NavState,
+    /// The unbuilt tiles whose arrival plans an incomplete path again.
+    awaited: BTreeSet<TileCoord>,
+}
+
+impl Agent {
+    fn state(&self) -> Option<NavState> {
+        self.target?;
+        Some(match &self.path {
+            _ if self.queued => NavState::Planning,
+            Some(p) => p.state,
+            None => NavState::Planning,
+        })
+    }
+}
+
+impl PhysicsWorld {
+    /// Sets or clears a character's navigation target. A new target queues a plan; without
+    /// one, the crowd no longer steers the character.
+    pub fn set_nav_target(&mut self, id: BodyId, target: Option<Vec3>) {
+        let h = rapier_handle(id);
+        if !self.characters.contains_key(&h) {
+            return;
+        }
+        let nav = &mut self.navmesh;
+        let agent = nav.crowd.agents.entry(h).or_default();
+        if agent.target == target {
+            return;
+        }
+        agent.target = target;
+        agent.queued = target.is_some();
+        agent.velocity = Vec3::ZERO;
+        if agent.path.take().is_some()
+            && let (Some(slot), Some(mesh)) = (agent.slot, nav.mesh.as_mut())
+        {
+            mesh.clear_path(slot);
+        }
+    }
+
+    /// A character's navigation target.
+    pub fn nav_target(&self, id: BodyId) -> Option<Vec3> {
+        self.navmesh.crowd.agents.get(&rapier_handle(id))?.target
+    }
+
+    /// Where a character with a navigation target stands with it; `None` without one.
+    pub fn nav_state(&self, id: BodyId) -> Option<NavState> {
+        self.navmesh.crowd.agents.get(&rapier_handle(id))?.state()
+    }
+
+    /// The velocity the crowd gave a character with a navigation target in the last
+    /// [`Self::navigate`], which becomes its movement intent; `None` without a target.
+    pub fn nav_velocity(&self, id: BodyId) -> Option<Vec3> {
+        let agent = self.navmesh.crowd.agents.get(&rapier_handle(id))?;
+        agent.target.map(|_| agent.velocity)
+    }
+
+    /// P2's path planning and crowd update. Paths through tiles that changed are planned
+    /// again, and so are incomplete ones whose awaited tile arrived. At most
+    /// [`PLANS_PER_TICK`] queued paths are planned, in persistent-ID order. Then the crowd
+    /// steers each walking character along its path around the others, in persistent-ID
+    /// order, and [`Self::nav_velocity`] gives the result.
+    pub fn navigate(&mut self) {
+        let tick = self.tick_length();
+        let mut order: Vec<_> = self
+            .characters
+            .iter()
+            .map(|(&h, c)| (c.order(h), h))
+            .collect();
+        order.sort_unstable_by_key(|(key, _)| *key);
+        let order: Vec<rp::RigidBodyHandle> = order.into_iter().map(|(_, h)| h).collect();
+        let Navmesh {
+            mesh, built, crowd, ..
+        } = &mut self.navmesh;
+        let mesh = match mesh_or_new(mesh) {
+            Ok(mesh) => mesh,
+            Err(e) => {
+                log::warn!("the crowd has no navmesh: {e}");
+                return;
+            }
+        };
+        crowd.agents.retain(|h, a| {
+            let kept = self.characters.contains_key(h);
+            if !kept && let Some(slot) = a.slot {
+                mesh.remove_agent(slot);
+            }
+            kept
+        });
+        let changed = std::mem::take(&mut crowd.changed);
+        // Agents of new characters, and paths that changed tiles invalidate.
+        for &h in &order {
+            let agent = crowd.agents.entry(h).or_default();
+            if agent.slot.is_none() {
+                let s = self.characters[&h].settings();
+                match mesh.add_agent(s.radius + CLEARANCE, s.height) {
+                    Ok(slot) => agent.slot = Some(slot),
+                    Err(e) => log::warn!("a character couldn't join the crowd: {e}"),
+                }
+            }
+            let (Some(slot), Some(path)) = (agent.slot, &agent.path) else {
+                continue;
+            };
+            if !changed.is_empty()
+                && (!path.awaited.is_disjoint(&changed) || !mesh.path_valid(slot))
+            {
+                agent.queued = true;
+            }
+        }
+        // Plans, at most PLANS_PER_TICK, in persistent-ID order.
+        let mut planned = 0;
+        for &h in &order {
+            if planned == PLANS_PER_TICK {
+                break;
+            }
+            let Some(agent) = crowd.agents.get_mut(&h) else {
+                continue;
+            };
+            let (Some(slot), Some(target), true) = (agent.slot, agent.target, agent.queued) else {
+                continue;
+            };
+            let Some(start) = self.rapier.bodies.get(h).map(|b| vec3(b.translation())) else {
+                continue;
+            };
+            planned += 1;
+            agent.plans += 1;
+            agent.queued = false;
+            let plan = mesh.plan(
+                slot,
+                start.to_array(),
+                target.to_array(),
+                PATH_EXTENTS,
+                FAR_EXTENTS,
+            );
+            agent.path = Some(match plan {
+                Some(p) => {
+                    let end = Vec3::from_array(p.end);
+                    Path {
+                        end,
+                        complete: p.complete,
+                        state: NavState::Walking,
+                        awaited: if p.complete {
+                            BTreeSet::new()
+                        } else {
+                            awaited(built, start, target, end)
+                        },
+                    }
+                }
+                None => Path {
+                    end: start,
+                    complete: false,
+                    state: NavState::Waiting,
+                    awaited: awaited(built, start, target, start),
+                },
+            });
+        }
+        // Where each agent stands, and whether it walks this tick.
+        let mut steer = Vec::with_capacity(order.len());
+        for &h in &order {
+            let (Some(agent), Some(body), Some(c)) = (
+                crowd.agents.get_mut(&h),
+                self.rapier.bodies.get(h),
+                self.characters.get(&h),
+            ) else {
+                continue;
+            };
+            let Some(slot) = agent.slot else {
+                continue;
+            };
+            let at = vec3(body.translation());
+            let velocity = match agent.last {
+                Some(last) if !c.is_held() => (at - last) / tick,
+                _ => Vec3::ZERO,
+            };
+            agent.last = Some(at);
+            let on_path = mesh.sync_agent(
+                slot,
+                at.to_array(),
+                velocity.to_array(),
+                c.settings().walking_speed,
+            );
+            let mut walks = false;
+            if agent.target.is_some()
+                && let Some(path) = &mut agent.path
+            {
+                let off = flat_distance(at, path.end);
+                path.state = match path.state {
+                    NavState::Walking if off <= ARRIVAL_DISTANCE && path.complete => {
+                        NavState::Arrived
+                    }
+                    NavState::Walking if off <= ARRIVAL_DISTANCE => NavState::Waiting,
+                    NavState::Arrived | NavState::Waiting if off > STRAY => NavState::Walking,
+                    state => state,
+                };
+                if !on_path {
+                    agent.queued = true;
+                }
+                walks = path.state == NavState::Walking && on_path && !agent.queued;
+            }
+            steer.push((h, slot, walks));
+        }
+        let slots: Vec<(recast::AgentSlot, bool)> = steer
+            .iter()
+            .map(|&(_, slot, walks)| (slot, walks))
+            .collect();
+        mesh.steer(&slots, tick, &AVOIDANCE);
+        for (h, slot, walks) in steer {
+            if let Some(agent) = crowd.agents.get_mut(&h) {
+                agent.velocity = if walks {
+                    let v = Vec3::from_array(mesh.agent_velocity(slot));
+                    Vec3::new(v.x, 0.0, v.z)
+                } else {
+                    Vec3::ZERO
+                };
+            }
+        }
+    }
+
+    /// How many paths were planned for a character: a test hook.
+    #[doc(hidden)]
+    pub fn nav_plans(&self, id: BodyId) -> u32 {
+        self.navmesh
+            .crowd
+            .agents
+            .get(&rapier_handle(id))
+            .map_or(0, |a| a.plans)
+    }
+
+    /// The characters with a navigation target, in no order: a test hook.
+    #[doc(hidden)]
+    pub fn navigating(&self) -> Vec<BodyId> {
+        self.navmesh
+            .crowd
+            .agents
+            .iter()
+            .filter(|(_, a)| a.target.is_some())
+            .map(|(&h, _)| body_id(h))
+            .collect()
+    }
+}
+
+/// The tiles an incomplete path waits for: the start's and the target's, and those around
+/// where the path ends, that aren't built.
+fn awaited(
+    built: &BTreeSet<TileCoord>,
+    start: Vec3,
+    target: Vec3,
+    end: Vec3,
+) -> BTreeSet<TileCoord> {
+    let e = TileCoord::containing(end);
+    let around = (-1..=1).flat_map(|x| {
+        (-1..=1).map(move |z| TileCoord {
+            x: e.x + x,
+            z: e.z + z,
+        })
+    });
+    [TileCoord::containing(start), TileCoord::containing(target)]
+        .into_iter()
+        .chain(around)
+        .filter(|c| !built.contains(c))
+        .collect()
+}
+
+/// The distance between two points seen from above.
+fn flat_distance(a: Vec3, b: Vec3) -> f32 {
+    (a.x - b.x).hypot(a.z - b.z)
+}
+
+#[cfg(test)]
+pub(in crate::nav) mod tests;

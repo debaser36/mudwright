@@ -1,6 +1,7 @@
 //! The navigation crate, the Recast and Detour wrapper (ADR-0020; ENG-PHYS, Navigation): it
-//! builds one navmesh tile from triangles, holds the tiled navmesh, and answers path and point
-//! queries. It is the only user of the vendored C++ sources (ENG-ARCH-012), and its types
+//! builds one navmesh tile from triangles, holds the tiled navmesh, answers path and point
+//! queries, and steers crowd agents along their paths with DetourCrowd's corridors and
+//! velocity sampling. It is the only user of the vendored C++ sources (ENG-ARCH-012), and its types
 //! never appear in the physics crate's public API (ENG-PHYS-001).
 //!
 //! Coordinates are Recast's: y is up, tiles are counted along x and z.
@@ -197,6 +198,46 @@ pub struct Path {
     pub complete: bool,
 }
 
+/// A crowd agent's place in its navmesh.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AgentSlot(c_int);
+
+/// An agent's planned path.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Plan {
+    /// Where the path ends: at the target, or at the reachable point closest to it.
+    pub end: [f32; 3],
+    /// Whether the path reaches the target.
+    pub complete: bool,
+}
+
+/// The crowd's avoidance settings: a `#[repr(C)]` mirror of the shim's `MwAvoidance`, with
+/// DetourCrowd's sampling parameters.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Avoidance {
+    /// The fastest an agent's velocity changes, in m/s².
+    pub max_acceleration: f32,
+    /// How far the sampling pattern leans toward the desired velocity, 0 to 1.
+    pub vel_bias: f32,
+    /// The weight of straying from the desired velocity.
+    pub weight_desired: f32,
+    /// The weight of straying from the current velocity.
+    pub weight_current: f32,
+    /// The weight of passing an obstacle on the wrong side.
+    pub weight_side: f32,
+    /// The weight of an early time of impact.
+    pub weight_impact: f32,
+    /// How far ahead collisions count, in seconds.
+    pub horizon: f32,
+    /// Sample directions per ring.
+    pub divisions: i32,
+    /// Sample rings.
+    pub rings: i32,
+    /// Refinement passes.
+    pub depth: i32,
+}
+
 /// The most polygons a path crosses; a longer one ends at the last of them, incomplete.
 pub const MAX_PATH_POLYS: usize = 4096;
 
@@ -308,6 +349,127 @@ impl NavMesh {
             complete: complete != 0,
         })
     }
+
+    /// Adds a crowd agent with a capsule of `radius` and `height`, an obstacle until it has a
+    /// path.
+    pub fn add_agent(&mut self, radius: f32, height: f32) -> Result<AgentSlot, Error> {
+        // SAFETY: the navmesh is live and exclusively borrowed.
+        let idx = unsafe {
+            ffi::mw_agent_add(self.ptr.as_ptr(), radius, height, MAX_PATH_POLYS as c_int)
+        };
+        if idx < 0 {
+            Err(Error::OutOfMemory)
+        } else {
+            Ok(AgentSlot(idx))
+        }
+    }
+
+    /// Removes an agent; its slot may go to a later one.
+    pub fn remove_agent(&mut self, slot: AgentSlot) {
+        // SAFETY: the navmesh is live and exclusively borrowed; the shim ignores a slot that
+        // holds no agent.
+        unsafe { ffi::mw_agent_remove(self.ptr.as_ptr(), slot.0) }
+    }
+
+    /// Sets where an agent stands, how it moved since the last update, and the speed it
+    /// walks at. False if it has a path and lost it, so the path must be planned again.
+    pub fn sync_agent(
+        &mut self,
+        slot: AgentSlot,
+        position: [f32; 3],
+        velocity: [f32; 3],
+        max_speed: f32,
+    ) -> bool {
+        // SAFETY: the navmesh is live and exclusively borrowed; both pointers are three
+        // floats; the shim ignores a slot that holds no agent.
+        unsafe {
+            ffi::mw_agent_sync(
+                self.ptr.as_ptr(),
+                slot.0,
+                position.as_ptr(),
+                velocity.as_ptr(),
+                max_speed,
+            ) != 0
+        }
+    }
+
+    /// Plans an agent's path from the navmesh point nearest `start` toward `target`, each
+    /// looked for within `near` of it; a target with none is looked for within `far`, and
+    /// the path then isn't complete. `None` if `start` has no navmesh point.
+    pub fn plan(
+        &mut self,
+        slot: AgentSlot,
+        start: [f32; 3],
+        target: [f32; 3],
+        near: [f32; 3],
+        far: [f32; 3],
+    ) -> Option<Plan> {
+        let mut end = [0.0f32; 3];
+        let mut complete: c_int = 0;
+        // SAFETY: the navmesh is live and exclusively borrowed; every pointer is three floats
+        // or one int, and the shim ignores a slot that holds no agent.
+        let code = unsafe {
+            ffi::mw_agent_plan(
+                self.ptr.as_ptr(),
+                slot.0,
+                start.as_ptr(),
+                target.as_ptr(),
+                near.as_ptr(),
+                far.as_ptr(),
+                MAX_PATH_POLYS as c_int,
+                end.as_mut_ptr(),
+                &mut complete,
+            )
+        };
+        (code == ffi::MW_OK).then_some(Plan {
+            end,
+            complete: complete != 0,
+        })
+    }
+
+    /// Drops an agent's path: it is an obstacle again.
+    pub fn clear_path(&mut self, slot: AgentSlot) {
+        // SAFETY: the navmesh is live and exclusively borrowed; the shim ignores a slot that
+        // holds no agent.
+        unsafe { ffi::mw_agent_clear_path(self.ptr.as_ptr(), slot.0) }
+    }
+
+    /// Whether every polygon of an agent's path is still in the navmesh; true without a path.
+    pub fn path_valid(&mut self, slot: AgentSlot) -> bool {
+        // SAFETY: the navmesh is live and exclusively borrowed; the shim ignores a slot that
+        // holds no agent.
+        unsafe { ffi::mw_agent_path_valid(self.ptr.as_ptr(), slot.0) != 0 }
+    }
+
+    /// Steers the agents of `order`, in that order, whose flag is set and that have a path:
+    /// each gets a velocity along its path that avoids the other agents and the navmesh's
+    /// edges. The others are obstacles at their current velocity.
+    pub fn steer(&mut self, order: &[(AgentSlot, bool)], dt: f32, avoidance: &Avoidance) {
+        let slots: Vec<c_int> = order.iter().map(|(s, _)| s.0).collect();
+        let steered: Vec<c_int> = order.iter().map(|&(_, s)| c_int::from(s)).collect();
+        let n = c_int::try_from(slots.len()).unwrap_or(c_int::MAX);
+        // SAFETY: the navmesh is live and exclusively borrowed; `slots` and `steered` hold `n`
+        // ints each, and `avoidance` is a `#[repr(C)]` mirror of the shim's struct.
+        unsafe {
+            ffi::mw_crowd_update(
+                self.ptr.as_ptr(),
+                slots.as_ptr(),
+                steered.as_ptr(),
+                n,
+                dt,
+                avoidance,
+            );
+        }
+    }
+
+    /// The velocity the last [`Self::steer`] gave an agent: its new one if steered, its
+    /// current one otherwise.
+    pub fn agent_velocity(&mut self, slot: AgentSlot) -> [f32; 3] {
+        let mut out = [0.0f32; 3];
+        // SAFETY: the navmesh is live and exclusively borrowed; `out` is three floats.
+        unsafe { ffi::mw_agent_velocity(self.ptr.as_ptr(), slot.0, out.as_mut_ptr()) };
+        out
+    }
 }
 
 impl Drop for NavMesh {
@@ -334,7 +496,7 @@ fn error(code: c_int) -> Error {
 }
 
 mod ffi {
-    use super::TileConfig;
+    use super::{Avoidance, TileConfig};
     use std::ffi::{c_float, c_int, c_uchar};
 
     pub const MW_OK: c_int = 0;
@@ -404,6 +566,42 @@ mod ffi {
             out_count: *mut c_int,
             complete: *mut c_int,
         ) -> c_int;
+        pub fn mw_agent_add(
+            nav: *mut MwNavMesh,
+            radius: c_float,
+            height: c_float,
+            max_polys: c_int,
+        ) -> c_int;
+        pub fn mw_agent_remove(nav: *mut MwNavMesh, idx: c_int);
+        pub fn mw_agent_sync(
+            nav: *mut MwNavMesh,
+            idx: c_int,
+            pos: *const c_float,
+            vel: *const c_float,
+            max_speed: c_float,
+        ) -> c_int;
+        pub fn mw_agent_plan(
+            nav: *mut MwNavMesh,
+            idx: c_int,
+            start: *const c_float,
+            target: *const c_float,
+            near: *const c_float,
+            far: *const c_float,
+            max_polys: c_int,
+            out_end: *mut c_float,
+            complete: *mut c_int,
+        ) -> c_int;
+        pub fn mw_agent_clear_path(nav: *mut MwNavMesh, idx: c_int);
+        pub fn mw_agent_path_valid(nav: *mut MwNavMesh, idx: c_int) -> c_int;
+        pub fn mw_crowd_update(
+            nav: *mut MwNavMesh,
+            order: *const c_int,
+            steered: *const c_int,
+            n: c_int,
+            dt: c_float,
+            avoidance: *const Avoidance,
+        );
+        pub fn mw_agent_velocity(nav: *mut MwNavMesh, idx: c_int, out: *mut c_float);
     }
 }
 

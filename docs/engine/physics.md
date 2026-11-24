@@ -74,9 +74,11 @@ The engine simulates three kinds of body:
 
 | Kind | Moved by | Used for |
 | --- | --- | --- |
-| Static | Nothing | Scenery, terrain. |
+| Static | Nothing | Scenery, terrain, static entities. |
 | Kinematic | Code, through the character controller or by setting its transform | Characters, doors, moving platforms. |
 | Dynamic | The solver: gravity, contacts, impulses | Loose objects: dropped items, knockable props. |
+
+Content makes an entity a static body, such as a barricade that an effect removes, with the component `static_body`. Its collider comes from the collision asset of its mesh's file, as a door's does (see Doors), and follows the transform that code or an effect sets.
 
 Ragdolls are not specified here. The design keeps them possible: the library choice supports jointed dynamic bodies, and the animation and effects spec owns them if they are added.
 
@@ -245,17 +247,17 @@ A job receives owned input (ENG-ARCH, Threading). For each tile it builds, the m
 
 Each tile has an **input version**, which goes up whenever its inputs in the tile or its border change:
 
-- an area that overlaps it finishes loading, or starts unloading;
+- an area that overlaps it finishes loading, or its colliders are removed as it unloads;
 - a static entity's collider spawns, despawns, or moves, for example a barricade an effect removes;
 - a water body's surface height changes, or a water body spawns or despawns;
 - a hot reload changes a collision asset used there;
 - a navigation link that starts in it spawns, despawns, or moves.
 
-A tile that overlaps an area whose scenery or entities are still being inserted is pending: it isn't built until the area counts as loaded, so a large area costs one build per tile, not one per frame of insertion. Its last built version, if any, stays in use meanwhile.
+A tile that overlaps an area whose scenery or entities are still being inserted is pending: it isn't built until the area counts as loaded, so a large area costs one build per tile, not one per frame of insertion. Its last built version, if any, stays in use meanwhile. A build that finishes while its tile is pending is discarded too.
 
 A changed version requests a rebuild. A finished tile whose version is no longer current is discarded, and its newer build replaces it. When a tile is replaced, every NPC whose path crosses it plans its path again, within the per-tick plan limit (see Local avoidance). Doors and moving platforms don't change the version, since they are left out of tile building.
 
-Tiles are 25.6 m square, with 0.2 m cells and a 1 m border. The navigation radius is the full-simulation radius plus 20 m (ENG-SIM, Selection for full simulation), and a tile is dropped 10 m beyond it. An invoker farther from the player than the full-simulation radius plus the selection margin, such as an engaged NPC far away, wants only the tile it stands in and the 8 around it. Gathering one tile's input and adding a finished tile to the navmesh are counted against frame step 2's budget (see Physics crate and the world layer), not against the tick. Assumption: gathering one tile's input takes at most 0.1 ms, adding one at most 0.1 ms, and a build at most 45 ms on one worker of the reference machine; ENG-PHYS-062's spawning test confirms them with a per-job log. With the default radius of 40 m and the 5 m margin, NPC invokers near the player stand up to 45 m away and want tiles up to 105 m from the player. A 210 m square touches at most 10 tiles per axis, so at most 10 × 10 = 100 tiles, plus 9 for each far invoker. At the streaming traversal speed of 12 m/s (ENG-GOAL), the player crosses a tile row every 2.1 s, which wants at most 9 new tiles: about 4.3 tiles per second, or 0.2 s of one worker's time per second.
+Tiles are 25.6 m square, with 0.2 m cells and a 1 m border. The navigation radius is the full-simulation radius plus 20 m (ENG-SIM, Selection for full simulation), and a tile is dropped 10 m beyond it. An invoker farther from the player than the full-simulation radius plus the selection margin, such as an engaged NPC far away, wants only the tile it stands in and the 8 around it, and keeps a tile until it stands farther from it than one tile side plus 10 m along X or Z. Gathering one tile's input and adding a finished tile to the navmesh are counted against frame step 2's budget (see Physics crate and the world layer), not against the tick. Assumption: gathering one tile's input takes at most 0.1 ms, adding one at most 0.1 ms, and a build at most 45 ms on one worker of the reference machine; ENG-PHYS-062's spawning test confirms them with a per-job log. With the default radius of 40 m and the 5 m margin, NPC invokers near the player stand up to 45 m away and want tiles up to 105 m from the player. A 210 m square touches at most 10 tiles per axis, so at most 10 × 10 = 100 tiles, plus 9 for each far invoker. At the streaming traversal speed of 12 m/s (ENG-GOAL), the player crosses a tile row every 2.1 s, which wants at most 9 new tiles: about 4.3 tiles per second, or 0.2 s of one worker's time per second.
 
 #### Tile jobs and the worker pool
 

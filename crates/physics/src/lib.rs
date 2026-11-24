@@ -30,8 +30,8 @@ pub use collision::{
 pub use layers::{Layer, LayerError, LayerMask, Layers, MAX_LAYERS};
 pub use loose::MAX_AWAKE;
 pub use nav::{
-    CELL_HEIGHT, CELL_SIZE, NavAgent, NavError, NavPath, NavTile, TILE_BORDER, TILE_SIZE,
-    TileCoord, TileInput,
+    CELL_HEIGHT, CELL_SIZE, DROP_MARGIN, Invoker, MAX_TILE_JOBS, NAV_SLICE, NavAgent, NavError,
+    NavPath, NavTile, NavTiles, TILE_BORDER, TILE_SIZE, TileBuild, TileCoord, TileInput,
 };
 pub use platform::{BlockedMode, Crushed};
 pub use shape::{HeightField, Pose, QueryShape, Shape, ShapeError};

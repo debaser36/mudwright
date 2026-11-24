@@ -92,6 +92,7 @@ impl PhysicsWorld {
             mass: DEFAULT_MASS,
         })?;
         self.waters.insert(rapier_handle(id), desc.surface);
+        self.note_nav_change(rapier_handle(id));
         Ok(id)
     }
 
@@ -102,6 +103,7 @@ impl PhysicsWorld {
             return;
         };
         *s = surface;
+        self.note_nav_change(rapier_handle(id));
         for (body, _) in self.detected(id) {
             let h = rapier_handle(body);
             if self.loose.get(&h).is_some_and(|l| l.frozen.is_none())

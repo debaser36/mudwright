@@ -658,6 +658,7 @@ dependencies = [
 name = "mudwright-physics"
 version = "0.1.0"
 dependencies = [
+ "log",
  "meshopt-pure",
  "mudwright-assets",
  "mudwright-core",

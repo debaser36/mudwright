@@ -47,7 +47,8 @@ serial_struct! {
 pub struct BodyCollision {
     /// The collision asset.
     pub asset: AssetId,
-    /// Its parts for the body: dynamic for a loose object, kinematic for a door.
+    /// Its parts for the body: dynamic for a loose object, kinematic for a door, static for a
+    /// static entity.
     pub parts: Arc<[(Pose, Shape)]>,
 }
 
@@ -71,11 +72,13 @@ fn is_loose(world: &World, e: Entity) -> bool {
 }
 
 /// The kind of body an entity's collision asset makes: a door's and a moving platform's is
-/// kinematic, a loose object's dynamic; `None` for an entity that has no body from its mesh's
-/// file.
+/// kinematic, a static entity's static, and a loose object's dynamic; `None` for an entity
+/// that has no body from its mesh's file.
 fn body_kind(world: &World, e: Entity) -> Option<BodyKind> {
     if world.has::<Door>(e) || world.has::<MovingPlatform>(e) {
         Some(BodyKind::Kinematic)
+    } else if world.has::<super::StaticBody>(e) {
+        Some(BodyKind::Static)
     } else {
         is_loose(world, e).then_some(BodyKind::Dynamic)
     }
@@ -86,11 +89,10 @@ fn collision_of(mesh: &AssetRef) -> Option<AssetRef> {
     AssetRef::parse(&format!("{}#{COLLISION_SUB_ASSET}", mesh.path())).ok()
 }
 
-/// Step 2's part of loose objects, doors, and moving platforms: requests the collision asset
-/// of each loose object with world presence, and each door and platform, that has none yet,
-/// attaches it once loaded, and
-/// releases the assets that none of them uses any more. A collision asset that fails leaves
-/// its users without a body, with one warning.
+/// Step 2's part of loose objects, doors, moving platforms, and static entities: requests the
+/// collision asset of each loose object with world presence, and each of the others, that has
+/// none yet, attaches it once loaded, and releases the assets that none of them uses any more.
+/// A collision asset that fails leaves its users without a body, with one warning.
 pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mut Assets) {
     let Some(mut loads) = world
         .try_resource_mut::<Physics>()

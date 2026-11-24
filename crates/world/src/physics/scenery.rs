@@ -129,6 +129,15 @@ impl SceneryColliders {
         true
     }
 
+    /// The areas whose scenery colliders are going in: spawning ones, and loaded ones whose
+    /// replaced scenery hasn't taken the old one's place yet.
+    pub(crate) fn inserting(&self) -> impl Iterator<Item = &str> {
+        self.areas
+            .iter()
+            .filter(|(_, a)| a.next.is_some())
+            .map(|(id, _)| id.as_str())
+    }
+
     /// Queues the colliders of every area not in `present` for removal, then removes queued
     /// colliders within what is left of the frame's slice.
     pub(crate) fn sweep(

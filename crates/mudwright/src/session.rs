@@ -604,6 +604,12 @@ impl Session {
         regions
             .streaming_mut()
             .step(&mut self.world, &self.assets, slice);
+        mudwright_world::step_navigation(
+            &mut self.world,
+            regions.streaming(),
+            &mut self.pool,
+            slice,
+        );
         regions
             .streaming_mut()
             .take_load_failures()

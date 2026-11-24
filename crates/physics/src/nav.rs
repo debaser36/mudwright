@@ -48,6 +48,13 @@ const GATHER_HEIGHT: f32 = 10_000.0;
 /// Subdivisions of a sphere or capsule around its axis and along it.
 const ROUND_SUBDIVISIONS: (u32, u32) = (16, 8);
 
+/// The most changed rectangles kept between two drains; more merge into one.
+const MAX_CHANGES: usize = 1024;
+
+mod tiles;
+
+pub use tiles::{DROP_MARGIN, Invoker, MAX_TILE_JOBS, NAV_SLICE, NavTiles, TileBuild};
+
 /// A navmesh tile's place in the grid of tiles: tile (x, z) covers x × [`TILE_SIZE`] to
 /// (x + 1) × [`TILE_SIZE`] along X, and likewise along Z.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -70,6 +77,14 @@ impl TileCoord {
     /// The tile's corner of lowest X and Z, at height 0.
     pub fn origin(self) -> Vec3 {
         Vec3::new(self.x as f32 * TILE_SIZE, 0.0, self.z as f32 * TILE_SIZE)
+    }
+
+    /// The tiles whose area and border overlap the box from `min` to `max` seen from above:
+    /// those whose builds see what lies in it.
+    pub fn under(min: Vec3, max: Vec3) -> impl Iterator<Item = TileCoord> {
+        let lo = TileCoord::containing(min - Vec3::new(TILE_BORDER, 0.0, TILE_BORDER));
+        let hi = TileCoord::containing(max + Vec3::new(TILE_BORDER, 0.0, TILE_BORDER));
+        (lo.x..=hi.x).flat_map(move |x| (lo.z..=hi.z).map(move |z| TileCoord { x, z }))
     }
 
     /// The tile's rectangle grown by `margin` on each side, as (min x, min z, max x, max z).
@@ -199,11 +214,14 @@ pub struct NavPath {
     pub complete: bool,
 }
 
-/// The navmesh of built tiles, created with the first tile.
+/// The navmesh of built tiles, created with the first tile, and where tile inputs changed
+/// since the last drain.
 #[derive(Default)]
 pub(crate) struct Navmesh {
     mesh: Option<recast::NavMesh>,
     built: BTreeSet<TileCoord>,
+    /// Rectangles seen from above, as (min x, min z, max x, max z).
+    changed: Vec<[f32; 4]>,
 }
 
 impl TileInput {
@@ -284,7 +302,8 @@ impl PhysicsWorld {
             waters: Vec::new(),
         };
         for (_, collider) in found {
-            let Some(parent) = collider.parent() else {
+            // A held or capped loose object is fixed too, but no input.
+            let Some(parent) = collider.parent().filter(|&p| self.is_nav_input(p)) else {
                 continue;
             };
             let part = Part {
@@ -293,14 +312,77 @@ impl PhysicsWorld {
             };
             if let Some(&surface) = self.waters.get(&parent) {
                 input.waters.push((part, surface));
-            } else if !collider.is_sensor() && collider.user_data < 32 && {
-                let layer = 1u32 << collider.user_data as u32;
-                self.layers.collision_mask(Layer::CHARACTER).0 & layer != 0
-            } {
+            } else if self.is_solid_input(collider) {
                 input.solids.push(part);
             }
         }
         input
+    }
+
+    /// Whether a body is an input of tile builds: a static body with a collider that
+    /// characters collide with, or a water body. Frozen loose objects, characters, doors, and
+    /// moving platforms aren't.
+    pub(crate) fn is_nav_input(&self, handle: rp::RigidBodyHandle) -> bool {
+        if self.loose.contains_key(&handle)
+            || self.platforms.contains_key(&handle)
+            || self.characters.contains_key(&handle)
+        {
+            return false;
+        }
+        let Some(body) = self.rapier.bodies.get(handle).filter(|b| b.is_fixed()) else {
+            return false;
+        };
+        self.waters.contains_key(&handle)
+            || body.colliders().iter().any(|&c| {
+                self.rapier
+                    .colliders
+                    .get(c)
+                    .is_some_and(|c| self.is_solid_input(c))
+            })
+    }
+
+    fn is_solid_input(&self, collider: &rp::Collider) -> bool {
+        !collider.is_sensor()
+            && collider.user_data < 32
+            && self.layers.collision_mask(Layer::CHARACTER).0 & (1u32 << collider.user_data as u32)
+                != 0
+    }
+
+    /// Records that the inputs of the tiles under a body changed, if it is a tile input:
+    /// called after a body appears or moves, and before it moves or goes.
+    pub(crate) fn note_nav_change(&mut self, handle: rp::RigidBodyHandle) {
+        if !self.is_nav_input(handle) {
+            return;
+        }
+        let Some(body) = self.rapier.bodies.get(handle) else {
+            return;
+        };
+        let mut rect: Option<[f32; 4]> = None;
+        for c in body
+            .colliders()
+            .iter()
+            .filter_map(|&c| self.rapier.colliders.get(c))
+        {
+            let aabb = c.compute_aabb();
+            let r = [aabb.mins.x, aabb.mins.z, aabb.maxs.x, aabb.maxs.z];
+            rect = Some(rect.map_or(r, |u| union(u, r)));
+        }
+        let Some(rect) = rect else {
+            return;
+        };
+        let changed = &mut self.navmesh.changed;
+        if changed.len() >= MAX_CHANGES {
+            // Too many to keep apart: one rectangle holds them all, which may rebuild more.
+            let all = changed.drain(..).fold(rect, union);
+            changed.push(all);
+        } else {
+            changed.push(rect);
+        }
+    }
+
+    /// The rectangles, seen from above, where tile inputs changed since the last call.
+    pub(crate) fn take_nav_changes(&mut self) -> Vec<[f32; 4]> {
+        std::mem::take(&mut self.navmesh.changed)
     }
 
     /// Adds a built tile to the navmesh, replacing the one at its place.
@@ -364,6 +446,21 @@ impl PhysicsWorld {
         mesh.nearest_point(point.to_array(), reach.to_array())
             .map(Vec3::from_array)
     }
+}
+
+/// The smallest rectangle holding both.
+fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+/// Whether two rectangles seen from above overlap or touch.
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
 /// The deep part of a water body's part: where the floor lies deeper below the surface than

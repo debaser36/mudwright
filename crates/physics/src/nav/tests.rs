@@ -10,14 +10,14 @@ use crate::{
     Pose, Shape, TILE_SIZE, TileCoord, WaterDesc,
 };
 
-const TICK: f32 = 1.0 / 60.0;
-const T00: TileCoord = TileCoord { x: 0, z: 0 };
+pub(super) const TICK: f32 = 1.0 / 60.0;
+pub(super) const T00: TileCoord = TileCoord { x: 0, z: 0 };
 
-fn world() -> PhysicsWorld {
+pub(super) fn world() -> PhysicsWorld {
     PhysicsWorld::new(Layers::new(), TICK)
 }
 
-fn scenery(area: &str, item: u32) -> Owner {
+pub(super) fn scenery(area: &str, item: u32) -> Owner {
     Owner::Scenery {
         area: Arc::from(area),
         item,
@@ -26,7 +26,7 @@ fn scenery(area: &str, item: u32) -> Owner {
 }
 
 /// A body of `kind` filling the box from `min` to `max`, turned by `rotation` about its center.
-fn body(
+pub(super) fn body(
     w: &mut PhysicsWorld,
     kind: BodyKind,
     layer: Layer,
@@ -50,7 +50,7 @@ fn body(
 }
 
 /// A static scenery box of `area`.
-fn block(w: &mut PhysicsWorld, area: &str, min: Vec3, max: Vec3) -> BodyId {
+pub(super) fn block(w: &mut PhysicsWorld, area: &str, min: Vec3, max: Vec3) -> BodyId {
     body(
         w,
         BodyKind::Static,
@@ -62,7 +62,7 @@ fn block(w: &mut PhysicsWorld, area: &str, min: Vec3, max: Vec3) -> BodyId {
 }
 
 /// Flat ground at height 0 under tile (0, 0) and its border, scenery of `area`.
-fn ground(w: &mut PhysicsWorld, area: &str) -> BodyId {
+pub(super) fn ground(w: &mut PhysicsWorld, area: &str) -> BodyId {
     block(
         w,
         area,
@@ -72,11 +72,11 @@ fn ground(w: &mut PhysicsWorld, area: &str) -> BodyId {
 }
 
 /// A wall 3 m high along Z at x 12–13, from `z0` to `z1`.
-fn wall(w: &mut PhysicsWorld, area: &str, z0: f32, z1: f32) -> BodyId {
+pub(super) fn wall(w: &mut PhysicsWorld, area: &str, z0: f32, z1: f32) -> BodyId {
     block(w, area, Vec3::new(12.0, 0.0, z0), Vec3::new(13.0, 3.0, z1))
 }
 
-fn water(w: &mut PhysicsWorld, min: Vec3, max: Vec3, surface: f32) -> BodyId {
+pub(super) fn water(w: &mut PhysicsWorld, min: Vec3, max: Vec3, surface: f32) -> BodyId {
     w.add_water(WaterDesc {
         pose: Pose::at((min + max) * 0.5),
         parts: vec![(
@@ -93,13 +93,13 @@ fn water(w: &mut PhysicsWorld, min: Vec3, max: Vec3, surface: f32) -> BodyId {
 }
 
 /// Gathers, builds, and adds tile `coord` for the default agent.
-fn build(w: &mut PhysicsWorld, coord: TileCoord) {
+pub(super) fn build(w: &mut PhysicsWorld, coord: TileCoord) {
     let tile = w.tile_input(coord, NavAgent::default()).build().unwrap();
     w.insert_tile(tile).unwrap();
 }
 
 /// Points along the path, 5 cm apart.
-fn samples(path: &NavPath) -> Vec<Vec3> {
+pub(super) fn samples(path: &NavPath) -> Vec<Vec3> {
     let mut out = vec![path.points[0]];
     for pair in path.points.windows(2) {
         let n = ((pair[1] - pair[0]).length() / 0.05).ceil().max(1.0) as usize;
@@ -109,20 +109,20 @@ fn samples(path: &NavPath) -> Vec<Vec3> {
 }
 
 /// Whether any point of the path lies over the XZ rectangle from `min` to `max`.
-fn crosses(path: &NavPath, min: [f32; 2], max: [f32; 2]) -> bool {
+pub(super) fn crosses(path: &NavPath, min: [f32; 2], max: [f32; 2]) -> bool {
     samples(path)
         .iter()
         .any(|p| p.x > min[0] && p.x < max[0] && p.z > min[1] && p.z < max[1])
 }
 
-fn ends_at(path: &NavPath, to: Vec3) -> bool {
+pub(super) fn ends_at(path: &NavPath, to: Vec3) -> bool {
     path.points
         .last()
         .is_some_and(|p| (p.x - to.x).abs() < 0.3 && (p.z - to.z).abs() < 0.3)
 }
 
-const WEST: Vec3 = Vec3::new(4.0, 0.0, 10.0);
-const EAST: Vec3 = Vec3::new(21.0, 0.0, 10.0);
+pub(super) const WEST: Vec3 = Vec3::new(4.0, 0.0, 10.0);
+pub(super) const EAST: Vec3 = Vec3::new(21.0, 0.0, 10.0);
 
 // req: ENG-PHYS-022
 #[test]
@@ -257,9 +257,14 @@ fn terrain_is_walkable() {
 /// Ground with a lake 6 m wide across tile (0, 0), x 10–16, and a bridge over it at
 /// z 18–20, 1.6 m high, with ramps on both sides. The lake is `depth` deep.
 fn lake(depth: f32) -> PhysicsWorld {
+    lake_and_water(depth).0
+}
+
+/// [`lake`], and its water body.
+pub(super) fn lake_and_water(depth: f32) -> (PhysicsWorld, BodyId) {
     let mut w = world();
     ground(&mut w, "valley");
-    water(
+    let lake = water(
         &mut w,
         Vec3::new(10.0, -0.5, -5.0),
         Vec3::new(16.0, 1.55, 31.0),
@@ -287,11 +292,11 @@ fn lake(depth: f32) -> PhysicsWorld {
             rotation,
         );
     }
-    w
+    (w, lake)
 }
 
-const SHORE_WEST: Vec3 = Vec3::new(3.0, 0.0, 5.0);
-const SHORE_EAST: Vec3 = Vec3::new(23.0, 0.0, 5.0);
+pub(super) const SHORE_WEST: Vec3 = Vec3::new(3.0, 0.0, 5.0);
+pub(super) const SHORE_EAST: Vec3 = Vec3::new(23.0, 0.0, 5.0);
 
 // req: ENG-PHYS-028
 #[test]

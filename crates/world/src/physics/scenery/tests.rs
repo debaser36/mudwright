@@ -22,7 +22,8 @@ pub(crate) const ROCKS: usize = 3000;
 pub(crate) const PLAY: Slice = Slice::Budget(Duration::from_millis(1));
 
 /// What the cooker knows: rocks are 1 m boxes, slabs 40 × 0.2 × 40 m floors whose top is at
-/// their position, and both come from glTF files, which have collision.
+/// their position, walls 1 × 3 × 22 m along Z standing on their position, and all come from
+/// glTF files, which have collision.
 pub(crate) struct Cooked;
 
 impl BoundsSource for Cooked {
@@ -32,6 +33,10 @@ impl BoundsSource for Cooked {
             "models/slab" => Some(Aabb::new(
                 Vec3::new(-20.0, -0.2, -20.0),
                 Vec3::new(20.0, 0.0, 20.0),
+            )),
+            "models/wall" => Some(Aabb::new(
+                Vec3::new(-0.5, 0.0, -11.0),
+                Vec3::new(0.5, 3.0, 11.0),
             )),
             _ => None,
         }

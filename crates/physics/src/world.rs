@@ -244,6 +244,7 @@ impl PhysicsWorld {
         }
         self.owners.insert(handle, desc.owner);
         self.sync_colliders(handle);
+        self.note_nav_change(handle);
         Ok(body_id(handle))
     }
 
@@ -288,6 +289,7 @@ impl PhysicsWorld {
     /// Removes a body and its colliders, or a character; false if it doesn't exist.
     pub fn remove_body(&mut self, id: BodyId) -> bool {
         let handle = rapier_handle(id);
+        self.note_nav_change(handle);
         self.owners.remove(&handle);
         self.characters.remove(&handle);
         self.waters.remove(&handle);
@@ -355,9 +357,11 @@ impl PhysicsWorld {
     /// at once.
     pub fn set_pose(&mut self, id: BodyId, pose: Pose) {
         let handle = rapier_handle(id);
+        self.note_nav_change(handle);
         if let Some(b) = self.rapier.bodies.get_mut(handle) {
             b.set_position(to_pose(pose), true);
             self.sync_colliders(handle);
+            self.note_nav_change(handle);
         }
     }
 

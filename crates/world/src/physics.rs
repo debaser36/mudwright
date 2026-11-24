@@ -2,7 +2,8 @@
 //! physics world as a resource, the colliders of each area's scenery, the capsules of
 //! characters and the bodies of loose objects and moving platforms and their sync with the
 //! ECS, holding them in areas that aren't loaded, the physics state a save holds, the
-//! movement intent, and the player-movement system.
+//! movement intent, and the player-movement system, and the navmesh tiles around
+//! navigation invokers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -12,7 +13,8 @@ use mudwright_core::BudgetRow;
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_ecs::{Context, Entity, Phase, ScheduleBuilder, Transform, With, World};
 use mudwright_physics::{
-    BodyId, CharacterDesc, CharacterSettings, MovementIntent, Owner, PhysicsWorld, Pose,
+    BodyId, CharacterDesc, CharacterSettings, MovementIntent, NavAgent, NavTiles, Owner,
+    PhysicsWorld, Pose,
 };
 use mudwright_platform::{ActionId, InputSnapshot};
 
@@ -21,19 +23,23 @@ use crate::npc::{FullySimulated, Inert, Npc};
 use crate::stream::{Persistent, SceneryItem, Streaming};
 
 mod loose;
+mod navigation;
 mod saved;
 mod scenery;
+mod statics;
 
 pub(crate) use loose::waits_for_body;
 pub use loose::{BodyCollision, DynamicBody, LooseObject, Mass, load_body_collision};
+pub use navigation::{NAVIGATION_RADIUS_BEYOND_FULL, step_navigation};
 pub use saved::{CharacterMotion, MovingPlatform, PlatformCrushed, Velocity};
 pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
 pub(crate) use scenery::{ColliderSlice, SceneryColliders};
+pub use statics::StaticBody;
 
-/// P1: creates and removes character capsules, loose object bodies, trigger sensors, and door
-/// and platform bodies, copies transforms that code changed, holds the loose objects and the
-/// characters other than the player that stand in an area that isn't loaded, applies door
-/// requests, and moves platforms toward their targets.
+/// P1: creates and removes character capsules, loose object bodies, trigger sensors, and the
+/// bodies of doors, platforms, and static entities, copies transforms that code changed, holds
+/// the loose objects and the characters other than the player that stand in an area that isn't
+/// loaded, applies door requests, and moves platforms toward their targets.
 pub const SYNC_IN: &str = "physics_sync_in";
 /// P3: each character controller moves its capsule by the character's movement intent.
 pub const CHARACTERS: &str = "physics_characters";
@@ -77,6 +83,9 @@ pub struct Physics {
     pub(crate) doors: BTreeMap<Entity, crate::door::DoorBody>,
     platforms: BTreeMap<Entity, saved::PlatformBody>,
     pub(crate) scenery: SceneryColliders,
+    statics: BTreeMap<Entity, statics::StaticEntity>,
+    /// The navmesh tiles around navigation invokers, which step 2 keeps built.
+    pub nav: NavTiles,
 }
 
 /// An entity's body, and the transform the last sync left on the entity.
@@ -98,6 +107,8 @@ impl Physics {
             doors: BTreeMap::new(),
             platforms: BTreeMap::new(),
             scenery: SceneryColliders::default(),
+            statics: BTreeMap::new(),
+            nav: NavTiles::new(NavAgent::default()),
         }
     }
 
@@ -173,6 +184,7 @@ pub(crate) fn register_physics_components(world: &mut World) {
     world.register_transient::<MovementIntent>("movement_intent");
     loose::register_loose_components(world);
     saved::register_saved_components(world);
+    world.register_serial::<StaticBody>("static_body");
     world.register_event::<Landed>("landed");
     crate::trigger::register_trigger_components(world);
     crate::door::register_door_components(world);
@@ -322,6 +334,7 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
     if let Some(focus) = focus {
         physics.world.set_focus(focus);
     }
+    statics::sync_statics(world, physics);
     let bodiless = loose::sync_loose(world, physics, &unloaded);
     crate::trigger::sync_triggers(world, &mut physics.world, &mut physics.triggers);
     crate::door::sync_doors(world, cx, physics);

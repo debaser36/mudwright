@@ -231,7 +231,7 @@ The Recast wrapper crate sits in layer 1, below physics, and is used by physics 
 
 #### Navmesh tiles
 
-The navmesh is built at run time in square **navmesh tiles**, by worker jobs, from the static collision that is loaded: the terrain, scenery, and static entities (ADR-0020). Water bodies are inputs too, so deep water is left out of the navmesh. Doors, moving platforms, characters, and loose objects are left out. It therefore always matches what is loaded, including overlapping areas, conditional areas, and mods, with no navigation authoring and no navmesh in the cooked content.
+The navmesh is built at run time in square **navmesh tiles**, by worker jobs, from the static collision that is loaded: the terrain, scenery, and static entities (ADR-0020). Water bodies are inputs too, so deep water is left out of the navmesh, and so are doorways, whose floors become a door's polygons (see Doors). The colliders of doors, moving platforms, characters, and loose objects are left out. It therefore always matches what is loaded, including overlapping areas, conditional areas, and mods, with no navigation authoring and no navmesh in the cooked content.
 
 Tiles are built around **navigation invokers**: the player and every fully simulated NPC. A tile is wanted while an invoker is within the **navigation radius** of it, and dropped once no invoker is within that radius plus a margin.
 
@@ -243,7 +243,7 @@ The navmesh is built for one **navigation agent**: the game's default character 
 
 #### Tile inputs and staleness
 
-A job receives owned input (ENG-ARCH, Threading). For each tile it builds, the main thread gathers the static colliders and water bodies that overlap the tile and its border: each one's transform and shape, and each water body's surface height. Cooked shapes are immutable, and physics keeps them in shared, reference-counted buffers, so the input holds pointers to the shapes, not copies and not asset handles (ENG-ASSET, Lifetime and memory). The terrain's height field is shared the same way.
+A job receives owned input (ENG-ARCH, Threading). For each tile it builds, the main thread gathers the static colliders, water bodies, and doorways that overlap the tile and its border: each one's transform and shape, each water body's surface height, and each doorway's box. Cooked shapes are immutable, and physics keeps them in shared, reference-counted buffers, so the input holds pointers to the shapes, not copies and not asset handles (ENG-ASSET, Lifetime and memory). The terrain's height field is shared the same way.
 
 Each tile has an **input version**, which goes up whenever its inputs in the tile or its border change:
 
@@ -251,11 +251,12 @@ Each tile has an **input version**, which goes up whenever its inputs in the til
 - a static entity's collider spawns, despawns, or moves, for example a barricade an effect removes;
 - a water body's surface height changes, or a water body spawns or despawns;
 - a hot reload changes a collision asset used there;
-- a navigation link that starts in it spawns, despawns, or moves.
+- a navigation link that starts in it spawns, despawns, or moves;
+- a door's doorway appears, moves, or goes, as when the door spawns or despawns.
 
 A tile that overlaps an area whose scenery or entities are still being inserted is pending: it isn't built until the area counts as loaded, so a large area costs one build per tile, not one per frame of insertion. Its last built version, if any, stays in use meanwhile. A build that finishes while its tile is pending is discarded too.
 
-A changed version requests a rebuild. A finished tile whose version is no longer current is discarded, and its newer build replaces it. When a tile is replaced, every NPC whose path crosses it plans its path again, within the per-tick plan limit (see Local avoidance). Doors and moving platforms don't change the version, since they are left out of tile building.
+A changed version requests a rebuild. A finished tile whose version is no longer current is discarded, and its newer build replaces it. When a tile is replaced, every NPC whose path crosses it plans its path again, within the per-tick plan limit (see Local avoidance). A door's state and locked flag don't change the version, and neither do moving platforms, since their colliders are left out of tile building.
 
 Tiles are 25.6 m square, with 0.2 m cells and a 1 m border. The navigation radius is the full-simulation radius plus 20 m (ENG-SIM, Selection for full simulation), and a tile is dropped 10 m beyond it. An invoker farther from the player than the full-simulation radius plus the selection margin, such as an engaged NPC far away, wants only the tile it stands in and the 8 around it, and keeps a tile until it stands farther from it than one tile side plus 10 m along X or Z. Gathering one tile's input and adding a finished tile to the navmesh are counted against frame step 2's budget (see Physics crate and the world layer), not against the tick. Assumption: gathering one tile's input takes at most 0.1 ms, adding one at most 0.1 ms, and a build at most 45 ms on one worker of the reference machine; ENG-PHYS-062's spawning test confirms them with a per-job log. With the default radius of 40 m and the 5 m margin, NPC invokers near the player stand up to 45 m away and want tiles up to 105 m from the player. A 210 m square touches at most 10 tiles per axis, so at most 10 × 10 = 100 tiles, plus 9 for each far invoker. At the streaming traversal speed of 12 m/s (ENG-GOAL), the player crosses a tile row every 2.1 s, which wants at most 9 new tiles: about 4.3 tiles per second, or 0.2 s of one worker's time per second.
 
@@ -292,7 +293,7 @@ A door is an entity with the engine's door component and a kinematic collider fr
 
 A door's transform where it first appears is its closed pose, which the engine records in a saved component; one that appears Open is snapped to its open transform.
 
-Its collider is left out of tile building, so the opening is walkable. The navmesh polygons in the opening are marked as a door. Their passability follows whether the door is effectively locked (see below), updated on every change of the door's state or locked flag, with no rebuild.
+Its collider is left out of tile building, so the opening is walkable. A tile build gives the floors in its doorway (see below) polygons of their own, marked as the door's; a floor up to the navigation agent's step height below the doorway counts. Their passability follows whether the door is effectively locked (see below), updated on every change of the door's state or locked flag, with no rebuild.
 
 | State | Collider | Next state |
 | --- | --- | --- |
@@ -314,7 +315,7 @@ A door is **effectively locked** when its locked flag is set and its state is Cl
 
 The route graph ignores door state (ENG-SIM, Routes), so only fully simulated NPCs see locks. The door's state and locked flag are saved components. How a door gets unlocked, by key, lockpick, or quest, is the game's.
 
-The doorway is the door's opening extended 0.5 m on each horizontal side, and the maximum swing time is 3 s. A door has at most one open request per open cycle: NPCs that arrive while one is pending wait for it. If the opener leaves the door open because another NPC was coming, no one closes it; doors left open are the cost of never closing one in someone's face.
+The doorway is the door's opening extended 0.5 m on each horizontal side, and the maximum swing time is 3 s. A door has at most one open request per open cycle: NPCs that arrive while one is pending wait for it. An NPC's path crosses a doorway while the door's polygons are among the next 32 polygons of its path, counted from the one it stands on. An NPC sends its open request once its capsule comes within 1 m of the doorway, and waits with its capsule 0.1 m outside the doorway; one whose capsule's center is already in the doorway walks on. An opener more than 5 m from the doorway's center no longer closes the door. If the opener leaves the door open because another NPC was coming, no one closes it; doors left open are the cost of never closing one in someone's face.
 
 #### Deep water
 
@@ -328,7 +329,7 @@ Only an NPC with a navigation target is steered by the crowd. A fully simulated 
 
 A navigating NPC is **blocked** while it moves toward its next path point at less than 0.1 m/s and another character stands within 1 m ahead of it on its path. One blocked by a standing NPC, for example in a doorway or a narrow corridor, asks it to **step aside**. Unless the standing NPC is engaged (ENG-SIM, Selection for full simulation), it walks to the nearest free spot beside the blocked path, waits until the other has passed, and returns. Stepping aside is engine navigation, so for an NPC whose AI sets its intent, it replaces that intent until the NPC is back. With no free spot, the blocked NPC waits as ENG-SIM-033 says. The player is never asked. A navigating NPC blocked by the player or an engaged NPC waits, and after 3 s plans a path that treats the blocker as an obstacle; with no other way, it waits as ENG-SIM-033 says. Two navigating NPCs that block each other for 3 s, such as head-on in a corridor, resolve it as for a standing NPC: the one with the higher persistent ID steps aside.
 
-An NPC asks a blocker to step aside after being blocked for 1 s, and the free spot is at most 2 m from the path. Avoidance uses DetourCrowd's velocity sampling (ADR-0020). Each fully simulated NPC is a crowd agent with its own capsule radius, and the player is an agent the crowd sees but doesn't steer. The crowd's output velocity becomes the NPC's movement intent, and the character controller then moves it, so collision always has the last word. An NPC leaving full simulation leaves the crowd. The crowd holds at most as many agents as the NPC budget (ENG-GOAL), plus the player. A path is planned when an NPC's target changes, its path crosses a replaced tile, a tile it waits for arrives, or the NPC ends up more than 1 m from its path, as after a push-out or a teleport, at most 10 plans per tick. Others queue for the next tick, and the queue runs in order of persistent ID.
+An NPC asks a blocker to step aside after being blocked for 1 s, and the free spot is at most 2 m from the path. Avoidance uses DetourCrowd's velocity sampling (ADR-0020). Each fully simulated NPC is a crowd agent with its own capsule radius, and the player is an agent the crowd sees but doesn't steer. The crowd's output velocity becomes the NPC's movement intent, and the character controller then moves it, so collision always has the last word. An NPC leaving full simulation leaves the crowd. The crowd holds at most as many agents as the NPC budget (ENG-GOAL), plus the player. A path is planned when an NPC's target changes, its path crosses a replaced tile, a tile it waits for arrives, a door's polygons become impassable while its path crosses them, a door's passability changes while its path doesn't reach its target, or the NPC ends up more than 1 m from its path, as after a push-out or a teleport, at most 10 plans per tick. Others queue for the next tick, and the queue runs in order of persistent ID.
 
 ### Determinism and saves
 

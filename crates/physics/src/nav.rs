@@ -53,9 +53,11 @@ const ROUND_SUBDIVISIONS: (u32, u32) = (16, 8);
 const MAX_CHANGES: usize = 1024;
 
 mod crowd;
+mod doors;
 mod tiles;
 
 pub use crowd::{ARRIVAL_DISTANCE, NavState, PLANS_PER_TICK};
+pub use doors::{DOOR_LOOKAHEAD, Doorway};
 pub use tiles::{DROP_MARGIN, Invoker, MAX_TILE_JOBS, NAV_SLICE, NavTiles, TileBuild};
 
 /// A navmesh tile's place in the grid of tiles: tile (x, z) covers x × [`TILE_SIZE`] to
@@ -159,12 +161,13 @@ struct Part {
 }
 
 /// The owned input of one tile build (ENG-PHYS, Tile inputs and staleness): the static
-/// colliders and water bodies that overlap the tile and its border.
+/// colliders, water bodies, and doorways that overlap the tile and its border.
 pub struct TileInput {
     coord: TileCoord,
     agent: NavAgent,
     solids: Vec<Part>,
     waters: Vec<(Part, f32)>,
+    doors: Vec<recast::Volume>,
 }
 
 impl fmt::Debug for TileInput {
@@ -173,6 +176,7 @@ impl fmt::Debug for TileInput {
             .field("coord", &self.coord)
             .field("solids", &self.solids.len())
             .field("waters", &self.waters.len())
+            .field("doors", &self.doors.len())
             .finish()
     }
 }
@@ -218,7 +222,7 @@ pub struct NavPath {
 }
 
 /// The navmesh of built tiles, created with the first tile or crowd agent, where tile inputs
-/// changed since the last drain, and the crowd.
+/// changed since the last drain, the crowd, and the doors.
 #[derive(Default)]
 pub(crate) struct Navmesh {
     mesh: Option<recast::NavMesh>,
@@ -226,6 +230,7 @@ pub(crate) struct Navmesh {
     /// Rectangles seen from above, as (min x, min z, max x, max z).
     changed: Vec<[f32; 4]>,
     crowd: crowd::Crowd,
+    doors: doors::NavDoors,
 }
 
 /// The navmesh in `mesh`, created empty if there is none yet.
@@ -284,8 +289,14 @@ impl TileInput {
             detail_sample_dist: CELL_SIZE * 6.0,
             detail_sample_max_error: CELL_HEIGHT,
         };
-        let data = recast::build_tile(&config, &geometry.vertices, &geometry.triangles, &deep)
-            .map_err(nav_error)?;
+        let data = recast::build_tile(
+            &config,
+            &geometry.vertices,
+            &geometry.triangles,
+            &deep,
+            &self.doors,
+        )
+        .map_err(nav_error)?;
         Ok(NavTile {
             coord: self.coord,
             data,
@@ -296,8 +307,8 @@ impl TileInput {
 impl PhysicsWorld {
     /// Gathers the input of tile `coord` for `agent`: every static collider that characters
     /// collide with and every water body that overlaps the tile and its border, by shared
-    /// pointers to their shapes. Characters, loose objects, doors, moving platforms, and
-    /// triggers are left out (ENG-PHYS, Navmesh tiles).
+    /// pointers to their shapes, and every doorway there. Characters, loose objects, doors'
+    /// colliders, moving platforms, and triggers are left out (ENG-PHYS, Navmesh tiles).
     pub fn tile_input(&self, coord: TileCoord, agent: NavAgent) -> TileInput {
         let [x0, z0, x1, z1] = coord.rect(TILE_BORDER);
         let aabb = Aabb::new(
@@ -314,6 +325,12 @@ impl PhysicsWorld {
             agent,
             solids: Vec::new(),
             waters: Vec::new(),
+            doors: self
+                .navmesh
+                .doors
+                .doorways_in(coord.rect(TILE_BORDER))
+                .map(|d| d.volume(agent.step_height))
+                .collect(),
         };
         for (_, collider) in found {
             // A held or capped loose object is fixed too, but no input.
@@ -381,9 +398,13 @@ impl PhysicsWorld {
             let r = [aabb.mins.x, aabb.mins.z, aabb.maxs.x, aabb.maxs.z];
             rect = Some(rect.map_or(r, |u| union(u, r)));
         }
-        let Some(rect) = rect else {
-            return;
-        };
+        if let Some(rect) = rect {
+            self.note_nav_rect(rect);
+        }
+    }
+
+    /// Records that the inputs of the tiles under a rectangle seen from above changed.
+    fn note_nav_rect(&mut self, rect: [f32; 4]) {
         let changed = &mut self.navmesh.changed;
         if changed.len() >= MAX_CHANGES {
             // Too many to keep apart: one rectangle holds them all, which may rebuild more.
@@ -418,6 +439,7 @@ impl PhysicsWorld {
         }
         nav.built.insert(coord);
         nav.crowd.tile_changed(coord);
+        self.refresh_doors(coord);
         Ok(())
     }
 
@@ -428,7 +450,9 @@ impl PhysicsWorld {
             mesh.remove_tile(coord.x, coord.z);
         }
         nav.crowd.tile_changed(coord);
-        nav.built.remove(&coord)
+        let removed = nav.built.remove(&coord);
+        self.refresh_doors(coord);
+        removed
     }
 
     /// Whether tile `coord` is built, walkable or not.

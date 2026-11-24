@@ -1,8 +1,8 @@
 //! Navigation in the world layer (ENG-PHYS, Navmesh tiles and Local avoidance): frame step 2
 //! hands the physics crate's tiles the navigation invokers, which are the player and every
 //! fully simulated NPC, and the tiles under areas whose scenery or entities are still going
-//! in, which are pending. P2 hands the crowd each NPC's navigation target and writes the
-//! velocity it steers by to the NPC's movement intent.
+//! in, which are pending. P2 hands the crowd each NPC's navigation target, lets NPCs pass
+//! doors, and writes the velocity the crowd steers by to the NPC's movement intent.
 
 use std::collections::BTreeSet;
 
@@ -47,11 +47,12 @@ pub(super) fn navigate(world: &mut World) {
         p.world.set_nav_target(c.body, target);
     }
     p.world.navigate();
-    let steered: Vec<(Entity, Vec3)> = p
+    let mut steered: Vec<(Entity, Vec3)> = p
         .characters
         .iter()
         .filter_map(|(&e, c)| Some((e, p.world.nav_velocity(c.body)?)))
         .collect();
+    crate::door::pass_doors(world, p, &mut steered);
     drop(guard);
     for (e, velocity) in steered {
         if let Some(mut intent) = world.get_mut::<MovementIntent>(e) {

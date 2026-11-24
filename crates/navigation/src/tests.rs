@@ -46,7 +46,9 @@ fn a_floor_builds_a_tile_that_paths_cross() {
     let (v, t) = floor(-10.0, 60.0);
     let mut nav = navmesh();
     for x in 0..2 {
-        let tile = build_tile(&config(x, 0), &v, &t, &[]).unwrap().unwrap();
+        let tile = build_tile(&config(x, 0), &v, &t, &[], &[])
+            .unwrap()
+            .unwrap();
         assert!(!tile.is_empty());
         nav.add_tile(tile).unwrap();
     }
@@ -64,8 +66,12 @@ fn a_removed_tile_breaks_paths_through_it() {
     let (v, t) = floor(-10.0, 60.0);
     let mut nav = navmesh();
     for x in 0..2 {
-        nav.add_tile(build_tile(&config(x, 0), &v, &t, &[]).unwrap().unwrap())
-            .unwrap();
+        nav.add_tile(
+            build_tile(&config(x, 0), &v, &t, &[], &[])
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
     }
     assert!(nav.remove_tile(1, 0));
     assert!(!nav.remove_tile(1, 0));
@@ -86,7 +92,7 @@ fn an_excluded_volume_leaves_the_navmesh() {
     };
     let mut nav = navmesh();
     nav.add_tile(
-        build_tile(&config(0, 0), &v, &t, &[strip])
+        build_tile(&config(0, 0), &v, &t, &[strip], &[])
             .unwrap()
             .unwrap(),
     )
@@ -99,17 +105,60 @@ fn an_excluded_volume_leaves_the_navmesh() {
 }
 
 #[test]
+fn a_door_volume_gets_polygons_that_block_paths_while_blocked() {
+    let (v, t) = floor(-10.0, 40.0);
+    let strip = Volume {
+        outline: vec![[-5.0, 10.0], [35.0, 10.0], [35.0, 14.0], [-5.0, 14.0]],
+        min_y: -1.0,
+        max_y: 0.5,
+    };
+    let mut nav = navmesh();
+    let tile = build_tile(&config(0, 0), &v, &t, &[], &[strip]);
+    nav.add_tile(tile.unwrap().unwrap()).unwrap();
+    let doors = nav.door_polys([12.0, 0.0, 12.0], [20.0, 1.0, 2.0]);
+    assert!(!doors.is_empty());
+    // None outside the strip.
+    assert!(
+        nav.door_polys([12.0, 0.0, 5.0], [20.0, 1.0, 2.0])
+            .is_empty()
+    );
+    let across = |nav: &mut NavMesh| {
+        nav.find_path([5.0, 0.0, 5.0], [5.0, 0.0, 20.0], EXTENTS)
+            .unwrap()
+            .complete
+    };
+    assert!(across(&mut nav));
+    for &p in &doors {
+        assert!(nav.set_blocked(p, true));
+    }
+    assert!(!across(&mut nav), "blocked polygons cut the floor in two");
+    assert_eq!(nav.door_polys([12.0, 0.0, 12.0], [20.0, 1.0, 2.0]), doors);
+    for &p in &doors {
+        nav.set_blocked(p, false);
+    }
+    assert!(across(&mut nav));
+}
+
+#[test]
 fn a_tile_with_nothing_walkable_is_none() {
     let (v, t) = floor(100.0, 120.0);
-    assert!(build_tile(&config(0, 0), &v, &t, &[]).unwrap().is_none());
-    assert!(build_tile(&config(0, 0), &[], &[], &[]).unwrap().is_none());
+    assert!(
+        build_tile(&config(0, 0), &v, &t, &[], &[])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        build_tile(&config(0, 0), &[], &[], &[], &[])
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
 fn malformed_input_is_an_error() {
     let (v, _) = floor(0.0, 10.0);
     assert_eq!(
-        build_tile(&config(0, 0), &v, &[[0, 1, 9]], &[]).unwrap_err(),
+        build_tile(&config(0, 0), &v, &[[0, 1, 9]], &[], &[]).unwrap_err(),
         Error::Input("a triangle names a missing vertex")
     );
     let thin = Volume {
@@ -118,7 +167,7 @@ fn malformed_input_is_an_error() {
         max_y: 1.0,
     };
     assert!(matches!(
-        build_tile(&config(0, 0), &v, &[[0, 2, 1]], &[thin]),
+        build_tile(&config(0, 0), &v, &[[0, 2, 1]], &[thin], &[]),
         Err(Error::Input(_))
     ));
 }
@@ -128,8 +177,12 @@ fn a_tile_built_again_replaces_the_old_one() {
     let (v, t) = floor(-10.0, 40.0);
     let mut nav = navmesh();
     for _ in 0..2 {
-        nav.add_tile(build_tile(&config(0, 0), &v, &t, &[]).unwrap().unwrap())
-            .unwrap();
+        nav.add_tile(
+            build_tile(&config(0, 0), &v, &t, &[], &[])
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
     }
     assert_eq!(nav.tile_count(), 1);
 }
@@ -137,7 +190,7 @@ fn a_tile_built_again_replaces_the_old_one() {
 #[test]
 fn tile_data_moves_to_another_thread() {
     let (v, t) = floor(-10.0, 40.0);
-    let tile = std::thread::spawn(move || build_tile(&config(0, 0), &v, &t, &[]))
+    let tile = std::thread::spawn(move || build_tile(&config(0, 0), &v, &t, &[], &[]))
         .join()
         .unwrap()
         .unwrap()

@@ -23,12 +23,12 @@ fn door_entry(state: &str, locked: bool) -> String {
     )
 }
 
-/// The door leaf's collision: a 1 × 2 × 0.1 m box beside the hinge.
-fn leaf() -> BodyCollision {
+/// The door leaf's collision: a `width` × 2 × 0.1 m box beside the hinge.
+fn leaf(width: f32) -> BodyCollision {
     let parts = vec![(
-        Pose::at(Vec3::new(0.5, 1.0, 0.0)),
+        Pose::at(Vec3::new(width * 0.5, 1.0, 0.0)),
         Shape::Box {
-            half_extents: Vec3::new(0.5, 1.0, 0.05),
+            half_extents: Vec3::new(width * 0.5, 1.0, 0.05),
         },
     )];
     BodyCollision {
@@ -74,22 +74,43 @@ struct Seen {
     swinging: BTreeMap<Entity, (bool, u32)>,
     swings: Vec<DoorSwing>,
     locked: Vec<DoorLocked>,
+    requests: Vec<DoorRequest>,
+}
+
+/// A static wall 3 m high and 0.2 m thick, along X at z 0, from x -30 to 0 and from `gap`
+/// to 30: the floor's two halves meet only in the gap.
+fn wall(w: &mut PhysicsWorld, gap: f32) {
+    for (x0, x1) in [(-30.0, 0.0), (gap, 30.0)] {
+        let owner = Owner::Scenery {
+            area: Arc::from("test"),
+            item: 1,
+            asset: AssetId::of("wall.glb"),
+        };
+        let shape = Shape::Box {
+            half_extents: Vec3::new((x1 - x0) * 0.5, 1.5, 0.1),
+        };
+        let at = Pose::at(Vec3::new((x0 + x1) * 0.5, 1.5, 0.0));
+        let desc = BodyDesc::new(BodyKind::Static, at, shape, Layer::WORLD, owner);
+        w.add_body(desc).unwrap();
+    }
 }
 
 /// A world with the test content, physics over a floor, and the test game, loaded around the
-/// origin; with `state`, loaded from that save.
+/// origin; with `state`, loaded from that save. A walled one has a wall with a gap as wide as
+/// the door's opening.
 struct Sim {
     f: Fixture,
     schedule: Schedule,
     game: Game,
+    walled: bool,
 }
 
 impl Sim {
     fn new(content: &str, game: Game) -> Self {
-        Self::build(content, game, None)
+        Self::build(content, game, false, None)
     }
 
-    fn build(content: &str, game: Game, state: Option<&WorldState>) -> Self {
+    fn build(content: &str, game: Game, walled: bool, state: Option<&WorldState>) -> Self {
         let mut b = ScheduleBuilder::new();
         let mut f = Fixture::new_with(content, |w| {
             w.insert_resource(Seen::default());
@@ -103,13 +124,18 @@ impl Sim {
             }
             let mut p = PhysicsWorld::new(Layers::new(), TICK);
             floor(&mut p);
+            if walled {
+                wall(&mut p, passing::WIDE);
+            }
             register_physics(w, &mut b, p);
             b.add(Phase::Tick, "door_events", |world, cx| {
                 let swings: Vec<DoorSwing> = cx.read_events(world).iter().copied().collect();
                 let locked: Vec<DoorLocked> = cx.read_events(world).iter().copied().collect();
+                let requests: Vec<DoorRequest> = cx.read_events(world).iter().copied().collect();
                 let mut seen = world.resource_mut::<Seen>();
                 seen.swings.extend(swings);
                 seen.locked.extend(locked);
+                seen.requests.extend(requests);
             })
             .after(SYNC_IN);
         });
@@ -121,9 +147,15 @@ impl Sim {
         }
         f.update(0.0);
         f.settle();
-        let mut s = Self { f, schedule, game };
+        let mut s = Self {
+            f,
+            schedule,
+            game,
+            walled,
+        };
         let door = s.door();
-        s.f.world.insert(door, leaf());
+        let width = s.f.world.get::<Door>(door).unwrap().opening_size.x;
+        s.f.world.insert(door, leaf(width));
         s
     }
 
@@ -227,10 +259,15 @@ impl Sim {
 
     /// Saves the world, and loads the save into a new world of `content`.
     fn round_trip(&self, content: &str) -> Self {
+        self.round_trip_as(content, self.game)
+    }
+
+    /// Saves the world, and loads the save into a new world of `content` and `game`.
+    fn round_trip_as(&self, content: &str, game: Game) -> Self {
         let schema = schema_of(&self.f.world);
         let state = capture(&self.f.world, &self.f.streaming, "vale", PLAYER + 1);
         let decoded = decode_body(&encode_body(&state, &schema).unwrap(), &schema).unwrap();
-        Self::build(content, self.game, Some(&decoded))
+        Self::build(content, game, self.walled, Some(&decoded))
     }
 }
 
@@ -529,3 +566,5 @@ fn a_door_s_body_follows_the_transform_a_game_animates() {
     s.ticks(30);
     s.assert_at_rest(true);
 }
+
+mod passing;

@@ -130,12 +130,15 @@ impl Drop for TileData {
 }
 
 /// Builds one tile from triangles in region space; `None` if nothing in it is walkable.
-/// Triangles outside the tile and its border are ignored.
+/// Triangles outside the tile and its border are ignored. Floors in an `excluded` volume
+/// leave the navmesh; those in a `doors` volume get doorway polygons of their own, which
+/// [`NavMesh::door_polys`] finds.
 pub fn build_tile(
     config: &TileConfig,
     vertices: &[[f32; 3]],
     triangles: &[[u32; 3]],
     excluded: &[Volume],
+    doors: &[Volume],
 ) -> Result<Option<TileData>, Error> {
     let nverts = c_int::try_from(vertices.len()).map_err(|_| Error::Input("too many vertices"))?;
     let ntris = c_int::try_from(triangles.len()).map_err(|_| Error::Input("too many triangles"))?;
@@ -146,26 +149,18 @@ pub fn build_tile(
     {
         return Err(Error::Input("a triangle names a missing vertex"));
     }
-    if excluded.iter().any(|v| v.outline.len() < 3) {
-        return Err(Error::Input("an excluded volume has fewer than 3 corners"));
+    if excluded.iter().chain(doors).any(|v| v.outline.len() < 3) {
+        return Err(Error::Input("a volume has fewer than 3 corners"));
     }
     let tris: Vec<c_int> = triangles.iter().flatten().map(|&i| i as c_int).collect();
-    let volumes: Vec<ffi::MwVolume> = excluded
-        .iter()
-        .map(|v| ffi::MwVolume {
-            xz: v.outline.as_ptr().cast(),
-            count: v.outline.len() as c_int,
-            min_y: v.min_y,
-            max_y: v.max_y,
-        })
-        .collect();
-    let nvolumes = c_int::try_from(volumes.len()).map_err(|_| Error::Input("too many volumes"))?;
+    let volumes = ffi_volumes(excluded)?;
+    let doors = ffi_volumes(doors)?;
     let mut data: *mut c_uchar = std::ptr::null_mut();
     let mut size: c_int = 0;
     // SAFETY: every pointer is valid for the counts passed with it: `vertices` holds `nverts`
     // triples, `tris` 3 × `ntris` indices, all below `nverts` (checked above), and each volume
-    // `count` (x, z) pairs, borrowed from `excluded` for the call. The shim writes only `data`
-    // and `size`.
+    // `count` (x, z) pairs, borrowed from `excluded` or `doors` for the call. The shim writes
+    // only `data` and `size`.
     let code = unsafe {
         ffi::mw_build_tile(
             config,
@@ -174,7 +169,9 @@ pub fn build_tile(
             tris.as_ptr(),
             ntris,
             volumes.as_ptr(),
-            nvolumes,
+            volumes.len() as c_int,
+            doors.as_ptr(),
+            doors.len() as c_int,
             &mut data,
             &mut size,
         )
@@ -187,6 +184,28 @@ pub fn build_tile(
         code => Err(error(code)),
     }
 }
+
+/// The shim's view of volumes, borrowing their outlines.
+fn ffi_volumes(volumes: &[Volume]) -> Result<Vec<ffi::MwVolume>, Error> {
+    c_int::try_from(volumes.len()).map_err(|_| Error::Input("too many volumes"))?;
+    volumes
+        .iter()
+        .map(|v| {
+            Ok(ffi::MwVolume {
+                xz: v.outline.as_ptr().cast(),
+                count: c_int::try_from(v.outline.len())
+                    .map_err(|_| Error::Input("a volume has too many corners"))?,
+                min_y: v.min_y,
+                max_y: v.max_y,
+            })
+        })
+        .collect()
+}
+
+/// A polygon of a navmesh. It names a polygon of one build of its tile: once the tile is
+/// replaced or removed, it names nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct PolyRef(u64);
 
 /// A path's corners, from the navmesh point nearest its start.
 #[derive(Clone, PartialEq, Debug)]
@@ -243,6 +262,9 @@ pub const MAX_PATH_POLYS: usize = 4096;
 
 /// The most corners a path has.
 pub const MAX_PATH_POINTS: usize = 1024;
+
+/// The most doorway polygons one [`NavMesh::door_polys`] finds.
+pub const MAX_DOOR_POLYS: usize = 64;
 
 /// A tiled navmesh and its query object.
 pub struct NavMesh {
@@ -317,6 +339,34 @@ impl NavMesh {
             )
         };
         (code == ffi::MW_OK).then_some(out)
+    }
+
+    /// The doorway polygons whose bounds overlap the box at `center` with `half_extents`,
+    /// blocked or not; at most [`MAX_DOOR_POLYS`].
+    pub fn door_polys(&mut self, center: [f32; 3], half_extents: [f32; 3]) -> Vec<PolyRef> {
+        let mut out = [0u64; MAX_DOOR_POLYS];
+        // SAFETY: the navmesh is live and exclusively borrowed; `center` and `half_extents`
+        // are three floats each, and `out` has room for MAX_DOOR_POLYS references.
+        let n = unsafe {
+            ffi::mw_navmesh_door_polys(
+                self.ptr.as_ptr(),
+                center.as_ptr(),
+                half_extents.as_ptr(),
+                out.as_mut_ptr(),
+                MAX_DOOR_POLYS as c_int,
+            )
+        };
+        out[..n.clamp(0, MAX_DOOR_POLYS as c_int) as usize]
+            .iter()
+            .map(|&r| PolyRef(r))
+            .collect()
+    }
+
+    /// Blocks a polygon, so paths and agents' corridors avoid it, or makes it passable again.
+    /// False if the polygon is gone.
+    pub fn set_blocked(&mut self, poly: PolyRef, blocked: bool) -> bool {
+        // SAFETY: the navmesh is live and exclusively borrowed; Detour checks the reference.
+        unsafe { ffi::mw_navmesh_set_blocked(self.ptr.as_ptr(), poly.0, c_int::from(blocked)) == 1 }
     }
 
     /// A path from the navmesh point nearest `start` toward the one nearest `end`, each
@@ -434,7 +484,20 @@ impl NavMesh {
         unsafe { ffi::mw_agent_clear_path(self.ptr.as_ptr(), slot.0) }
     }
 
-    /// Whether every polygon of an agent's path is still in the navmesh; true without a path.
+    /// The first `max` polygons of an agent's path, from the one it stands on; none without a
+    /// path.
+    pub fn agent_corridor(&mut self, slot: AgentSlot, max: usize) -> Vec<PolyRef> {
+        let mut out = vec![0u64; max];
+        let max = c_int::try_from(max).unwrap_or(c_int::MAX);
+        // SAFETY: the navmesh is live and exclusively borrowed; `out` has room for `max`
+        // references, and the shim ignores a slot that holds no agent.
+        let n = unsafe { ffi::mw_agent_corridor(self.ptr.as_ptr(), slot.0, out.as_mut_ptr(), max) };
+        out.truncate(n.clamp(0, max) as usize);
+        out.into_iter().map(PolyRef).collect()
+    }
+
+    /// Whether every polygon of an agent's path is still in the navmesh and passable; true
+    /// without a path.
     pub fn path_valid(&mut self, slot: AgentSlot) -> bool {
         // SAFETY: the navmesh is live and exclusively borrowed; the shim ignores a slot that
         // holds no agent.
@@ -535,6 +598,8 @@ mod ffi {
             ntris: c_int,
             volumes: *const MwVolume,
             nvolumes: c_int,
+            doors: *const MwVolume,
+            ndoors: c_int,
             out_data: *mut *mut c_uchar,
             out_size: *mut c_int,
         ) -> c_int;
@@ -555,6 +620,14 @@ mod ffi {
             extents: *const c_float,
             out: *mut c_float,
         ) -> c_int;
+        pub fn mw_navmesh_door_polys(
+            nav: *mut MwNavMesh,
+            center: *const c_float,
+            half: *const c_float,
+            out: *mut u64,
+            max: c_int,
+        ) -> c_int;
+        pub fn mw_navmesh_set_blocked(nav: *mut MwNavMesh, poly: u64, blocked: c_int) -> c_int;
         pub fn mw_navmesh_find_path(
             nav: *mut MwNavMesh,
             start: *const c_float,
@@ -592,6 +665,12 @@ mod ffi {
             complete: *mut c_int,
         ) -> c_int;
         pub fn mw_agent_clear_path(nav: *mut MwNavMesh, idx: c_int);
+        pub fn mw_agent_corridor(
+            nav: *mut MwNavMesh,
+            idx: c_int,
+            out: *mut u64,
+            max: c_int,
+        ) -> c_int;
         pub fn mw_agent_path_valid(nav: *mut MwNavMesh, idx: c_int) -> c_int;
         pub fn mw_crowd_update(
             nav: *mut MwNavMesh,

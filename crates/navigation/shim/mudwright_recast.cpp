@@ -71,8 +71,12 @@ enum {
     MW_PATH = -13,
 };
 
-// Polygon flags: every built polygon is walkable.
+// Polygon flags: every built polygon is walkable, and a door's polygons are blocked while it
+// is effectively locked.
 static const unsigned short MW_FLAG_WALK = 1;
+static const unsigned short MW_FLAG_BLOCKED = 2;
+// The area of polygons in a doorway.
+static const unsigned char MW_AREA_DOOR = 1;
 
 struct HeightfieldDeleter {
     void operator()(rcHeightfield* p) const { rcFreeHeightField(p); }
@@ -90,9 +94,24 @@ struct DetailDeleter {
     void operator()(rcPolyMeshDetail* p) const { rcFreePolyMeshDetail(p); }
 };
 
+// Marks the floors in each volume with `area`.
+static void mw_mark_volumes(rcContext* ctx, const MwVolume* volumes, int n, unsigned char area,
+                            rcCompactHeightfield& chf) {
+    std::vector<float> poly;
+    for (int v = 0; v < n; ++v) {
+        const MwVolume& vol = volumes[v];
+        poly.assign((size_t)vol.count * 3, 0.0f);
+        for (int i = 0; i < vol.count; ++i) {
+            poly[i * 3 + 0] = vol.xz[i * 2 + 0];
+            poly[i * 3 + 2] = vol.xz[i * 2 + 1];
+        }
+        rcMarkConvexPolyArea(ctx, poly.data(), vol.count, vol.min_y, vol.max_y, area, chf);
+    }
+}
+
 int mw_build_tile(const MwTileConfig* c, const float* verts, int nverts, const int* tris,
-                  int ntris, const MwVolume* volumes, int nvolumes, unsigned char** out_data,
-                  int* out_size) {
+                  int ntris, const MwVolume* volumes, int nvolumes, const MwVolume* doors,
+                  int ndoors, unsigned char** out_data, int* out_size) {
     *out_data = nullptr;
     *out_size = 0;
     if (ntris == 0) {
@@ -156,18 +175,10 @@ int mw_build_tile(const MwTileConfig* c, const float* verts, int nverts, const i
     if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf)) {
         return MW_COMPACT;
     }
-    // Excluded volumes, such as deep water: their floors leave the navmesh.
-    std::vector<float> poly;
-    for (int v = 0; v < nvolumes; ++v) {
-        const MwVolume& vol = volumes[v];
-        poly.assign((size_t)vol.count * 3, 0.0f);
-        for (int i = 0; i < vol.count; ++i) {
-            poly[i * 3 + 0] = vol.xz[i * 2 + 0];
-            poly[i * 3 + 2] = vol.xz[i * 2 + 1];
-        }
-        rcMarkConvexPolyArea(&ctx, poly.data(), vol.count, vol.min_y, vol.max_y, RC_NULL_AREA,
-                             *chf);
-    }
+    // Doorways get polygons of their own, since regions never span two areas; excluded
+    // volumes, such as deep water, then leave the navmesh.
+    mw_mark_volumes(&ctx, doors, ndoors, MW_AREA_DOOR, *chf);
+    mw_mark_volumes(&ctx, volumes, nvolumes, RC_NULL_AREA, *chf);
     if (!rcBuildDistanceField(&ctx, *chf)) {
         return MW_REGIONS;
     }
@@ -206,7 +217,8 @@ int mw_build_tile(const MwTileConfig* c, const float* verts, int nverts, const i
         return MW_TOO_MANY_VERTICES;
     }
     for (int i = 0; i < pmesh->npolys; ++i) {
-        pmesh->flags[i] = pmesh->areas[i] == RC_WALKABLE_AREA ? MW_FLAG_WALK : 0;
+        const unsigned char area = pmesh->areas[i];
+        pmesh->flags[i] = area == RC_WALKABLE_AREA || area == MW_AREA_DOOR ? MW_FLAG_WALK : 0;
     }
 
     dtNavMeshCreateParams params;
@@ -277,7 +289,9 @@ struct MwAgent {
 struct MwNavMesh {
     dtNavMesh* mesh;
     dtNavMeshQuery* query;
+    // Walkable polygons that aren't blocked; and every polygon.
     dtQueryFilter filter;
+    dtQueryFilter all;
     dtObstacleAvoidanceQuery* avoidance;
     std::vector<std::unique_ptr<MwAgent>> agents;
 };
@@ -308,7 +322,9 @@ MwNavMesh* mw_navmesh_new(const float* origin, float tile_size, int max_tiles, i
         return nullptr;
     }
     nav->filter.setIncludeFlags(MW_FLAG_WALK);
-    nav->filter.setExcludeFlags(0);
+    nav->filter.setExcludeFlags(MW_FLAG_BLOCKED);
+    nav->all.setIncludeFlags(0xffff);
+    nav->all.setExcludeFlags(0);
     return nav;
 }
 
@@ -361,6 +377,30 @@ int mw_navmesh_nearest_point(MwNavMesh* nav, const float* pos, const float* exte
         return MW_NO_POLYGON;
     }
     return MW_OK;
+}
+
+// The doorway polygons whose bounds overlap the box at `center` with `half` extents, blocked
+// or not: at most `max` written to `out`; returns how many.
+int mw_navmesh_door_polys(MwNavMesh* nav, const float* center, const float* half,
+                          unsigned long long* out, int max) {
+    std::vector<dtPolyRef> found((size_t)std::max(max, 1));
+    int count = 0;
+    nav->query->queryPolygons(center, half, &nav->all, found.data(), &count, max);
+    int n = 0;
+    for (int i = 0; i < count; ++i) {
+        unsigned char area = 0;
+        if (dtStatusSucceed(nav->mesh->getPolyArea(found[(size_t)i], &area)) &&
+            area == MW_AREA_DOOR) {
+            out[n++] = (unsigned long long)found[(size_t)i];
+        }
+    }
+    return n;
+}
+
+// Blocks a polygon for paths, or makes it passable again. 0 if the polygon is gone.
+int mw_navmesh_set_blocked(MwNavMesh* nav, unsigned long long poly, int blocked) {
+    const unsigned short flags = blocked ? MW_FLAG_WALK | MW_FLAG_BLOCKED : MW_FLAG_WALK;
+    return dtStatusSucceed(nav->mesh->setPolyFlags((dtPolyRef)poly, flags)) ? 1 : 0;
 }
 
 // A path's corners from the navmesh point nearest `start` toward the one nearest `end`. If no
@@ -569,6 +609,21 @@ void mw_agent_clear_path(MwNavMesh* nav, int idx) {
         a->has_path = false;
         a->ncorners = 0;
     }
+}
+
+// The first polygons of the agent's path, from the one it stands on: at most `max` written to
+// `out`; returns how many, 0 without a path.
+int mw_agent_corridor(MwNavMesh* nav, int idx, unsigned long long* out, int max) {
+    MwAgent* a = mw_agent(nav, idx);
+    if (!a || !a->has_path) {
+        return 0;
+    }
+    const int n = std::min(a->corridor.getPathCount(), max);
+    const dtPolyRef* path = a->corridor.getPath();
+    for (int i = 0; i < n; ++i) {
+        out[i] = (unsigned long long)path[i];
+    }
+    return n;
 }
 
 // Whether every polygon of the agent's path is still in the navmesh and passable; 1 without

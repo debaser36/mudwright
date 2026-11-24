@@ -1,7 +1,9 @@
 //! Doors (ENG-PHYS, Doors): the door component and its saved closed pose, the requests and
 //! events that drive a door, and its part of P1, which applies swing reports and requests,
 //! rejects opening an effectively locked door, reverses a closing door whose doorway is
-//! occupied, completes swings, and keeps each door's kinematic body where its transform is.
+//! occupied, completes swings, keeps each door's kinematic body where its transform is, and
+//! gives the navmesh its doorway and whether it is passable. NPCs pass doors in P2
+//! ([`pass_doors`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,12 +12,17 @@ use mudwright_core::math::{Quat, Vec3};
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Context, Entity, Transform, Without, World};
 use mudwright_physics::{
-    BodyDesc, BodyId, BodyKind, DEFAULT_MASS, Layer, LayerMask, Owner, PhysicsWorld, Pose,
+    BodyDesc, BodyId, BodyKind, DEFAULT_MASS, Doorway, Layer, LayerMask, Owner, PhysicsWorld, Pose,
     QueryFilter, QueryShape,
 };
 
 use crate::physics::{BodyCollision, Physics};
 use crate::stream::Persistent;
+
+mod passing;
+
+pub(crate) use passing::pass_doors;
+pub use passing::{CLOSE_CLEARANCE, CLOSE_REACH, OPEN_DISTANCE};
 
 /// The door component's registered name.
 pub const DOOR_COMPONENT: &str = "door";
@@ -137,13 +144,24 @@ impl DoorClosedPose {
     /// The doorway: the door's opening, placed by the closed pose and extended by
     /// [`DOORWAY_MARGIN`] on each horizontal side.
     pub fn doorway(&self, door: &Door, scale: f32) -> (QueryShape, Pose) {
-        let half = door.opening_size.abs() * (0.5 * scale)
+        let d = self.nav_doorway(door, scale);
+        (
+            QueryShape::Box {
+                half_extents: d.half_extents,
+            },
+            d.pose,
+        )
+    }
+
+    /// The doorway as the navmesh sees it.
+    pub fn nav_doorway(&self, door: &Door, scale: f32) -> Doorway {
+        let half_extents = door.opening_size.abs() * (0.5 * scale)
             + Vec3::new(DOORWAY_MARGIN, 0.0, DOORWAY_MARGIN);
         let pose = Pose {
             position: self.position + self.rotation * (door.opening_center * scale),
             rotation: self.rotation,
         };
-        (QueryShape::Box { half_extents: half }, pose)
+        Doorway { pose, half_extents }
     }
 }
 
@@ -221,6 +239,8 @@ pub(crate) struct DoorBody {
     written: Transform,
     /// The ticks since its swing started.
     swing_ticks: u32,
+    /// The NPC that sent the open request of its open cycle, which may close it again.
+    opener: Option<Entity>,
 }
 
 impl DoorBody {
@@ -253,11 +273,13 @@ fn pose_of(t: &Transform) -> Pose {
 }
 
 /// Whether a character or loose object is in the doorway.
-fn occupied(physics: &PhysicsWorld, closed: &DoorClosedPose, door: &Door, scale: f32) -> bool {
-    let (shape, pose) = closed.doorway(door, scale);
+fn occupied(physics: &PhysicsWorld, doorway: &Doorway) -> bool {
+    let shape = QueryShape::Box {
+        half_extents: doorway.half_extents,
+    };
     let layers = LayerMask::of(&[Layer::CHARACTER, Layer::LOOSE_OBJECT]);
     !physics
-        .overlap(shape, pose, QueryFilter::layers(layers))
+        .overlap(shape, doorway.pose, QueryFilter::layers(layers))
         .is_empty()
 }
 
@@ -286,8 +308,11 @@ pub(crate) fn sync_doors(world: &World, cx: &mut Context<'_>, physics: &mut Phys
     let doors: &mut BTreeMap<Entity, DoorBody> = &mut physics.doors;
     doors.retain(|e, d| {
         let kept = keep.contains(e);
-        if !kept && let Some(body) = d.body() {
-            physics.world.remove_body(body);
+        if !kept {
+            if let Some(body) = d.body() {
+                physics.world.remove_body(body);
+            }
+            physics.world.set_nav_door(e.to_bits(), None);
         }
         kept
     });
@@ -305,6 +330,7 @@ pub(crate) fn sync_doors(world: &World, cx: &mut Context<'_>, physics: &mut Phys
             body: None,
             written: t,
             swing_ticks: 0,
+            opener: None,
         });
         let mut door = before.clone();
         let mut snap = fresh;
@@ -337,7 +363,8 @@ pub(crate) fn sync_doors(world: &World, cx: &mut Context<'_>, physics: &mut Phys
                 _ => {}
             }
         }
-        if door.state() == DoorState::Closing && occupied(&physics.world, &closed, &door, t.scale) {
+        let doorway = closed.nav_doorway(&door, t.scale);
+        if door.state() == DoorState::Closing && occupied(&physics.world, &doorway) {
             door.set_state(DoorState::Opening);
             swings.push(true);
         }
@@ -371,6 +398,14 @@ pub(crate) fn sync_doors(world: &World, cx: &mut Context<'_>, physics: &mut Phys
         } else {
             t
         };
+        physics.world.set_nav_door(e.to_bits(), Some(doorway));
+        physics
+            .world
+            .set_door_passable(e.to_bits(), !door.effectively_locked());
+        if door.state() == DoorState::Closed {
+            // Its open cycle ended.
+            d.opener = None;
+        }
         if door != before
             && let Some(mut c) = world.get_mut::<Door>(e)
         {

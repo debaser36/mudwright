@@ -60,17 +60,32 @@ pub enum NavState {
     Arrived,
 }
 
-/// The crowd's agents, and the tiles that changed since the last [`PhysicsWorld::navigate`].
+/// The crowd's agents, and the tiles and doors that changed since the last
+/// [`PhysicsWorld::navigate`].
 #[derive(Default)]
 pub(crate) struct Crowd {
     agents: HashMap<rp::RigidBodyHandle, Agent>,
     changed: BTreeSet<TileCoord>,
+    doors_changed: bool,
 }
 
 impl Crowd {
     /// Records that a tile was added, replaced, or removed.
     pub(crate) fn tile_changed(&mut self, coord: TileCoord) {
         self.changed.insert(coord);
+    }
+
+    /// Records that a door's polygons became passable or blocked.
+    pub(crate) fn doors_changed(&mut self) {
+        self.doors_changed = true;
+    }
+
+    /// The crowd slot of a character that has a navigation target and a path.
+    pub(crate) fn slot_with_path(&self, h: rp::RigidBodyHandle) -> Option<recast::AgentSlot> {
+        let agent = self.agents.get(&h)?;
+        agent.target?;
+        agent.path.as_ref()?;
+        agent.slot
     }
 }
 
@@ -177,7 +192,9 @@ impl PhysicsWorld {
             kept
         });
         let changed = std::mem::take(&mut crowd.changed);
-        // Agents of new characters, and paths that changed tiles invalidate.
+        let doors_changed = std::mem::take(&mut crowd.doors_changed);
+        // Agents of new characters, paths that changed tiles invalidate, and, after a door
+        // changed, paths through polygons it blocked and paths that don't reach their target.
         for &h in &order {
             let agent = crowd.agents.entry(h).or_default();
             if agent.slot.is_none() {
@@ -190,8 +207,9 @@ impl PhysicsWorld {
             let (Some(slot), Some(path)) = (agent.slot, &agent.path) else {
                 continue;
             };
-            if !changed.is_empty()
-                && (!path.awaited.is_disjoint(&changed) || !mesh.path_valid(slot))
+            let tiles = !changed.is_empty() && !path.awaited.is_disjoint(&changed);
+            let doors = doors_changed && !path.complete;
+            if tiles || doors || ((doors_changed || !changed.is_empty()) && !mesh.path_valid(slot))
             {
                 agent.queued = true;
             }

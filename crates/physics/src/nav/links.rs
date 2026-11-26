@@ -70,6 +70,11 @@ impl NavLinks {
             .collect()
     }
 
+    /// Both ends of every link.
+    pub(super) fn ends(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.links.values().flat_map(|(l, _)| [l.start, l.end])
+    }
+
     /// The key of the link a build names `id`; `None` once it is gone.
     pub(super) fn key(&self, id: u32) -> Option<u64> {
         self.keys.get(&id).copied()

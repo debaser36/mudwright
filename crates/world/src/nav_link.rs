@@ -83,7 +83,7 @@ impl Serial for NavLink {
 
 impl NavLink {
     /// The link in region space, for an entity at `t`.
-    fn placed(&self, t: &Transform) -> PhysicsLink {
+    pub(crate) fn placed(&self, t: &Transform) -> PhysicsLink {
         let place = |p: Vec3| t.translation + t.rotation * (p * t.scale);
         PhysicsLink {
             start: place(self.start),

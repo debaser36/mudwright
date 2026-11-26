@@ -313,6 +313,23 @@ impl Fixture {
             .step(&mut self.world, &self.assets, Slice::Unlimited);
     }
 
+    /// Builds the area tables again as the cooker does, with routes from `routes` and the
+    /// default clock, and starts streaming over `vale`'s anew; returns the cooker's warnings.
+    pub(crate) fn recook(&mut self, routes: &dyn crate::sim::RouteSource) -> Vec<String> {
+        let cook = crate::sim::SimCook {
+            clock: crate::clock::ClockSettings::default(),
+            routes,
+        };
+        let (tables, warnings) = crate::area::area_tables_sim(self.all.values(), &NoBounds, &cook);
+        let table = tables.get("vale").cloned().unwrap_or_default();
+        let active = table.areas.keys().cloned().collect();
+        let definitions = self.streaming.definitions().clone();
+        self.streaming = Streaming::new(table, active);
+        self.streaming.set_definitions(definitions);
+        self.tables = tables;
+        warnings
+    }
+
     pub(crate) fn bytes_read(&self) -> u64 {
         self.stack.package(0).unwrap().bytes_read()
     }

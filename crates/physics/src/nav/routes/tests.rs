@@ -230,3 +230,17 @@ fn a_cooked_route_through_a_locked_door_is_the_route_through_it_unlocked() {
     let path = w.find_path(SOUTH, Vec3::new(5.0, 0.0, 20.0)).unwrap();
     assert!(!path.complete, "{path:?}");
 }
+
+#[test]
+fn the_extent_holds_every_collider_doorway_and_link_end_and_an_empty_world_has_none() {
+    assert_eq!(world().nav_extent(), None);
+    let mut w = world();
+    w.set_nav_link(1, Some(JUMP));
+    assert_eq!(
+        w.nav_extent(),
+        Some((Vec3::new(11.8, 0.0, 50.0), Vec3::new(13.5, 0.0, 50.0)))
+    );
+    let (lo, hi) = town().nav_extent().unwrap();
+    assert!((lo - Vec3::new(-5.0, 0.0, -5.0)).length() < 0.01, "{lo}");
+    assert!((hi - Vec3::new(56.2, 0.0, 56.2)).length() < 0.01, "{hi}");
+}

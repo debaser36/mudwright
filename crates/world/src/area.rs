@@ -122,6 +122,9 @@ pub struct AreaTable {
     pub sim: std::sync::Arc<crate::sim::SimTable>,
     /// The region's view distance (ENG-WORLD, Beyond the loaded areas).
     pub view_distance: f32,
+    /// The region's route graph, in memory with the table while the region is active
+    /// (ENG-PHYS, Route graph); `None` for a table cooked with straight routes.
+    pub route_graph: Option<std::sync::Arc<mudwright_physics::RouteGraph>>,
 }
 
 /// A placed entity that a condition or effect names, as the named-entity table holds it:
@@ -261,6 +264,9 @@ pub fn area_tables_sim<'a>(
     let all: Vec<&Checked> = entries.into_iter().collect();
     let mut tables = area_tables_plain(all.iter().copied(), source);
     let warnings = crate::sim::add_routines(&mut tables, &all, cook);
+    for table in tables.values_mut() {
+        table.route_graph = cook.routes.graph(&table.region);
+    }
     (tables, warnings)
 }
 
@@ -336,6 +342,7 @@ fn area_tables_plain<'a>(
                 placed: BTreeMap::new(),
                 named: named.clone(),
                 sim: std::sync::Arc::default(),
+                route_graph: None,
                 view_distance: all
                     .iter()
                     .find(|c| c.entry.kind == crate::place::REGION_KIND && c.entry.id == region)

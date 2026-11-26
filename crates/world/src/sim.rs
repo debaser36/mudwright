@@ -107,6 +107,12 @@ pub trait RouteSource {
     /// The route's points from one marker to another, both included; `None` if no route
     /// connects them.
     fn route(&self, region: &str, from: Vec3, to: Vec3) -> Option<Vec<Vec3>>;
+
+    /// The region's route graph, which its area table keeps; `None` if routes don't come
+    /// from one.
+    fn graph(&self, _region: &str) -> Option<Arc<RouteGraph>> {
+        None
+    }
 }
 
 /// Routes as straight lines, for content cooked without route graphs.
@@ -127,6 +133,10 @@ pub struct RouteGraphs(pub BTreeMap<String, Arc<RouteGraph>>);
 impl RouteSource for RouteGraphs {
     fn route(&self, region: &str, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
         self.0.get(region)?.route(from, to)
+    }
+
+    fn graph(&self, region: &str) -> Option<Arc<RouteGraph>> {
+        self.0.get(region).cloned()
     }
 }
 

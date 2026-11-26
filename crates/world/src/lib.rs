@@ -29,6 +29,7 @@ pub mod quest;
 pub mod regions;
 pub mod reload_defs;
 pub mod reload_sim;
+pub mod route_graph;
 pub mod routine;
 pub mod savefile;
 pub mod sim;
@@ -119,6 +120,7 @@ pub use place::{
     register_world_kinds_with, view_distance,
 };
 pub use regions::Regions;
+pub use route_graph::cook_route_graphs;
 pub use routine::{ACTIVITY_KIND, DEFAULT_PACE, Period, Plan, Routine, activity_kind};
 pub use savefile::{
     BuildInfo, CONTAINER_VERSION, Header, Listing, MAGIC, SaveError, SaveFile, SaveKind, SavedMod,

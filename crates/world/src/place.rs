@@ -28,7 +28,7 @@ pub type IdFn = Arc<dyn Fn(&str, &str) -> u64 + Send + Sync>;
 
 /// What the cooker knows about assets and entries: the local bounding boxes of an asset and
 /// of an entity defined by an entry, such as a character or item, where unknown ones count
-/// as a point; and which assets' files have a collision sub-asset.
+/// as a point; which assets' files have a collision sub-asset; and those sub-assets as cooked.
 pub trait BoundsSource: Send + Sync {
     /// An asset's local box, by logical path.
     fn asset(&self, path: &str) -> Option<Aabb>;
@@ -38,6 +38,11 @@ pub trait BoundsSource: Send + Sync {
     /// has (ENG-PHYS, Collision shapes).
     fn has_collision(&self, _path: &str) -> bool {
         false
+    }
+    /// The cooked collision sub-asset of the file of the asset at `path`, which the route
+    /// graph is cooked from (ENG-PHYS, Route graph); `None` if the file has none.
+    fn collision(&self, _path: &str) -> Option<Arc<mudwright_physics::CollisionAsset>> {
+        None
     }
 }
 

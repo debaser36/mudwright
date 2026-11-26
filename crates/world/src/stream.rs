@@ -241,7 +241,7 @@ fn vec3(v: Option<&Value>) -> Option<Vec3> {
 }
 
 /// The entities of a place entry with their transforms, parents first.
-fn placed_entities(entry: &Checked, defs: &Definitions) -> Vec<Placed> {
+pub(crate) fn placed_entities(entry: &Checked, defs: &Definitions) -> Vec<Placed> {
     let id = &entry.entry.id;
     let Some(ValueKind::Array(items)) = entry.entry.fields.get("entities").map(|v| &v.kind) else {
         return Vec::new();

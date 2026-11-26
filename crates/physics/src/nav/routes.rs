@@ -88,6 +88,36 @@ impl PhysicsWorld {
         }
         Ok(RouteGraph::of(&mesh, &coords, agent.step_height))
     }
+
+    /// The extent, seen from above, of everything tile builds take in: the static colliders
+    /// that characters collide with, water bodies, doorways, and both ends of every navigation
+    /// link, as its lowest and highest corners at height 0; `None` if there is nothing. A
+    /// region's route graph is cooked over it.
+    pub fn nav_extent(&self) -> Option<(Vec3, Vec3)> {
+        let mut rect: Option<[f32; 4]> = None;
+        let mut add = |r: [f32; 4]| rect = Some(rect.map_or(r, |u| super::union(u, r)));
+        for (handle, body) in self.rapier.bodies.iter() {
+            if !self.is_nav_input(handle) {
+                continue;
+            }
+            for c in body
+                .colliders()
+                .iter()
+                .filter_map(|&c| self.rapier.colliders.get(c))
+            {
+                let aabb = c.compute_aabb();
+                add([aabb.mins.x, aabb.mins.z, aabb.maxs.x, aabb.maxs.z]);
+            }
+        }
+        let everywhere = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+        for d in self.navmesh.doors.doorways_in(everywhere) {
+            add(d.rect());
+        }
+        for p in self.navmesh.links.ends() {
+            add([p.x, p.z, p.x, p.z]);
+        }
+        rect.map(|[x0, z0, x1, z1]| (Vec3::new(x0, 0.0, z0), Vec3::new(x1, 0.0, z1)))
+    }
 }
 
 /// Builds every tile on all cores; the tiles come back in coordinate order.

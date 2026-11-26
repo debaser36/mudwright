@@ -1,11 +1,17 @@
 //! Water bodies in the world layer (ENG-PHYS, Water and swimming): the water component that
-//! makes a placed entity one, its check in content, and the shapes it gives the body.
+//! makes a placed entity one, its check in content, the shapes it gives the body, and the
+//! bodies Sync in keeps for water entities.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use mudwright_content::{Value, ValueKind};
 use mudwright_core::math::Vec3;
 use mudwright_core::serial_struct;
-use mudwright_ecs::World;
-use mudwright_physics::{CollisionAsset, Pose, Shape};
+use mudwright_ecs::{Entity, Transform, World};
+use mudwright_physics::{BodyId, CollisionAsset, Owner, PhysicsWorld, Pose, Shape, WaterDesc};
+
+use crate::physics::{CollisionLoads, VolumeShape};
+use crate::stream::Persistent;
 
 /// The water component's registered name.
 pub const WATER_COMPONENT: &str = "water";
@@ -111,6 +117,118 @@ pub(crate) fn check_water(what: &str, table: &Value) -> Vec<(usize, String)> {
         ));
     }
     out
+}
+
+/// A water entity's body, and the component and transform it was made from; no body if its
+/// shape is invalid.
+pub(crate) struct WaterState {
+    water: Water,
+    written: Transform,
+    body: Option<BodyId>,
+}
+
+/// Whether a body made from `old` still fits `new`: the same shape. A changed surface alone
+/// moves the surface.
+fn same_shape(old: &Water, new: &Water) -> bool {
+    old.shape == new.shape && old.size == new.size && old.asset == new.asset
+}
+
+/// Part of P1: gives each water entity its body once its shape is known, in persistent ID
+/// order, and removes those of water entities that despawned. One whose transform code changed
+/// is placed there, one whose surface changed gets the new surface, as an effect lowering it
+/// does (ENG-PHYS, Water and swimming), and one whose shape or scale changed is made again.
+/// One whose shape is the collision of a model that is still loading gets its body once it is
+/// loaded; one with no valid shape has none, with one warning.
+pub(crate) fn sync_waters(
+    world: &World,
+    physics: &mut PhysicsWorld,
+    waters: &mut BTreeMap<Entity, WaterState>,
+    loads: &CollisionLoads,
+) {
+    let mut wanted: Vec<(u64, Entity, Transform, Water)> = world
+        .query::<(Entity, &Persistent, &Transform, &Water)>()
+        .map(|(e, p, t, w)| (p.0, e, *t, w.clone()))
+        .collect();
+    wanted.sort_unstable_by_key(|(id, ..)| *id);
+    let keep: BTreeSet<Entity> = wanted.iter().map(|(_, e, ..)| *e).collect();
+    waters.retain(|e, s| {
+        let kept = keep.contains(e);
+        if !kept && let Some(body) = s.body {
+            physics.remove_body(body);
+        }
+        kept
+    });
+    for (id, e, t, water) in wanted {
+        if let Some(s) = waters.get_mut(&e)
+            && same_shape(&s.water, &water)
+            && s.written.scale == t.scale
+        {
+            if let Some(body) = s.body {
+                if s.written != t {
+                    physics.set_pose(body, pose_of(&t));
+                }
+                if s.water.surface != water.surface {
+                    physics.set_water_surface(body, water.surface);
+                }
+            }
+            s.water = water;
+            s.written = t;
+            continue;
+        }
+        if let Some(body) = waters.remove(&e).and_then(|s| s.body) {
+            physics.remove_body(body);
+        }
+        let parts = match water.shape.as_str() {
+            "asset" => loads.volume(&water.asset),
+            _ => water
+                .parts(None)
+                .map_or(VolumeShape::Invalid, VolumeShape::Parts),
+        };
+        let body = match parts {
+            VolumeShape::Loading => continue,
+            VolumeShape::Invalid => {
+                log::warn!("the water body {id:#x} has no valid shape; it holds no water");
+                None
+            }
+            VolumeShape::Parts(parts) => {
+                let desc = WaterDesc {
+                    pose: pose_of(&t),
+                    parts,
+                    scale: t.scale,
+                    surface: water.surface,
+                    owner: Owner::Entity(e.to_bits()),
+                };
+                match physics.add_water(desc) {
+                    Ok(body) => Some(body),
+                    Err(err) => {
+                        log::warn!("the water body {id:#x} holds no water: {err}");
+                        None
+                    }
+                }
+            }
+        };
+        waters.insert(
+            e,
+            WaterState {
+                water,
+                written: t,
+                body,
+            },
+        );
+    }
+}
+
+impl WaterState {
+    pub(crate) fn body(&self) -> Option<BodyId> {
+        self.body
+    }
+}
+
+fn pose_of(t: &Transform) -> Pose {
+    Pose {
+        position: t.translation,
+        rotation: t.rotation,
+    }
 }
 
 #[cfg(test)]

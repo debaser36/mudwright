@@ -21,6 +21,8 @@ use crate::bounds::Aabb;
 use crate::door::Door;
 use crate::models::{MODEL_PRIORITY, ModelAsset};
 use crate::stream::{Persistent, Streaming};
+use crate::trigger::Trigger;
+use crate::water::Water;
 
 /// Marks an item entity, which is a loose object while it has world presence. Transient; the
 /// world layer gives it when the entity spawns.
@@ -52,11 +54,63 @@ pub struct BodyCollision {
     pub parts: Arc<[(Pose, Shape)]>,
 }
 
-/// The collision assets loose objects use, and those that failed.
+/// A body's shapes, each placed in the body's space.
+type Parts = Arc<[(Pose, Shape)]>;
+
+/// The collision assets loose objects, doors, platforms, static entities, and volumes use,
+/// the volume parts of those volumes use that are loaded, and the assets that failed.
 #[derive(Default)]
 pub(crate) struct CollisionLoads {
     handles: BTreeMap<AssetId, OwningHandle>,
     failed: BTreeSet<AssetId>,
+    /// Each loaded collision asset of a trigger's or water body's `asset` shape, with its
+    /// volume parts; `None` if it has no shape with an inside (ENG-PHYS-065).
+    volumes: BTreeMap<AssetId, Option<Parts>>,
+}
+
+/// The shape of a trigger or water body whose shape is a model's collision.
+pub(crate) enum VolumeShape {
+    /// The collision asset is still loading.
+    Loading,
+    /// It has no valid shape: the asset failed, or has no shape with an inside.
+    Invalid,
+    /// Its parts.
+    Parts(Vec<(Pose, Shape)>),
+}
+
+impl CollisionLoads {
+    /// The shape the collision of `model`'s file gives a trigger or water body.
+    pub(crate) fn volume(&self, model: &str) -> VolumeShape {
+        let Some(r) = volume_ref(model) else {
+            return VolumeShape::Invalid;
+        };
+        let id = r.id();
+        match self.volumes.get(&id) {
+            Some(Some(parts)) => VolumeShape::Parts(parts.to_vec()),
+            Some(None) => VolumeShape::Invalid,
+            None if self.failed.contains(&id) => VolumeShape::Invalid,
+            None => VolumeShape::Loading,
+        }
+    }
+}
+
+/// The collision sub-asset of the file of `model`, as a trigger's or water body's `asset`
+/// names it.
+fn volume_ref(model: &str) -> Option<AssetRef> {
+    collision_of(&AssetRef::parse(model).ok()?)
+}
+
+/// The models whose collision gives the shape of a trigger or water body.
+fn volume_models(world: &World) -> BTreeSet<String> {
+    let triggers = world
+        .query::<(Entity, &Trigger)>()
+        .filter(|(_, t)| t.shape == "asset")
+        .map(|(_, t)| t.asset.clone());
+    let waters = world
+        .query::<(Entity, &Water)>()
+        .filter(|(_, w)| w.shape == "asset")
+        .map(|(_, w)| w.asset.clone());
+    triggers.chain(waters).collect()
 }
 
 /// Registers the loose object components.
@@ -89,10 +143,12 @@ fn collision_of(mesh: &AssetRef) -> Option<AssetRef> {
     AssetRef::parse(&format!("{}#{COLLISION_SUB_ASSET}", mesh.path())).ok()
 }
 
-/// Step 2's part of loose objects, doors, moving platforms, and static entities: requests the
-/// collision asset of each loose object with world presence, and each of the others, that has
-/// none yet, attaches it once loaded, and releases the assets that none of them uses any more.
-/// A collision asset that fails leaves its users without a body, with one warning.
+/// Step 2's part of loose objects, doors, moving platforms, static entities, and volumes:
+/// requests the collision asset of each loose object with world presence, and each of the
+/// others, that has none yet, attaches it once loaded, keeps the volume parts of the collision
+/// that gives a trigger's or water body's `asset` shape, and releases the assets that none of
+/// them uses any more. A collision asset that fails leaves its users without a body, with one
+/// warning.
 pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mut Assets) {
     let Some(mut loads) = world
         .try_resource_mut::<Physics>()
@@ -143,7 +199,45 @@ pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mu
             }
         }
     }
+    for model in volume_models(world) {
+        let Some(r) = volume_ref(&model) else {
+            continue;
+        };
+        let id = r.id();
+        used.insert(id);
+        if loads.volumes.contains_key(&id) || loads.failed.contains(&id) {
+            continue;
+        }
+        loads
+            .handles
+            .entry(id)
+            .or_insert_with(|| assets.request(&r, MODEL_PRIORITY));
+        match assets.state(id) {
+            AssetState::Loading => {}
+            AssetState::Ready => {
+                let value = assets.value(id);
+                match value
+                    .as_ref()
+                    .and_then(|v| v.downcast_ref::<CollisionAsset>())
+                {
+                    Some(asset) => {
+                        let parts = asset.volume_parts().map(Arc::from);
+                        loads.volumes.insert(id, parts);
+                    }
+                    None => {
+                        log::warn!("`{r}` isn't a collision asset; its volumes have no shape");
+                        loads.failed.insert(id);
+                    }
+                }
+            }
+            AssetState::Failed(err) => {
+                log::warn!("`{r}` failed, so its triggers and water bodies have no shape: {err}");
+                loads.failed.insert(id);
+            }
+        }
+    }
     loads.handles.retain(|id, _| used.contains(id));
+    loads.volumes.retain(|id, _| used.contains(id));
     if let Some(mut p) = world.try_resource_mut::<Physics>() {
         p.loads = loads;
     }

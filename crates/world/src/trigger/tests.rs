@@ -1,7 +1,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use mudwright_assets::AssetId;
+use mudwright_assets::{AssetId, CookedAsset};
 use mudwright_content::{Names, Scope, compile_effect, parse_effect};
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder};
 use mudwright_physics::{Layers, MovementIntent};
@@ -13,7 +13,9 @@ use crate::effects::{
 };
 use crate::ids::placed_id;
 use crate::npc::{FullySimulated, Inert, Npc};
-use crate::physics::register_physics;
+use crate::physics::scenery_tests::{model, pump, shape};
+use crate::physics::{load_body_collision, register_physics};
+use crate::place::NoBounds;
 use crate::state::{WorldState, capture, decode_body, encode_body, install, schema_of};
 use crate::testkit::*;
 
@@ -103,28 +105,33 @@ struct Sim {
 
 impl Sim {
     fn new(content: &str) -> Self {
-        Self::build(content, None)
+        Self::build(content, None, None)
     }
 
-    fn build(content: &str, state: Option<&WorldState>) -> Self {
+    /// A world as [`Self::new`] whose package also holds `models`, with physics' own
+    /// collision kind.
+    fn with_models(content: &str, models: Vec<CookedAsset>) -> Self {
+        Self::build(content, None, Some(models))
+    }
+
+    fn build(content: &str, state: Option<&WorldState>, models: Option<Vec<CookedAsset>>) -> Self {
         let (logic, fns) = logic();
         let fns = Rc::new(fns);
         let mut b = ScheduleBuilder::new();
         let shared = fns.clone();
-        let mut f = Fixture::build(
-            content,
-            |w| {
-                w.register_serial::<QuestKey>("quest_key");
-                install_effects(w, &mut b);
-                let mut p = PhysicsWorld::new(Layers::new(), TICK);
-                floor(&mut p);
-                register_physics(w, &mut b, p);
-                w.insert_resource(SharedLogic(shared));
-                w.insert_resource(Fired::default());
-            },
-            &logic,
-            None,
-        );
+        let register = |w: &mut World| {
+            w.register_serial::<QuestKey>("quest_key");
+            install_effects(w, &mut b);
+            let mut p = PhysicsWorld::new(Layers::new(), TICK);
+            floor(&mut p);
+            register_physics(w, &mut b, p);
+            w.insert_resource(SharedLogic(shared));
+            w.insert_resource(Fired::default());
+        };
+        let mut f = match models {
+            Some(models) => Fixture::physical_full(content, register, &logic, models, &NoBounds),
+            None => Fixture::build(content, register, &logic, None),
+        };
         let schedule = b.build(&mut f.world);
         if let Some(state) = state {
             let table = f.tables["vale"].clone();
@@ -236,7 +243,7 @@ impl Sim {
         let schema = schema_of(&self.f.world);
         let state = capture(&self.f.world, &self.f.streaming, "vale", PLAYER + 1);
         let decoded = decode_body(&encode_body(&state, &schema).unwrap(), &schema).unwrap();
-        Self::build(content, Some(&decoded))
+        Self::build(content, Some(&decoded), None)
     }
 }
 
@@ -257,6 +264,38 @@ fn walking_through_a_trigger_runs_enter_once_and_exit_once_for_what_it_counts() 
     s.ticks(30);
     assert!(s.f.world.get::<Transform>(n).unwrap().translation.x > 3.0);
     assert_eq!(s.fired(), []);
+}
+
+// req: ENG-PHYS-020
+#[test]
+fn a_trigger_shaped_by_a_model_s_collision_runs_enter_once_and_exit_once() {
+    // The arch's collision: a 2 × 4 × 2 m box, as the gate's.
+    let arch = shape(
+        Pose::IDENTITY,
+        Shape::Box {
+            half_extents: Vec3::new(1.0, 2.0, 1.0),
+        },
+    );
+    let gate = "{ id = \"gate\", position = [0, 1, 0], components = { trigger = { shape = \"asset\", asset = \"models/arch\", enter = ['log(other, 1)'], exit = ['log(other, 2)'] } } }";
+    let mut s = Sim::with_models(&yard(&[gate.to_owned()]), model("models/arch", arch).into());
+    let g = s.live("gate");
+    // No sensor until the arch's collision is loaded.
+    s.tick();
+    assert!(!s.f.world.resource::<Physics>().triggers.contains_key(&g));
+    for _ in 0..2 {
+        load_body_collision(&mut s.f.world, &s.f.streaming, &mut s.f.assets);
+        pump(&mut s.f);
+    }
+    s.tick();
+    let physics = s.f.world.resource::<Physics>();
+    assert!(physics.triggers[&g].body.is_some());
+    drop(physics);
+    let p = s.player(-5.0);
+    s.ticks(5);
+    s.walk(p, 1.0, 150);
+    assert!(s.f.world.get::<Transform>(p).unwrap().translation.x > 3.0);
+    s.ticks(30);
+    assert_eq!(s.fired(), [(PLAYER, 1), (PLAYER, 2)]);
 }
 
 // req: ENG-PHYS-043

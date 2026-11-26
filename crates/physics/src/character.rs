@@ -194,6 +194,10 @@ impl Character {
         self.held
     }
 
+    pub(crate) fn is_swimming(&self) -> bool {
+        self.state.mode == MovementMode::Swimming
+    }
+
     /// The body it stands on, while grounded.
     pub(crate) fn stands_on(&self) -> Option<rp::RigidBodyHandle> {
         let ground = self.state.ground.as_ref()?;

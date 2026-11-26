@@ -31,6 +31,11 @@ pub(in crate::nav) const CLEARANCE: f32 = 0.1;
 /// back, in meters.
 const STRAY: f32 = 0.5;
 
+/// How far from the nearest navmesh point, seen from above, a swimming character is off the
+/// navmesh, in meters: it swims straight there before it plans a path (ENG-PHYS, Deep water).
+/// A path is followed from up to 1 m away, so the last part out of the water is the path's.
+const OFF_NAVMESH: f32 = 0.25;
+
 /// How far a target with no navmesh point nearby is looked for, along each axis: a target on
 /// a tile that isn't built yet leads to the built navmesh nearest it.
 const FAR_EXTENTS: [f32; 3] = [TILE_SIZE, 8.0, TILE_SIZE];
@@ -55,7 +60,8 @@ const AVOIDANCE: recast::Avoidance = recast::Avoidance {
 pub enum NavState {
     /// Its path waits to be planned.
     Planning,
-    /// Walking its path.
+    /// Walking its path, or swimming straight to the nearest navmesh point first, from deep
+    /// water off the navmesh (ENG-PHYS, Deep water).
     Walking,
     /// At the end of a path that doesn't reach the target, or with no path: waiting for a
     /// tile, or for a way to open (ENG-SIM-033).
@@ -133,6 +139,9 @@ struct Agent {
     path: Option<Path>,
     /// The link it crosses, handed over by the crowd: its plans wait until the crossing ends.
     crossing: Option<LinkCrossing>,
+    /// Swimming off the navmesh: the velocity that takes it to the nearest navmesh point. Its
+    /// plans wait until it is there.
+    ashore: Option<Vec3>,
     velocity: Vec3,
     plans: u32,
     detours: u32,
@@ -161,6 +170,7 @@ impl Agent {
         }
         self.target?;
         Some(match &self.path {
+            _ if self.ashore.is_some() => NavState::Walking,
             _ if self.queued => NavState::Planning,
             Some(p) => p.state,
             None => NavState::Planning,
@@ -225,13 +235,15 @@ impl PhysicsWorld {
             .then_some(agent.velocity)
     }
 
-    /// P2's path planning and crowd update. Paths through tiles that changed are planned
-    /// again, and so are incomplete ones whose awaited tile arrived. At most
-    /// [`PLANS_PER_TICK`] queued paths are planned, in persistent-ID order, except those of
-    /// characters crossing a link. Blocked characters are resolved, and then the crowd steers
-    /// each walking character along its path around the others, in persistent-ID order, and
-    /// [`Self::nav_velocity`] gives the result. A character that reaches the start of a link
-    /// on its path crosses it from then on ([`Self::nav_link_crossing`]).
+    /// P2's path planning and crowd update. A navigating character swimming off the navmesh
+    /// swims straight to the nearest navmesh point, and its path is planned from there. Paths
+    /// through tiles that changed are planned again, and so are incomplete ones whose awaited
+    /// tile arrived. At most [`PLANS_PER_TICK`] queued paths are planned, in persistent-ID
+    /// order, except those of characters crossing a link or swimming to the navmesh. Blocked
+    /// characters are resolved, and then the crowd steers each walking character along its
+    /// path around the others, in persistent-ID order, and [`Self::nav_velocity`] gives the
+    /// result. A character that reaches the start of a link on its path crosses it from then
+    /// on ([`Self::nav_link_crossing`]).
     pub fn navigate(&mut self) {
         let tick = self.tick_length();
         let mut order: Vec<_> = self
@@ -285,6 +297,41 @@ impl PhysicsWorld {
                 agent.queued = true;
             }
         }
+        // A navigating character swimming off the navmesh, as one knocked into deep water,
+        // swims straight to the navmesh point nearest it, and plans its path from there.
+        for &h in &order {
+            let (Some(agent), Some(c), Some(body)) = (
+                crowd.agents.get_mut(&h),
+                self.characters.get(&h),
+                self.rapier.bodies.get(h),
+            ) else {
+                continue;
+            };
+            let at = vec3(body.translation());
+            let shore = if agent.aim().is_some() && agent.crossing.is_none() && c.is_swimming() {
+                mesh.nearest_point(at.to_array(), FAR_EXTENTS)
+                    .map(Vec3::from_array)
+                    .filter(|&p| flat_distance(at, p) > OFF_NAVMESH)
+            } else {
+                None
+            };
+            match (agent.ashore.is_some(), shore) {
+                (false, Some(_)) => {
+                    agent.queued = false;
+                    if agent.path.take().is_some()
+                        && let Some(slot) = agent.slot
+                    {
+                        mesh.clear_path(slot);
+                    }
+                }
+                (true, None) => agent.queued = agent.aim().is_some(),
+                _ => {}
+            }
+            agent.ashore = shore.map(|p| {
+                let way = Vec3::new(p.x - at.x, 0.0, p.z - at.z);
+                way.normalize_or_zero() * c.settings().swimming_speed
+            });
+        }
         // Plans, at most PLANS_PER_TICK, in persistent-ID order.
         let mut planned = 0;
         for &h in &order {
@@ -294,9 +341,13 @@ impl PhysicsWorld {
             let Some(agent) = crowd.agents.get_mut(&h) else {
                 continue;
             };
-            let (Some(slot), Some(target), true, None) =
-                (agent.slot, agent.aim(), agent.queued, agent.crossing)
-            else {
+            let (Some(slot), Some(target), true, None, None) = (
+                agent.slot,
+                agent.aim(),
+                agent.queued,
+                agent.crossing,
+                agent.ashore,
+            ) else {
                 continue;
             };
             let Some(start) = self.rapier.bodies.get(h).map(|b| vec3(b.translation())) else {
@@ -395,11 +446,13 @@ impl PhysicsWorld {
             let Some(agent) = crowd.agents.get_mut(&h) else {
                 continue;
             };
-            agent.velocity = if walks {
-                let v = Vec3::from_array(mesh.agent_velocity(slot));
-                Vec3::new(v.x, 0.0, v.z)
-            } else {
-                Vec3::ZERO
+            agent.velocity = match agent.ashore {
+                Some(swim) => swim,
+                None if walks => {
+                    let v = Vec3::from_array(mesh.agent_velocity(slot));
+                    Vec3::new(v.x, 0.0, v.z)
+                }
+                None => Vec3::ZERO,
             };
             // Handed to a link: its movement takes over. A link that is gone, while its tile
             // waits to be built again, leads nowhere, so the path is planned again.

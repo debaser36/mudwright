@@ -241,6 +241,37 @@ fn scenery_collision(fields: &Value, source: &dyn BoundsSource) -> Vec<String> {
         .collect()
 }
 
+/// The collision sub-assets that give the shapes of a place entry's triggers and water
+/// bodies of shape `asset`, so the area's load group loads them too and they have their
+/// bodies once the area spawns.
+fn volume_collision(fields: &Value, source: &dyn BoundsSource) -> Vec<String> {
+    let Some(ValueKind::Array(items)) = fields.get("entities").map(|v| &v.kind) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for components in items.iter().filter_map(|item| item.get("components")) {
+        for component in [
+            crate::trigger::TRIGGER_COMPONENT,
+            crate::water::WATER_COMPONENT,
+        ] {
+            let Some(table) = components.get(component) else {
+                continue;
+            };
+            if table.get("shape").and_then(Value::as_str) != Some("asset") {
+                continue;
+            }
+            let Some(path) = table.get("asset").and_then(Value::as_str) else {
+                continue;
+            };
+            if source.has_collision(path) {
+                let file = path.split_once('#').map_or(path, |(file, _)| file);
+                out.push(format!("{file}#{}", mudwright_physics::COLLISION_SUB_ASSET));
+            }
+        }
+    }
+    out
+}
+
 /// The area tables of every region, from validated place entries, with the default clock
 /// and straight routes for the routines.
 pub fn area_tables<'a>(
@@ -327,6 +358,7 @@ fn area_tables_plain<'a>(
         let mut assets = BTreeSet::new();
         collect_assets(&e.fields, &mut assets);
         assets.extend(scenery_collision(&e.fields, source));
+        assets.extend(volume_collision(&e.fields, source));
 
         let condition = c
             .conditions

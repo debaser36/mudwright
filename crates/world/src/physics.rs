@@ -28,18 +28,23 @@ mod saved;
 mod scenery;
 mod statics;
 
-pub(crate) use loose::waits_for_body;
 pub use loose::{BodyCollision, DynamicBody, LooseObject, Mass, load_body_collision};
+pub(crate) use loose::{CollisionLoads, VolumeShape, waits_for_body};
 pub use navigation::{NAVIGATION, NAVIGATION_RADIUS_BEYOND_FULL, NavTarget, step_navigation};
 pub use saved::{CharacterMotion, MovingPlatform, PlatformCrushed, Velocity};
 pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
 pub(crate) use scenery::{ColliderSlice, SceneryColliders};
 pub use statics::StaticBody;
 
-/// P1: creates and removes character capsules, loose object bodies, trigger sensors, and the
-/// bodies of doors, platforms, and static entities, copies transforms that code changed, holds
-/// the loose objects and the characters other than the player that stand in an area that isn't
-/// loaded, applies door requests, and moves platforms toward their targets.
+/// The test helpers for collision assets and scenery, for the tests of other modules.
+#[cfg(test)]
+pub(crate) use scenery::tests as scenery_tests;
+
+/// P1: creates and removes character capsules, loose object bodies, trigger sensors, water
+/// bodies, and the bodies of doors, platforms, and static entities, copies transforms that
+/// code changed, holds the loose objects and the characters other than the player that stand
+/// in an area that isn't loaded, applies door requests, and moves platforms toward their
+/// targets.
 pub const SYNC_IN: &str = "physics_sync_in";
 /// P3: each character controller moves its capsule by the character's movement intent.
 pub const CHARACTERS: &str = "physics_characters";
@@ -78,8 +83,9 @@ pub struct Physics {
     pub world: PhysicsWorld,
     characters: BTreeMap<Entity, Synced>,
     loose: BTreeMap<Entity, loose::LooseBody>,
-    loads: loose::CollisionLoads,
+    pub(crate) loads: loose::CollisionLoads,
     pub(crate) triggers: BTreeMap<Entity, crate::trigger::TriggerState>,
+    waters: BTreeMap<Entity, crate::water::WaterState>,
     pub(crate) doors: BTreeMap<Entity, crate::door::DoorBody>,
     platforms: BTreeMap<Entity, saved::PlatformBody>,
     pub(crate) scenery: SceneryColliders,
@@ -105,6 +111,7 @@ impl Physics {
             loose: BTreeMap::new(),
             loads: loose::CollisionLoads::default(),
             triggers: BTreeMap::new(),
+            waters: BTreeMap::new(),
             doors: BTreeMap::new(),
             platforms: BTreeMap::new(),
             scenery: SceneryColliders::default(),
@@ -129,6 +136,13 @@ impl Physics {
         self.doors
             .get(&entity)
             .and_then(crate::door::DoorBody::body)
+    }
+
+    /// The body of a water entity, if it has one.
+    pub fn water_body(&self, entity: Entity) -> Option<BodyId> {
+        self.waters
+            .get(&entity)
+            .and_then(crate::water::WaterState::body)
     }
 
     /// The kinematic body of a moving platform, if it has one.
@@ -351,7 +365,18 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
     }
     statics::sync_statics(world, physics);
     let bodiless = loose::sync_loose(world, physics, &unloaded);
-    crate::trigger::sync_triggers(world, &mut physics.world, &mut physics.triggers);
+    crate::trigger::sync_triggers(
+        world,
+        &mut physics.world,
+        &mut physics.triggers,
+        &physics.loads,
+    );
+    crate::water::sync_waters(
+        world,
+        &mut physics.world,
+        &mut physics.waters,
+        &physics.loads,
+    );
     crate::door::sync_doors(world, cx, physics);
     crate::nav_link::sync_links(world, physics);
     saved::sync_platforms(world, physics);

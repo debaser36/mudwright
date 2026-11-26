@@ -1,10 +1,12 @@
 use mudwright_core::math::Vec3;
 
-use crate::nav::tests::{TICK, block, ground, water, world};
+use crate::nav::tests::{
+    SHORE_EAST, SHORE_WEST, TICK, block, ground, lake_and_water, water, world,
+};
 use crate::{
     ARRIVAL_DISTANCE, BodyDesc, BodyId, BodyKind, CharacterDesc, CharacterSettings, Layer,
-    MovementIntent, NavAgent, NavState, Owner, PLANS_PER_TICK, PhysicsWorld, Pose, Shape,
-    TILE_SIZE, TileCoord,
+    MovementIntent, MovementMode, NavAgent, NavState, Owner, PLANS_PER_TICK, PhysicsWorld, Pose,
+    Shape, TILE_SIZE, TileCoord,
 };
 
 /// Ticks in a second.
@@ -388,4 +390,78 @@ fn an_npc_with_no_way_to_its_marker_waits_at_the_reachable_point_closest_to_it()
     assert!(east < 14.0, "passed the wall: {east}");
     let p = at(&w, id);
     assert!(flat(p, Vec3::new(14.0, 0.0, 12.0)) <= 2.0, "waits at {p}");
+}
+
+/// Runs `step` until the character arrives at its target, at most `seconds`; whether it did.
+fn walk_to_target(w: &mut PhysicsWorld, id: BodyId, seconds: usize) -> bool {
+    for _ in 0..seconds * SECOND {
+        if w.nav_state(id) == Some(NavState::Arrived) {
+            return true;
+        }
+        step(w);
+    }
+    false
+}
+
+fn swims(w: &PhysicsWorld, id: BodyId) -> bool {
+    w.character(id).unwrap().mode == MovementMode::Swimming
+}
+
+// req: ENG-PHYS-028
+#[test]
+fn an_npc_with_a_target_across_a_lake_walks_over_the_bridge() {
+    let (mut w, _) = lake_and_water(1.5);
+    build(&mut w, &[tile(0, 0)]);
+    let id = npc(&mut w, 10, SHORE_WEST);
+    w.set_nav_target(id, Some(SHORE_EAST));
+    let mut ticks = 0;
+    while w.nav_state(id) != Some(NavState::Arrived) {
+        step(&mut w);
+        ticks += 1;
+        assert!(ticks < 120 * SECOND, "never arrived");
+        let p = at(&w, id);
+        assert!(!swims(&w, id), "tick {ticks}: swims at {p}");
+        // Over the lake's footprint, x 10–16, only on the bridge, z 18–20.
+        if p.x > 10.0 && p.x < 16.0 {
+            assert!(p.z > 18.0 && p.z < 20.0, "tick {ticks}: in the lake at {p}");
+        }
+    }
+    assert!(flat(at(&w, id), SHORE_EAST) <= ARRIVAL_DISTANCE);
+}
+
+// req: ENG-PHYS-028
+#[test]
+fn an_npc_placed_in_deep_water_swims_to_the_nearest_navmesh_point() {
+    let (mut w, _) = lake_and_water(1.5);
+    build(&mut w, &[tile(0, 0)]);
+    // 1.5 m from the western shore, 4.5 m from the eastern one.
+    let start = Vec3::new(11.5, 0.0, 5.0);
+    let shore = w
+        .nearest_navmesh_point(start + Vec3::Y * 0.5, Vec3::new(10.0, 4.0, 10.0))
+        .unwrap();
+    let id = npc(&mut w, 10, start);
+    w.set_nav_target(id, Some(SHORE_EAST));
+    assert!(swims(&w, id));
+    let mut ticks = 0;
+    while swims(&w, id) {
+        step(&mut w);
+        ticks += 1;
+        assert!(ticks < 10 * SECOND, "still swimming");
+        let p = at(&w, id);
+        assert_eq!(w.nav_state(id), Some(NavState::Walking), "tick {ticks}");
+        // Straight toward the nearest navmesh point, never toward the target.
+        assert!(p.x <= start.x + 1.0e-3, "tick {ticks}: swam east to {p}");
+        assert!(
+            (p.z - start.z).abs() <= 0.25,
+            "tick {ticks}: left the line at {p}"
+        );
+    }
+    let out = at(&w, id);
+    assert!(
+        flat(out, shore) <= 0.5,
+        "left the water at {out}, not at the nearest navmesh point {shore}"
+    );
+    // From there it walks to its target over the bridge.
+    assert!(walk_to_target(&mut w, id, 120));
+    assert!(flat(at(&w, id), SHORE_EAST) <= ARRIVAL_DISTANCE);
 }

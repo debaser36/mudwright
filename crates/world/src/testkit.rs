@@ -188,10 +188,22 @@ impl Fixture {
         extra: Vec<CookedAsset>,
         source: &dyn BoundsSource,
     ) -> Self {
+        Self::physical_full(places, register, &LogicRegistry::new(), extra, source)
+    }
+
+    /// As [`Self::physical`], with content that compiles against the test's query functions
+    /// and effects.
+    pub(crate) fn physical_full(
+        places: &str,
+        register: impl FnOnce(&mut World),
+        logic: &LogicRegistry,
+        extra: Vec<CookedAsset>,
+        source: &dyn BoundsSource,
+    ) -> Self {
         Self::build_with(
             places,
             register,
-            &LogicRegistry::new(),
+            logic,
             Setup {
                 extra,
                 rendered: false,

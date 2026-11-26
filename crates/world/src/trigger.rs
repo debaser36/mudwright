@@ -14,13 +14,15 @@ use mudwright_core::math::Vec3;
 use mudwright_core::serial::Serial;
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Context, Entity, Transform, Without, World};
-use mudwright_physics::{BodyDesc, BodyId, BodyKind, Layer, Owner, PhysicsWorld, Pose, Shape};
+use mudwright_physics::{
+    BodyDesc, BodyId, BodyKind, DEFAULT_MASS, Layer, Owner, PhysicsWorld, Pose, Shape,
+};
 
 use crate::access::{id_of, remove, write};
 use crate::effects::{
     Effect, EffectCx, LogicFns, SharedLogic, WorldEnv, content_effects_bound, queue_effect,
 };
-use crate::physics::{Physics, Player};
+use crate::physics::{CollisionLoads, Physics, Player, VolumeShape};
 use crate::stream::Persistent;
 
 /// The trigger component's registered name.
@@ -206,8 +208,9 @@ pub(crate) fn check_trigger(what: &str, table: &Value) -> Vec<(usize, String)> {
     out
 }
 
-/// The physics shape of a trigger; `None` if its shape is unknown or empty.
-fn shape_of(t: &Trigger) -> Option<Shape> {
+/// The physics shape of a trigger: its primitive, or the volume parts of its model's
+/// collision once that is loaded.
+fn shape_of(t: &Trigger, loads: &CollisionLoads) -> VolumeShape {
     let shape = match t.shape.as_str() {
         "box" if t.size.min_element() > 0.0 => Shape::Box {
             half_extents: t.size * 0.5,
@@ -217,9 +220,10 @@ fn shape_of(t: &Trigger) -> Option<Shape> {
             half_height: (t.height * 0.5 - t.radius).max(0.0),
             radius: t.radius,
         },
-        _ => return None,
+        "asset" => return loads.volume(&t.asset),
+        _ => return VolumeShape::Invalid,
     };
-    Some(shape)
+    VolumeShape::Parts(vec![(Pose::IDENTITY, shape)])
 }
 
 /// An entity inside a trigger: its persistent ID, and whether the condition counted it when
@@ -254,11 +258,13 @@ fn pose_of(t: &Transform) -> Pose {
 
 /// Part of P1: adds a sensor for each trigger that spawned or was enabled, moves those whose
 /// transform changed, and removes those of triggers that despawned or were disabled, which
-/// forget who was inside without running anything.
+/// forget who was inside without running anything. A trigger whose shape is the collision of
+/// a model that is still loading spawns once it is loaded.
 pub(crate) fn sync_triggers(
     world: &World,
     physics: &mut PhysicsWorld,
     triggers: &mut BTreeMap<Entity, TriggerState>,
+    loads: &CollisionLoads,
 ) {
     let mut wanted: Vec<(u64, Entity, Transform)> = world
         .query::<(
@@ -289,21 +295,26 @@ pub(crate) fn sync_triggers(
             }
             continue;
         }
-        let shape = world.get::<Trigger>(e).and_then(|tr| shape_of(&tr));
+        let shape = world
+            .get::<Trigger>(e)
+            .map_or(VolumeShape::Invalid, |tr| shape_of(&tr, loads));
         let body = match shape {
-            None => {
+            // Its model's collision is still loading: it spawns once that is loaded.
+            VolumeShape::Loading => continue,
+            VolumeShape::Invalid => {
                 log::warn!("the trigger {id:#x} has no valid shape; it detects nothing");
                 None
             }
-            Some(shape) => {
-                let mut desc = BodyDesc::new(
-                    BodyKind::Static,
-                    pose_of(&t),
-                    shape,
-                    Layer::TRIGGER,
-                    Owner::Entity(e.to_bits()),
-                );
-                desc.scale = t.scale;
+            VolumeShape::Parts(parts) => {
+                let desc = BodyDesc {
+                    kind: BodyKind::Static,
+                    pose: pose_of(&t),
+                    parts,
+                    scale: t.scale,
+                    layer: Layer::TRIGGER,
+                    owner: Owner::Entity(e.to_bits()),
+                    mass: DEFAULT_MASS,
+                };
                 match physics.add_body(desc) {
                     Ok(body) => Some(body),
                     Err(err) => {

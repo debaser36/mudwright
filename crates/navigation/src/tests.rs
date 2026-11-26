@@ -337,3 +337,61 @@ fn the_crowd_hands_an_agent_at_a_link_s_start_to_the_link_and_takes_it_back_at_t
     let end = walk(&mut nav, slot, crossing.to, |_, at| flat(at, BOTTOM) < 0.2);
     assert!(end[0] > 39.0);
 }
+
+#[test]
+fn a_tile_graph_holds_every_polygon_and_link_with_the_portals_between_them() {
+    let nav = ledge(Some(drop_link(false)));
+    assert_eq!(nav.tile_graph(5, 5), TileGraph::default());
+    let (a, b) = (nav.tile_graph(0, 0), nav.tile_graph(1, 0));
+    let polys: Vec<&GraphPoly> = a.polys.iter().chain(&b.polys).collect();
+    let edges: Vec<&GraphEdge> = a.edges.iter().chain(&b.edges).collect();
+    // The link is a polygon of the tile it starts in, its two corners its ends.
+    let links: Vec<&&GraphPoly> = polys.iter().filter(|p| p.link).collect();
+    assert_eq!(links.len(), 1);
+    let link = links[0];
+    assert!(a.polys.contains(link));
+    assert_eq!(link.verts.len(), 2);
+    assert!((link.verts[1][0] - 25.5).abs() < 0.5, "{link:?}");
+    // One way: only the ledge leads into the link. The link leads to the polygons at both
+    // its ends, each through the end there.
+    let into: Vec<&&GraphEdge> = edges.iter().filter(|e| e.to == link.poly).collect();
+    assert_eq!(into.len(), 1, "{edges:?}");
+    assert!(
+        into[0].left == into[0].right && into[0].left[1] > 2.5,
+        "{into:?}"
+    );
+    let out: Vec<&&GraphEdge> = edges.iter().filter(|e| e.from == link.poly).collect();
+    assert_eq!(out.len(), 2, "{edges:?}");
+    let down = out.iter().find(|e| e.to != into[0].from).unwrap();
+    assert!(down.left == down.right && down.left[1] < 0.5, "{down:?}");
+    // Every other edge's portal is a stretch of a polygon edge, and its neighbor links back.
+    for e in edges
+        .iter()
+        .filter(|e| e.from != link.poly && e.to != link.poly)
+    {
+        assert_ne!(e.left, e.right, "{e:?}");
+        assert!(
+            edges
+                .iter()
+                .any(|back| back.from == e.to && back.to == e.from),
+            "{e:?}"
+        );
+    }
+    // The ground of both tiles meets at their shared edge, x = 25.6.
+    let ground_of = |g: &TileGraph| -> Vec<PolyRef> {
+        g.polys
+            .iter()
+            .filter(|p| !p.link && p.verts.iter().all(|v| v[1] < 0.5))
+            .map(|p| p.poly)
+            .collect()
+    };
+    let (ga, gb) = (ground_of(&a), ground_of(&b));
+    assert!(
+        a.edges.iter().any(|e| ga.contains(&e.from)
+            && gb.contains(&e.to)
+            && (e.left[0] - TILE).abs() < 0.01
+            && (e.right[0] - TILE).abs() < 0.01),
+        "{:?}",
+        a.edges
+    );
+}

@@ -55,11 +55,13 @@ const MAX_CHANGES: usize = 1024;
 mod crowd;
 mod doors;
 mod links;
+mod routes;
 mod tiles;
 
 pub use crowd::{ARRIVAL_DISTANCE, NavState, PLANS_PER_TICK};
 pub use doors::{DOOR_LOOKAHEAD, Doorway};
 pub use links::{LINK_REACH, LinkCrossing, NavLink};
+pub use routes::RouteGraph;
 pub use tiles::{DROP_MARGIN, Invoker, MAX_TILE_JOBS, NAV_SLICE, NavTiles, TileBuild};
 
 /// A navmesh tile's place in the grid of tiles: tile (x, z) covers x × [`TILE_SIZE`] to

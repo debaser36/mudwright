@@ -125,8 +125,8 @@ pub use savefile::{
     SchemaCategory, SchemaEntry, Thumbnail, decode_save, encode_save, read_listing,
 };
 pub use sim::{
-    Derived, Marker, Route, RouteSource, RoutineEntry, SimCook, SimTable, StraightRoutes, derive,
-    derive_on_plan,
+    Derived, Marker, Route, RouteGraphs, RouteSource, RoutineEntry, SimCook, SimTable,
+    StraightRoutes, derive, derive_on_plan,
 };
 pub use slots::{DEFAULT_AUTOSAVES, Playthrough, SaveEntry, SaveStore, Slot, new_playthrough};
 pub use state::{

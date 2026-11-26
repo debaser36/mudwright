@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use mudwright_content::{Checked, Compiled, Value as Content, ValueKind};
 use mudwright_core::math::Vec3;
+use mudwright_physics::RouteGraph;
 
 use crate::area::AreaTable;
 use crate::clock::{Clock, ClockSettings, MS_PER_MINUTE};
@@ -103,17 +104,29 @@ impl Route {
 /// Where routes come from at cook time: the route graph of the physics and movement spec.
 /// The same two points of a region always give the same route.
 pub trait RouteSource {
-    /// The route's points from one marker to another, both included.
-    fn route(&self, region: &str, from: Vec3, to: Vec3) -> Vec<Vec3>;
+    /// The route's points from one marker to another, both included; `None` if no route
+    /// connects them.
+    fn route(&self, region: &str, from: Vec3, to: Vec3) -> Option<Vec<Vec3>>;
 }
 
-/// Routes as straight lines, until a route graph exists.
+/// Routes as straight lines, for content cooked without route graphs.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StraightRoutes;
 
 impl RouteSource for StraightRoutes {
-    fn route(&self, _: &str, from: Vec3, to: Vec3) -> Vec<Vec3> {
-        vec![from, to]
+    fn route(&self, _: &str, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
+        Some(vec![from, to])
+    }
+}
+
+/// Routes from the regions' route graphs, by region entry ID (ENG-PHYS, Route graph). A
+/// region with no graph has no routes.
+#[derive(Debug, Clone, Default)]
+pub struct RouteGraphs(pub BTreeMap<String, Arc<RouteGraph>>);
+
+impl RouteSource for RouteGraphs {
+    fn route(&self, region: &str, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
+        self.0.get(region)?.route(from, to)
     }
 }
 
@@ -226,6 +239,11 @@ pub fn add_routines(
         }
     }
     let mut sim = SimTable::default();
+    // Each marker's `<place>#<name>`; the marker pairs, from and to, that no route connects;
+    // and the routines warned about for a pair, either way.
+    let mut marker_names: BTreeMap<u64, String> = BTreeMap::new();
+    let mut unrouted: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let mut warned: BTreeSet<(String, (u64, u64))> = BTreeSet::new();
     let mut visitors: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     let mut assets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for c in entries.iter().filter(|c| c.entry.kind == PLACE_KIND) {
@@ -248,6 +266,7 @@ pub fn add_routines(
                 for (role, _, v) in t {
                     let (mp, mn) = marker(place, v.as_str().unwrap_or(""));
                     if let Some((position, _)) = placed.get(&(mp.clone(), mn.clone())) {
+                        marker_names.insert(placed_id(&mp, &mn), format!("{mp}#{mn}"));
                         roles.insert(
                             role.clone(),
                             Marker {
@@ -309,12 +328,24 @@ pub fn add_routines(
                         continue;
                     }
                     let route = sim.routes.entry((from.id, to.id)).or_insert_with(|| {
-                        Arc::new(Route::new(cook.routes.route(
-                            region,
-                            from.position,
-                            to.position,
-                        )))
+                        let points = cook.routes.route(region, from.position, to.position);
+                        Arc::new(Route::new(points.unwrap_or_else(|| {
+                            unrouted.insert((from.id, to.id));
+                            vec![from.position, to.position]
+                        })))
                     });
+                    // One warning for each routine and pair, whichever way it is walked.
+                    let pair = (from.id.min(to.id), from.id.max(to.id));
+                    if unrouted.contains(&(from.id, to.id))
+                        && warned.insert((character.to_owned(), pair))
+                    {
+                        let name = |m: &Marker| marker_names.get(&m.id).cloned();
+                        warnings.push(format!(
+                            "the routine of `{character}` walks between the markers `{}` and `{}`, which no route connects; its NPCs walk a straight line between them",
+                            name(from).unwrap_or_default(),
+                            name(to).unwrap_or_default(),
+                        ));
+                    }
                     let route = route.clone();
                     // Whether the walk fits in the period (ENG-SIM-012).
                     let next = plan.periods[(i + 1) % n].at;

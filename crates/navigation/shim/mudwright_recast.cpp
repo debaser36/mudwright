@@ -1142,6 +1142,85 @@ int mw_agent_link(MwNavMesh* nav, int idx, unsigned int* id, float* from, float*
     return 1;
 }
 
+// The route graph's view of the navmesh: each polygon of a tile with its corners, and each of
+// its links to a neighbor with the portal between them, left and right as seen from the
+// polygon, as dtNavMeshQuery's own portal points give them.
+
+typedef void (*MwGraphPoly)(void* ctx, unsigned long long ref, const float* verts, int nverts,
+                            int link);
+typedef void (*MwGraphEdge)(void* ctx, unsigned long long from, unsigned long long to,
+                            const float* left, const float* right);
+
+// The portal from `poly` of `tile` through `link`; false if the neighbor is gone.
+static bool mw_portal(const dtNavMesh* mesh, const dtMeshTile* tile, const dtPoly* poly,
+                      dtPolyRef from, const dtLink& link, float* left, float* right) {
+    const dtMeshTile* to_tile = nullptr;
+    const dtPoly* to_poly = nullptr;
+    if (dtStatusFailed(mesh->getTileAndPolyByRef(link.ref, &to_tile, &to_poly))) {
+        return false;
+    }
+    // A navigation link's polygon is its two ends: the portal is the end at the neighbor.
+    if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION) {
+        dtVcopy(left, &tile->verts[poly->verts[link.edge] * 3]);
+        dtVcopy(right, left);
+        return true;
+    }
+    if (to_poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION) {
+        for (unsigned int k = to_poly->firstLink; k != DT_NULL_LINK; k = to_tile->links[k].next) {
+            const dtLink& back = to_tile->links[k];
+            if (back.ref == from) {
+                dtVcopy(left, &to_tile->verts[to_poly->verts[back.edge] * 3]);
+                dtVcopy(right, left);
+                return true;
+            }
+        }
+        return false;
+    }
+    const float* a = &tile->verts[poly->verts[link.edge] * 3];
+    const float* b = &tile->verts[poly->verts[(link.edge + 1) % poly->vertCount] * 3];
+    // A link to another tile may cover only part of the edge.
+    if (link.side != 0xff && (link.bmin != 0 || link.bmax != 255)) {
+        const float s = 1.0f / 255.0f;
+        dtVlerp(left, a, b, link.bmin * s);
+        dtVlerp(right, a, b, link.bmax * s);
+    } else {
+        dtVcopy(left, a);
+        dtVcopy(right, b);
+    }
+    return true;
+}
+
+// Reports the polygons of the tile at column `x` and row `z`, and their links, blocked or not;
+// 0 if there is no such tile.
+int mw_navmesh_tile_graph(const MwNavMesh* nav, int x, int z, void* ctx, MwGraphPoly on_poly,
+                          MwGraphEdge on_edge) {
+    const dtNavMesh* mesh = nav->mesh;
+    const dtMeshTile* tile = mesh->getTileAt(x, z, 0);
+    if (!tile || !tile->header) {
+        return 0;
+    }
+    const dtPolyRef base = mesh->getPolyRefBase(tile);
+    for (int i = 0; i < tile->header->polyCount; ++i) {
+        const dtPoly* poly = &tile->polys[i];
+        const dtPolyRef ref = base | (dtPolyRef)i;
+        float verts[DT_VERTS_PER_POLYGON * 3];
+        for (int v = 0; v < poly->vertCount; ++v) {
+            dtVcopy(&verts[v * 3], &tile->verts[poly->verts[v] * 3]);
+        }
+        on_poly(ctx, (unsigned long long)ref, verts, poly->vertCount,
+                poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION ? 1 : 0);
+        for (unsigned int l = poly->firstLink; l != DT_NULL_LINK; l = tile->links[l].next) {
+            const dtLink& link = tile->links[l];
+            float left[3];
+            float right[3];
+            if (mw_portal(mesh, tile, poly, ref, link, left, right)) {
+                on_edge(ctx, (unsigned long long)ref, (unsigned long long)link.ref, left, right);
+            }
+        }
+    }
+    return 1;
+}
+
 // Ends the agent's crossing of a link: the crowd steers it along the rest of its path again,
 // from where it stands.
 void mw_agent_link_done(MwNavMesh* nav, int idx) {

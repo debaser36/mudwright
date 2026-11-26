@@ -300,6 +300,89 @@ pub struct Avoidance {
     pub depth: i32,
 }
 
+/// A polygon of a tile, as [`NavMesh::tile_graph`] gives it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct GraphPoly {
+    /// The polygon.
+    pub poly: PolyRef,
+    /// Its corners; a navigation link's are its start and end.
+    pub verts: Vec<[f32; 3]>,
+    /// Whether it is a navigation link.
+    pub link: bool,
+}
+
+/// A link from a polygon to a neighbor it may be crossed to, as [`NavMesh::tile_graph`]
+/// gives it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct GraphEdge {
+    /// The polygon.
+    pub from: PolyRef,
+    /// The neighbor.
+    pub to: PolyRef,
+    /// The left end of the portal between them, as seen from `from`; both ends are a link's
+    /// end where either polygon is a link.
+    pub left: [f32; 3],
+    /// The right end of the portal.
+    pub right: [f32; 3],
+}
+
+/// A tile's polygons and their links.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct TileGraph {
+    /// The polygons, in the tile's order.
+    pub polys: Vec<GraphPoly>,
+    /// The links, by polygon in the tile's order.
+    pub edges: Vec<GraphEdge>,
+}
+
+/// Receives one polygon from mw_navmesh_tile_graph.
+extern "C" fn graph_poly(
+    ctx: *mut std::ffi::c_void,
+    poly: u64,
+    verts: *const std::ffi::c_float,
+    nverts: c_int,
+    link: c_int,
+) {
+    // SAFETY: `ctx` is the `TileGraph` that NavMesh::tile_graph lent the shim for this call,
+    // and `verts` holds `nverts` triples of floats.
+    let (graph, verts) = unsafe {
+        (
+            &mut *ctx.cast::<TileGraph>(),
+            std::slice::from_raw_parts(verts.cast::<[f32; 3]>(), nverts.max(0) as usize),
+        )
+    };
+    graph.polys.push(GraphPoly {
+        poly: PolyRef(poly),
+        verts: verts.to_vec(),
+        link: link != 0,
+    });
+}
+
+/// Receives one link from mw_navmesh_tile_graph.
+extern "C" fn graph_edge(
+    ctx: *mut std::ffi::c_void,
+    from: u64,
+    to: u64,
+    left: *const std::ffi::c_float,
+    right: *const std::ffi::c_float,
+) {
+    // SAFETY: `ctx` is the `TileGraph` that NavMesh::tile_graph lent the shim for this call,
+    // and `left` and `right` are three floats each.
+    let (graph, left, right) = unsafe {
+        (
+            &mut *ctx.cast::<TileGraph>(),
+            *left.cast::<[f32; 3]>(),
+            *right.cast::<[f32; 3]>(),
+        )
+    };
+    graph.edges.push(GraphEdge {
+        from: PolyRef(from),
+        to: PolyRef(to),
+        left,
+        right,
+    });
+}
+
 /// The most polygons a path crosses; a longer one ends at the last of them, incomplete.
 pub const MAX_PATH_POLYS: usize = 4096;
 
@@ -441,6 +524,26 @@ impl NavMesh {
             points,
             complete: complete != 0,
         })
+    }
+
+    /// The polygons of the tile at column `x` and row `z` and their links to neighbors,
+    /// blocked or not; empty if there is no such tile. A link to a tile not in the navmesh
+    /// isn't there.
+    pub fn tile_graph(&self, x: i32, z: i32) -> TileGraph {
+        let mut graph = TileGraph::default();
+        // SAFETY: the navmesh is live, and reading a tile only reads it. `graph` outlives the
+        // call, and the callbacks below are the only users of the context pointer.
+        unsafe {
+            ffi::mw_navmesh_tile_graph(
+                self.ptr.as_ptr(),
+                x,
+                z,
+                (&raw mut graph).cast(),
+                graph_poly,
+                graph_edge,
+            );
+        }
+        graph
     }
 
     /// Adds a crowd agent whose avoidance keeps others `radius` from its center, with a
@@ -880,6 +983,14 @@ mod ffi {
             to: *mut c_float,
         ) -> c_int;
         pub fn mw_agent_link_done(nav: *mut MwNavMesh, idx: c_int);
+        pub fn mw_navmesh_tile_graph(
+            nav: *const MwNavMesh,
+            x: c_int,
+            z: c_int,
+            ctx: *mut std::ffi::c_void,
+            on_poly: extern "C" fn(*mut std::ffi::c_void, u64, *const c_float, c_int, c_int),
+            on_edge: extern "C" fn(*mut std::ffi::c_void, u64, u64, *const c_float, *const c_float),
+        ) -> c_int;
     }
 }
 

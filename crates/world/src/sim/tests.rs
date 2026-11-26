@@ -305,3 +305,75 @@ fn an_areas_assets_include_its_visitors_and_the_report_counts_them() {
     };
     assert_eq!(of(&with, "work") - of(&without, "work"), 1000);
 }
+
+/// The route graph of the vale: an island of ground under `home#bed` at x = 0 and one under
+/// `work#post` at x = 400, joined, if `joined`, by a causeway 2 m wide that runs north to
+/// z = 30, east, and back south.
+fn islands(joined: bool) -> RouteGraphs {
+    use mudwright_physics::{
+        BodyDesc, BodyKind, Layer, Layers, NavAgent, Owner, PhysicsWorld, Pose, Shape,
+    };
+    let mut w = PhysicsWorld::new(Layers::new(), 1.0 / 60.0);
+    let mut ground = |min: Vec3, max: Vec3| {
+        w.add_body(BodyDesc::new(
+            BodyKind::Static,
+            Pose::at((min + max) * 0.5),
+            Shape::Box {
+                half_extents: (max - min) * 0.5,
+            },
+            Layer::WORLD,
+            Owner::Entity(1),
+        ))
+        .unwrap();
+    };
+    ground(Vec3::new(-10.0, -1.0, -10.0), Vec3::new(10.0, 0.0, 10.0));
+    ground(Vec3::new(390.0, -1.0, -10.0), Vec3::new(410.0, 0.0, 10.0));
+    if joined {
+        ground(Vec3::new(-1.0, -1.0, 9.0), Vec3::new(1.0, 0.0, 31.0));
+        ground(Vec3::new(-1.0, -1.0, 29.0), Vec3::new(401.0, 0.0, 31.0));
+        ground(Vec3::new(399.0, -1.0, 9.0), Vec3::new(401.0, 0.0, 31.0));
+    }
+    let graph = w
+        .cook_route_graph(
+            NavAgent::default(),
+            Vec3::new(-10.0, 0.0, -10.0),
+            Vec3::new(410.0, 0.0, 31.0),
+        )
+        .unwrap();
+    RouteGraphs(BTreeMap::from([("vale".to_owned(), Arc::new(graph))]))
+}
+
+// req: ENG-PHYS-049
+#[test]
+fn the_cooker_warns_once_about_a_routine_s_markers_on_islands_no_route_connects() {
+    let f = Fixture::new(&region(GUARD, ROLES, ""));
+    let cooked = |routes: &RouteGraphs| {
+        let cook = SimCook {
+            clock: ClockSettings::default(),
+            routes,
+        };
+        crate::area::area_tables_sim(f.all.values(), &NoBounds, &cook)
+    };
+    let key = (placed_id("home", "bed"), placed_id("work", "post"));
+    let (tables, warnings) = cooked(&islands(false));
+    let unrouted: Vec<&String> = warnings.iter().filter(|w| w.contains("no route")).collect();
+    assert_eq!(unrouted.len(), 1, "{warnings:?}");
+    assert!(
+        ["`guard`", "`home#bed`", "`work#post`"]
+            .iter()
+            .all(|name| unrouted[0].contains(name)),
+        "{unrouted:?}"
+    );
+    // Its NPCs walk a straight line.
+    let straight = &tables["vale"].sim.routes[&key];
+    assert!((straight.length() - 400.0).abs() < 0.01, "{straight:?}");
+    // Joined, the route follows the causeway, with no warning.
+    let (tables, warnings) = cooked(&islands(true));
+    assert!(
+        !warnings.iter().any(|w| w.contains("no route")),
+        "{warnings:?}"
+    );
+    let route = &tables["vale"].sim.routes[&key];
+    assert!(route.length() > 450.0, "{route:?}");
+    assert!(route.point_at(200.0).z > 28.0, "{route:?}");
+}

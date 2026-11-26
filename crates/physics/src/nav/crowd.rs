@@ -1,7 +1,8 @@
 //! Path planning and the crowd (ENG-PHYS, Navmesh tiles and Local avoidance): every character
-//! is a crowd agent. One with a navigation target gets a path, planned in P2 within the
-//! per-tick limit and in persistent-ID order, and the crowd steers it along that path around
-//! the others; the rest are obstacles that move by their own intent.
+//! is a crowd agent. One with a navigation target, or stepping aside, gets a path, planned in
+//! P2 within the per-tick limit and in persistent-ID order, and the crowd steers it along that
+//! path around the others; the rest are obstacles that move by their own intent. Blocked
+//! characters are resolved in [`blocking`].
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -12,6 +13,7 @@ use rapier3d::prelude as rp;
 use super::{Navmesh, PATH_EXTENTS, TILE_SIZE, TileCoord, mesh_or_new};
 use crate::shape::vec3;
 use crate::world::{BodyId, PhysicsWorld, body_id, rapier_handle};
+use blocking::Aside;
 
 /// The most paths planned in one tick; the rest wait for the next, in persistent-ID order.
 pub const PLANS_PER_TICK: usize = 10;
@@ -21,7 +23,7 @@ pub const ARRIVAL_DISTANCE: f32 = 0.1;
 
 /// How far beyond its capsule's radius an agent's avoidance keeps others, in meters, so
 /// capsules pass with a gap instead of grazing.
-const CLEARANCE: f32 = 0.1;
+pub(in crate::nav) const CLEARANCE: f32 = 0.1;
 
 /// How far an arrived or waiting character may be pushed from its path's end before it walks
 /// back, in meters.
@@ -58,6 +60,9 @@ pub enum NavState {
     Waiting,
     /// At the target.
     Arrived,
+    /// Stepping aside for a blocked character, waiting beside its path, or walking back
+    /// (ENG-PHYS, Local avoidance), whether it has a navigation target or not.
+    SteppingAside,
 }
 
 /// The crowd's agents, and the tiles and doors that changed since the last
@@ -80,10 +85,10 @@ impl Crowd {
         self.doors_changed = true;
     }
 
-    /// The crowd slot of a character that has a navigation target and a path.
+    /// The crowd slot of a character that the crowd walks along a path.
     pub(crate) fn slot_with_path(&self, h: rp::RigidBodyHandle) -> Option<recast::AgentSlot> {
         let agent = self.agents.get(&h)?;
-        agent.target?;
+        agent.aim()?;
         agent.path.as_ref()?;
         agent.slot
     }
@@ -92,13 +97,27 @@ impl Crowd {
 #[derive(Default)]
 struct Agent {
     slot: Option<recast::AgentSlot>,
-    /// Where it stood at the last navigate.
+    /// Its persistent ID and capsule radius.
+    id: u64,
+    radius: f32,
+    /// Where it stood at the last navigate, and how it moved in the tick before.
     last: Option<Vec3>,
+    moved: Vec3,
+    /// Whether the crowd steers it along its path in this navigate.
+    walks: bool,
     target: Option<Vec3>,
+    /// The player or an engaged NPC: never asked to step aside, but planned around.
+    fixed: bool,
+    aside: Option<Aside>,
+    /// Its stepping aside just ended: its velocity is reported once more, as zero.
+    released: bool,
+    /// The character blocking it, and for how long, in seconds.
+    blocked: Option<(rp::RigidBodyHandle, f32)>,
     queued: bool,
     path: Option<Path>,
     velocity: Vec3,
     plans: u32,
+    detours: u32,
 }
 
 struct Path {
@@ -110,7 +129,15 @@ struct Path {
 }
 
 impl Agent {
+    /// Where its path leads: to its stepping-aside spot or back, or to its target.
+    fn aim(&self) -> Option<Vec3> {
+        self.aside.as_ref().map(Aside::aim).or(self.target)
+    }
+
     fn state(&self) -> Option<NavState> {
+        if self.aside.is_some() {
+            return Some(NavState::SteppingAside);
+        }
         self.target?;
         Some(match &self.path {
             _ if self.queued => NavState::Planning,
@@ -134,6 +161,10 @@ impl PhysicsWorld {
             return;
         }
         agent.target = target;
+        // Stepping aside keeps its path; its end plans one to the new target.
+        if agent.aside.is_some() {
+            return;
+        }
         agent.queued = target.is_some();
         agent.velocity = Vec3::ZERO;
         if agent.path.take().is_some()
@@ -153,18 +184,31 @@ impl PhysicsWorld {
         self.navmesh.crowd.agents.get(&rapier_handle(id))?.state()
     }
 
-    /// The velocity the crowd gave a character with a navigation target in the last
-    /// [`Self::navigate`], which becomes its movement intent; `None` without a target.
+    /// Marks a character as the player or an engaged NPC: one the crowd never asks to step
+    /// aside, and that a navigating character blocked by it plans around instead
+    /// (ENG-PHYS, Local avoidance).
+    pub fn set_nav_fixed(&mut self, id: BodyId, fixed: bool) {
+        let h = rapier_handle(id);
+        if self.characters.contains_key(&h) {
+            self.navmesh.crowd.agents.entry(h).or_default().fixed = fixed;
+        }
+    }
+
+    /// The velocity the crowd gave a character in the last [`Self::navigate`], which becomes
+    /// its movement intent: one with a navigation target, one stepping aside, which replaces
+    /// whatever intent its AI sets, and one whose stepping aside just ended, as zero. `None`
+    /// otherwise.
     pub fn nav_velocity(&self, id: BodyId) -> Option<Vec3> {
         let agent = self.navmesh.crowd.agents.get(&rapier_handle(id))?;
-        agent.target.map(|_| agent.velocity)
+        (agent.aim().is_some() || agent.released).then_some(agent.velocity)
     }
 
     /// P2's path planning and crowd update. Paths through tiles that changed are planned
     /// again, and so are incomplete ones whose awaited tile arrived. At most
-    /// [`PLANS_PER_TICK`] queued paths are planned, in persistent-ID order. Then the crowd
-    /// steers each walking character along its path around the others, in persistent-ID
-    /// order, and [`Self::nav_velocity`] gives the result.
+    /// [`PLANS_PER_TICK`] queued paths are planned, in persistent-ID order. Blocked
+    /// characters are resolved, and then the crowd steers each walking character along its
+    /// path around the others, in persistent-ID order, and [`Self::nav_velocity`] gives the
+    /// result.
     pub fn navigate(&mut self) {
         let tick = self.tick_length();
         let mut order: Vec<_> = self
@@ -199,7 +243,7 @@ impl PhysicsWorld {
             let agent = crowd.agents.entry(h).or_default();
             if agent.slot.is_none() {
                 let s = self.characters[&h].settings();
-                match mesh.add_agent(s.radius + CLEARANCE, s.height) {
+                match mesh.add_agent(s.radius + CLEARANCE, s.radius, s.height) {
                     Ok(slot) => agent.slot = Some(slot),
                     Err(e) => log::warn!("a character couldn't join the crowd: {e}"),
                 }
@@ -223,7 +267,7 @@ impl PhysicsWorld {
             let Some(agent) = crowd.agents.get_mut(&h) else {
                 continue;
             };
-            let (Some(slot), Some(target), true) = (agent.slot, agent.target, agent.queued) else {
+            let (Some(slot), Some(target), true) = (agent.slot, agent.aim(), agent.queued) else {
                 continue;
             };
             let Some(start) = self.rapier.bodies.get(h).map(|b| vec3(b.translation())) else {
@@ -280,6 +324,10 @@ impl PhysicsWorld {
                 _ => Vec3::ZERO,
             };
             agent.last = Some(at);
+            agent.moved = velocity;
+            agent.id = c.order(h).0;
+            agent.radius = c.settings().radius;
+            agent.released = false;
             let on_path = mesh.sync_agent(
                 slot,
                 at.to_array(),
@@ -287,7 +335,7 @@ impl PhysicsWorld {
                 c.settings().walking_speed,
             );
             let mut walks = false;
-            if agent.target.is_some()
+            if agent.aim().is_some()
                 && let Some(path) = &mut agent.path
             {
                 let off = flat_distance(at, path.end);
@@ -304,8 +352,10 @@ impl PhysicsWorld {
                 }
                 walks = path.state == NavState::Walking && on_path && !agent.queued;
             }
+            agent.walks = walks;
             steer.push((h, slot, walks));
         }
+        blocking::resolve(mesh, &mut crowd.agents, &order, tick);
         let slots: Vec<(recast::AgentSlot, bool)> = steer
             .iter()
             .map(|&(_, slot, walks)| (slot, walks))
@@ -333,14 +383,25 @@ impl PhysicsWorld {
             .map_or(0, |a| a.plans)
     }
 
-    /// The characters with a navigation target, in no order: a test hook.
+    /// How many times a character blocked by a fixed one planned around it: a test hook.
+    #[doc(hidden)]
+    pub fn nav_detours(&self, id: BodyId) -> u32 {
+        self.navmesh
+            .crowd
+            .agents
+            .get(&rapier_handle(id))
+            .map_or(0, |a| a.detours)
+    }
+
+    /// The characters the crowd walks, with a navigation target or stepping aside, in no
+    /// order: a test hook.
     #[doc(hidden)]
     pub fn navigating(&self) -> Vec<BodyId> {
         self.navmesh
             .crowd
             .agents
             .iter()
-            .filter(|(_, a)| a.target.is_some())
+            .filter(|(_, a)| a.aim().is_some() || a.released)
             .map(|(&h, _)| body_id(h))
             .collect()
     }
@@ -372,6 +433,8 @@ fn awaited(
 fn flat_distance(a: Vec3, b: Vec3) -> f32 {
     (a.x - b.x).hypot(a.z - b.z)
 }
+
+mod blocking;
 
 #[cfg(test)]
 pub(in crate::nav) mod tests;

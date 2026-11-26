@@ -12,7 +12,7 @@ use mudwright_ecs::{Entity, Transform, With, World};
 use mudwright_physics::{Invoker, MovementIntent, NAV_SLICE, NavAgent, NavState, TileCoord};
 
 use super::{CharacterDefaults, Physics, Player};
-use crate::npc::{FullySimulated, SimSettings};
+use crate::npc::{Engaged, FullySimulated, SimSettings};
 use crate::stream::{AreaStage, Slice, Streaming};
 
 /// P2: queued paths are planned, and the crowd steers every NPC with a navigation target,
@@ -32,8 +32,9 @@ impl Physics {
     }
 }
 
-/// P2, Navigation: the crowd gets each character's navigation target, plans and steers, and
-/// its velocity becomes the movement intent of each NPC it steers.
+/// P2, Navigation: the crowd gets each character's navigation target and whether it is the
+/// player or an engaged NPC, which are never asked to step aside; it plans and steers, and its
+/// velocity becomes the movement intent of each NPC it steers, stepping aside included.
 pub(super) fn navigate(world: &mut World) {
     let Some(mut guard) = world.try_resource_mut::<Physics>() else {
         return;
@@ -45,6 +46,8 @@ pub(super) fn navigate(world: &mut World) {
             .filter(|_| !world.has::<Player>(e))
             .map(|t| t.0);
         p.world.set_nav_target(c.body, target);
+        let fixed = world.has::<Player>(e) || world.has::<Engaged>(e);
+        p.world.set_nav_fixed(c.body, fixed);
     }
     p.world.navigate();
     let mut steered: Vec<(Entity, Vec3)> = p

@@ -400,12 +400,25 @@ impl NavMesh {
         })
     }
 
-    /// Adds a crowd agent with a capsule of `radius` and `height`, an obstacle until it has a
-    /// path.
-    pub fn add_agent(&mut self, radius: f32, height: f32) -> Result<AgentSlot, Error> {
+    /// Adds a crowd agent whose avoidance keeps others `radius` from its center, with a
+    /// capsule of `capsule` radius and `height`: an obstacle until it has a path. The navmesh
+    /// keeps the agent's radius from walls rounded down to whole cells, and the crowd keeps
+    /// the capsule's center and its path's end clear of the rest.
+    pub fn add_agent(
+        &mut self,
+        radius: f32,
+        capsule: f32,
+        height: f32,
+    ) -> Result<AgentSlot, Error> {
         // SAFETY: the navmesh is live and exclusively borrowed.
         let idx = unsafe {
-            ffi::mw_agent_add(self.ptr.as_ptr(), radius, height, MAX_PATH_POLYS as c_int)
+            ffi::mw_agent_add(
+                self.ptr.as_ptr(),
+                radius,
+                capsule,
+                height,
+                MAX_PATH_POLYS as c_int,
+            )
         };
         if idx < 0 {
             Err(Error::OutOfMemory)
@@ -494,6 +507,76 @@ impl NavMesh {
         let n = unsafe { ffi::mw_agent_corridor(self.ptr.as_ptr(), slot.0, out.as_mut_ptr(), max) };
         out.truncate(n.clamp(0, max) as usize);
         out.into_iter().map(PolyRef).collect()
+    }
+
+    /// The corners of an agent's path from where it stands, at most `max`; none without a
+    /// path.
+    pub fn agent_corners(&mut self, slot: AgentSlot, max: usize) -> Vec<[f32; 3]> {
+        let mut out = vec![[0.0f32; 3]; max];
+        let max = c_int::try_from(max).unwrap_or(c_int::MAX);
+        // SAFETY: the navmesh is live and exclusively borrowed; `out` has room for `max`
+        // triples, and the shim ignores a slot that holds no agent.
+        let n = unsafe {
+            ffi::mw_agent_corners(self.ptr.as_ptr(), slot.0, out.as_mut_ptr().cast(), max)
+        };
+        out.truncate(n.clamp(0, max) as usize);
+        out
+    }
+
+    /// Makes an agent steer toward `via` before its path's next corners, until it is within
+    /// its capsule's radius of it or has it behind; `None` drops it. A new path drops it too.
+    pub fn set_via(&mut self, slot: AgentSlot, via: Option<[f32; 3]>) {
+        let ptr = via.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+        // SAFETY: the navmesh is live and exclusively borrowed; `ptr` is null or three floats,
+        // and the shim ignores a slot that holds no agent.
+        unsafe { ffi::mw_agent_set_via(self.ptr.as_ptr(), slot.0, ptr) }
+    }
+
+    /// Whether the straight line from the navmesh point nearest `from`, within `extents`, to
+    /// `to` stays on the navmesh, and a capsule of `capsule` radius fits at `to`.
+    pub fn clear(&mut self, from: [f32; 3], to: [f32; 3], extents: [f32; 3], capsule: f32) -> bool {
+        // SAFETY: the navmesh is live and exclusively borrowed; `from`, `to`, and `extents`
+        // are three floats each.
+        unsafe {
+            ffi::mw_navmesh_clear(
+                self.ptr.as_ptr(),
+                from.as_ptr(),
+                to.as_ptr(),
+                extents.as_ptr(),
+                capsule,
+            ) != 0
+        }
+    }
+
+    /// Which of `points`, each looked for within `point_extents`, lie on polygons reachable
+    /// along the navmesh within `radius` of the navmesh point nearest `from`, looked for
+    /// within `extents`; all false if `from` has none.
+    pub fn reachable(
+        &mut self,
+        from: [f32; 3],
+        extents: [f32; 3],
+        radius: f32,
+        points: &[[f32; 3]],
+        point_extents: [f32; 3],
+    ) -> Vec<bool> {
+        let mut out = vec![0u8; points.len()];
+        let n = c_int::try_from(points.len()).unwrap_or(c_int::MAX);
+        // SAFETY: the navmesh is live and exclusively borrowed; `from`, `extents`, and
+        // `point_extents` are three floats each, `points` holds `n` triples, and `out` has
+        // room for `n` flags.
+        unsafe {
+            ffi::mw_navmesh_reachable(
+                self.ptr.as_ptr(),
+                from.as_ptr(),
+                extents.as_ptr(),
+                radius,
+                points.as_ptr().cast(),
+                n,
+                point_extents.as_ptr(),
+                out.as_mut_ptr(),
+            );
+        }
+        out.into_iter().map(|f| f != 0).collect()
     }
 
     /// Whether every polygon of an agent's path is still in the navmesh and passable; true
@@ -642,6 +725,7 @@ mod ffi {
         pub fn mw_agent_add(
             nav: *mut MwNavMesh,
             radius: c_float,
+            capsule: c_float,
             height: c_float,
             max_polys: c_int,
         ) -> c_int;
@@ -672,6 +756,30 @@ mod ffi {
             max: c_int,
         ) -> c_int;
         pub fn mw_agent_path_valid(nav: *mut MwNavMesh, idx: c_int) -> c_int;
+        pub fn mw_agent_corners(
+            nav: *mut MwNavMesh,
+            idx: c_int,
+            out: *mut c_float,
+            max: c_int,
+        ) -> c_int;
+        pub fn mw_agent_set_via(nav: *mut MwNavMesh, idx: c_int, via: *const c_float);
+        pub fn mw_navmesh_reachable(
+            nav: *mut MwNavMesh,
+            from: *const c_float,
+            extents: *const c_float,
+            radius: c_float,
+            points: *const c_float,
+            n: c_int,
+            point_extents: *const c_float,
+            out: *mut c_uchar,
+        ) -> c_int;
+        pub fn mw_navmesh_clear(
+            nav: *mut MwNavMesh,
+            from: *const c_float,
+            to: *const c_float,
+            extents: *const c_float,
+            capsule: c_float,
+        ) -> c_int;
         pub fn mw_crowd_update(
             nav: *mut MwNavMesh,
             order: *const c_int,

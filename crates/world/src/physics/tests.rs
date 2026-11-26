@@ -364,6 +364,33 @@ fn an_npc_loses_its_capsule_when_marked_inert_or_reduced() {
     assert_eq!(world.resource::<Physics>().world.body_count(), 1);
 }
 
+// req: ENG-PHYS-076
+#[test]
+fn a_navigating_npc_walks_through_an_inert_one_in_a_corridor() {
+    let run = |inert: bool| {
+        let (mut world, mut schedule) = sim(corridor, |_, _| {});
+        build_tiles(&mut world, [(-1, -1), (0, -1)]);
+        let corpse = npc(&mut world, 5, Vec3::new(0.0, SKIN, -5.0), true);
+        if inert {
+            world.insert(corpse, Inert {});
+        }
+        let walker = npc(&mut world, 6, Vec3::new(0.0, SKIN, -1.0), true);
+        let target = Vec3::new(0.0, 0.0, -12.0);
+        world.insert(walker, NavTarget(target));
+        for _ in 0..12 * 60 {
+            tick(&mut world, &mut schedule);
+        }
+        let state = world.resource::<Physics>().nav_state(walker);
+        (state, at(&world, walker))
+    };
+    let (state, p) = run(true);
+    assert_eq!(state, Some(NavState::Arrived), "at {p}");
+    // A standing NPC with a capsule holds it up: the corridor has no room to step aside.
+    let (state, p) = run(false);
+    assert_ne!(state, Some(NavState::Arrived));
+    assert!(p.z > -5.0 + 0.6, "passed it: {p}");
+}
+
 /// Runs `ticks` ticks and checks that no tick moves any of `entities` faster than the
 /// push-out limit.
 fn run_slowly(world: &mut World, schedule: &mut Schedule, entities: &[Entity], ticks: usize) {

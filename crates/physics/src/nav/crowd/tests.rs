@@ -8,15 +8,15 @@ use crate::{
 };
 
 /// Ticks in a second.
-const SECOND: usize = 60;
+pub(in crate::nav) const SECOND: usize = 60;
 
-fn tile(x: i32, z: i32) -> TileCoord {
+pub(in crate::nav) fn tile(x: i32, z: i32) -> TileCoord {
     TileCoord { x, z }
 }
 
 /// Builds `coords` from the static collision there and adds them to the navmesh, as frame
 /// step 2 would once their jobs finish.
-fn build(w: &mut PhysicsWorld, coords: &[TileCoord]) {
+pub(in crate::nav) fn build(w: &mut PhysicsWorld, coords: &[TileCoord]) {
     for &c in coords {
         let built = w.tile_input(c, NavAgent::default()).build().unwrap();
         w.insert_tile(built).unwrap();
@@ -53,7 +53,7 @@ pub(in crate::nav) fn at(w: &PhysicsWorld, id: BodyId) -> Vec3 {
     w.pose(id).unwrap().position
 }
 
-fn flat(a: Vec3, b: Vec3) -> f32 {
+pub(in crate::nav) fn flat(a: Vec3, b: Vec3) -> f32 {
     (a.x - b.x).hypot(a.z - b.z)
 }
 
@@ -98,7 +98,7 @@ fn thirty_new_targets_are_planned_over_3_ticks_in_persistent_id_order() {
 
 /// Two squares joined by a street 4 m wide and 24 m long along X, z 0–4, x 8–32, with the
 /// tiles built.
-fn street() -> PhysicsWorld {
+pub(in crate::nav) fn street() -> PhysicsWorld {
     let mut w = world();
     block(
         &mut w,
@@ -148,8 +148,9 @@ fn group_end(j: usize, east: bool) -> Vec3 {
     }
 }
 
+// req: ENG-PHYS-029
 #[test]
-fn two_groups_walk_through_each_other_in_a_street_without_touching() {
+fn two_groups_walk_through_each_other_and_past_a_standing_player_without_touching() {
     let mut w = street();
     let mut walkers = Vec::new();
     for j in 0..10 {
@@ -158,10 +159,13 @@ fn two_groups_walk_through_each_other_in_a_street_without_touching() {
         let west = npc(&mut w, 30 + j as u64, group_start(j, true));
         walkers.push((west, group_end(j, false)));
     }
+    let player = npc(&mut w, 1, Vec3::new(20.0, 0.0, 2.0));
+    w.set_nav_fixed(player, true);
     for &(id, target) in &walkers {
         w.set_nav_target(id, Some(target));
     }
-    let all: Vec<BodyId> = walkers.iter().map(|&(id, _)| id).collect();
+    let mut all: Vec<BodyId> = walkers.iter().map(|&(id, _)| id).collect();
+    all.push(player);
     let radius = CharacterSettings::default().radius;
     let mut distance: Vec<f32> = walkers.iter().map(|&(id, t)| flat(at(&w, id), t)).collect();
     let mut slow = vec![0usize; walkers.len()];
@@ -191,6 +195,7 @@ fn two_groups_walk_through_each_other_in_a_street_without_touching() {
             assert!(slow[i] <= 2 * SECOND, "tick {ticks}: NPC {i} slow for 2 s");
         }
     }
+    assert_eq!(at(&w, player).with_y(0.0), Vec3::new(20.0, 0.0, 2.0));
 }
 
 /// Ground under tiles x 0–2, with (0, 0) and (2, 0) built and (1, 0) held back.

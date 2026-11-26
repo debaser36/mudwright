@@ -125,7 +125,9 @@ int mw_build_tile(const MwTileConfig* c, const float* verts, int nverts, const i
     cfg.walkableSlopeAngle = c->agent_max_slope_deg;
     cfg.walkableHeight = (int)std::ceil(c->agent_height / cfg.ch);
     cfg.walkableClimb = (int)std::floor(c->agent_climb / cfg.ch);
-    cfg.walkableRadius = (int)std::ceil(c->agent_radius / cfg.cs);
+    // The radius rounded down to whole cells, so a corridor 1 m wide stays walkable with 0.2 m
+    // cells; the crowd keeps agents clear of the rest (see mw_wall_gap).
+    cfg.walkableRadius = (int)std::floor(c->agent_radius / cfg.cs);
     cfg.maxEdgeLen = (int)(c->max_edge_len / cfg.cs);
     cfg.maxSimplificationError = c->max_simplification_error;
     cfg.minRegionArea = c->min_region_area;
@@ -236,7 +238,8 @@ int mw_build_tile(const MwTileConfig* c, const float* verts, int nverts, const i
     params.detailTris = dmesh->tris;
     params.detailTriCount = dmesh->ntris;
     params.walkableHeight = c->agent_height;
-    params.walkableRadius = c->agent_radius;
+    // What the navmesh keeps from walls, which the crowd reads back.
+    params.walkableRadius = (float)cfg.walkableRadius * cfg.cs;
     params.walkableClimb = c->agent_climb;
     params.tileX = c->tile_x;
     params.tileY = c->tile_z;
@@ -269,10 +272,14 @@ struct MwAgent {
     // Within slowing distance of its path's end, which is in sight: the navmesh edges the end
     // lies on no longer count as obstacles, or they would hold it back forever.
     bool near_end = false;
+    // Steering toward `via` before the path's next corners, to pass a blocker.
+    bool has_via = false;
     dtPathCorridor corridor;
     dtLocalBoundary boundary;
     float radius = 0.0f;
+    float capsule = 0.0f;
     float height = 0.0f;
+    float via[3] = {0.0f, 0.0f, 0.0f};
     float max_speed = 0.0f;
     float pos[3] = {0.0f, 0.0f, 0.0f};
     float vel[3] = {0.0f, 0.0f, 0.0f};
@@ -465,8 +472,63 @@ static MwAgent* mw_agent(MwNavMesh* nav, int idx) {
     return nav->agents[(size_t)idx].get();
 }
 
-// Adds an agent with a corridor of up to `max_polys` polygons; its index, or -1.
-int mw_agent_add(MwNavMesh* nav, float radius, float height, int max_polys) {
+// How far inside the navmesh's edges an agent's capsule center stays: the navmesh keeps its
+// radius from walls rounded down to whole cells, and the capsule needs the rest.
+static float mw_wall_gap(const MwNavMesh* nav, const MwAgent* a, dtPolyRef poly) {
+    const dtMeshTile* tile = nullptr;
+    const dtPoly* p = nullptr;
+    if (dtStatusFailed(nav->mesh->getTileAndPolyByRef(poly, &tile, &p)) || !tile->header) {
+        return 0.0f;
+    }
+    return std::max(a->capsule - tile->header->walkableRadius, 0.0f);
+}
+
+// How far beyond the wall gap a path's end lies, so the capsule reaches it.
+static const float MW_END_MARGIN = 0.02f;
+
+// Moves the end of an agent's path away from the navmesh's edges until its capsule fits there,
+// along the navmesh, toward the end's polygon's center first if it lies on an edge.
+static void mw_end_clear_of_walls(MwNavMesh* nav, MwAgent* a) {
+    for (int i = 0; i < 3; ++i) {
+        const dtPolyRef last = a->corridor.getLastPoly();
+        const float gap = mw_wall_gap(nav, a, last);
+        if (gap <= 0.0f) {
+            return;
+        }
+        const dtMeshTile* tile = nullptr;
+        const dtPoly* poly = nullptr;
+        if (dtStatusFailed(nav->mesh->getTileAndPolyByRef(last, &tile, &poly))) {
+            return;
+        }
+        float center[3] = {0.0f, 0.0f, 0.0f};
+        for (int k = 0; k < poly->vertCount; ++k) {
+            dtVadd(center, center, &tile->verts[poly->verts[k] * 3]);
+        }
+        dtVscale(center, center, 1.0f / (float)poly->vertCount);
+        float from[3];
+        dtVcopy(from, a->corridor.getTarget());
+        const float to_center = dtVdist2D(from, center);
+        if (to_center > 1e-4f) {
+            dtVlerp(from, from, center, std::min(0.01f / to_center, 1.0f));
+        }
+        const float want = gap + MW_END_MARGIN;
+        float dist = 0.0f;
+        float hit[3];
+        float normal[3];
+        if (dtStatusFailed(nav->query->findDistanceToWall(last, from, want, &nav->filter, &dist,
+                                                          hit, normal)) ||
+            dist >= want || !std::isfinite(normal[0]) || !std::isfinite(normal[2])) {
+            return;
+        }
+        float to[3];
+        dtVmad(to, from, normal, want - dist);
+        a->corridor.moveTargetPosition(to, nav->query, &nav->filter);
+    }
+}
+
+// Adds an agent whose avoidance keeps others `radius` from its center, with a capsule of
+// `capsule` radius and `height`, and a corridor of up to `max_polys` polygons; its index, or -1.
+int mw_agent_add(MwNavMesh* nav, float radius, float capsule, float height, int max_polys) {
     size_t idx = 0;
     while (idx < nav->agents.size() && nav->agents[idx]->active) {
         ++idx;
@@ -482,7 +544,9 @@ int mw_agent_add(MwNavMesh* nav, float radius, float height, int max_polys) {
     a->active = true;
     a->has_path = false;
     a->steered = false;
+    a->has_via = false;
     a->radius = radius;
+    a->capsule = capsule;
     a->height = height;
     a->ncorners = 0;
     a->boundary.reset();
@@ -597,9 +661,11 @@ int mw_agent_plan(MwNavMesh* nav, int idx, const float* start, const float* targ
     }
     a->corridor.reset(start_ref, start_pt);
     a->corridor.setCorridor(end, polys.data(), npolys);
+    mw_end_clear_of_walls(nav, a);
     a->boundary.reset();
     a->has_path = true;
-    dtVcopy(out_end, end);
+    a->has_via = false;
+    dtVcopy(out_end, a->corridor.getTarget());
     *complete = reached ? 1 : 0;
     return MW_OK;
 }
@@ -607,6 +673,7 @@ int mw_agent_plan(MwNavMesh* nav, int idx, const float* start, const float* targ
 void mw_agent_clear_path(MwNavMesh* nav, int idx) {
     if (MwAgent* a = mw_agent(nav, idx)) {
         a->has_path = false;
+        a->has_via = false;
         a->ncorners = 0;
     }
 }
@@ -666,8 +733,18 @@ static void mw_desired_velocity(MwNavMesh* nav, MwAgent* a) {
         dtVset(a->dvel, 0.0f, 0.0f, 0.0f);
         return;
     }
-    const float* p0 = &a->corners[0];
-    const float* p1 = &a->corners[std::min(1, a->ncorners - 1) * 3];
+    // A via point, until the agent is within its radius of it or has it behind.
+    if (a->has_via) {
+        float to_via[3];
+        float to_next[3];
+        dtVsub(to_via, a->via, a->pos);
+        dtVsub(to_next, &a->corners[0], a->via);
+        if (dtVdist2D(a->pos, a->via) < a->capsule || dtVdot2D(to_via, to_next) < 0.0f) {
+            a->has_via = false;
+        }
+    }
+    const float* p0 = a->has_via ? a->via : &a->corners[0];
+    const float* p1 = a->has_via ? &a->corners[0] : &a->corners[std::min(1, a->ncorners - 1) * 3];
     float dir0[3];
     float dir1[3];
     dtVsub(dir0, p0, a->pos);
@@ -697,13 +774,14 @@ static void mw_desired_velocity(MwNavMesh* nav, MwAgent* a) {
 }
 
 // How far ahead an oncoming agent makes an agent keep right, in agent radii, and how far
-// it turns its desired velocity then, as the tangent of the angle.
-static const float MW_ONCOMING_RADII = 10.0f;
+// it turns its desired velocity then, as the tangent of the angle. Keeping right from 10 m
+// away gives a group time to form its lane before it meets the other.
+static const float MW_ONCOMING_RADII = 25.0f;
 static const float MW_KEEP_RIGHT = 0.4f;
 
-// Whether another agent ahead of a steered one comes toward it, in a band as wide as the
-// two side by side. Opposite flows that see this keep right and pass in two lanes: velocity
-// sampling alone settles each encounter by itself, which jams groups in a narrow street.
+// Whether another agent ahead of a steered one comes toward it. Opposite flows that see this
+// keep right and pass in two lanes: velocity sampling alone settles each encounter by itself,
+// which jams groups in a narrow street.
 static bool mw_oncoming(const MwAgent* a, const std::vector<MwAgent*>& agents) {
     const float speed = dtVlen(a->dvel);
     if (speed < 1e-3f) {
@@ -715,9 +793,7 @@ static bool mw_oncoming(const MwAgent* a, const std::vector<MwAgent*>& agents) {
         float d[3];
         dtVsub(d, b->pos, a->pos);
         const float ahead = dtVdot2D(d, fwd);
-        const float side = std::fabs(d[0] * fwd[2] - d[2] * fwd[0]);
-        if (b != a && ahead > 0.0f && ahead < range && side < 2.0f * (a->radius + b->radius) &&
-            dtVdot2D(b->dvel, fwd) < -0.1f * speed) {
+        if (b != a && ahead > 0.0f && dtVlen(d) < range && dtVdot2D(b->dvel, fwd) < -0.1f * speed) {
             return true;
         }
     }
@@ -810,12 +886,38 @@ void mw_crowd_update(MwNavMesh* nav, const int* order, const int* steered, int n
             continue;
         }
         nav->avoidance->reset();
+        // A steered agent behind, not yet touching, avoids this one, not the other way round:
+        // otherwise one coming up from behind pushes an agent past its path's end.
         for (const auto& n : near[i]) {
             const MwAgent* b = agents[n.second];
+            float d[3];
+            dtVsub(d, b->pos, a->pos);
+            if (b->steered && dtVdot2D(d, a->dvel) < 0.0f &&
+                dtVdist2D(a->pos, b->pos) > a->radius + b->radius) {
+                continue;
+            }
             nav->avoidance->addCircle(b->pos, b->radius, b->vel, b->dvel);
         }
+        // The navmesh's edges, moved inward by the wall gap; an agent already between one
+        // and its edge has the edge itself as the obstacle.
+        const float gap = mw_wall_gap(nav, a, a->corridor.getFirstPoly());
         for (int k = 0; k < a->boundary.getSegmentCount(); ++k) {
-            const float* seg = a->boundary.getSegment(k);
+            const float* edge = a->boundary.getSegment(k);
+            float seg[6];
+            dtVcopy(seg, edge);
+            dtVcopy(seg + 3, edge + 3);
+            const float dx = edge[3] - edge[0];
+            const float dz = edge[5] - edge[2];
+            const float len = std::sqrt(dx * dx + dz * dz);
+            if (len > 1e-6f) {
+                const float in[3] = {dz / len * gap, 0.0f, -dx / len * gap};
+                dtVadd(seg, seg, in);
+                dtVadd(seg + 3, seg + 3, in);
+            }
+            if (dtTriArea2D(a->pos, seg, seg + 3) < 0.0f) {
+                dtVcopy(seg, edge);
+                dtVcopy(seg + 3, edge + 3);
+            }
             float t = 0.0f;
             if (dtTriArea2D(a->pos, seg, seg + 3) < 0.0f ||
                 (a->near_end &&
@@ -826,6 +928,17 @@ void mw_crowd_update(MwNavMesh* nav, const int* order, const int* steered, int n
         }
         nav->avoidance->sampleVelocityAdaptive(a->pos, a->radius, a->max_speed, a->vel, a->dvel,
                                                a->nvel, &params, nullptr);
+        // Never backing away along its own way, only aside: one that retreats from an
+        // oncoming agent lets it push it back down a corridor instead of both stopping, which
+        // is when one steps aside (ENG-PHYS, Local avoidance).
+        const float dlen = dtVlen(a->dvel);
+        if (dlen > 1e-3f) {
+            const float back = dtVdot2D(a->nvel, a->dvel) / dlen;
+            if (back < 0.0f) {
+                a->nvel[0] -= a->dvel[0] / dlen * back;
+                a->nvel[2] -= a->dvel[2] / dlen * back;
+            }
+        }
         float dv[3];
         dtVsub(dv, a->nvel, a->vel);
         dv[1] = 0.0f;
@@ -836,6 +949,101 @@ void mw_crowd_update(MwNavMesh* nav, const int* order, const int* steered, int n
         }
         dtVadd(a->nvel, a->vel, dv);
     }
+}
+
+// The corners of the agent's path from where it stands, at most `max` written to `out` as
+// triples; returns how many, 0 without a path.
+int mw_agent_corners(MwNavMesh* nav, int idx, float* out, int max) {
+    MwAgent* a = mw_agent(nav, idx);
+    if (!a || !a->has_path || max <= 0) {
+        return 0;
+    }
+    std::vector<unsigned char> flags((size_t)max);
+    std::vector<dtPolyRef> polys((size_t)max);
+    return a->corridor.findCorners(out, flags.data(), polys.data(), max, nav->query,
+                                   &nav->filter);
+}
+
+// Makes the agent steer toward `via` before the corners of its path, until it is within its
+// capsule's radius of it or has it behind; a null `via` drops it.
+void mw_agent_set_via(MwNavMesh* nav, int idx, const float* via) {
+    MwAgent* a = mw_agent(nav, idx);
+    if (!a) {
+        return;
+    }
+    a->has_via = via != nullptr && a->has_path;
+    if (a->has_via) {
+        dtVcopy(a->via, via);
+    }
+}
+
+// Whether the straight line from the navmesh point nearest `from`, within `extents`, to `to`
+// stays on the navmesh, within the wall gap of an agent with a capsule of `capsule` radius
+// at its end.
+int mw_navmesh_clear(MwNavMesh* nav, const float* from, const float* to, const float* extents,
+                     float capsule) {
+    dtPolyRef start = 0;
+    float start_pt[3];
+    nav->query->findNearestPoly(from, extents, &nav->filter, &start, start_pt);
+    if (!start) {
+        return 0;
+    }
+    dtRaycastHit hit;
+    std::memset(&hit, 0, sizeof(hit));
+    std::vector<dtPolyRef> path(256);
+    hit.path = path.data();
+    hit.maxPath = (int)path.size();
+    if (dtStatusFailed(nav->query->raycast(start, start_pt, to, &nav->filter, 0, &hit)) ||
+        hit.t < 1.0f || hit.pathCount == 0) {
+        return 0;
+    }
+    const dtPolyRef last = hit.path[hit.pathCount - 1];
+    const dtMeshTile* tile = nullptr;
+    const dtPoly* poly = nullptr;
+    if (dtStatusFailed(nav->mesh->getTileAndPolyByRef(last, &tile, &poly)) || !tile->header) {
+        return 0;
+    }
+    const float gap = std::max(capsule - tile->header->walkableRadius, 0.0f);
+    if (gap <= 0.0f) {
+        return 1;
+    }
+    float dist = 0.0f;
+    float wall[3];
+    float normal[3];
+    if (dtStatusFailed(nav->query->findDistanceToWall(last, to, gap, &nav->filter, &dist, wall,
+                                                      normal))) {
+        return 0;
+    }
+    return dist >= gap ? 1 : 0;
+}
+
+// Which of `n` points, each looked for within `point_extents`, lie on polygons reachable along
+// the navmesh within `radius` of the navmesh point nearest `from`, looked for within
+// `extents`: a flag for each written to `out`. Returns 0 if `from` has no navmesh point.
+int mw_navmesh_reachable(MwNavMesh* nav, const float* from, const float* extents, float radius,
+                         const float* points, int n, const float* point_extents,
+                         unsigned char* out) {
+    std::fill(out, out + std::max(n, 0), (unsigned char)0);
+    dtPolyRef start = 0;
+    float start_pt[3];
+    nav->query->findNearestPoly(from, extents, &nav->filter, &start, start_pt);
+    if (!start) {
+        return 0;
+    }
+    const int max = 4096;
+    std::vector<dtPolyRef> around((size_t)max);
+    int count = 0;
+    nav->query->findPolysAroundCircle(start, start_pt, radius, &nav->filter, around.data(),
+                                      nullptr, nullptr, &count, max);
+    around.resize((size_t)std::max(count, 0));
+    std::sort(around.begin(), around.end());
+    for (int i = 0; i < n; ++i) {
+        dtPolyRef ref = 0;
+        float pt[3];
+        nav->query->findNearestPoly(&points[i * 3], point_extents, &nav->filter, &ref, pt);
+        out[i] = ref && std::binary_search(around.begin(), around.end(), ref) ? 1 : 0;
+    }
+    return 1;
 }
 
 // The velocity the last update gave the agent: its new one if steered, else its current one.

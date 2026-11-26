@@ -349,8 +349,21 @@ pub(crate) fn validate_content(
     mudwright_content::Validated,
     Arc<crate::define::Definitions>,
 ) {
+    validate_with(world, places, logic, Arc::new(NoBounds))
+}
+
+/// As [`validate_content`], with what `source` knows of the assets.
+pub(crate) fn validate_with(
+    world: &World,
+    places: &str,
+    logic: &LogicRegistry,
+    source: Arc<dyn BoundsSource>,
+) -> (
+    mudwright_content::Validated,
+    Arc<crate::define::Definitions>,
+) {
     let mut kinds = KindRegistry::with_engine_kinds();
-    register_world_kinds(&mut kinds, Arc::new(NoBounds));
+    register_world_kinds(&mut kinds, source);
     let entity_kinds = crate::define::EntityKinds::new(crate::define::ComponentTypes::of(world));
     entity_kinds.register(&mut kinds);
     let mut files = vec![(

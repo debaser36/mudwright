@@ -37,16 +37,17 @@ pub const DISABLE_TRIGGER: &str = "disable_trigger";
 
 serial_struct! {
     /// A trigger (ENG-PHYS, Triggers): its shape, centred on the entity, and the source of
-    /// its logic. `shape` is `box` (`size`, the full size), `sphere` (`radius`), or
-    /// `capsule` (`radius`, and `height` including the caps, along Y). An empty condition
-    /// counts only the player. The compiled logic comes with the place entry
-    /// ([`PlacedLogic`]).
+    /// its logic. `shape` is `box` (`size`, the full size), `sphere` (`radius`), `capsule`
+    /// (`radius`, and `height` including the caps, along Y), or `asset` (`asset`, a model
+    /// whose file's collision asset gives the shape). An empty condition counts only the
+    /// player. The compiled logic comes with the place entry ([`PlacedLogic`]).
     #[derive(Debug, Clone, PartialEq, Default)]
     pub struct Trigger {
         pub shape: String,
         pub size: Vec3,
         pub radius: f32,
         pub height: f32,
+        pub asset: String,
         pub condition: String,
         pub enter: Vec<String>,
         pub exit: Vec<String>,
@@ -191,10 +192,15 @@ pub(crate) fn check_trigger(what: &str, table: &Value) -> Vec<(usize, String)> {
                 ),
             );
         }
+        Some("asset") => out.extend(crate::water::check_asset_shape(
+            what,
+            TRIGGER_COMPONENT,
+            table,
+        )),
         _ => need(
             "shape",
             false,
-            format!("{what}'s trigger needs a `shape`: `box`, `sphere`, or `capsule`"),
+            format!("{what}'s trigger needs a `shape`: `box`, `sphere`, `capsule`, or `asset`"),
         ),
     }
     out

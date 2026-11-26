@@ -1,8 +1,8 @@
-//! The route graph's cook (ENG-PHYS, Route graph): each region's static collision, doorways,
-//! and navigation links, gathered from every one of its place entries with conditions
-//! ignored, go into a physics world as the world layer would spawn them, which then cooks the
-//! region's route graph with the run-time generator. Routes and the area table take it from
-//! there ([`crate::RouteGraphs`]).
+//! The route graph's cook (ENG-PHYS, Route graph): each region's static collision, water
+//! bodies, doorways, and navigation links, gathered from every one of its place entries with
+//! conditions ignored, go into a physics world as the world layer would spawn them, which then
+//! cooks the region's route graph with the run-time generator. Routes and the area table take
+//! it from there ([`crate::RouteGraphs`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use mudwright_core::serial::{Serial, Value};
 use mudwright_ecs::Transform;
 use mudwright_physics::{
     BodyDesc, BodyKind, COLLISION_SUB_ASSET, DEFAULT_MASS, Layer, Layers, NavAgent, Owner,
-    PhysicsWorld, Pose,
+    PhysicsWorld, Pose, WaterDesc,
 };
 
 use crate::define::Definitions;
@@ -22,6 +22,7 @@ use crate::nav_link::{NAV_LINK_COMPONENT, NavLink};
 use crate::place::{BoundsSource, PLACE_KIND};
 use crate::sim::RouteGraphs;
 use crate::stream::Placed;
+use crate::water::{WATER_COMPONENT, Water};
 
 /// The component that makes an entity a static body.
 const STATIC_BODY: &str = "static_body";
@@ -31,10 +32,10 @@ const TICK: f32 = 1.0 / 60.0;
 
 /// Cooks the route graph of every region that place entries fill, for `agent`, from what
 /// they place: scenery and static entities by the collision asset of their files, as
-/// `source` gives it, doors' doorways, and navigation links of every kind. Every area counts,
-/// conditional ones included, so walls of all variants do; doors' state and locks don't. A
-/// region with nothing to walk on has no graph. Also returns the cooker's warnings: regions
-/// whose graph can't be cooked.
+/// `source` gives it, water bodies at the surface their entries give, doors' doorways, and
+/// navigation links of every kind. Every area counts, conditional ones included, so walls of
+/// all variants do; doors' state and locks don't. A region with nothing to walk on has no
+/// graph. Also returns the cooker's warnings: regions whose graph can't be cooked.
 pub fn cook_route_graphs<'a>(
     entries: impl IntoIterator<Item = &'a Checked>,
     definitions: &Definitions,
@@ -72,8 +73,8 @@ pub fn cook_route_graphs<'a>(
     (RouteGraphs(graphs), warnings)
 }
 
-/// Adds a place entry's scenery colliders, static entities, doorways, and navigation links to
-/// its region's world.
+/// Adds a place entry's scenery colliders, static entities, water bodies, doorways, and
+/// navigation links to its region's world.
 fn gather(
     world: &mut PhysicsWorld,
     place: &Checked,
@@ -122,7 +123,36 @@ fn gather(
         if let Some(link) = component(NAV_LINK_COMPONENT).and_then(NavLink::from_value) {
             world.set_nav_link(p.id, Some(link.placed(&t)));
         }
+        if let Some(water) = component(WATER_COMPONENT).and_then(Water::from_value) {
+            add_water(world, source, &water, &t, p.id);
+        }
     }
+}
+
+/// A water body at `t` with the surface its entry gives, which the navmesh leaves out where
+/// it is deep (ENG-PHYS, Deep water). A shape that makes no body is left out, as at run time.
+fn add_water(
+    world: &mut PhysicsWorld,
+    source: &dyn BoundsSource,
+    water: &Water,
+    t: &Transform,
+    id: u64,
+) {
+    let collision = source.collision(&water.asset);
+    let Some(parts) = water.parts(collision.as_deref()) else {
+        return;
+    };
+    let desc = WaterDesc {
+        pose: Pose {
+            position: t.translation,
+            rotation: t.rotation,
+        },
+        parts,
+        scale: t.scale,
+        surface: water.surface,
+        owner: Owner::Entity(id),
+    };
+    let _ = world.add_water(desc);
 }
 
 /// A placed entity's components as content gives them: its definition's, with its inline

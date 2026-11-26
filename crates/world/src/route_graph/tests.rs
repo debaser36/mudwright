@@ -280,3 +280,146 @@ fn a_region_with_nothing_to_walk_on_has_no_graph() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(graphs.0.is_empty(), "{graphs:?}");
 }
+
+/// Where the lakeside's markers stand, on the two shores.
+const WEST: Vec3 = Vec3::new(3.0, 0.0, 5.0);
+const EAST: Vec3 = Vec3::new(23.0, 0.0, 5.0);
+
+/// The bridge's ramps: each rises 1.6 m over 4 m.
+fn ramp_turn() -> f32 {
+    (1.6f32 / 4.0).atan()
+}
+
+/// The physics crate's test lake, as place entries: in `shore`, ground from -5 to 31 m on X
+/// and Z with its top at 0, a lake across it at x 10–16, a bridge over the lake at z 18–20
+/// whose deck lies 1.6 m up, with ramps down to both shores, and the markers `west` and
+/// `east`, which a ferryman's routine walks between. `water` is the lake's water component;
+/// without it, there is no lake.
+fn lakeside(water: Option<&str>) -> String {
+    let mut scenery = vec![
+        "{ position = [13, -0.5, 13], asset = \"models/valley\" }".to_owned(),
+        "{ position = [13, 1.5, 19], asset = \"models/deck\" }".to_owned(),
+    ];
+    for (x, turn) in [(6.0f32, ramp_turn()), (20.0, -ramp_turn())] {
+        let up = Vec3::new(-turn.sin(), turn.cos(), 0.0);
+        let c = Vec3::new(x, 0.8, 19.0) - up * 0.1;
+        scenery.push(format!(
+            "{{ position = [{}, {}, {}], rotation = [0, 0, {}], asset = \"models/ramp\" }}",
+            c.x,
+            c.y,
+            c.z,
+            turn.to_degrees()
+        ));
+    }
+    let mut entities = vec![
+        format!("{{ id = \"west\", position = [{}, 0, {}] }}", WEST.x, WEST.z),
+        format!("{{ id = \"east\", position = [{}, 0, {}] }}", EAST.x, EAST.z),
+        "{ id = \"f\", position = [3, 0, 6], defines = \"ferryman\", roles = { home = \"west\", work = \"east\" } }".to_owned(),
+    ];
+    if let Some(water) = water {
+        entities.push(format!(
+            "{{ id = \"lake\", position = [13, 0.525, 13], components = {{ water = {{ {water} }} }} }}"
+        ));
+    }
+    format!(
+        r#"[[activity]]
+id = "stand"
+
+[[character]]
+id = "ferryman"
+name = "Ferryman"
+body = "bodies/ferryman"
+
+[[character.plans]]
+id = "day"
+periods = [
+  {{ at = "06:00", role = "home", activity = "stand" }},
+  {{ at = "12:00", role = "work", activity = "stand" }},
+]
+
+[[place]]
+id = "shore"
+region = "vale"
+load_distance = 30
+scenery = [{}]
+entities = [{}]
+"#,
+        scenery.join(", "),
+        entities.join(", ")
+    )
+}
+
+/// What the cooker knows of the lakeside's files: the ground, deck, and ramps are boxes, and
+/// the basin, a lake's shape as a collision asset, is a box primitive of the lake's size.
+struct Lakeside;
+
+impl BoundsSource for Lakeside {
+    fn asset(&self, _: &str) -> Option<Aabb> {
+        None
+    }
+    fn entry(&self, _: &str) -> Option<Aabb> {
+        None
+    }
+    fn collision(&self, path: &str) -> Option<Arc<CollisionAsset>> {
+        let length = (4.0f32 * 4.0 + 1.6 * 1.6).sqrt();
+        let half = match path {
+            "models/valley" => Vec3::new(18.0, 0.5, 18.0),
+            "models/deck" => Vec3::new(5.0, 0.1, 1.0),
+            "models/ramp" => Vec3::new(length * 0.5, 0.1, 1.0),
+            "models/basin" => Vec3::new(3.0, 1.025, 18.0),
+            _ => return None,
+        };
+        Some(Arc::new(CollisionAsset {
+            parts: vec![(Pose::IDENTITY, Shape::Box { half_extents: half })],
+            hull: None,
+        }))
+    }
+}
+
+/// The route the ferryman walks from `west` to `east`, cooked from the lakeside's place
+/// entries with this lake.
+fn ferry_route(water: Option<&str>) -> Arc<Route> {
+    let mut f = Fixture::new(&lakeside(water));
+    let (graphs, warnings) = cook_route_graphs(
+        f.all.values(),
+        f.streaming.definitions(),
+        &Lakeside,
+        NavAgent::default(),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let warnings = f.recook(&graphs);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let ids = (placed_id("shore", "west"), placed_id("shore", "east"));
+    f.tables["vale"].sim.routes[&ids].clone()
+}
+
+// req: ENG-PHYS-031
+#[test]
+fn a_route_cooked_between_the_shores_of_a_lake_in_a_place_entry_crosses_the_bridge() {
+    // The lake 1.5 m deep, as a box and as a collision asset.
+    for water in [
+        "shape = \"box\", size = [6, 2.05, 36], surface = 1.5",
+        "shape = \"asset\", asset = \"models/basin\", surface = 1.5",
+    ] {
+        let route = ferry_route(Some(water));
+        let points = along(&route);
+        assert!(
+            points.iter().any(|&p| over(p, [10.0, 18.0], [16.0, 20.0])),
+            "{water}: not over the bridge: {route:?}"
+        );
+        for p in points {
+            if p.x > 10.0 && p.x < 16.0 {
+                assert!(
+                    p.z > 18.0 && p.z < 20.0,
+                    "{water}: in the water at {p}: {route:?}"
+                );
+            }
+        }
+    }
+    // Without the lake, the way is straight across.
+    let straight = ferry_route(None);
+    assert!(
+        (straight.length() - WEST.distance(EAST)).abs() < 0.5,
+        "{straight:?}"
+    );
+}

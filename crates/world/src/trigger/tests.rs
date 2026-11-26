@@ -544,6 +544,7 @@ fn a_trigger_with_an_unknown_or_empty_shape_is_invalid_content() {
         ("shape = \"box\", size = [1, 0, 1]", "size"),
         ("shape = \"sphere\"", "radius"),
         ("shape = \"capsule\", radius = 1, height = 1", "height"),
+        ("shape = \"asset\", radius = 1", "asset"),
     ] {
         let content = yard(&[format!(
             "{{ id = \"gate\", position = [0, 1, 0], components = {{ trigger = {{ {extra} }} }} }}"

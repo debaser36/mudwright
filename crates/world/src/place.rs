@@ -245,6 +245,13 @@ fn check_place(entry: &Entry, source: &dyn BoundsSource) -> Vec<(usize, String)>
             {
                 problems.extend(crate::trigger::check_trigger(&what, trigger));
             }
+            if field == "entities"
+                && let Some(water) = item
+                    .get("components")
+                    .and_then(|c| c.get(crate::water::WATER_COMPONENT))
+            {
+                problems.extend(crate::water::check_water(&what, water));
+            }
             if let Some(parent) = item.get("parent")
                 && let Some(name) = parent.as_str()
             {
@@ -419,7 +426,10 @@ pub fn register_world_kinds_with(
     derive: IdFn,
 ) {
     kinds.register(region_kind());
-    kinds.register(place_kind(source));
+    kinds.register(place_kind(Arc::clone(&source)));
+    kinds.register_check_kinds(Arc::new(move |entries| {
+        crate::collision_use::check_collision_uses(entries, source.as_ref())
+    }));
     kinds.register_component_logic(
         crate::trigger::TRIGGER_COMPONENT,
         crate::trigger::trigger_logic(),

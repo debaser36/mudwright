@@ -53,6 +53,18 @@ impl CollisionAsset {
         }
     }
 
+    /// The parts of a body that needs an inside: a loose object, a trigger, or a water body.
+    /// That is the generated hull where there is one, otherwise the authored shapes; `None`
+    /// if a triangle mesh is among those, which makes the asset invalid content for such a
+    /// use (ENG-PHYS-041, ENG-PHYS-065).
+    pub fn volume_parts(&self) -> Option<Vec<(Pose, Shape)>> {
+        match &self.hull {
+            Some(hull) => Some(vec![(Pose::IDENTITY, hull.clone())]),
+            None if self.parts.iter().all(|(_, s)| s.has_inside()) => Some(self.parts.clone()),
+            None => None,
+        }
+    }
+
     /// The cooked bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer(Vec::new());

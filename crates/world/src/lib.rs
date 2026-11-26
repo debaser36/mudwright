@@ -8,6 +8,7 @@ pub mod bound;
 pub mod bounds;
 pub mod check;
 pub mod clock;
+mod collision_use;
 pub mod define;
 pub mod dialogue;
 pub mod door;
@@ -42,6 +43,7 @@ pub mod timeskip;
 pub mod tracked;
 pub mod trigger;
 pub mod ui_commands;
+pub mod water;
 pub use door::{
     AnimatedDoors, DOOR_CLOSED_POSE, DOOR_COMPONENT, DOORWAY_MARGIN, Door, DoorClosedPose,
     DoorLocked, DoorRequest, DoorState, DoorSwing, DoorSwingDone, MAX_SWING_TIME, swing_target,
@@ -56,6 +58,7 @@ pub use trigger::{
     TRIGGER_COMPONENT, TRIGGER_DISABLED, Trigger, TriggerDisabled, register_trigger_logic,
     trigger_logic,
 };
+pub use water::{WATER_COMPONENT, Water};
 pub mod writer;
 
 pub use access::{entity_of, exists, id_of, lend, read, read_as, register_access_logic, write};

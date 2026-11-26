@@ -632,3 +632,30 @@ fn a_flat_ucx_node_fails_the_cook_naming_it() {
     let error = cook(&bytes, Path::new("models/test.glb"), &|_| None).unwrap_err();
     assert!(error.contains("UCX_sheet"), "{error}");
 }
+
+#[test]
+fn a_volume_takes_the_generated_hull_or_authored_shapes_with_an_inside_never_a_triangle_mesh() {
+    let (p, i) = unit_cube();
+    let cooked = |names: &[&str]| {
+        let mut file = File::new();
+        for (k, name) in names.iter().enumerate() {
+            let mesh = file.mesh(&p, &i);
+            file.node(
+                json!({"name": name, "mesh": mesh, "translation": [k as f32 * 3.0, 0.0, 0.0]}),
+            );
+        }
+        cook_collision(&file)
+    };
+    // Generated: the hull, as a loose object takes it.
+    let generated = cooked(&["rock"]);
+    assert_eq!(
+        generated.volume_parts(),
+        Some(generated.parts_for(BodyKind::Dynamic))
+    );
+    // Authored hulls and primitives: all of them.
+    let solid = cooked(&["UCX_a", "UBX_b", "USP_c"]);
+    assert_eq!(solid.volume_parts(), Some(solid.parts.clone()));
+    // A triangle mesh alone, or among other shapes: none.
+    assert_eq!(cooked(&["UTM_floor"]).volume_parts(), None);
+    assert_eq!(cooked(&["UCX_a", "UTM_floor"]).volume_parts(), None);
+}

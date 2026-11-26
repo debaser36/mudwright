@@ -20,7 +20,7 @@ pub const CHARACTER_KIND: &str = "character";
 /// The item kind's name.
 pub const ITEM_KIND: &str = "item";
 /// The field naming the mesh that a defining kind's entities draw.
-const MESH_FIELDS: [(&str, &str); 2] = [(CHARACTER_KIND, "body"), (ITEM_KIND, "mesh")];
+pub(crate) const MESH_FIELDS: [(&str, &str); 2] = [(CHARACTER_KIND, "body"), (ITEM_KIND, "mesh")];
 /// The slot kind's name.
 pub const SLOT_KIND: &str = "slot";
 /// Names that logic binds, which no unique entry may take as its ID (ENG-ENT, Entity

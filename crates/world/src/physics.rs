@@ -195,6 +195,7 @@ pub(crate) fn register_physics_components(world: &mut World) {
     world.register_serial::<StaticBody>("static_body");
     world.register_event::<Landed>("landed");
     crate::trigger::register_trigger_components(world);
+    crate::water::register_water_components(world);
     crate::door::register_door_components(world);
     crate::nav_link::register_link_components(world);
 }

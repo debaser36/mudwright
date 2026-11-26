@@ -86,6 +86,7 @@ pub struct Physics {
     statics: BTreeMap<Entity, statics::StaticEntity>,
     /// The navmesh tiles around navigation invokers, which step 2 keeps built.
     pub nav: NavTiles,
+    pub(crate) links: crate::nav_link::Links,
 }
 
 /// An entity's body, and the transform the last sync left on the entity.
@@ -109,6 +110,7 @@ impl Physics {
             scenery: SceneryColliders::default(),
             statics: BTreeMap::new(),
             nav: NavTiles::new(NavAgent::default()),
+            links: crate::nav_link::Links::default(),
         }
     }
 
@@ -142,6 +144,11 @@ impl Physics {
         self.platform_body(entity)
             .and_then(|b| self.world.platform_blocked(b))
             .unwrap_or(false)
+    }
+
+    /// Every character's capsule, in entity order.
+    pub(crate) fn capsules(&self) -> impl Iterator<Item = (Entity, BodyId)> + '_ {
+        self.characters.iter().map(|(&e, c)| (e, c.body))
     }
 
     fn entity_of(&self, body: BodyId) -> Option<Entity> {
@@ -189,6 +196,7 @@ pub(crate) fn register_physics_components(world: &mut World) {
     world.register_event::<Landed>("landed");
     crate::trigger::register_trigger_components(world);
     crate::door::register_door_components(world);
+    crate::nav_link::register_link_components(world);
 }
 
 /// Puts `physics` in the world and registers the physics steps, at the end
@@ -200,9 +208,7 @@ pub fn register_physics(world: &mut World, schedule: &mut ScheduleBuilder, physi
         .add(Phase::Tick, SYNC_IN, sync_in)
         .counts_toward(BudgetRow::Physics);
     schedule
-        .add(Phase::Tick, NAVIGATION, |world, _| {
-            navigation::navigate(world)
-        })
+        .add(Phase::Tick, NAVIGATION, navigation::navigate)
         .counts_toward(BudgetRow::Physics);
     schedule
         .add(Phase::Tick, CHARACTERS, |world, _| move_characters(world))
@@ -270,7 +276,7 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
     crate::door::record_closed_poses(world);
     let wanted = solid_characters(world);
     let unloaded = unloaded_bounds(world);
-    let held: BTreeSet<Entity> = wanted
+    let mut held: BTreeSet<Entity> = wanted
         .iter()
         .filter(|(e, (_, t))| {
             !world.has::<Player>(**e)
@@ -290,6 +296,8 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
         return;
     };
     let physics = &mut *guard;
+    // An NPC crossing a link of a game's kind is moved by the game.
+    held.extend(wanted.keys().filter(|&&e| physics.links.holds(e)));
     // Capsules of characters that despawned, left full simulation, or became inert.
     let gone: Vec<Entity> = physics
         .characters
@@ -344,6 +352,7 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
     let bodiless = loose::sync_loose(world, physics, &unloaded);
     crate::trigger::sync_triggers(world, &mut physics.world, &mut physics.triggers);
     crate::door::sync_doors(world, cx, physics);
+    crate::nav_link::sync_links(world, physics);
     saved::sync_platforms(world, physics);
     physics.world.move_platforms();
     drop(guard);

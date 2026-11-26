@@ -46,7 +46,7 @@ fn a_floor_builds_a_tile_that_paths_cross() {
     let (v, t) = floor(-10.0, 60.0);
     let mut nav = navmesh();
     for x in 0..2 {
-        let tile = build_tile(&config(x, 0), &v, &t, &[], &[])
+        let tile = build_tile(&config(x, 0), &v, &t, &[], &[], &[])
             .unwrap()
             .unwrap();
         assert!(!tile.is_empty());
@@ -67,7 +67,7 @@ fn a_removed_tile_breaks_paths_through_it() {
     let mut nav = navmesh();
     for x in 0..2 {
         nav.add_tile(
-            build_tile(&config(x, 0), &v, &t, &[], &[])
+            build_tile(&config(x, 0), &v, &t, &[], &[], &[])
                 .unwrap()
                 .unwrap(),
         )
@@ -92,7 +92,7 @@ fn an_excluded_volume_leaves_the_navmesh() {
     };
     let mut nav = navmesh();
     nav.add_tile(
-        build_tile(&config(0, 0), &v, &t, &[strip], &[])
+        build_tile(&config(0, 0), &v, &t, &[strip], &[], &[])
             .unwrap()
             .unwrap(),
     )
@@ -113,7 +113,7 @@ fn a_door_volume_gets_polygons_that_block_paths_while_blocked() {
         max_y: 0.5,
     };
     let mut nav = navmesh();
-    let tile = build_tile(&config(0, 0), &v, &t, &[], &[strip]);
+    let tile = build_tile(&config(0, 0), &v, &t, &[], &[strip], &[]);
     nav.add_tile(tile.unwrap().unwrap()).unwrap();
     let doors = nav.door_polys([12.0, 0.0, 12.0], [20.0, 1.0, 2.0]);
     assert!(!doors.is_empty());
@@ -143,12 +143,12 @@ fn a_door_volume_gets_polygons_that_block_paths_while_blocked() {
 fn a_tile_with_nothing_walkable_is_none() {
     let (v, t) = floor(100.0, 120.0);
     assert!(
-        build_tile(&config(0, 0), &v, &t, &[], &[])
+        build_tile(&config(0, 0), &v, &t, &[], &[], &[])
             .unwrap()
             .is_none()
     );
     assert!(
-        build_tile(&config(0, 0), &[], &[], &[], &[])
+        build_tile(&config(0, 0), &[], &[], &[], &[], &[])
             .unwrap()
             .is_none()
     );
@@ -158,7 +158,7 @@ fn a_tile_with_nothing_walkable_is_none() {
 fn malformed_input_is_an_error() {
     let (v, _) = floor(0.0, 10.0);
     assert_eq!(
-        build_tile(&config(0, 0), &v, &[[0, 1, 9]], &[], &[]).unwrap_err(),
+        build_tile(&config(0, 0), &v, &[[0, 1, 9]], &[], &[], &[]).unwrap_err(),
         Error::Input("a triangle names a missing vertex")
     );
     let thin = Volume {
@@ -167,7 +167,7 @@ fn malformed_input_is_an_error() {
         max_y: 1.0,
     };
     assert!(matches!(
-        build_tile(&config(0, 0), &v, &[[0, 2, 1]], &[thin], &[]),
+        build_tile(&config(0, 0), &v, &[[0, 2, 1]], &[thin], &[], &[]),
         Err(Error::Input(_))
     ));
 }
@@ -178,7 +178,7 @@ fn a_tile_built_again_replaces_the_old_one() {
     let mut nav = navmesh();
     for _ in 0..2 {
         nav.add_tile(
-            build_tile(&config(0, 0), &v, &t, &[], &[])
+            build_tile(&config(0, 0), &v, &t, &[], &[], &[])
                 .unwrap()
                 .unwrap(),
         )
@@ -190,7 +190,7 @@ fn a_tile_built_again_replaces_the_old_one() {
 #[test]
 fn tile_data_moves_to_another_thread() {
     let (v, t) = floor(-10.0, 40.0);
-    let tile = std::thread::spawn(move || build_tile(&config(0, 0), &v, &t, &[], &[]))
+    let tile = std::thread::spawn(move || build_tile(&config(0, 0), &v, &t, &[], &[], &[]))
         .join()
         .unwrap()
         .unwrap()
@@ -198,4 +198,142 @@ fn tile_data_moves_to_another_thread() {
     let mut nav = navmesh();
     nav.add_tile(tile).unwrap();
     assert!(nav.nearest_point([5.0, 0.0, 5.0], EXTENTS).is_some());
+}
+
+/// Appends a quad at height `y` over x from `x0` to `x1` and z from `z0` to `z1`, facing up.
+fn quad(v: &mut Vec<[f32; 3]>, t: &mut Vec<[u32; 3]>, y: f32, x: [f32; 2], z: [f32; 2]) {
+    let base = v.len() as u32;
+    v.extend([
+        [x[0], y, z[0]],
+        [x[1], y, z[0]],
+        [x[1], y, z[1]],
+        [x[0], y, z[1]],
+    ]);
+    t.extend([[base, base + 2, base + 1], [base, base + 3, base + 2]]);
+}
+
+/// A ledge 3 m high in tile (0, 0) that drops to the ground in tile (1, 0) at x 24, with a
+/// link from its edge down to the ground, built into both tiles.
+fn ledge(link: Option<Link>) -> NavMesh {
+    let (mut v, mut t) = (Vec::new(), Vec::new());
+    quad(&mut v, &mut t, 3.0, [-10.0, 24.0], [-10.0, 20.0]);
+    quad(&mut v, &mut t, 0.0, [24.0, 60.0], [-10.0, 20.0]);
+    let links: Vec<Link> = link.into_iter().collect();
+    let mut nav = navmesh();
+    for x in 0..2 {
+        let tile = build_tile(&config(x, 0), &v, &t, &[], &[], &links);
+        nav.add_tile(tile.unwrap().unwrap()).unwrap();
+    }
+    nav
+}
+
+fn drop_link(bidirectional: bool) -> Link {
+    Link {
+        start: [23.5, 3.0, 5.0],
+        end: [25.5, 0.0, 5.0],
+        reach: 1.0,
+        bidirectional,
+        id: 7,
+    }
+}
+
+const TOP: [f32; 3] = [5.0, 3.0, 5.0];
+const BOTTOM: [f32; 3] = [40.0, 0.0, 5.0];
+
+#[test]
+fn a_link_joins_the_tiles_at_its_ends_and_is_one_way_unless_bidirectional() {
+    let mut nav = ledge(None);
+    assert!(!nav.find_path(TOP, BOTTOM, EXTENTS).unwrap().complete);
+    for bidirectional in [false, true] {
+        let mut nav = ledge(Some(drop_link(bidirectional)));
+        let down = nav.find_path(TOP, BOTTOM, EXTENTS).unwrap();
+        assert!(down.complete, "{down:?}");
+        assert!(
+            down.points
+                .iter()
+                .any(|p| p[1] < 0.1 && (p[0] - 25.5).abs() < 0.5),
+            "the path goes down the link: {down:?}"
+        );
+        let up = nav.find_path(BOTTOM, TOP, EXTENTS).unwrap();
+        assert_eq!(up.complete, bidirectional, "{up:?}");
+    }
+    // With the lower tile gone, the link leads nowhere.
+    let mut nav = ledge(Some(drop_link(true)));
+    nav.remove_tile(1, 0);
+    assert!(
+        nav.find_path(TOP, [20.0, 3.0, 5.0], EXTENTS)
+            .unwrap()
+            .complete
+    );
+    assert!(nav.find_path(TOP, BOTTOM, EXTENTS).is_none());
+}
+
+const AVOIDANCE: Avoidance = Avoidance {
+    max_acceleration: 8.0,
+    vel_bias: 0.4,
+    weight_desired: 2.0,
+    weight_current: 0.75,
+    weight_side: 0.75,
+    weight_impact: 2.5,
+    horizon: 2.5,
+    divisions: 7,
+    rings: 2,
+    depth: 5,
+};
+
+/// Moves an agent by the crowd's velocity until `stop` holds, at most 60 s of 60 steps a second;
+/// returns where it stands.
+fn walk(
+    nav: &mut NavMesh,
+    slot: AgentSlot,
+    mut at: [f32; 3],
+    stop: impl Fn(&mut NavMesh, [f32; 3]) -> bool,
+) -> [f32; 3] {
+    let dt = 1.0 / 60.0;
+    let mut v = [0.0f32; 3];
+    for _ in 0..3600 {
+        assert!(nav.sync_agent(slot, at, v, 1.4));
+        nav.steer(&[(slot, true)], dt, &AVOIDANCE);
+        if stop(nav, at) {
+            return at;
+        }
+        v = nav.agent_velocity(slot);
+        at = [at[0] + v[0] * dt, at[1], at[2] + v[2] * dt];
+    }
+    panic!("never stopped, at {at:?}");
+}
+
+#[test]
+fn the_crowd_hands_an_agent_at_a_link_s_start_to_the_link_and_takes_it_back_at_the_end() {
+    let mut nav = ledge(Some(drop_link(false)));
+    let slot = nav.add_agent(0.4, 0.3, 1.8).unwrap();
+    let plan = nav.plan(slot, TOP, BOTTOM, EXTENTS, EXTENTS).unwrap();
+    assert!(plan.complete);
+    let at = walk(&mut nav, slot, TOP, |nav, _| nav.agent_link(slot).is_some());
+    let crossing = nav.agent_link(slot).unwrap();
+    assert_eq!(crossing.id, 7);
+    assert!(
+        (crossing.from[0] - 23.5).abs() < 0.5 && (crossing.from[1] - 3.0).abs() < 0.1,
+        "{crossing:?}"
+    );
+    assert!(
+        (crossing.to[0] - 25.5).abs() < 0.1 && crossing.to[1] < 0.1,
+        "{crossing:?}"
+    );
+    let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+    assert!(
+        flat(at, crossing.from) <= 0.4,
+        "handed over within its radius: {at:?}"
+    );
+    // The step that hands it over gives it no velocity.
+    assert_eq!(nav.agent_velocity(slot), [0.0; 3]);
+    // Crossing, in mid-air off the navmesh, it isn't steered but keeps its own velocity, and
+    // its path waits at the link's end.
+    assert!(nav.sync_agent(slot, [24.5, 1.5, 5.0], [1.0, -2.0, 0.0], 1.4));
+    nav.steer(&[(slot, true)], 1.0 / 60.0, &AVOIDANCE);
+    assert_eq!(nav.agent_velocity(slot), [1.0, 0.0, 0.0]);
+    nav.finish_link(slot);
+    assert_eq!(nav.agent_link(slot), None);
+    let end = walk(&mut nav, slot, crossing.to, |_, at| flat(at, BOTTOM) < 0.2);
+    assert!(end[0] > 39.0);
 }

@@ -8,7 +8,7 @@
 
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
-use std::ffi::{c_int, c_uchar};
+use std::ffi::{c_int, c_uchar, c_uint};
 use std::fmt;
 use std::ptr::NonNull;
 
@@ -62,6 +62,24 @@ pub struct Volume {
     pub min_y: f32,
     /// The highest floor it removes.
     pub max_y: f32,
+}
+
+/// A navigation link: a connection from `start` to `end` that the build can't infer, such as
+/// a jump down from a ledge. The tile that holds `start` keeps it, and each end joins the
+/// navmesh polygon nearest it once that polygon's tile is in the navmesh.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Link {
+    /// Where it starts.
+    pub start: [f32; 3],
+    /// Where it ends.
+    pub end: [f32; 3],
+    /// How far horizontally an end may lie from the navmesh and still join it; vertically,
+    /// the agent's climb.
+    pub reach: f32,
+    /// Whether it may be crossed from `end` to `start` too.
+    pub bidirectional: bool,
+    /// What [`NavMesh::agent_link`] names it by.
+    pub id: u32,
 }
 
 /// Why a build or a navmesh operation failed.
@@ -132,13 +150,14 @@ impl Drop for TileData {
 /// Builds one tile from triangles in region space; `None` if nothing in it is walkable.
 /// Triangles outside the tile and its border are ignored. Floors in an `excluded` volume
 /// leave the navmesh; those in a `doors` volume get doorway polygons of their own, which
-/// [`NavMesh::door_polys`] finds.
+/// [`NavMesh::door_polys`] finds. The tile keeps the `links` that start in it.
 pub fn build_tile(
     config: &TileConfig,
     vertices: &[[f32; 3]],
     triangles: &[[u32; 3]],
     excluded: &[Volume],
     doors: &[Volume],
+    links: &[Link],
 ) -> Result<Option<TileData>, Error> {
     let nverts = c_int::try_from(vertices.len()).map_err(|_| Error::Input("too many vertices"))?;
     let ntris = c_int::try_from(triangles.len()).map_err(|_| Error::Input("too many triangles"))?;
@@ -155,12 +174,23 @@ pub fn build_tile(
     let tris: Vec<c_int> = triangles.iter().flatten().map(|&i| i as c_int).collect();
     let volumes = ffi_volumes(excluded)?;
     let doors = ffi_volumes(doors)?;
+    let nlinks = c_int::try_from(links.len()).map_err(|_| Error::Input("too many links"))?;
+    let links: Vec<ffi::MwLink> = links
+        .iter()
+        .map(|l| ffi::MwLink {
+            start: l.start,
+            end: l.end,
+            reach: l.reach,
+            bidirectional: c_int::from(l.bidirectional),
+            id: l.id,
+        })
+        .collect();
     let mut data: *mut c_uchar = std::ptr::null_mut();
     let mut size: c_int = 0;
     // SAFETY: every pointer is valid for the counts passed with it: `vertices` holds `nverts`
     // triples, `tris` 3 × `ntris` indices, all below `nverts` (checked above), and each volume
-    // `count` (x, z) pairs, borrowed from `excluded` or `doors` for the call. The shim writes
-    // only `data` and `size`.
+    // `count` (x, z) pairs, borrowed from `excluded` or `doors` for the call, and `links`
+    // holds `nlinks` links. The shim writes only `data` and `size`.
     let code = unsafe {
         ffi::mw_build_tile(
             config,
@@ -172,6 +202,8 @@ pub fn build_tile(
             volumes.len() as c_int,
             doors.as_ptr(),
             doors.len() as c_int,
+            links.as_ptr(),
+            nlinks,
             &mut data,
             &mut size,
         )
@@ -220,6 +252,17 @@ pub struct Path {
 /// A crowd agent's place in its navmesh.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AgentSlot(c_int);
+
+/// An agent crossing a navigation link.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Crossing {
+    /// The link's id.
+    pub id: u32,
+    /// Where the link starts, in the direction crossed, on the navmesh.
+    pub from: [f32; 3],
+    /// Where it ends, in the direction crossed, on the navmesh.
+    pub to: [f32; 3],
+}
 
 /// An agent's planned path.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -608,6 +651,35 @@ impl NavMesh {
         }
     }
 
+    /// The link an agent crosses: [`Self::steer`] hands a steered agent that comes within its
+    /// avoidance radius of the start of a link on its path to the link, moves its path on past
+    /// the link's end, and steers it no more until [`Self::finish_link`].
+    pub fn agent_link(&mut self, slot: AgentSlot) -> Option<Crossing> {
+        let mut id: c_uint = 0;
+        let mut from = [0.0f32; 3];
+        let mut to = [0.0f32; 3];
+        // SAFETY: the navmesh is live and exclusively borrowed; `id` is one uint, `from` and
+        // `to` three floats each, and the shim ignores a slot that holds no agent.
+        let on = unsafe {
+            ffi::mw_agent_link(
+                self.ptr.as_ptr(),
+                slot.0,
+                &mut id,
+                from.as_mut_ptr(),
+                to.as_mut_ptr(),
+            )
+        };
+        (on != 0).then_some(Crossing { id, from, to })
+    }
+
+    /// Ends an agent's crossing of a link: [`Self::steer`] steers it along the rest of its
+    /// path again, from where it stands.
+    pub fn finish_link(&mut self, slot: AgentSlot) {
+        // SAFETY: the navmesh is live and exclusively borrowed; the shim ignores a slot that
+        // holds no agent.
+        unsafe { ffi::mw_agent_link_done(self.ptr.as_ptr(), slot.0) }
+    }
+
     /// The velocity the last [`Self::steer`] gave an agent: its new one if steered, its
     /// current one otherwise.
     pub fn agent_velocity(&mut self, slot: AgentSlot) -> [f32; 3] {
@@ -643,7 +715,7 @@ fn error(code: c_int) -> Error {
 
 mod ffi {
     use super::{Avoidance, TileConfig};
-    use std::ffi::{c_float, c_int, c_uchar};
+    use std::ffi::{c_float, c_int, c_uchar, c_uint};
 
     pub const MW_OK: c_int = 0;
     pub const MW_EMPTY: c_int = 1;
@@ -666,6 +738,15 @@ mod ffi {
         pub max_y: c_float,
     }
 
+    #[repr(C)]
+    pub struct MwLink {
+        pub start: [c_float; 3],
+        pub end: [c_float; 3],
+        pub reach: c_float,
+        pub bidirectional: c_int,
+        pub id: c_uint,
+    }
+
     /// The shim's navmesh: opaque.
     #[repr(C)]
     pub struct MwNavMesh {
@@ -683,6 +764,8 @@ mod ffi {
             nvolumes: c_int,
             doors: *const MwVolume,
             ndoors: c_int,
+            links: *const MwLink,
+            nlinks: c_int,
             out_data: *mut *mut c_uchar,
             out_size: *mut c_int,
         ) -> c_int;
@@ -789,6 +872,14 @@ mod ffi {
             avoidance: *const Avoidance,
         );
         pub fn mw_agent_velocity(nav: *mut MwNavMesh, idx: c_int, out: *mut c_float);
+        pub fn mw_agent_link(
+            nav: *mut MwNavMesh,
+            idx: c_int,
+            id: *mut c_uint,
+            from: *mut c_float,
+            to: *mut c_float,
+        ) -> c_int;
+        pub fn mw_agent_link_done(nav: *mut MwNavMesh, idx: c_int);
     }
 }
 

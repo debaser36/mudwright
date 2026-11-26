@@ -169,13 +169,13 @@ pub(super) fn resolve(
 
 /// Whether a character stands, so it may be asked to step aside: one without a navigation
 /// target, standing at its marker or driven by its AI, or one at its target. One waiting for
-/// a tile or a door navigates still.
+/// a tile or a door, or crossing a link, navigates still.
 fn standing(a: &Agent) -> bool {
     let arrived = a
         .path
         .as_ref()
         .is_some_and(|p| p.state == NavState::Arrived);
-    !a.walks && a.aside.is_none() && (a.target.is_none() || arrived)
+    !a.walks && a.aside.is_none() && a.crossing.is_none() && (a.target.is_none() || arrived)
 }
 
 fn set_blocked_time(

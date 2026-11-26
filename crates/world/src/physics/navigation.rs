@@ -2,16 +2,20 @@
 //! hands the physics crate's tiles the navigation invokers, which are the player and every
 //! fully simulated NPC, and the tiles under areas whose scenery or entities are still going
 //! in, which are pending. P2 hands the crowd each NPC's navigation target, lets NPCs pass
-//! doors, and writes the velocity the crowd steers by to the NPC's movement intent.
+//! doors, runs the crossings of navigation links, and writes the velocity the crowd steers
+//! by to the NPC's movement intent.
 
 use std::collections::BTreeSet;
 
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
-use mudwright_ecs::{Entity, Transform, With, World};
-use mudwright_physics::{Invoker, MovementIntent, NAV_SLICE, NavAgent, NavState, TileCoord};
+use mudwright_ecs::{Context, Entity, Transform, With, World};
+use mudwright_physics::{
+    CharacterSettings, Invoker, MovementIntent, NAV_SLICE, NavAgent, NavState, TileCoord,
+};
 
 use super::{CharacterDefaults, Physics, Player};
+use crate::nav_link::{CrossingLink, LinkCrossed};
 use crate::npc::{Engaged, FullySimulated, SimSettings};
 use crate::stream::{AreaStage, Slice, Streaming};
 
@@ -32,14 +36,23 @@ impl Physics {
     }
 }
 
-/// P2, Navigation: the crowd gets each character's navigation target and whether it is the
-/// player or an engaged NPC, which are never asked to step aside; it plans and steers, and its
-/// velocity becomes the movement intent of each NPC it steers, stepping aside included.
-pub(super) fn navigate(world: &mut World) {
+/// P2, Navigation: crossings of navigation links that are done end; the crowd gets each
+/// character's navigation target and whether it is the player or an engaged NPC, which are
+/// never asked to step aside; it plans and steers, and its velocity becomes the movement
+/// intent of each NPC it steers, stepping aside included. An NPC it hands to a link crosses
+/// it by the movement of the link's kind instead.
+pub(super) fn navigate(world: &mut World, cx: &mut Context<'_>) {
+    let crossed: Vec<LinkCrossed> = cx.read_events(world).iter().copied().collect();
+    let walking_speed = world
+        .try_resource::<CharacterDefaults>()
+        .map_or(CharacterSettings::default().walking_speed, |d| {
+            d.0.walking_speed
+        });
     let Some(mut guard) = world.try_resource_mut::<Physics>() else {
         return;
     };
     let p = &mut *guard;
+    let ended = crate::nav_link::end_crossings(p, &crossed);
     for (&e, c) in &p.characters {
         let target = world
             .get::<NavTarget>(e)
@@ -50,6 +63,7 @@ pub(super) fn navigate(world: &mut World) {
         p.world.set_nav_fixed(c.body, fixed);
     }
     p.world.navigate();
+    let crossing = crate::nav_link::run_crossings(p, walking_speed);
     let mut steered: Vec<(Entity, Vec3)> = p
         .characters
         .iter()
@@ -57,6 +71,17 @@ pub(super) fn navigate(world: &mut World) {
         .collect();
     crate::door::pass_doors(world, p, &mut steered);
     drop(guard);
+    for e in ended {
+        if world.has::<CrossingLink>(e) {
+            world.remove::<CrossingLink>(e);
+        }
+    }
+    for (e, c) in crossing.started {
+        world.insert(e, c);
+    }
+    for (e, intent) in crossing.intents {
+        world.insert(e, intent);
+    }
     for (e, velocity) in steered {
         if let Some(mut intent) = world.get_mut::<MovementIntent>(e) {
             intent.velocity = velocity;

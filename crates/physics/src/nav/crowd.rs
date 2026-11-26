@@ -1,8 +1,10 @@
 //! Path planning and the crowd (ENG-PHYS, Navmesh tiles and Local avoidance): every character
 //! is a crowd agent. One with a navigation target, or stepping aside, gets a path, planned in
 //! P2 within the per-tick limit and in persistent-ID order, and the crowd steers it along that
-//! path around the others; the rest are obstacles that move by their own intent. Blocked
-//! characters are resolved in [`blocking`].
+//! path around the others; the rest are obstacles that move by their own intent. One that
+//! reaches the start of a navigation link on its path crosses it by the link's movement, which
+//! the caller runs, and is an obstacle meanwhile. Blocked characters are resolved in
+//! [`blocking`].
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -10,7 +12,7 @@ use mudwright_core::math::Vec3;
 use mudwright_navigation as recast;
 use rapier3d::prelude as rp;
 
-use super::{Navmesh, PATH_EXTENTS, TILE_SIZE, TileCoord, mesh_or_new};
+use super::{LinkCrossing, Navmesh, PATH_EXTENTS, TILE_SIZE, TileCoord, mesh_or_new};
 use crate::shape::vec3;
 use crate::world::{BodyId, PhysicsWorld, body_id, rapier_handle};
 use blocking::Aside;
@@ -63,6 +65,8 @@ pub enum NavState {
     /// Stepping aside for a blocked character, waiting beside its path, or walking back
     /// (ENG-PHYS, Local avoidance), whether it has a navigation target or not.
     SteppingAside,
+    /// Crossing a navigation link by the movement of its kind (ENG-PHYS, Navigation links).
+    CrossingLink,
 }
 
 /// The crowd's agents, and the tiles and doors that changed since the last
@@ -92,6 +96,18 @@ impl Crowd {
         agent.path.as_ref()?;
         agent.slot
     }
+
+    /// The link a character crosses.
+    pub(crate) fn crossing(&self, h: rp::RigidBodyHandle) -> Option<LinkCrossing> {
+        self.agents.get(&h)?.crossing
+    }
+
+    /// Ends a character's crossing; its crowd slot if it crossed a link.
+    pub(crate) fn end_crossing(&mut self, h: rp::RigidBodyHandle) -> Option<recast::AgentSlot> {
+        let agent = self.agents.get_mut(&h)?;
+        agent.crossing.take()?;
+        agent.slot
+    }
 }
 
 #[derive(Default)]
@@ -115,6 +131,8 @@ struct Agent {
     blocked: Option<(rp::RigidBodyHandle, f32)>,
     queued: bool,
     path: Option<Path>,
+    /// The link it crosses, handed over by the crowd: its plans wait until the crossing ends.
+    crossing: Option<LinkCrossing>,
     velocity: Vec3,
     plans: u32,
     detours: u32,
@@ -135,6 +153,9 @@ impl Agent {
     }
 
     fn state(&self) -> Option<NavState> {
+        if self.crossing.is_some() {
+            return Some(NavState::CrossingLink);
+        }
         if self.aside.is_some() {
             return Some(NavState::SteppingAside);
         }
@@ -197,18 +218,20 @@ impl PhysicsWorld {
     /// The velocity the crowd gave a character in the last [`Self::navigate`], which becomes
     /// its movement intent: one with a navigation target, one stepping aside, which replaces
     /// whatever intent its AI sets, and one whose stepping aside just ended, as zero. `None`
-    /// otherwise.
+    /// otherwise, and while it crosses a link, whose movement sets its intent.
     pub fn nav_velocity(&self, id: BodyId) -> Option<Vec3> {
         let agent = self.navmesh.crowd.agents.get(&rapier_handle(id))?;
-        (agent.aim().is_some() || agent.released).then_some(agent.velocity)
+        (agent.crossing.is_none() && (agent.aim().is_some() || agent.released))
+            .then_some(agent.velocity)
     }
 
     /// P2's path planning and crowd update. Paths through tiles that changed are planned
     /// again, and so are incomplete ones whose awaited tile arrived. At most
-    /// [`PLANS_PER_TICK`] queued paths are planned, in persistent-ID order. Blocked
-    /// characters are resolved, and then the crowd steers each walking character along its
-    /// path around the others, in persistent-ID order, and [`Self::nav_velocity`] gives the
-    /// result.
+    /// [`PLANS_PER_TICK`] queued paths are planned, in persistent-ID order, except those of
+    /// characters crossing a link. Blocked characters are resolved, and then the crowd steers
+    /// each walking character along its path around the others, in persistent-ID order, and
+    /// [`Self::nav_velocity`] gives the result. A character that reaches the start of a link
+    /// on its path crosses it from then on ([`Self::nav_link_crossing`]).
     pub fn navigate(&mut self) {
         let tick = self.tick_length();
         let mut order: Vec<_> = self
@@ -219,7 +242,11 @@ impl PhysicsWorld {
         order.sort_unstable_by_key(|(key, _)| *key);
         let order: Vec<rp::RigidBodyHandle> = order.into_iter().map(|(_, h)| h).collect();
         let Navmesh {
-            mesh, built, crowd, ..
+            mesh,
+            built,
+            crowd,
+            links,
+            ..
         } = &mut self.navmesh;
         let mesh = match mesh_or_new(mesh) {
             Ok(mesh) => mesh,
@@ -267,7 +294,9 @@ impl PhysicsWorld {
             let Some(agent) = crowd.agents.get_mut(&h) else {
                 continue;
             };
-            let (Some(slot), Some(target), true) = (agent.slot, agent.aim(), agent.queued) else {
+            let (Some(slot), Some(target), true, None) =
+                (agent.slot, agent.aim(), agent.queued, agent.crossing)
+            else {
                 continue;
             };
             let Some(start) = self.rapier.bodies.get(h).map(|b| vec3(b.translation())) else {
@@ -336,6 +365,7 @@ impl PhysicsWorld {
             );
             let mut walks = false;
             if agent.aim().is_some()
+                && agent.crossing.is_none()
                 && let Some(path) = &mut agent.path
             {
                 let off = flat_distance(at, path.end);
@@ -362,13 +392,32 @@ impl PhysicsWorld {
             .collect();
         mesh.steer(&slots, tick, &AVOIDANCE);
         for (h, slot, walks) in steer {
-            if let Some(agent) = crowd.agents.get_mut(&h) {
-                agent.velocity = if walks {
-                    let v = Vec3::from_array(mesh.agent_velocity(slot));
-                    Vec3::new(v.x, 0.0, v.z)
-                } else {
-                    Vec3::ZERO
-                };
+            let Some(agent) = crowd.agents.get_mut(&h) else {
+                continue;
+            };
+            agent.velocity = if walks {
+                let v = Vec3::from_array(mesh.agent_velocity(slot));
+                Vec3::new(v.x, 0.0, v.z)
+            } else {
+                Vec3::ZERO
+            };
+            // Handed to a link: its movement takes over. A link that is gone, while its tile
+            // waits to be built again, leads nowhere, so the path is planned again.
+            if walks && let Some(c) = mesh.agent_link(slot) {
+                agent.velocity = Vec3::ZERO;
+                match links.key(c.id) {
+                    Some(link) => {
+                        agent.crossing = Some(LinkCrossing {
+                            link,
+                            from: Vec3::from_array(c.from),
+                            to: Vec3::from_array(c.to),
+                        });
+                    }
+                    None => {
+                        mesh.finish_link(slot);
+                        agent.queued = true;
+                    }
+                }
             }
         }
     }

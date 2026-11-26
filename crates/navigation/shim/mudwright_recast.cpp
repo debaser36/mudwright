@@ -52,6 +52,16 @@ struct MwVolume {
     float max_y;
 };
 
+// Mirrors `MwLink` in src/lib.rs: a navigation link from `start` to `end`, whose ends join
+// navmesh polygons within `reach` of them horizontally.
+struct MwLink {
+    float start[3];
+    float end[3];
+    float reach;
+    int bidirectional;
+    unsigned int id;
+};
+
 // Results of the shim functions; mirrored in src/lib.rs.
 enum {
     MW_OK = 0,
@@ -75,8 +85,9 @@ enum {
 // is effectively locked.
 static const unsigned short MW_FLAG_WALK = 1;
 static const unsigned short MW_FLAG_BLOCKED = 2;
-// The area of polygons in a doorway.
+// The area of polygons in a doorway, and of navigation links.
 static const unsigned char MW_AREA_DOOR = 1;
+static const unsigned char MW_AREA_LINK = 2;
 
 struct HeightfieldDeleter {
     void operator()(rcHeightfield* p) const { rcFreeHeightField(p); }
@@ -111,7 +122,8 @@ static void mw_mark_volumes(rcContext* ctx, const MwVolume* volumes, int n, unsi
 
 int mw_build_tile(const MwTileConfig* c, const float* verts, int nverts, const int* tris,
                   int ntris, const MwVolume* volumes, int nvolumes, const MwVolume* doors,
-                  int ndoors, unsigned char** out_data, int* out_size) {
+                  int ndoors, const MwLink* links, int nlinks, unsigned char** out_data,
+                  int* out_size) {
     *out_data = nullptr;
     *out_size = 0;
     if (ntris == 0) {
@@ -249,6 +261,30 @@ int mw_build_tile(const MwTileConfig* c, const float* verts, int nverts, const i
     params.cs = cfg.cs;
     params.ch = cfg.ch;
     params.buildBvTree = true;
+    // Navigation links. Detour keeps those whose start lies in the tile, and joins each end
+    // to a polygon within its reach once that polygon's tile is in the navmesh.
+    std::vector<float> link_verts((size_t)nlinks * 6);
+    std::vector<float> link_reach((size_t)nlinks);
+    std::vector<unsigned short> link_flags((size_t)nlinks, MW_FLAG_WALK);
+    std::vector<unsigned char> link_areas((size_t)nlinks, MW_AREA_LINK);
+    std::vector<unsigned char> link_dirs((size_t)nlinks);
+    std::vector<unsigned int> link_ids((size_t)nlinks);
+    for (int i = 0; i < nlinks; ++i) {
+        rcVcopy(&link_verts[(size_t)i * 6], links[i].start);
+        rcVcopy(&link_verts[(size_t)i * 6 + 3], links[i].end);
+        link_reach[(size_t)i] = links[i].reach;
+        link_dirs[(size_t)i] = links[i].bidirectional ? DT_OFFMESH_CON_BIDIR : 0;
+        link_ids[(size_t)i] = links[i].id;
+    }
+    if (nlinks > 0) {
+        params.offMeshConVerts = link_verts.data();
+        params.offMeshConRad = link_reach.data();
+        params.offMeshConFlags = link_flags.data();
+        params.offMeshConAreas = link_areas.data();
+        params.offMeshConDir = link_dirs.data();
+        params.offMeshConUserID = link_ids.data();
+        params.offMeshConCount = nlinks;
+    }
     if (!dtCreateNavMeshData(&params, out_data, out_size)) {
         return MW_TILE_DATA;
     }
@@ -274,6 +310,12 @@ struct MwAgent {
     bool near_end = false;
     // Steering toward `via` before the path's next corners, to pass a blocker.
     bool has_via = false;
+    // Crossing a navigation link, by its kind's movement: the crowd doesn't steer it, and its
+    // path goes on past the link's end.
+    bool on_link = false;
+    unsigned int link_id = 0;
+    float link_from[3] = {0.0f, 0.0f, 0.0f};
+    float link_to[3] = {0.0f, 0.0f, 0.0f};
     dtPathCorridor corridor;
     dtLocalBoundary boundary;
     float radius = 0.0f;
@@ -545,6 +587,7 @@ int mw_agent_add(MwNavMesh* nav, float radius, float capsule, float height, int 
     a->has_path = false;
     a->steered = false;
     a->has_via = false;
+    a->on_link = false;
     a->radius = radius;
     a->capsule = capsule;
     a->height = height;
@@ -560,11 +603,13 @@ void mw_agent_remove(MwNavMesh* nav, int idx) {
     if (MwAgent* a = mw_agent(nav, idx)) {
         a->active = false;
         a->has_path = false;
+        a->on_link = false;
     }
 }
 
 // Sets where the agent stands and how it moved since the last update. Returns 0 if it has a
-// path and lost it: its corridor can't follow it there.
+// path and lost it: its corridor can't follow it there. While it crosses a link, its corridor
+// waits at the link's end.
 int mw_agent_sync(MwNavMesh* nav, int idx, const float* pos, const float* vel, float max_speed) {
     MwAgent* a = mw_agent(nav, idx);
     if (!a) {
@@ -573,7 +618,7 @@ int mw_agent_sync(MwNavMesh* nav, int idx, const float* pos, const float* vel, f
     dtVcopy(a->pos, pos);
     dtVset(a->vel, vel[0], 0.0f, vel[2]);
     a->max_speed = max_speed;
-    if (!a->has_path) {
+    if (!a->has_path || a->on_link) {
         return 1;
     }
     if (!a->corridor.movePosition(pos, nav->query, &nav->filter)) {
@@ -595,6 +640,7 @@ int mw_agent_plan(MwNavMesh* nav, int idx, const float* start, const float* targ
         return MW_NO_POLYGON;
     }
     a->has_path = false;
+    a->on_link = false;
     a->ncorners = 0;
     dtPolyRef start_ref = 0;
     float start_pt[3];
@@ -674,6 +720,7 @@ void mw_agent_clear_path(MwNavMesh* nav, int idx) {
     if (MwAgent* a = mw_agent(nav, idx)) {
         a->has_path = false;
         a->has_via = false;
+        a->on_link = false;
         a->ncorners = 0;
     }
 }
@@ -773,6 +820,36 @@ static void mw_desired_velocity(MwNavMesh* nav, MwAgent* a) {
                                        &nav->filter);
 }
 
+// Hands a steered agent within its avoidance radius of the start of a navigation link on its
+// path to the link's movement: its path moves on past the link, and the crowd stops steering
+// it until mw_agent_link_done. Returns whether it did.
+static bool mw_enter_link(MwNavMesh* nav, MwAgent* a) {
+    if (a->ncorners == 0) {
+        return false;
+    }
+    const int last = a->ncorners - 1;
+    if (!(a->corner_flags[last] & DT_STRAIGHTPATH_OFFMESH_CONNECTION) ||
+        dtVdist2DSqr(a->pos, &a->corners[last * 3]) > dtSqr(a->radius)) {
+        return false;
+    }
+    const dtPolyRef link = a->corner_polys[last];
+    dtPolyRef refs[2];
+    float from[3];
+    float to[3];
+    if (!a->corridor.moveOverOffmeshConnection(link, refs, from, to, nav->query)) {
+        return false;
+    }
+    const dtOffMeshConnection* con = nav->mesh->getOffMeshConnectionByRef(link);
+    a->on_link = true;
+    a->link_id = con ? con->userId : 0;
+    dtVcopy(a->link_from, from);
+    dtVcopy(a->link_to, to);
+    a->has_via = false;
+    a->ncorners = 0;
+    a->boundary.reset();
+    return true;
+}
+
 // How far ahead an oncoming agent makes an agent keep right, in agent radii, and how far
 // it turns its desired velocity then, as the tangent of the angle. Keeping right from 10 m
 // away gives a group time to form its lane before it meets the other.
@@ -825,13 +902,19 @@ void mw_crowd_update(MwNavMesh* nav, const int* order, const int* steered, int n
         if (!a) {
             continue;
         }
-        a->steered = steered[i] != 0 && a->has_path;
+        a->steered = steered[i] != 0 && a->has_path && !a->on_link;
         agents.push_back(a);
     }
     for (MwAgent* a : agents) {
         if (a->steered) {
             mw_desired_velocity(nav, a);
-        } else {
+        }
+        if (a->steered && mw_enter_link(nav, a)) {
+            // The link's movement moves it from here on.
+            a->steered = false;
+            dtVcopy(a->dvel, a->vel);
+            dtVset(a->nvel, 0.0f, 0.0f, 0.0f);
+        } else if (!a->steered) {
             dtVcopy(a->dvel, a->vel);
             dtVcopy(a->nvel, a->vel);
         }
@@ -1044,6 +1127,27 @@ int mw_navmesh_reachable(MwNavMesh* nav, const float* from, const float* extents
         out[i] = ref && std::binary_search(around.begin(), around.end(), ref) ? 1 : 0;
     }
     return 1;
+}
+
+// The navigation link the agent crosses: its id, and where it starts and ends in the
+// direction crossed, written to `from` and `to`. Returns 0 if it crosses none.
+int mw_agent_link(MwNavMesh* nav, int idx, unsigned int* id, float* from, float* to) {
+    MwAgent* a = mw_agent(nav, idx);
+    if (!a || !a->on_link) {
+        return 0;
+    }
+    *id = a->link_id;
+    dtVcopy(from, a->link_from);
+    dtVcopy(to, a->link_to);
+    return 1;
+}
+
+// Ends the agent's crossing of a link: the crowd steers it along the rest of its path again,
+// from where it stands.
+void mw_agent_link_done(MwNavMesh* nav, int idx) {
+    if (MwAgent* a = mw_agent(nav, idx)) {
+        a->on_link = false;
+    }
 }
 
 // The velocity the last update gave the agent: its new one if steered, else its current one.

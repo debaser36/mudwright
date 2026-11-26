@@ -31,8 +31,9 @@ pub use layers::{Layer, LayerError, LayerMask, Layers, MAX_LAYERS};
 pub use loose::MAX_AWAKE;
 pub use nav::{
     ARRIVAL_DISTANCE, CELL_HEIGHT, CELL_SIZE, DOOR_LOOKAHEAD, DROP_MARGIN, Doorway, Invoker,
-    MAX_TILE_JOBS, NAV_SLICE, NavAgent, NavError, NavPath, NavState, NavTile, NavTiles,
-    PLANS_PER_TICK, TILE_BORDER, TILE_SIZE, TileBuild, TileCoord, TileInput,
+    LINK_REACH, LinkCrossing, MAX_TILE_JOBS, NAV_SLICE, NavAgent, NavError, NavLink, NavPath,
+    NavState, NavTile, NavTiles, PLANS_PER_TICK, TILE_BORDER, TILE_SIZE, TileBuild, TileCoord,
+    TileInput,
 };
 pub use platform::{BlockedMode, Crushed};
 pub use shape::{HeightField, Pose, QueryShape, Shape, ShapeError};

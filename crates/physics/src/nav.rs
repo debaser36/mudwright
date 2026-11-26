@@ -54,10 +54,12 @@ const MAX_CHANGES: usize = 1024;
 
 mod crowd;
 mod doors;
+mod links;
 mod tiles;
 
 pub use crowd::{ARRIVAL_DISTANCE, NavState, PLANS_PER_TICK};
 pub use doors::{DOOR_LOOKAHEAD, Doorway};
+pub use links::{LINK_REACH, LinkCrossing, NavLink};
 pub use tiles::{DROP_MARGIN, Invoker, MAX_TILE_JOBS, NAV_SLICE, NavTiles, TileBuild};
 
 /// A navmesh tile's place in the grid of tiles: tile (x, z) covers x × [`TILE_SIZE`] to
@@ -161,13 +163,15 @@ struct Part {
 }
 
 /// The owned input of one tile build (ENG-PHYS, Tile inputs and staleness): the static
-/// colliders, water bodies, and doorways that overlap the tile and its border.
+/// colliders, water bodies, and doorways that overlap the tile and its border, and the
+/// navigation links that start in it.
 pub struct TileInput {
     coord: TileCoord,
     agent: NavAgent,
     solids: Vec<Part>,
     waters: Vec<(Part, f32)>,
     doors: Vec<recast::Volume>,
+    links: Vec<recast::Link>,
 }
 
 impl fmt::Debug for TileInput {
@@ -177,6 +181,7 @@ impl fmt::Debug for TileInput {
             .field("solids", &self.solids.len())
             .field("waters", &self.waters.len())
             .field("doors", &self.doors.len())
+            .field("links", &self.links.len())
             .finish()
     }
 }
@@ -222,7 +227,7 @@ pub struct NavPath {
 }
 
 /// The navmesh of built tiles, created with the first tile or crowd agent, where tile inputs
-/// changed since the last drain, the crowd, and the doors.
+/// changed since the last drain, the crowd, the doors, and the navigation links.
 #[derive(Default)]
 pub(crate) struct Navmesh {
     mesh: Option<recast::NavMesh>,
@@ -231,6 +236,7 @@ pub(crate) struct Navmesh {
     changed: Vec<[f32; 4]>,
     crowd: crowd::Crowd,
     doors: doors::NavDoors,
+    links: links::NavLinks,
 }
 
 /// The navmesh in `mesh`, created empty if there is none yet.
@@ -295,6 +301,7 @@ impl TileInput {
             &geometry.triangles,
             &deep,
             &self.doors,
+            &self.links,
         )
         .map_err(nav_error)?;
         Ok(NavTile {
@@ -307,8 +314,9 @@ impl TileInput {
 impl PhysicsWorld {
     /// Gathers the input of tile `coord` for `agent`: every static collider that characters
     /// collide with and every water body that overlaps the tile and its border, by shared
-    /// pointers to their shapes, and every doorway there. Characters, loose objects, doors'
-    /// colliders, moving platforms, and triggers are left out (ENG-PHYS, Navmesh tiles).
+    /// pointers to their shapes, every doorway there, and every navigation link that starts
+    /// in the tile. Characters, loose objects, doors' colliders, moving platforms, and
+    /// triggers are left out (ENG-PHYS, Navmesh tiles).
     pub fn tile_input(&self, coord: TileCoord, agent: NavAgent) -> TileInput {
         let [x0, z0, x1, z1] = coord.rect(TILE_BORDER);
         let aabb = Aabb::new(
@@ -331,6 +339,7 @@ impl PhysicsWorld {
                 .doorways_in(coord.rect(TILE_BORDER))
                 .map(|d| d.volume(agent.step_height))
                 .collect(),
+            links: self.navmesh.links.starting_in(coord),
         };
         for (_, collider) in found {
             // A held or capped loose object is fixed too, but no input.

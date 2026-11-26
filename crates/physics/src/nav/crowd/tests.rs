@@ -33,11 +33,14 @@ pub(in crate::nav) fn npc(w: &mut PhysicsWorld, id: u64, at: Vec3) -> BodyId {
     })
 }
 
-/// One tick of P2 and P3: the crowd's velocity becomes each navigating character's intent.
+/// One tick of P2 and P3: the crowd's velocity becomes each navigating character's intent,
+/// except while it crosses a link.
 pub(in crate::nav) fn step(w: &mut PhysicsWorld) {
     w.navigate();
     for id in w.navigating() {
-        let velocity = w.nav_velocity(id).unwrap();
+        let Some(velocity) = w.nav_velocity(id) else {
+            continue;
+        };
         w.set_intent(
             id,
             MovementIntent {

@@ -21,6 +21,7 @@ pub mod inventory;
 pub mod item_use;
 pub mod items;
 pub mod models;
+pub mod nav_link;
 pub mod npc;
 pub mod physics;
 pub mod place;
@@ -96,6 +97,10 @@ pub use items::{
 };
 pub use models::{MODEL_PRIORITY, ModelAsset, Models, USER_CHECKS};
 pub use mudwright_physics::MovementIntent;
+pub use nav_link::{
+    CrossingLink, JUMP_LINK, LinkCrossed, LinkKinds, MAX_CROSSING_TIME, NAV_LINK_COMPONENT,
+    NavLink, WALK_LINK, register_link_kind,
+};
 pub use npc::{
     Candidate, Engaged, FullySimulated, Inert, Npc, RoutineState, SimSettings, SimState, Suspended,
     derived_now, disengage, engage, register_npc_components, register_npc_logic,

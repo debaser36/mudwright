@@ -324,6 +324,9 @@ pub struct GraphEdge {
     pub left: [f32; 3],
     /// The right end of the portal.
     pub right: [f32; 3],
+    /// The side of the tile the link crosses to, of four; 0 for a link within the tile.
+    /// Detour's path search keeps one node per polygon and side.
+    pub side: u8,
 }
 
 /// A tile's polygons and their links.
@@ -365,6 +368,7 @@ extern "C" fn graph_edge(
     to: u64,
     left: *const std::ffi::c_float,
     right: *const std::ffi::c_float,
+    side: c_int,
 ) {
     // SAFETY: `ctx` is the `TileGraph` that NavMesh::tile_graph lent the shim for this call,
     // and `left` and `right` are three floats each.
@@ -380,6 +384,7 @@ extern "C" fn graph_edge(
         to: PolyRef(to),
         left,
         right,
+        side: u8::try_from(side).unwrap_or(0),
     });
 }
 
@@ -1018,7 +1023,14 @@ mod ffi {
             z: c_int,
             ctx: *mut std::ffi::c_void,
             on_poly: extern "C" fn(*mut std::ffi::c_void, u64, *const c_float, c_int, c_int),
-            on_edge: extern "C" fn(*mut std::ffi::c_void, u64, u64, *const c_float, *const c_float),
+            on_edge: extern "C" fn(
+                *mut std::ffi::c_void,
+                u64,
+                u64,
+                *const c_float,
+                *const c_float,
+                c_int,
+            ),
         ) -> c_int;
     }
 }

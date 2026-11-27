@@ -274,7 +274,7 @@ Authors add **navigation links** in place entries where generation can't infer a
 
 The cooker builds each region's route graph with the same generator and the same tile settings as the run-time navmesh, over the whole region, on all cores. It builds from the terrain, every area's scenery, and the static entities and water bodies that place entries define, with conditions ignored, so walls of all variants count. Water bodies count at the surface height their entry gives. It leaves out doors and deep water as at run time. Static entities that effects spawn, remove, or move, and water levels that effects change, aren't known to the cooker, so the route graph follows content as authored. Navigation links from place entries join it as at run time, every kind included, since reduced simulation and derived positions ignore collision and can follow any link. It then keeps only each polygon's outline, which locates a marker on the graph, the polygons' adjacency with the portal between each pair, and the links, and cooks the routes ENG-SIM (Routes) needs from it. The graph and the cooked routes load with the region and stay in memory while it is active.
 
-Because the resolution and inputs are the same, two points connected on the run-time navmesh with content as authored are connected in the route graph, except where a variant's wall blocks the way in the graph. The cooker checks every marker pair a routine uses, and warns about a pair with no route, naming the routine and both markers. The route for such a pair is a straight line.
+Because the resolution and inputs are the same, two points connected on the run-time navmesh with content as authored are connected in the route graph, except where a variant's wall blocks the way in the graph. Routes are searched as run-time paths are, so with content as authored, a route turns at the corners of the run-time path between its two points. The cooker checks every marker pair a routine uses, and warns about a pair with no route, naming the routine and both markers. The route for such a pair is a straight line.
 
 The cook cache keeps the route graph per tile, keyed by the tile's inputs, so a changed area rebuilds only the tiles it overlaps. The mod cooker rebuilds the tiles under every area a mod adds or changes, then the routes that cross them, together with the area tables (ENG-SIM, Saves and hot reload).
 
@@ -323,7 +323,7 @@ The navmesh covers ground and shallow water, never water deep enough for the nav
 
 #### Local avoidance
 
-Fully simulated NPCs predict each other's and the player's movement over the next moments and adjust their velocity to pass without touching.
+Fully simulated NPCs predict each other's and the player's movement over the next moments and adjust their velocity to pass without touching. Between those adjustments, a navigating NPC keeps to the straight legs of its path: pushed off one, it steers back onto it, and it swings at most 1 m wide of a corner, so its walked path stays near its route (see Route graph).
 
 Only an NPC with a navigation target is steered by the crowd. A fully simulated NPC without one, standing at its marker or driven by its AI, keeps its own intent and is an obstacle to the others, like the player.
 

@@ -1,8 +1,10 @@
 use mudwright_core::math::{Quat, Vec3};
 
+use crate::nav::crowd::tests::{SECOND, at, build, npc, step, tile};
 use crate::nav::tests::{SHORE_EAST, SHORE_WEST, block, body, lake_and_water, water, world};
 use crate::{
-    BodyKind, Doorway, Layer, NavAgent, NavLink, Owner, PhysicsWorld, Pose, RouteGraph, TileCoord,
+    BodyId, BodyKind, Doorway, Layer, NavAgent, NavLink, NavState, Owner, PhysicsWorld, Pose,
+    RouteGraph, TileCoord,
 };
 
 const DOOR: u64 = 3;
@@ -243,4 +245,135 @@ fn the_extent_holds_every_collider_doorway_and_link_end_and_an_empty_world_has_n
     let (lo, hi) = town().nav_extent().unwrap();
     assert!((lo - Vec3::new(-5.0, 0.0, -5.0)).length() < 0.01, "{lo}");
     assert!((hi - Vec3::new(56.2, 0.0, 56.2)).length() < 0.01, "{hi}");
+}
+
+/// The houses of the quarter, each from its lowest to its highest corner.
+const HOUSES: [([f32; 2], [f32; 2]); 6] = [
+    ([8.0, 8.0], [16.0, 14.0]),
+    ([24.0, 6.0], [36.0, 12.0]),
+    ([20.0, 18.0], [22.0, 40.0]),
+    ([30.0, 24.0], [44.0, 34.0]),
+    ([6.0, 28.0], [14.0, 42.0]),
+    ([38.0, 42.0], [46.0, 50.0]),
+];
+
+/// Tiles (0, 0) to (1, 1): flat ground with six houses, one a long wall, and no doors, links,
+/// or water.
+fn quarter() -> PhysicsWorld {
+    let mut w = world();
+    block(
+        &mut w,
+        "quarter",
+        Vec3::new(-5.0, -1.0, -5.0),
+        Vec3::new(56.2, 0.0, 56.2),
+    );
+    for (min, max) in HOUSES {
+        block(
+            &mut w,
+            "quarter",
+            Vec3::new(min[0], 0.0, min[1]),
+            Vec3::new(max[0], 3.0, max[1]),
+        );
+    }
+    w
+}
+
+/// The distance from `p` to the polyline `route`, seen from above: on flat ground, the distance
+/// from a walker's feet.
+fn off_route(p: Vec3, route: &[Vec3]) -> f32 {
+    let flat = |v: Vec3| v.with_y(0.0);
+    route
+        .windows(2)
+        .map(|s| {
+            let (a, b, q) = (flat(s[0]), flat(s[1]), flat(p));
+            let ab = b - a;
+            let t = if ab.length_squared() > 0.0 {
+                ((q - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (q - (a + ab * t)).length()
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+// req: ENG-PHYS-032
+#[test]
+fn npcs_walking_between_random_marker_pairs_stay_within_3_m_of_their_routes() {
+    let graph = quarter()
+        .cook_route_graph(NavAgent::default(), Vec3::ZERO, Vec3::new(51.0, 0.0, 51.0))
+        .unwrap();
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let mut pairs = Vec::new();
+    while pairs.len() < 100 {
+        let mut marker = || Vec3::new(rng.next() * 51.2, 0.0, rng.next() * 51.2);
+        let (a, b) = (marker(), marker());
+        // Markers stand on open ground, a meter or more from every house.
+        let open = |p: Vec3| {
+            HOUSES.iter().all(|(min, max)| {
+                !over(
+                    p,
+                    [min[0] - 1.0, min[1] - 1.0],
+                    [max[0] + 1.0, max[1] + 1.0],
+                )
+            })
+        };
+        if !open(a) || !open(b) {
+            continue;
+        }
+        if let Some(route) = graph.route(a, b) {
+            pairs.push((a, b, route));
+        }
+    }
+    // The run-time search finds the cooked route's corners.
+    let mut w = quarter();
+    build(&mut w, &[tile(0, 0), tile(0, 1), tile(1, 0), tile(1, 1)]);
+    for (a, b, route) in &pairs {
+        let path = w.find_path(*a, *b).unwrap();
+        let inner = &route[1..route.len() - 1];
+        assert!(
+            path.complete
+                && path.points.len() == inner.len()
+                && path
+                    .points
+                    .iter()
+                    .zip(inner)
+                    .all(|(p, q)| p.distance(*q) < 0.01),
+            "from {a} to {b}: {path:?}, cooked {route:?}"
+        );
+    }
+    // Ten at a time, so each walks among others that avoid it.
+    let mut worst = 0.0f32;
+    for (batch, walkers) in pairs.chunks(10).enumerate() {
+        let mut w = quarter();
+        build(&mut w, &[tile(0, 0), tile(0, 1), tile(1, 0), tile(1, 1)]);
+        let ids: Vec<BodyId> = walkers
+            .iter()
+            .enumerate()
+            .map(|(i, (a, b, _))| {
+                let id = npc(&mut w, 100 + (batch * 10 + i) as u64, *a);
+                w.set_nav_target(id, Some(*b));
+                id
+            })
+            .collect();
+        let mut ticks = 0;
+        while ids
+            .iter()
+            .any(|&id| w.nav_state(id) != Some(NavState::Arrived))
+        {
+            ticks += 1;
+            assert!(ticks < 120 * SECOND, "batch {batch}: not all arrived");
+            step(&mut w);
+            for (&id, (a, b, route)) in ids.iter().zip(walkers) {
+                let p = at(&w, id);
+                let off = off_route(p, route);
+                assert!(
+                    off <= 3.0,
+                    "from {a} to {b}: {off} m off its route at {p}: {route:?}"
+                );
+                worst = worst.max(off);
+            }
+        }
+    }
+    eprintln!("the farthest a walker came from its route: {worst} m");
 }

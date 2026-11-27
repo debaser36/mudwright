@@ -32,12 +32,14 @@ struct Poly {
     nedges: u32,
 }
 
-/// A link from a polygon to a neighbor, with the portal between them seen from the polygon.
+/// A link from a polygon to a neighbor, with the portal between them seen from the polygon,
+/// and the side of the tile it crosses to (0 within the tile).
 #[derive(Clone, Copy, Debug)]
 struct Edge {
     to: u32,
     left: Vec3,
     right: Vec3,
+    side: u8,
 }
 
 /// A region's route graph: the adjacency of its navmesh polygons and navigation links, with
@@ -151,13 +153,17 @@ fn build_all(inputs: Vec<super::TileInput>) -> Result<Vec<NavTile>, NavError> {
     Ok(tiles)
 }
 
-/// A search node: where the route enters the polygon, its cost so far, and its parent.
+/// A search node's polygon, and the side of the tile it was entered across (0 within it).
+type NodeKey = (u32, u8);
+
+/// A search node: where the route enters the polygon, its cost so far, its cost with the
+/// estimate of the rest, and its parent.
 #[derive(Clone, Copy)]
 struct Node {
     pos: Vec3,
     cost: f32,
     total: f32,
-    parent: Option<u32>,
+    parent: Option<NodeKey>,
     closed: bool,
 }
 
@@ -195,6 +201,7 @@ impl RouteGraph {
                             to,
                             left: Vec3::from_array(e.left),
                             right: Vec3::from_array(e.right),
+                            side: e.side,
                         });
                     }
                 }
@@ -293,13 +300,17 @@ impl RouteGraph {
         best.map(|(_, i, q)| (i, q))
     }
 
-    /// The polygons from `start` to `end`, by A* from portal midpoint to portal midpoint.
+    /// The polygons from `start` to `end`, by A* from portal midpoint to portal midpoint, as
+    /// Detour's `findPath` searches: one node per polygon and side of the tile it was entered
+    /// across, placed where it was first reached, and a better route to a node replaces its
+    /// parent and cost only.
     fn search(&self, start: u32, from: Vec3, end: u32, to: Vec3) -> Option<Vec<u32>> {
-        let key = |total: f32, i: u32| Reverse((total.to_bits(), i));
+        let key = |total: f32, at: NodeKey| Reverse((total.to_bits(), at));
         let estimate = from.distance(to) * HEURISTIC_SCALE;
-        let mut nodes: HashMap<u32, Node> = HashMap::new();
+        let mut nodes: HashMap<NodeKey, Node> = HashMap::new();
+        let first = (start, 0);
         nodes.insert(
-            start,
+            first,
             Node {
                 pos: from,
                 cost: 0.0,
@@ -308,9 +319,9 @@ impl RouteGraph {
                 closed: false,
             },
         );
-        let mut open = BinaryHeap::from([key(estimate, start)]);
-        while let Some(Reverse((total, i))) = open.pop() {
-            let Some(node) = nodes.get_mut(&i) else {
+        let mut open = BinaryHeap::from([key(estimate, first)]);
+        while let Some(Reverse((total, at))) = open.pop() {
+            let Some(node) = nodes.get_mut(&at) else {
                 continue;
             };
             if node.closed || node.total.to_bits() != total {
@@ -318,21 +329,24 @@ impl RouteGraph {
             }
             node.closed = true;
             let node = *node;
-            if i == end {
-                let mut path = vec![i];
-                let mut at = node.parent;
-                while let Some(p) = at {
-                    path.push(p);
-                    at = nodes.get(&p).and_then(|n| n.parent);
+            if at.0 == end {
+                let mut path = vec![at.0];
+                let mut parent = node.parent;
+                while let Some(p) = parent {
+                    path.push(p.0);
+                    parent = nodes.get(&p).and_then(|n| n.parent);
                 }
                 path.reverse();
                 return Some(path);
             }
-            for edge in self.edges(self.poly(i)) {
-                if Some(edge.to) == node.parent {
+            let came_from = node.parent.map(|p| p.0);
+            for edge in self.edges(self.poly(at.0)) {
+                if Some(edge.to) == came_from {
                     continue;
                 }
-                let pos = (edge.left + edge.right) * 0.5;
+                let next = (edge.to, edge.side);
+                let known = nodes.get(&next).copied();
+                let pos = known.map_or((edge.left + edge.right) * 0.5, |n| n.pos);
                 let mut cost = node.cost + node.pos.distance(pos);
                 let total = if edge.to == end {
                     cost += pos.distance(to);
@@ -340,20 +354,20 @@ impl RouteGraph {
                 } else {
                     cost + pos.distance(to) * HEURISTIC_SCALE
                 };
-                if nodes.get(&edge.to).is_some_and(|n| n.cost <= cost) {
+                if known.is_some_and(|n| total >= n.total) {
                     continue;
                 }
                 nodes.insert(
-                    edge.to,
+                    next,
                     Node {
                         pos,
                         cost,
                         total,
-                        parent: Some(i),
+                        parent: Some(at),
                         closed: false,
                     },
                 );
-                open.push(key(total, edge.to));
+                open.push(key(total, next));
             }
         }
         None

@@ -32,9 +32,9 @@ pub(in crate::nav) const CLEARANCE: f32 = 0.1;
 const STRAY: f32 = 0.5;
 
 /// How far from the nearest navmesh point, seen from above, a swimming character is off the
-/// navmesh, in meters: it swims straight there before it plans a path (ENG-PHYS, Deep water).
-/// A path is followed from up to 1 m away, so the last part out of the water is the path's.
-const OFF_NAVMESH: f32 = 0.25;
+/// navmesh, in meters: it swims straight there before it plans a path (ENG-PHYS, Deep water),
+/// so it leaves the water there rather than swimming along its path's first leg.
+const OFF_NAVMESH: f32 = 0.05;
 
 /// How far a target with no navmesh point nearby is looked for, along each axis: a target on
 /// a tile that isn't built yet leads to the built navmesh nearest it.

@@ -331,6 +331,11 @@ struct MwAgent {
     unsigned char corner_flags[MW_MAX_CORNERS] = {};
     dtPolyRef corner_polys[MW_MAX_CORNERS] = {};
     int ncorners = 0;
+    // The leg it walks: from where it stood when its next corner became the one it steers to,
+    // to that corner. Pushed off it, as by avoidance, it steers back onto it.
+    bool has_leg = false;
+    float leg_from[3] = {0.0f, 0.0f, 0.0f};
+    float leg_to[3] = {0.0f, 0.0f, 0.0f};
 };
 
 // The navmesh, its one query object, and the crowd's agents and avoidance query, used only by
@@ -524,6 +529,14 @@ static const float MW_OPTIMIZE_RADII = 30.0f;
 static const float MW_OFF_PATH = 1.0f;
 // How close to a navmesh edge a path's end lies on it, squared, in square meters.
 static const float MW_AT_EDGE = 0.05f * 0.05f;
+// How far outside a turn an agent aims at most as it anticipates it, in meters. DetourCrowd aims
+// half its distance to the corner outside, which swings a long leg far off its path; capped,
+// a walked path stays within a few meters of its route (ENG-PHYS-032).
+static const float MW_ANTICIPATE = 1.0f;
+// How far ahead along its leg an agent aims while the leg's corner is further away, in meters:
+// pushed off the leg, it steers back onto it rather than straight for the corner, so it doesn't
+// drift from its route (ENG-PHYS-032).
+static const float MW_LOOKAHEAD = 2.0f;
 
 static MwAgent* mw_agent(MwNavMesh* nav, int idx) {
     if (idx < 0 || (size_t)idx >= nav->agents.size() || !nav->agents[(size_t)idx]->active) {
@@ -604,6 +617,7 @@ int mw_agent_add(MwNavMesh* nav, float radius, float capsule, float height, int 
     a->active = true;
     a->has_path = false;
     a->steered = false;
+    a->has_leg = false;
     a->has_via = false;
     a->on_link = false;
     a->radius = radius;
@@ -657,6 +671,7 @@ int mw_agent_plan(MwNavMesh* nav, int idx, const float* start, const float* targ
     if (!a) {
         return MW_NO_POLYGON;
     }
+    a->has_leg = false;
     a->has_path = false;
     a->on_link = false;
     a->ncorners = 0;
@@ -783,7 +798,8 @@ struct MwAvoidance {
 };
 
 // The desired velocity of a steered agent: toward its path's next corners, anticipating the
-// turn after, slowing within two radii of the path's end (DetourCrowd's steering).
+// turn after by at most MW_ANTICIPATE, slowing within two radii of the path's end (DetourCrowd's
+// steering). Further than MW_LOOKAHEAD from the next corner, it follows its leg instead.
 static void mw_desired_velocity(MwNavMesh* nav, MwAgent* a) {
     a->near_end = false;
     const float range = a->radius * MW_QUERY_RADII;
@@ -821,7 +837,31 @@ static void mw_desired_velocity(MwNavMesh* nav, MwAgent* a) {
     if (len1 > 0.001f) {
         dtVscale(dir1, dir1, 1.0f / len1);
     }
-    float dir[3] = {dir0[0] - dir1[0] * len0 * 0.5f, 0.0f, dir0[2] - dir1[2] * len0 * 0.5f};
+    const float outside = std::min(len0 * 0.5f, MW_ANTICIPATE);
+    float dir[3] = {dir0[0] - dir1[0] * outside, 0.0f, dir0[2] - dir1[2] * outside};
+    // A new corner to steer to starts a new leg, from where the agent stands.
+    if (!a->has_leg || dtVdist2DSqr(a->leg_to, p0) > 1e-6f) {
+        a->has_leg = true;
+        dtVcopy(a->leg_from, a->pos);
+        dtVcopy(a->leg_to, p0);
+    }
+    // Far from the corner, it aims a little ahead along the leg instead.
+    float leg[3];
+    dtVsub(leg, a->leg_to, a->leg_from);
+    leg[1] = 0.0f;
+    const float leg_len = dtVlen(leg);
+    if (leg_len > 0.001f) {
+        dtVscale(leg, leg, 1.0f / leg_len);
+        float along[3];
+        dtVsub(along, a->pos, a->leg_from);
+        const float t = dtClamp(dtVdot2D(along, leg), 0.0f, leg_len);
+        if (leg_len - t > MW_LOOKAHEAD) {
+            float aim[3];
+            dtVmad(aim, a->leg_from, leg, t + MW_LOOKAHEAD);
+            dtVsub(dir, aim, a->pos);
+            dir[1] = 0.0f;
+        }
+    }
     if (dtVlenSqr(dir) > 1e-12f) {
         dtVnormalize(dir);
     }
@@ -1162,12 +1202,13 @@ int mw_agent_link(MwNavMesh* nav, int idx, unsigned int* id, float* from, float*
 
 // The route graph's view of the navmesh: each polygon of a tile with its corners, and each of
 // its links to a neighbor with the portal between them, left and right as seen from the
-// polygon, as dtNavMeshQuery's own portal points give them.
+// polygon, as dtNavMeshQuery's own portal points give them, and the side of the tile a link
+// crosses to, which dtNavMeshQuery::findPath keeps a node per (0 within the tile).
 
 typedef void (*MwGraphPoly)(void* ctx, unsigned long long ref, const float* verts, int nverts,
                             int link);
 typedef void (*MwGraphEdge)(void* ctx, unsigned long long from, unsigned long long to,
-                            const float* left, const float* right);
+                            const float* left, const float* right, int side);
 
 // The portal from `poly` of `tile` through `link`; false if the neighbor is gone.
 static bool mw_portal(const dtNavMesh* mesh, const dtMeshTile* tile, const dtPoly* poly,
@@ -1232,7 +1273,9 @@ int mw_navmesh_tile_graph(const MwNavMesh* nav, int x, int z, void* ctx, MwGraph
             float left[3];
             float right[3];
             if (mw_portal(mesh, tile, poly, ref, link, left, right)) {
-                on_edge(ctx, (unsigned long long)ref, (unsigned long long)link.ref, left, right);
+                const int side = link.side != 0xff ? link.side >> 1 : 0;
+                on_edge(ctx, (unsigned long long)ref, (unsigned long long)link.ref, left, right,
+                        side);
             }
         }
     }

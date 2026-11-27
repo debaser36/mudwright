@@ -6,7 +6,8 @@ use mudwright_core::math::{Quat, Vec3};
 use super::SKIN;
 use crate::{
     BodyDesc, BodyId, BodyKind, CharacterDesc, CharacterSettings, GRAVITY, Layer, Layers,
-    MAX_PUSH_OUT_SPEED, MovementIntent, MovementMode, Owner, PhysicsWorld, Pose, Shape,
+    MAX_PUSH_OUT_SPEED, MovementIntent, MovementMode, NavAgent, Owner, PhysicsWorld, Pose,
+    STUCK_AFTER, Shape, TileCoord,
 };
 
 const TICK: f32 = 1.0 / 60.0;
@@ -433,6 +434,77 @@ fn a_player_teleported_onto_an_npc_and_the_npc_separate_within_1_s_along_x() {
     assert!(n.z.abs() < 1.0e-4 && p.z.abs() < 1.0e-4, "left the x axis");
     // Each covered half the way.
     assert!((n.x + p.x).abs() < 0.01, "{n} and {p}");
+}
+
+// req: ENG-PHYS-091
+#[test]
+fn a_capsule_still_in_a_wall_after_2_s_is_reported_stuck_once() {
+    let mut w = world();
+    floor(&mut w);
+    // 12 m thick and 10 m high: at 2 m/s, 2 s of push-out leave the capsule inside.
+    block(
+        &mut w,
+        Vec3::new(0.0, -0.1, -10.0),
+        Vec3::new(12.0, 10.0, 10.0),
+    );
+    // A thin wall the other capsule leaves within a second.
+    block(
+        &mut w,
+        Vec3::new(20.0, -0.1, -3.0),
+        Vec3::new(22.0, 3.0, 3.0),
+    );
+    let inside = Vec3::new(5.0, SKIN, 0.0);
+    let stuck = character(&mut w, inside, 1);
+    let free = character(&mut w, Vec3::new(19.9, SKIN, 0.0), 2);
+    let ticks = (STUCK_AFTER / TICK).round() as usize;
+    for t in 1..ticks {
+        tick(&mut w);
+        assert!(w.take_stuck().is_empty(), "tick {t}");
+    }
+    tick(&mut w);
+    assert_eq!(w.take_stuck(), vec![stuck]);
+    assert!(feet(&w, stuck).x > 0.3, "it got out at {}", feet(&w, stuck));
+    // Once, though it stays in the wall a little longer.
+    for _ in 0..ticks {
+        tick(&mut w);
+        assert!(w.take_stuck().is_empty());
+    }
+    assert!(feet(&w, free).x <= 19.7 + 1.0e-3);
+    // A teleport back into the wall starts the count over.
+    w.set_pose(stuck, Pose::at(inside));
+    for _ in 1..ticks {
+        tick(&mut w);
+    }
+    assert!(w.take_stuck().is_empty());
+    tick(&mut w);
+    assert_eq!(w.take_stuck(), vec![stuck]);
+}
+
+// req: ENG-PHYS-091
+#[test]
+fn a_rescue_point_is_the_nearest_navmesh_point_where_the_capsule_fits() {
+    let mut w = world();
+    floor(&mut w);
+    block(
+        &mut w,
+        Vec3::new(0.0, -0.1, -10.0),
+        Vec3::new(12.0, 10.0, 10.0),
+    );
+    for (x, z) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
+        let input = w.tile_input(TileCoord { x, z }, NavAgent::default());
+        w.insert_tile(input.build().unwrap()).unwrap();
+    }
+    let c = character(&mut w, Vec3::new(3.0, SKIN, 2.0), 1);
+    // Recast leaves navmesh on the floor inside the wall, under the character's feet.
+    let island = w.nearest_navmesh_point(feet(&w, c), Vec3::splat(1.0));
+    assert!(island.is_some_and(|p| p.x > 2.0), "{island:?}");
+    // The nearest point where it fits is beside the wall's face at x = 0.
+    let q = w.rescue_point(c).unwrap();
+    assert!(q.x < 0.0 && q.x > -0.5, "{q}");
+    assert!((q.z - 2.0).abs() < 0.2 && q.y.abs() < 0.1, "{q}");
+    // Another character standing there changes nothing: the push-out separates them.
+    character(&mut w, q, 2);
+    assert_eq!(w.rescue_point(c), Some(q));
 }
 
 // req: ENG-PHYS-074

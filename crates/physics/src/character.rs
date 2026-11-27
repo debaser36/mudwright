@@ -36,6 +36,13 @@ const OVERLAP: f32 = 1.0e-3;
 /// The fastest a push-out moves a capsule, in m/s (ENG-PHYS, Overlap and push-out).
 pub const MAX_PUSH_OUT_SPEED: f32 = 2.0;
 
+/// How long a capsule may stay in an overlap before it counts as stuck, in seconds
+/// (ENG-PHYS, Overlap and push-out).
+pub const STUCK_AFTER: f32 = 2.0;
+
+/// How far from a stuck capsule the navmesh point it is moved to may lie, in meters.
+pub const RESCUE_REACH: f32 = 10.0;
+
 /// A character's capsule, speeds, and limits (ENG-PHYS, Character movement). `Default` is the
 /// engine's defaults.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -163,6 +170,8 @@ pub(crate) struct Character {
     state: CharacterState,
     /// Held: it takes no gravity and no intent, and stays where it is (ENG-PHYS-095).
     held: bool,
+    /// The moves in a row that started in an overlap; a teleport starts the count over.
+    overlapped: u32,
 }
 
 impl Character {
@@ -277,6 +286,7 @@ impl PhysicsWorld {
                     ground: None,
                 },
                 held: false,
+                overlapped: 0,
             },
         );
         let ground = self.ground(handle, desc.position);
@@ -382,10 +392,18 @@ impl PhysicsWorld {
         std::mem::take(&mut self.landings)
     }
 
+    /// The characters that became stuck since the last call, in order of persistent ID: their
+    /// capsules started every move of the last [`STUCK_AFTER`] seconds in an overlap. Each is
+    /// reported once, until it gets free or is teleported (ENG-PHYS, Overlap and push-out).
+    pub fn take_stuck(&mut self) -> Vec<BodyId> {
+        std::mem::take(&mut self.stuck)
+    }
+
     /// Moves every character by its intent, in order of persistent ID: physics step P3. Each
     /// first moves with the platforms that moved in P1: the one it stands on carries it, and
     /// one in crush mode that it touches pushes it. Then each leaves any overlap it is in,
-    /// measured before any character moves by its intent. Held characters don't move.
+    /// measured before any character moves by its intent, and one that has been in an
+    /// overlap for [`STUCK_AFTER`] is reported as stuck. Held characters don't move.
     pub fn move_characters(&mut self) {
         let mut order: Vec<_> = self
             .characters
@@ -399,9 +417,23 @@ impl PhysicsWorld {
                 self.ride(h);
             }
         }
-        let pushes: Vec<Vec3> = order.iter().map(|&(_, h)| self.push_out(h)).collect();
+        let pushes: Vec<Option<Vec3>> = order.iter().map(|&(_, h)| self.push_out(h)).collect();
+        let stuck_after = (STUCK_AFTER / self.rapier.integration_parameters.dt).round() as u32;
         for (&(_, h), push) in order.iter().zip(pushes) {
-            self.move_character(h, push);
+            if let Some(c) = self.characters.get_mut(&h) {
+                c.overlapped = if push.is_some() { c.overlapped + 1 } else { 0 };
+                if c.overlapped == stuck_after {
+                    self.stuck.push(body_id(h));
+                }
+            }
+            self.move_character(h, push.unwrap_or(Vec3::ZERO));
+        }
+    }
+
+    /// Starts the overlap count of a teleported character over.
+    pub(crate) fn teleported(&mut self, h: rp::RigidBodyHandle) {
+        if let Some(c) = self.characters.get_mut(&h) {
+            c.overlapped = 0;
         }
     }
 
@@ -502,10 +534,11 @@ impl PhysicsWorld {
     }
 
     /// How far the character leaves its overlaps this tick: the shortest way out of solid
-    /// geometry, half of it out of another character, at most [`MAX_PUSH_OUT_SPEED`].
-    fn push_out(&self, h: rp::RigidBodyHandle) -> Vec3 {
+    /// geometry, half of it out of another character, at most [`MAX_PUSH_OUT_SPEED`]; `None`
+    /// if it overlaps nothing.
+    fn push_out(&self, h: rp::RigidBodyHandle) -> Option<Vec3> {
         let (Some(c), Some(body)) = (self.characters.get(&h), self.rapier.bodies.get(h)) else {
-            return Vec3::ZERO;
+            return None;
         };
         let feet = vec3(body.translation());
         let pose = center(feet, c.height());
@@ -515,6 +548,7 @@ impl PhysicsWorld {
             .query_pipeline_with_filter(self.solid(h).predicate(&touches));
         let aabb = c.shape().compute_aabb(&pose);
         let mut push = Vec3::ZERO;
+        let mut overlaps = false;
         for (_, other) in queries.intersect_aabb_conservative(aabb) {
             let pos12 = pose.inv_mul(other.position());
             let Ok(Some(contact)) =
@@ -527,6 +561,7 @@ impl PhysicsWorld {
             if contact.dist > -OVERLAP {
                 continue;
             }
+            overlaps = true;
             let character = other
                 .parent()
                 .and_then(|p| Some((p, self.characters.get(&p)?, self.rapier.bodies.get(p)?)));
@@ -552,11 +587,12 @@ impl PhysicsWorld {
             };
         }
         let limit = MAX_PUSH_OUT_SPEED * self.rapier.integration_parameters.dt;
-        if push.length() > limit {
+        let push = if push.length() > limit {
             push * (limit / push.length())
         } else {
             push
-        }
+        };
+        overlaps.then_some(push)
     }
 
     fn move_character(&mut self, h: rp::RigidBodyHandle, push: Vec3) {
@@ -932,6 +968,8 @@ impl PhysicsWorld {
         self.sync_colliders(h);
     }
 }
+
+mod rescue;
 
 #[cfg(test)]
 mod push_tests;

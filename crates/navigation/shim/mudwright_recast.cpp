@@ -428,6 +428,24 @@ int mw_navmesh_nearest_point(MwNavMesh* nav, const float* pos, const float* exte
     return MW_OK;
 }
 
+// The point closest to `center` of each passable polygon whose bounds overlap the box at
+// `center` with `half` extents: at most `max` written to `out`, three floats each; returns how
+// many.
+int mw_navmesh_closest_points(MwNavMesh* nav, const float* center, const float* half,
+                              float* out, int max) {
+    std::vector<dtPolyRef> found((size_t)std::max(max, 1));
+    int count = 0;
+    nav->query->queryPolygons(center, half, &nav->filter, found.data(), &count, max);
+    int n = 0;
+    for (int i = 0; i < count; ++i) {
+        if (dtStatusSucceed(
+                nav->query->closestPointOnPoly(found[(size_t)i], center, &out[3 * n], nullptr))) {
+            ++n;
+        }
+    }
+    return n;
+}
+
 // The doorway polygons whose bounds overlap the box at `center` with `half` extents, blocked
 // or not: at most `max` written to `out`; returns how many.
 int mw_navmesh_door_polys(MwNavMesh* nav, const float* center, const float* half,

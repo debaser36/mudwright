@@ -264,6 +264,7 @@ pub fn character_kind() -> ContentKind {
                 Field::required("body", ContentType::AssetPath),
                 Field::optional("items", rows()),
                 Field::optional("notes", ContentType::Text),
+                crate::physics::movement_field(),
             ]
             .into_iter()
             .chain(crate::routine::routine_fields())
@@ -416,6 +417,7 @@ impl EntityKinds {
                 let mut out = own.as_ref().map(|c| c(entry)).unwrap_or_default();
                 if entry.kind == CHARACTER_KIND {
                     out.extend(crate::routine::check_routine(entry, day_hours));
+                    out.extend(crate::physics::check_movement(entry));
                 }
                 if let Some(table) = entry.fields.get("components")
                     && let Err(e) = types.values(table)
@@ -489,6 +491,12 @@ impl EntityKinds {
                 && let Some(routine) = crate::routine::Routine::of(c, self.day_hours)
             {
                 out.routines.insert(e.id.clone(), Arc::new(routine));
+            }
+            if e.kind == CHARACTER_KIND {
+                let movement = crate::physics::Movement::of(e);
+                if !movement.is_empty() {
+                    out.movements.insert(e.id.clone(), movement);
+                }
             }
             if e.kind == ITEM_KIND
                 && let Some(block) = e.fields.get("use")
@@ -618,6 +626,8 @@ pub struct Definitions {
     meshes: BTreeMap<(String, String), String>,
     /// Each character entry's routine.
     routines: BTreeMap<String, Arc<crate::routine::Routine>>,
+    /// What each character entry's `movement` table sets, for those that have one.
+    movements: BTreeMap<String, crate::physics::Movement>,
 }
 
 /// An item's use block, compiled (ENG-ENT, Item use).
@@ -683,6 +693,11 @@ impl Definitions {
         self.meshes
             .get(&(entry.kind.clone(), entry.id.clone()))
             .map(String::as_str)
+    }
+
+    /// What a character entry's `movement` table sets, if it has one.
+    pub fn movement(&self, character: &str) -> Option<&crate::physics::Movement> {
+        self.movements.get(character)
     }
 
     /// A character entry's routine.

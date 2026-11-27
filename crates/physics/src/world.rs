@@ -135,6 +135,8 @@ pub struct PhysicsWorld {
     pub(crate) owners: HashMap<rp::RigidBodyHandle, Owner>,
     pub(crate) characters: HashMap<rp::RigidBodyHandle, Character>,
     pub(crate) landings: Vec<Landing>,
+    /// Characters reported stuck and not yet taken.
+    pub(crate) stuck: Vec<BodyId>,
     /// Water bodies and the heights of their surfaces.
     pub(crate) waters: HashMap<rp::RigidBodyHandle, f32>,
     /// Dynamic bodies: loose objects.
@@ -167,6 +169,7 @@ impl PhysicsWorld {
             owners: HashMap::new(),
             characters: HashMap::new(),
             landings: Vec::new(),
+            stuck: Vec::new(),
             waters: HashMap::new(),
             loose: HashMap::new(),
             platforms: HashMap::new(),
@@ -363,6 +366,7 @@ impl PhysicsWorld {
             self.sync_colliders(handle);
             self.note_nav_change(handle);
         }
+        self.teleported(handle);
     }
 
     /// Moves the body's colliders to its current pose in the query structure, so queries

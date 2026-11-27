@@ -21,7 +21,7 @@ mod world;
 
 pub use character::{
     CharacterDesc, CharacterSettings, CharacterState, Ground, Landing, MAX_PUSH_OUT_SPEED,
-    MovementIntent, MovementMode,
+    MovementIntent, MovementMode, RESCUE_REACH, STUCK_AFTER,
 };
 pub use collision::{
     COLLISION_KIND, COLLISION_SUB_ASSET, CollisionAsset, MAX_HULL_VERTICES, SIMPLIFY_ERROR,

@@ -389,6 +389,9 @@ pub const MAX_PATH_POLYS: usize = 4096;
 /// The most corners a path has.
 pub const MAX_PATH_POINTS: usize = 1024;
 
+/// The most polygons one [`NavMesh::closest_points`] looks at.
+pub const MAX_NEAR_POLYS: usize = 1024;
+
 /// The most doorway polygons one [`NavMesh::door_polys`] finds.
 pub const MAX_DOOR_POLYS: usize = 64;
 
@@ -465,6 +468,25 @@ impl NavMesh {
             )
         };
         (code == ffi::MW_OK).then_some(out)
+    }
+
+    /// For each passable polygon whose bounds overlap the box at `center` with
+    /// `half_extents`, its point closest to `center`; at most [`MAX_NEAR_POLYS`].
+    pub fn closest_points(&mut self, center: [f32; 3], half_extents: [f32; 3]) -> Vec<[f32; 3]> {
+        let mut out = vec![[0.0f32; 3]; MAX_NEAR_POLYS];
+        // SAFETY: the navmesh is live and exclusively borrowed; `center` and `half_extents`
+        // are three floats each, and `out` has room for MAX_NEAR_POLYS points of three floats.
+        let n = unsafe {
+            ffi::mw_navmesh_closest_points(
+                self.ptr.as_ptr(),
+                center.as_ptr(),
+                half_extents.as_ptr(),
+                out.as_mut_ptr().cast::<f32>(),
+                MAX_NEAR_POLYS as c_int,
+            )
+        };
+        out.truncate(n.clamp(0, MAX_NEAR_POLYS as c_int) as usize);
+        out
     }
 
     /// The doorway polygons whose bounds overlap the box at `center` with `half_extents`,
@@ -888,6 +910,13 @@ mod ffi {
             pos: *const c_float,
             extents: *const c_float,
             out: *mut c_float,
+        ) -> c_int;
+        pub fn mw_navmesh_closest_points(
+            nav: *mut MwNavMesh,
+            center: *const c_float,
+            half: *const c_float,
+            out: *mut c_float,
+            max: c_int,
         ) -> c_int;
         pub fn mw_navmesh_door_polys(
             nav: *mut MwNavMesh,

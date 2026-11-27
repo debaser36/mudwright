@@ -423,3 +423,93 @@ fn a_route_cooked_between_the_shores_of_a_lake_in_a_place_entry_crosses_the_brid
         "{straight:?}"
     );
 }
+
+/// A character entry with the `movement` table `movement`, and no routine.
+fn character(id: &str, movement: &str) -> String {
+    format!(
+        "[[character]]\nid = \"{id}\"\nname = \"{id}\"\nbody = \"bodies/{id}\"\nmovement = {{ {movement} }}\n\n"
+    )
+}
+
+// req: ENG-PHYS-052
+#[test]
+fn the_cooker_warns_about_each_character_whose_capsule_doesnt_fit_the_agent() {
+    let content = [
+        character("ogre", "radius = 0.5"),
+        character("giant", "height = 2.5"),
+        character("waddler", "step_height = 0.2"),
+        character("imp", "radius = 0.2"),
+        // A faster or higher-jumping character fits wherever the agent does.
+        character("hare", "running_speed = 9, jump_height = 2"),
+    ]
+    .concat();
+    let f = Fixture::new(&content);
+    let (_, warnings) = cook_route_graphs(
+        f.all.values(),
+        f.streaming.definitions(),
+        &crate::place::NoBounds,
+        NavAgent::default(),
+    );
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    for (id, key) in [
+        ("ogre", "radius"),
+        ("giant", "height"),
+        ("waddler", "step_height"),
+    ] {
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains(&format!("`{id}`")) && w.contains(&format!("`{key}`"))),
+            "{id}: {warnings:?}"
+        );
+    }
+    // The agent of a game whose default capsule is wider takes the ogre.
+    let wide = NavAgent {
+        radius: 0.5,
+        ..NavAgent::default()
+    };
+    let (_, warnings) = cook_route_graphs(
+        f.all.values(),
+        f.streaming.definitions(),
+        &crate::place::NoBounds,
+        wide,
+    );
+    assert!(
+        warnings.iter().all(|w| !w.contains("`ogre`")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_movement_table_holds_positive_settings_and_a_slope_below_90_degrees() {
+    let world = {
+        let mut w = mudwright_ecs::World::new();
+        crate::stream::register_components(&mut w);
+        w
+    };
+    let logic = mudwright_content::LogicRegistry::new();
+    for (movement, bad) in [
+        ("radius = 0", "radius"),
+        ("walking_speed = -1.4", "walking_speed"),
+        ("max_slope = 90", "max_slope"),
+        ("radius = 0.3, wings = 2", "wings"),
+    ] {
+        let (v, _) = crate::testkit::validate_content(&world, &character("bat", movement), &logic);
+        assert_eq!(v.errors.len(), 1, "{movement}: {:?}", v.errors);
+        let message = &v.errors[0].message;
+        assert!(message.contains(bad), "{movement}: {message}");
+    }
+    let (v, defs) = crate::testkit::validate_content(
+        &world,
+        &character("bat", "radius = 0.2, max_slope = 60"),
+        &logic,
+    );
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
+    let s = defs
+        .movement("bat")
+        .unwrap()
+        .apply(mudwright_physics::CharacterSettings::default());
+    assert_eq!(s.radius, 0.2);
+    assert!((s.max_slope - 60f32.to_radians()).abs() < 1.0e-6);
+    assert_eq!(s.height, 1.8);
+}

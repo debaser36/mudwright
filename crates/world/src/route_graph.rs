@@ -16,7 +16,7 @@ use mudwright_physics::{
     PhysicsWorld, Pose, WaterDesc,
 };
 
-use crate::define::Definitions;
+use crate::define::{CHARACTER_KIND, Definitions};
 use crate::door::{DOOR_COMPONENT, Door, DoorClosedPose};
 use crate::nav_link::{NAV_LINK_COMPONENT, NavLink};
 use crate::place::{BoundsSource, PLACE_KIND};
@@ -35,7 +35,8 @@ const TICK: f32 = 1.0 / 60.0;
 /// `source` gives it, water bodies at the surface their entries give, doors' doorways, and
 /// navigation links of every kind. Every area counts, conditional ones included, so walls of
 /// all variants do; doors' state and locks don't. A region with nothing to walk on has no
-/// graph. Also returns the cooker's warnings: regions whose graph can't be cooked.
+/// graph. Also returns the cooker's warnings: regions whose graph can't be cooked, and
+/// character entries whose capsule doesn't fit `agent` (ENG-PHYS-052).
 pub fn cook_route_graphs<'a>(
     entries: impl IntoIterator<Item = &'a Checked>,
     definitions: &Definitions,
@@ -43,6 +44,12 @@ pub fn cook_route_graphs<'a>(
     agent: NavAgent,
 ) -> (RouteGraphs, Vec<String>) {
     let mut regions: BTreeMap<String, PhysicsWorld> = BTreeMap::new();
+    let entries: Vec<&Checked> = entries.into_iter().collect();
+    let mut warnings: Vec<String> = entries
+        .iter()
+        .filter(|c| c.entry.kind == CHARACTER_KIND)
+        .filter_map(|c| crate::physics::fit_warning(&c.entry, &agent))
+        .collect();
     for place in entries.into_iter().filter(|c| c.entry.kind == PLACE_KIND) {
         let region = place
             .entry
@@ -56,7 +63,6 @@ pub fn cook_route_graphs<'a>(
         gather(world, place, definitions, source);
     }
     let mut graphs = BTreeMap::new();
-    let mut warnings = Vec::new();
     for (region, world) in regions {
         let Some((min, max)) = world.nav_extent() else {
             continue;

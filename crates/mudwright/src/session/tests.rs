@@ -1107,6 +1107,36 @@ fn the_refresh_effect_rechecks_conditions_on_world_state() {
     );
 }
 
+// req: ENG-PHYS-091
+#[test]
+fn post_tick_returns_a_stuck_player_to_their_last_safe_position() {
+    let content = place("home", 0.0, "", "tex/a", "");
+    let mut h = Harness::new(&content, 0.0, &[], &[]);
+    h.new_game();
+    let (player, safe) = {
+        let s = h.session.borrow();
+        let p = s.player().unwrap();
+        (p, s.world.get::<Transform>(p).unwrap().translation)
+    };
+    // Physics found the player stuck 3 m from the safe position, with no navmesh near.
+    let mut once = true;
+    h.frame_with(&mut |s, _| {
+        if std::mem::take(&mut once) {
+            s.world.get_mut::<Transform>(player).unwrap().translation = safe + Vec3::X * 3.0;
+            s.world.insert_resource(PlayerStuck(true));
+        }
+    });
+    let s = h.session.borrow();
+    assert_eq!(s.world.get::<Transform>(player).unwrap().translation, safe);
+    assert_eq!(*s.world.resource::<PlayerStuck>(), PlayerStuck(false));
+    assert_eq!(s.reports.len(), 1, "{:?}", s.reports);
+    assert!(
+        s.reports[0].contains("the player couldn't get free of an overlap"),
+        "{:?}",
+        s.reports
+    );
+}
+
 // req: ENG-WORLD-005
 #[test]
 fn post_tick_destroys_an_entity_that_leaves_the_bound() {

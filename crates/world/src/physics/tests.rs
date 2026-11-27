@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mudwright_assets::AssetId;
 use mudwright_core::math::{Quat, Vec2, Vec3};
-use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, World};
+use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Teleported, Transform, World};
 use mudwright_physics::{
     BodyDesc, BodyKind, Layer, Layers, MAX_PUSH_OUT_SPEED, MovementIntent, MovementMode, NavAgent,
     NavState, Owner, PhysicsWorld, Pose, Shape, TileCoord,
@@ -505,4 +505,185 @@ fn the_crowd_walks_an_npc_to_its_navigation_target_and_ignores_the_players() {
     world.insert(n, walk(Vec3::new(1.0, 0.0, 0.0)));
     tick(&mut world, &mut schedule);
     assert_eq!(world.get::<MovementIntent>(n).unwrap().velocity, Vec3::X);
+}
+
+/// A floor, and on it a wall 12 m thick and 10 m high from x = 0: at 2 m/s, 2 s of push-out
+/// leave a capsule placed at [`INSIDE`] still in the wall.
+fn walled(w: &mut PhysicsWorld) {
+    floor(w);
+    block(w, Vec3::new(0.0, -0.1, -10.0), Vec3::new(12.0, 10.0, 10.0));
+}
+
+const INSIDE: Vec3 = Vec3::new(5.0, SKIN, 0.0);
+
+/// The warnings about characters that couldn't get free of an overlap.
+fn stuck_warnings() -> Vec<String> {
+    crate::testkit::logs::at(log::Level::Warn)
+        .into_iter()
+        .filter(|w| w.contains("couldn't get free"))
+        .collect()
+}
+
+/// Runs the ticks after which characters placed in an overlap in the first of them count as
+/// stuck, checking that none of `watched` is moved before the last.
+fn until_stuck(run: &mut dyn FnMut(), watched: &dyn Fn() -> bool) {
+    let ticks = (mudwright_physics::STUCK_AFTER / TICK).round() as usize;
+    for t in 1..ticks {
+        run();
+        assert!(!watched(), "teleported in tick {t}");
+    }
+    assert!(stuck_warnings().is_empty());
+    run();
+}
+
+// req: ENG-PHYS-091
+#[test]
+fn an_npc_still_in_a_wall_after_2_s_stands_at_the_nearest_navmesh_point() {
+    crate::testkit::logs::start();
+    let (mut world, mut schedule) = sim(walled, |_, _| {});
+    build_tiles(&mut world, [(-1, -1), (-1, 0), (0, -1), (0, 0)]);
+    let n = npc(&mut world, 5, INSIDE, true);
+    world.remove::<Teleported>(n);
+    let world = std::cell::RefCell::new(world);
+    until_stuck(
+        &mut || tick(&mut world.borrow_mut(), &mut schedule),
+        &|| world.borrow().has::<Teleported>(n),
+    );
+    let mut world = world.into_inner();
+    assert!(world.has::<Teleported>(n));
+    // Pushed out of the wall downward and back up by the floor, it stayed where it was.
+    // The navmesh ends a cell short of the wall's face at x = 0.
+    let p = at(&world, n);
+    assert!(p.x < 0.0 && p.x > -0.5, "at {p}");
+    assert!(p.z.abs() < 0.2 && p.y.abs() < 0.1, "at {p}");
+    let warnings = stuck_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("NPC 0x5 "), "{warnings:?}");
+    // It stands there, out of the wall, and nothing more is reported.
+    for _ in 0..60 {
+        tick(&mut world, &mut schedule);
+    }
+    let p = at(&world, n);
+    assert!(p.x <= -0.3 + 1.0e-3 && p.x > -0.5, "at {p}");
+    let physics = world.resource::<Physics>();
+    let state = physics.world.character(physics.capsule(n).unwrap());
+    assert_eq!(state.map(|s| s.mode), Some(MovementMode::Grounded));
+    assert_eq!(stuck_warnings().len(), 1);
+}
+
+// req: ENG-PHYS-091
+#[test]
+fn with_no_navmesh_within_10_m_a_stuck_npc_stays_and_the_session_returns_the_player() {
+    crate::testkit::logs::start();
+    let (mut world, mut schedule) = sim(walled, |_, _| {});
+    // Navmesh only beyond x = -25.6, over 25 m from the wall.
+    build_tiles(&mut world, [(-2, -1), (-2, 0)]);
+    let n = npc(&mut world, 5, INSIDE, true);
+    let p = player(&mut world, INSIDE + Vec3::new(0.0, 0.0, 4.0));
+    world.remove::<Teleported>(n);
+    world.remove::<Teleported>(p);
+    let world = std::cell::RefCell::new(world);
+    until_stuck(
+        &mut || tick(&mut world.borrow_mut(), &mut schedule),
+        &|| {
+            let w = world.borrow();
+            w.has::<Teleported>(n) || w.has::<Teleported>(p)
+        },
+    );
+    let world = world.into_inner();
+    // The NPC has no routine, so it stays, with the warning.
+    assert!(!world.has::<Teleported>(n));
+    assert!(at(&world, n).x > 0.3, "at {}", at(&world, n));
+    let warnings = stuck_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("NPC 0x5 ") && warnings[0].contains("stays"),
+        "{warnings:?}"
+    );
+    // The player is left to the session, which holds their last safe position and warns.
+    assert!(!world.has::<Teleported>(p));
+    assert_eq!(*world.resource::<PlayerStuck>(), PlayerStuck(true));
+}
+
+// req: ENG-PHYS-091
+#[test]
+fn a_stuck_npc_with_a_routine_and_no_navmesh_near_goes_to_its_derived_position() {
+    use crate::npc::Detained;
+    use crate::npc::tests::Sim;
+    use crate::sim::tests::{GUARD, ROLES, region};
+    crate::testkit::logs::start();
+    let mut s = Sim::with(&region(GUARD, ROLES, ""), |w, b| {
+        let mut p = PhysicsWorld::new(Layers::new(), TICK);
+        floor(&mut p);
+        block(
+            &mut p,
+            Vec3::new(10.0, -0.1, -10.0),
+            Vec3::new(22.0, 10.0, 10.0),
+        );
+        register_physics(w, b, p);
+    });
+    // Asleep in its bed at the origin, near the player.
+    s.set_time(5, 0);
+    s.f.update(0.0);
+    s.f.settle();
+    s.player(Vec3::new(0.0, SKIN, 10.0));
+    s.ticks(120);
+    let id = crate::ids::placed_id("home", "g");
+    let e = s.live(id);
+    assert!(s.f.world.has::<FullySimulated>(e));
+    assert_eq!(s.at(id), Vec3::ZERO);
+    // Detained, so its routine doesn't walk it, and put 5 m inside the wall.
+    s.f.world.insert(e, Detained);
+    s.f.world
+        .teleport(e, Transform::from_translation(Vec3::new(15.0, SKIN, 0.0)));
+    s.f.world.remove::<Teleported>(e);
+    let s = std::cell::RefCell::new(s);
+    until_stuck(&mut || s.borrow_mut().tick(), &|| {
+        s.borrow().f.world.has::<Teleported>(e)
+    });
+    let s = s.into_inner();
+    assert!(s.f.world.has::<Teleported>(e));
+    assert!(s.at(id).distance(Vec3::ZERO) < 1.0e-3, "at {}", s.at(id));
+    let warnings = stuck_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(&format!("NPC {id:#x} ")) && warnings[0].contains("routine"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_movement_table_of_a_character_entry_sets_its_capsule() {
+    use crate::npc::tests::Sim;
+    use crate::sim::tests::{GUARD, ROLES, region};
+    let guard = GUARD.replace(
+        "body = \"bodies/guard\"\n",
+        "body = \"bodies/guard\"\nmovement = { radius = 0.5 }\n",
+    );
+    let mut s = Sim::with(&region(&guard, ROLES, ""), |w, b| {
+        let mut p = PhysicsWorld::new(Layers::new(), TICK);
+        floor(&mut p);
+        register_physics(w, b, p);
+    });
+    s.set_time(5, 0);
+    s.f.update(0.0);
+    s.f.settle();
+    let player = s.player(Vec3::new(0.0, SKIN, 10.0));
+    s.ticks(120);
+    let id = crate::ids::placed_id("home", "g");
+    let guard = s.live(id);
+    let physics = s.f.world.resource::<Physics>();
+    let filter = || mudwright_physics::QueryFilter::layers(Layer::CHARACTER.mask());
+    let probe = mudwright_physics::QueryShape::Sphere { radius: 0.01 };
+    // A point 0.45 m from each capsule's axis, at its middle.
+    let near = |e: Entity| {
+        let p = physics.world.pose(physics.capsule(e).unwrap()).unwrap();
+        let at = p.position + Vec3::new(0.45, 0.9, 0.0);
+        !physics
+            .world
+            .overlap(probe, Pose::at(at), filter())
+            .is_empty()
+    };
+    assert!(near(guard), "the guard's capsule is 0.5 m wide");
+    assert!(!near(player), "the player's has the default 0.3 m");
 }

@@ -487,6 +487,18 @@ impl PhysicsWorld {
         })
     }
 
+    /// For each navmesh polygon at most `reach` away from `point` along each axis, its point
+    /// nearest `point`.
+    pub(crate) fn closest_navmesh_points(&mut self, point: Vec3, reach: Vec3) -> Vec<Vec3> {
+        let Some(mesh) = self.navmesh.mesh.as_mut() else {
+            return Vec::new();
+        };
+        mesh.closest_points(point.to_array(), reach.to_array())
+            .into_iter()
+            .map(Vec3::from_array)
+            .collect()
+    }
+
     /// The navmesh point nearest `point`, at most `reach` away from it along each axis.
     pub fn nearest_navmesh_point(&mut self, point: Vec3, reach: Vec3) -> Option<Vec3> {
         let mesh = self.navmesh.mesh.as_mut()?;

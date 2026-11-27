@@ -23,14 +23,19 @@ use crate::npc::{FullySimulated, Inert, Npc};
 use crate::stream::{Persistent, SceneryItem, Streaming};
 
 mod loose;
+mod movement;
 mod navigation;
+mod rescue;
 mod saved;
 mod scenery;
 mod statics;
 
 pub use loose::{BodyCollision, DynamicBody, LooseObject, Mass, load_body_collision};
 pub(crate) use loose::{CollisionLoads, VolumeShape, waits_for_body};
+pub use movement::Movement;
+pub(crate) use movement::{check_movement, fit_warning, movement_field};
 pub use navigation::{NAVIGATION, NAVIGATION_RADIUS_BEYOND_FULL, NavTarget, step_navigation};
+pub use rescue::PlayerStuck;
 pub use saved::{CharacterMotion, MovingPlatform, PlatformCrushed, Velocity};
 pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
 pub(crate) use scenery::{ColliderSlice, SceneryColliders};
@@ -219,6 +224,7 @@ pub(crate) fn register_physics_components(world: &mut World) {
 /// systems that decide movement go before [`SYNC_IN`].
 pub fn register_physics(world: &mut World, schedule: &mut ScheduleBuilder, physics: PhysicsWorld) {
     world.insert_resource(Physics::new(physics));
+    world.insert_resource(PlayerStuck::default());
     schedule
         .add(Phase::Tick, SYNC_IN, sync_in)
         .counts_toward(BudgetRow::Physics);
@@ -261,6 +267,18 @@ fn solid_characters(world: &World) -> BTreeMap<Entity, (u64, Transform)> {
         .chain(npcs)
         .filter(|(e, _)| solid(world, *e))
         .collect()
+}
+
+/// The settings of the character with persistent ID `id`: the `defaults`, with what its
+/// character entry's `movement` table sets in their place (ENG-PHYS, Character movement).
+fn character_settings(world: &World, id: u64, defaults: CharacterSettings) -> CharacterSettings {
+    let Some(s) = world.try_resource::<Streaming>() else {
+        return defaults;
+    };
+    s.entry_of(id)
+        .filter(|e| e.kind == crate::define::CHARACTER_KIND)
+        .and_then(|e| s.definitions().movement(&e.id).copied())
+        .map_or(defaults, |m| m.apply(defaults))
 }
 
 fn pose_of(t: &Transform) -> Pose {
@@ -341,7 +359,7 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
             None => {
                 let body = physics.world.add_character(CharacterDesc {
                     position: t.translation,
-                    settings,
+                    settings: character_settings(world, id, settings),
                     owner: Owner::Entity(e.to_bits()),
                     persistent_id: id,
                 });
@@ -391,12 +409,20 @@ fn sync_in(world: &mut World, cx: &mut Context<'_>) {
     }
 }
 
-/// P3, Characters.
+/// P3, Characters: the moves, then the rescue of characters that are stuck.
 fn move_characters(world: &mut World) {
-    let Some(mut physics) = world.try_resource_mut::<Physics>() else {
-        return;
+    let stuck = {
+        let Some(mut physics) = world.try_resource_mut::<Physics>() else {
+            return;
+        };
+        move_capsules(world, &mut physics)
     };
-    let physics = &mut *physics;
+    rescue::rescue(world, stuck);
+}
+
+/// Moves every capsule by its character's intent and sends the landings; returns the
+/// characters that became stuck.
+fn move_capsules(world: &World, physics: &mut Physics) -> Vec<BodyId> {
     for (&e, c) in &physics.characters {
         let Some(mut intent) = world.get_mut::<MovementIntent>(e) else {
             physics.world.set_intent(c.body, MovementIntent::default());
@@ -417,6 +443,7 @@ fn move_characters(world: &mut World) {
             });
         }
     }
+    physics.world.take_stuck()
 }
 
 /// P6, Sync out.

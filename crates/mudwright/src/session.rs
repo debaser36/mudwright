@@ -13,9 +13,9 @@ use mudwright_ecs::{Entity, Transform, World};
 use mudwright_render::ThumbnailRequests;
 use mudwright_world::{
     AreaTable, BoundCheck, BuildInfo, Capture, CheckedSave, Current, Declared, Listing, LogicFns,
-    Migration, Places, Playthrough, RefreshRequested, Regions, SaveKind, SaveStore, SaveWriter,
-    SavedMod, Slice, Slot, capture, capture_shared, check_save, condition_holds, install,
-    new_playthrough, schema_of,
+    Migration, Places, PlayerStuck, Playthrough, RefreshRequested, Regions, SaveKind, SaveStore,
+    SaveWriter, SavedMod, Slice, Slot, capture, capture_shared, check_save, condition_holds,
+    install, new_playthrough, schema_of,
 };
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
@@ -687,8 +687,8 @@ impl Session {
         (requests, state == StateId::HOLD && loaded)
     }
 
-    /// Post-tick: the refresh effect if one ran, the bound check, the once-a-second safe
-    /// position sample and holder check, the load set every 15 ticks and after a teleport,
+    /// Post-tick: the refresh effect if one ran, the return of a stuck player to their last
+    /// safe position, the bound check, the once-a-second safe position sample and holder check, the load set every 15 ticks and after a teleport,
     /// then the Hold check, which returns a request for Hold if a required area isn't
     /// loaded (ENG-WORLD-016).
     pub fn post_tick(&mut self) -> Option<Request> {
@@ -700,6 +700,22 @@ impl Session {
             .is_some_and(|mut r| std::mem::take(&mut r.0));
         if refresh {
             self.refresh();
+        }
+        let stuck = self
+            .world
+            .try_resource_mut::<PlayerStuck>()
+            .is_some_and(|mut s| std::mem::take(&mut s.0));
+        if stuck && let Some(player) = self.player {
+            // ENG-PHYS, Overlap and push-out: no navmesh point was near the stuck capsule.
+            let s = self.bound.last_safe();
+            self.world.teleport(player, Transform::from_translation(s));
+            self.teleported = true;
+            let w = format!(
+                "the player couldn't get free of an overlap within 2 s and, with no navmesh within 10 m, returns to ({:.1}, {:.1}, {:.1})",
+                s.x, s.y, s.z
+            );
+            log::warn!("{w}");
+            self.reports.push(w);
         }
         if let (Some(player), Some(regions)) = (self.player, self.regions.as_mut()) {
             let warnings = self

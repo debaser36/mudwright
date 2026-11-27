@@ -105,6 +105,35 @@ fn an_excluded_volume_leaves_the_navmesh() {
 }
 
 #[test]
+fn closest_points_give_each_polygon_near_a_point_its_point_nearest_it() {
+    let (v, t) = floor(-10.0, 40.0);
+    // The strip leaves two floors, each a polygon or more, 4 m apart.
+    let strip = Volume {
+        outline: vec![[-5.0, 10.0], [35.0, 10.0], [35.0, 14.0], [-5.0, 14.0]],
+        min_y: -1.0,
+        max_y: 0.5,
+    };
+    let mut nav = navmesh();
+    let tile = build_tile(&config(0, 0), &v, &t, &[strip], &[], &[]);
+    nav.add_tile(tile.unwrap().unwrap()).unwrap();
+    let points = nav.closest_points([5.0, 0.0, 12.0], [3.0, 2.0, 3.0]);
+    let near = |z: f32| {
+        points
+            .iter()
+            .any(|p| (p[2] - z).abs() < 0.3 && (p[0] - 5.0).abs() < 0.3)
+    };
+    assert!(near(10.0) && near(14.0), "{points:?}");
+    assert!(
+        points.iter().all(|p| p[2] <= 10.3 || p[2] >= 13.7),
+        "{points:?}"
+    );
+    assert!(
+        nav.closest_points([5.0, 0.0, 12.0], [3.0, 2.0, 1.0])
+            .is_empty()
+    );
+}
+
+#[test]
 fn a_door_volume_gets_polygons_that_block_paths_while_blocked() {
     let (v, t) = floor(-10.0, 40.0);
     let strip = Volume {

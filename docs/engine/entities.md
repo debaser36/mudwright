@@ -50,7 +50,7 @@ So one kind covers the smith and ten bandits, at the cost of one more rule to le
 
 The `unique` field is available on every defining kind. A unique entry must be placed exactly once, so effects can't spawn it, and no table of unique entities is needed at run time. A character who arrives late is placed in a conditional area (ENG-WORLD, Conditional areas).
 
-The `character` kind's own fields are name and body (the bare appearance), both required, `items`, and notes, a text for the editor's character view that the cooker leaves out. ENG-SIM adds the daily routine and `pace`. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
+The `character` kind's own fields are name and body (the bare appearance), both required, `items`, and notes, a text for the editor's character view that the cooker leaves out. ENG-SIM adds the daily routine and `pace`, and ENG-PHYS adds `movement`, the character's capsule, speeds, and limits. A character has no dialogue field: dialogue topics name the character instead (ADR-0015). Clothing has no field of its own: it is starting items that begin equipped (see Equipment).
 
 Defining kinds load at Boot (ENG-DATA, Cooked form).
 

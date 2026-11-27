@@ -4,12 +4,13 @@
 //! despawns, or moves rebuilds the tiles under it (ENG-PHYS, Tile inputs and staleness).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use mudwright_assets::AssetId;
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Transform, World};
 use mudwright_physics::{BodyDesc, BodyKind, DEFAULT_MASS, Layer, Owner, PhysicsWorld};
 
+use super::loose::Parts;
 use super::{BodyCollision, Physics, Synced, pose_of};
 use crate::stream::Persistent;
 
@@ -19,10 +20,10 @@ serial_struct! {
     pub struct StaticBody {}
 }
 
-/// A static entity's body: the collision asset it was made from, and the body with the
-/// transform last synced; no body if its shapes can't make one.
+/// A static entity's body: the collision parts it was made from, which a hot reload
+/// replaces, and the body with the transform last synced; no body if its shapes can't make one.
 pub(crate) struct StaticEntity {
-    asset: AssetId,
+    parts: Parts,
     synced: Option<Synced>,
 }
 
@@ -47,18 +48,18 @@ pub(crate) fn sync_statics(world: &World, physics: &mut Physics) {
     for (id, e, t, collision) in wanted {
         match statics.get_mut(&e) {
             Some(StaticEntity {
-                asset,
+                parts,
                 synced: Some(s),
-            }) if *asset == collision.asset && s.written.scale == t.scale => {
+            }) if Arc::ptr_eq(parts, &collision.parts) && s.written.scale == t.scale => {
                 if s.written != t {
                     physics.world.set_pose(s.body, pose_of(&t));
                     s.written = t;
                 }
             }
             Some(StaticEntity {
-                asset,
+                parts,
                 synced: None,
-            }) if *asset == collision.asset => {}
+            }) if Arc::ptr_eq(parts, &collision.parts) => {}
             _ => {
                 if let Some(s) = statics.remove(&e).and_then(|s| s.synced) {
                     physics.world.remove_body(s.body);
@@ -67,7 +68,7 @@ pub(crate) fn sync_statics(world: &World, physics: &mut Physics) {
                 statics.insert(
                     e,
                     StaticEntity {
-                        asset: collision.asset,
+                        parts: Arc::clone(&collision.parts),
                         synced,
                     },
                 );

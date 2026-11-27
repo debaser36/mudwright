@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use mudwright_assets::AssetId;
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder};
 use mudwright_physics::{Layers, MovementIntent, Shape};
 

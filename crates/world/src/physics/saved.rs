@@ -7,8 +7,8 @@
 //! platforms).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use mudwright_assets::AssetId;
 use mudwright_core::math::Vec3;
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Transform, World};
@@ -16,6 +16,7 @@ use mudwright_physics::{
     BlockedMode, BodyDesc, BodyId, BodyKind, DEFAULT_MASS, Layer, MovementMode, Owner, PhysicsWorld,
 };
 
+use super::loose::Parts;
 use super::{BodyCollision, Physics, Synced, pose_of};
 use crate::stream::Persistent;
 
@@ -98,10 +99,10 @@ impl CharacterMotion {
     }
 }
 
-/// A moving platform's body: the collision asset it was made from, and the body with the
-/// transform last synced; no body if its shapes can't make one.
+/// A moving platform's body: the collision parts it was made from, which a hot reload
+/// replaces, and the body with the transform last synced; no body if its shapes can't make one.
 pub(crate) struct PlatformBody {
-    asset: AssetId,
+    parts: Parts,
     synced: Option<Synced>,
 }
 
@@ -170,9 +171,9 @@ pub(crate) fn sync_platforms(world: &World, physics: &mut Physics) {
     for (id, e, t, collision, mode) in wanted {
         match platforms.get_mut(&e) {
             Some(PlatformBody {
-                asset,
+                parts,
                 synced: Some(s),
-            }) if *asset == collision.asset && s.written.scale == t.scale => {
+            }) if Arc::ptr_eq(parts, &collision.parts) && s.written.scale == t.scale => {
                 if s.written != t {
                     physics.world.set_platform_target(s.body, pose_of(&t));
                     s.written = t;
@@ -180,9 +181,9 @@ pub(crate) fn sync_platforms(world: &World, physics: &mut Physics) {
                 physics.world.set_blocked_mode(s.body, mode);
             }
             Some(PlatformBody {
-                asset,
+                parts,
                 synced: None,
-            }) if *asset == collision.asset => {}
+            }) if Arc::ptr_eq(parts, &collision.parts) => {}
             _ => {
                 if let Some(s) = platforms.remove(&e).and_then(|p| p.synced) {
                     physics.world.remove_body(s.body);
@@ -191,7 +192,7 @@ pub(crate) fn sync_platforms(world: &World, physics: &mut Physics) {
                 platforms.insert(
                     e,
                     PlatformBody {
-                        asset: collision.asset,
+                        parts: Arc::clone(&collision.parts),
                         synced,
                     },
                 );

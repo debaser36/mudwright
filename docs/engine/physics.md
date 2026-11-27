@@ -347,7 +347,7 @@ A fully simulated NPC asks for a new path after a load, which takes effect withi
 
 ### Hot reload
 
-In development builds, a changed collision asset replaces the colliders of every scenery item and entity that uses it, at step 2 of the frame sequence (ENG-ASSET, Asset hot reload). A character inside a new collider is pushed out (see Overlap and push-out), and the navmesh tiles that use the asset are rebuilt (see Tile inputs and staleness). A changed place entry respawns its area (ENG-WORLD, Hot reload), which re-adds its colliders.
+In development builds, a changed collision asset replaces the colliders of every scenery item and entity that uses it, at step 2 of the frame sequence (ENG-ASSET, Asset hot reload). A character inside a new collider is pushed out (see Overlap and push-out), and the navmesh tiles that use the asset are rebuilt (see Tile inputs and staleness). A changed place entry replaces its area's scenery (ENG-WORLD, Hot reload): the new scenery's colliders go in once the collision assets it names are loaded, and the previous ones stay until then.
 
 ### Budget
 

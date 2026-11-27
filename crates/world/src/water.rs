@@ -4,13 +4,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mudwright_assets::AssetId;
 use mudwright_content::{Value, ValueKind};
 use mudwright_core::math::Vec3;
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Transform, World};
 use mudwright_physics::{BodyId, CollisionAsset, Owner, PhysicsWorld, Pose, Shape, WaterDesc};
 
-use crate::physics::{CollisionLoads, VolumeShape};
+use crate::physics::{CollisionLoads, VolumeShape, volume_asset};
 use crate::stream::Persistent;
 
 /// The water component's registered name.
@@ -216,6 +217,22 @@ pub(crate) fn sync_waters(
             },
         );
     }
+}
+
+/// Removes the bodies of the water bodies whose shape is the collision asset `asset`, so the
+/// next P1 makes them again from its hot-reloaded shape (ENG-PHYS, Hot reload).
+pub(crate) fn reshape_waters(
+    physics: &mut PhysicsWorld,
+    waters: &mut BTreeMap<Entity, WaterState>,
+    asset: AssetId,
+) {
+    waters.retain(|_, s| {
+        let stale = s.water.shape == "asset" && volume_asset(&s.water.asset) == Some(asset);
+        if stale && let Some(body) = s.body {
+            physics.remove_body(body);
+        }
+        !stale
+    });
 }
 
 impl WaterState {

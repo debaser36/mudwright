@@ -24,12 +24,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use mudwright_assets::{AssetId, AssetRef, AssetState, Assets, OwningHandle, Priority};
+use mudwright_assets::{AssetId, AssetRef, AssetState, Assets, KindId, OwningHandle, Priority};
 use mudwright_ecs::{Entity, With, Without, World, WorldTransform};
 use mudwright_render::{
-    Gpu, GpuUploads, Material, MaterialHandle, MaterialTextures, MeshData, MeshHandle, Passes,
-    Scene, SceneryBlock, SceneryHandle, SceneryObject, Sphere, TextureData, TextureHandle,
-    TextureSlot, TextureStream, split_clusters,
+    Gpu, GpuUploads, MATERIAL_KIND, MESH_KIND, Material, MaterialHandle, MaterialTextures,
+    MeshData, MeshHandle, Passes, Scene, SceneryBlock, SceneryHandle, SceneryObject, Sphere,
+    TEXTURE_KIND, TextureData, TextureHandle, TextureSlot, TextureStream, split_clusters,
 };
 
 use crate::extract::{Model, affine};
@@ -237,7 +237,8 @@ impl Models {
     /// Textures go first, then the materials that resolve them, then the meshes that list the
     /// materials, as a re-saved glTF file reloads its mesh and its materials together.
     fn swap_reloaded(&mut self, world: &mut World, assets: &mut Assets) {
-        self.reloads.extend(assets.take_reloaded());
+        let kinds = [TEXTURE_KIND, MATERIAL_KIND, MESH_KIND].map(KindId::of);
+        self.reloads.extend(assets.take_reloaded(&kinds));
         if self.reloads.is_empty() {
             return;
         }

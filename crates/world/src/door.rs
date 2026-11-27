@@ -6,8 +6,8 @@
 //! ([`pass_doors`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use mudwright_assets::AssetId;
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Context, Entity, Transform, Without, World};
@@ -16,7 +16,7 @@ use mudwright_physics::{
     QueryFilter, QueryShape,
 };
 
-use crate::physics::{BodyCollision, Physics};
+use crate::physics::{BodyCollision, Parts, Physics};
 use crate::stream::Persistent;
 
 mod passing;
@@ -231,8 +231,8 @@ pub(crate) fn register_door_components(world: &mut World) {
 /// A door's body and swing, which P1 keeps.
 #[derive(Debug, Clone)]
 pub(crate) struct DoorBody {
-    /// The collision asset its body was made from.
-    asset: Option<AssetId>,
+    /// The collision parts its body was made from, which a hot reload replaces.
+    parts: Option<Parts>,
     /// Its kinematic body; none without collision, or if its shapes can't make one.
     body: Option<BodyId>,
     /// The transform the body was last moved to.
@@ -326,7 +326,7 @@ pub(crate) fn sync_doors(world: &World, cx: &mut Context<'_>, physics: &mut Phys
         };
         let fresh = !doors.contains_key(&e);
         let d = doors.entry(e).or_insert(DoorBody {
-            asset: None,
+            parts: None,
             body: None,
             written: t,
             swing_ticks: 0,
@@ -430,8 +430,12 @@ fn sync_body(
     snap: bool,
 ) {
     let collision = world.get::<BodyCollision>(e).map(|c| c.clone());
-    let asset = collision.as_ref().map(|c| c.asset);
-    if asset == d.asset && d.written.scale == now.scale {
+    let parts = collision.as_ref().map(|c| Arc::clone(&c.parts));
+    let same = match (&parts, &d.parts) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    if same && d.written.scale == now.scale {
         if let Some(body) = d.body {
             if snap {
                 physics.set_pose(body, pose_of(&now));
@@ -444,7 +448,7 @@ fn sync_body(
         if let Some(body) = d.body.take() {
             physics.remove_body(body);
         }
-        d.asset = asset;
+        d.parts = parts;
         if let Some(c) = collision {
             let desc = BodyDesc {
                 kind: BodyKind::Kinematic,

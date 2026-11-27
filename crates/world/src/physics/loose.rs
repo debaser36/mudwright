@@ -55,7 +55,7 @@ pub struct BodyCollision {
 }
 
 /// A body's shapes, each placed in the body's space.
-type Parts = Arc<[(Pose, Shape)]>;
+pub(crate) type Parts = Arc<[(Pose, Shape)]>;
 
 /// The collision assets loose objects, doors, platforms, static entities, and volumes use,
 /// the volume parts of those volumes use that are loaded, and the assets that failed.
@@ -92,12 +92,28 @@ impl CollisionLoads {
             None => VolumeShape::Loading,
         }
     }
+
+    /// Keeps the volume parts of the hot-reloaded collision asset `id`, if volumes use it;
+    /// returns whether they do.
+    pub(crate) fn reload_volume(&mut self, id: AssetId, asset: &CollisionAsset) -> bool {
+        let Some(parts) = self.volumes.get_mut(&id) else {
+            return false;
+        };
+        *parts = asset.volume_parts().map(Arc::from);
+        true
+    }
 }
 
 /// The collision sub-asset of the file of `model`, as a trigger's or water body's `asset`
 /// names it.
 fn volume_ref(model: &str) -> Option<AssetRef> {
     collision_of(&AssetRef::parse(model).ok()?)
+}
+
+/// The collision asset whose volume parts give a trigger's or water body's shape when its
+/// `asset` names `model`.
+pub(crate) fn volume_asset(model: &str) -> Option<AssetId> {
+    volume_ref(model).map(|r| r.id())
 }
 
 /// The models whose collision gives the shape of a trigger or water body.
@@ -121,41 +137,46 @@ pub(crate) fn register_loose_components(world: &mut World) {
     world.register_serial::<Mass>("mass");
 }
 
+/// Whether `e` is a loose object: an item, or an entity with a dynamic body component, that
+/// no other body component makes a door, a moving platform, or a static body.
 fn is_loose(world: &World, e: Entity) -> bool {
-    world.has::<LooseObject>(e) || world.has::<DynamicBody>(e)
+    body_kind(world, e) == Some(BodyKind::Dynamic)
 }
 
 /// The kind of body an entity's collision asset makes: a door's and a moving platform's is
 /// kinematic, a static entity's static, and a loose object's dynamic; `None` for an entity
 /// that has no body from its mesh's file.
-fn body_kind(world: &World, e: Entity) -> Option<BodyKind> {
+pub(crate) fn body_kind(world: &World, e: Entity) -> Option<BodyKind> {
     if world.has::<Door>(e) || world.has::<MovingPlatform>(e) {
         Some(BodyKind::Kinematic)
     } else if world.has::<super::StaticBody>(e) {
         Some(BodyKind::Static)
     } else {
-        is_loose(world, e).then_some(BodyKind::Dynamic)
+        (world.has::<LooseObject>(e) || world.has::<DynamicBody>(e)).then_some(BodyKind::Dynamic)
     }
 }
 
 /// The collision sub-asset of a mesh's file.
-fn collision_of(mesh: &AssetRef) -> Option<AssetRef> {
+pub(crate) fn collision_of(mesh: &AssetRef) -> Option<AssetRef> {
     AssetRef::parse(&format!("{}#{COLLISION_SUB_ASSET}", mesh.path())).ok()
 }
 
-/// Step 2's part of loose objects, doors, moving platforms, static entities, and volumes:
-/// requests the collision asset of each loose object with world presence, and each of the
-/// others, that has none yet, attaches it once loaded, keeps the volume parts of the collision
-/// that gives a trigger's or water body's `asset` shape, and releases the assets that none of
-/// them uses any more. A collision asset that fails leaves its users without a body, with one
-/// warning.
+/// Step 2's collision work after spawning. First, hot-reloaded collision assets replace the
+/// colliders of every scenery item and entity that uses them (ENG-PHYS, Hot reload), and
+/// scenery that replaced an area's scenery gets its collision assets requested. Then, for
+/// loose objects, doors, moving platforms, static entities, and volumes: requests the
+/// collision asset of each loose object with world presence, and each of the others, that has
+/// none yet, attaches it once loaded, keeps the volume parts of the collision that gives a
+/// trigger's or water body's `asset` shape, and releases the assets that none of them uses
+/// any more. A collision asset that fails leaves its users without a body, with one warning.
 pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mut Assets) {
-    let Some(mut loads) = world
-        .try_resource_mut::<Physics>()
-        .map(|mut p| std::mem::take(&mut p.loads))
-    else {
+    let Some(mut loads) = world.try_resource_mut::<Physics>().map(|mut p| {
+        p.scenery.request(assets, streaming);
+        std::mem::take(&mut p.loads)
+    }) else {
         return;
     };
+    super::reload::swap_collision(world, assets, &mut loads);
     let waiting: Vec<(Entity, BodyKind, AssetRef)> = world
         .query::<(Entity, &Persistent, &ModelAsset, Without<BodyCollision>)>()
         .filter(|(_, p, ..)| streaming.carrier_of(p.0).is_none())
@@ -296,9 +317,9 @@ pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]
         let body = match physics.loose.get_mut(&e) {
             // A body made from this collision, at this scale.
             Some(LooseBody {
-                asset,
+                parts,
                 synced: Some(s),
-            }) if *asset == collision.asset && s.written.scale == t.scale => {
+            }) if Arc::ptr_eq(parts, &collision.parts) && s.written.scale == t.scale => {
                 if s.written != t {
                     physics.world.set_pose(s.body, pose_of(&t));
                     s.written = t;
@@ -306,9 +327,9 @@ pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]
                 Some(s.body)
             }
             Some(LooseBody {
-                asset,
+                parts,
                 synced: None,
-            }) if *asset == collision.asset => None,
+            }) if Arc::ptr_eq(parts, &collision.parts) => None,
             // A new one, or one whose collision or scale changed.
             _ => {
                 if let Some(old) = physics.loose.remove(&e).and_then(|b| b.body()) {
@@ -322,7 +343,7 @@ pub(crate) fn sync_loose(world: &World, physics: &mut Physics, unloaded: &[Aabb]
                 physics.loose.insert(
                     e,
                     LooseBody {
-                        asset: collision.asset,
+                        parts: Arc::clone(&collision.parts),
                         synced: body.map(|body| Synced { body, written: t }),
                     },
                 );
@@ -363,10 +384,10 @@ fn add_body(
     }
 }
 
-/// A loose object's body: the collision asset it was made from, and the body with the
-/// transform last synced; no body if its shapes can't make one.
+/// A loose object's body: the collision parts it was made from, which a hot reload replaces,
+/// and the body with the transform last synced; no body if its shapes can't make one.
 pub(crate) struct LooseBody {
-    asset: AssetId,
+    parts: Parts,
     synced: Option<Synced>,
 }
 

@@ -4,7 +4,7 @@ use mudwright_assets::{CookedAsset, KindId, step2};
 use mudwright_core::math::Vec3;
 use mudwright_ecs::{Entity, Phase, Schedule, ScheduleBuilder, Transform, World};
 use mudwright_physics::{
-    LayerMask, Layers, MovementIntent, PhysicsWorld, Pose, QueryFilter, Shape,
+    COLLISION_SUB_ASSET, LayerMask, Layers, MovementIntent, PhysicsWorld, Pose, QueryFilter, Shape,
 };
 
 use super::*;

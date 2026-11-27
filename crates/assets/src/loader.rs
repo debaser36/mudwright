@@ -17,7 +17,7 @@ use mudwright_core::{JobClass, JobHandle, WorkerPool};
 
 use crate::identity::{AssetId, AssetRef};
 use crate::kinds::KindRegistry;
-use crate::package::{Entry, PackageStack};
+use crate::package::{Entry, KindId, PackageStack};
 
 /// A loaded asset's runtime value, as its kind's load function made it.
 pub type Value = Arc<dyn Any + Send + Sync>;
@@ -572,7 +572,7 @@ impl Assets {
                     if part == 0 {
                         slot.base = Part::Loaded(value);
                         if retried {
-                            self.reloaded.push(id);
+                            self.note_reloaded(id);
                         }
                     } else {
                         slot.details.insert(part, Part::Loaded(value));
@@ -597,7 +597,7 @@ impl Assets {
                 slot.base = Part::Loaded(value);
                 slot.details.clear();
                 log::info!("reloaded `{}`", slot.name);
-                self.reloaded.push(id);
+                self.note_reloaded(id);
             }
             Err(e) => log::error!("{e}; the previous version stays"),
         }
@@ -616,11 +616,34 @@ impl Assets {
         self.detail_delay = delay;
     }
 
-    /// Assets whose contents a hot reload swapped since the last call, and failed assets a
-    /// changed source retried that have loaded, so their subsystems swap in the new contents
-    /// and request detail parts again.
-    pub fn take_reloaded(&mut self) -> Vec<AssetId> {
-        std::mem::take(&mut self.reloaded)
+    /// The assets of `kinds` whose contents a hot reload swapped since the last call, and
+    /// failed ones a changed source retried that have loaded, so the subsystem that owns those
+    /// kinds swaps in the new contents and requests detail parts again. Assets of other kinds
+    /// stay listed for their own subsystems.
+    pub fn take_reloaded(&mut self, kinds: &[KindId]) -> Vec<AssetId> {
+        let listed = std::mem::take(&mut self.reloaded);
+        let (taken, kept): (Vec<AssetId>, Vec<AssetId>) = listed
+            .into_iter()
+            .filter(|id| self.slots.contains_key(id))
+            .partition(|&id| self.kind_of(id).is_some_and(|k| kinds.contains(&k)));
+        self.reloaded = kept;
+        taken
+    }
+
+    /// Lists a swapped or retried asset for [`Self::take_reloaded`], once.
+    fn note_reloaded(&mut self, id: AssetId) {
+        if !self.reloaded.contains(&id) {
+            self.reloaded.push(id);
+        }
+    }
+
+    /// The kind of a requested asset, from its package entry or its cook.
+    fn kind_of(&self, id: AssetId) -> Option<KindId> {
+        let slot = self.slots.get(&id)?;
+        slot.entry
+            .as_ref()
+            .map(|(_, e)| e.kind)
+            .or(slot.cooked.as_ref().map(|c| c.kind))
     }
 
     /// Unloads assets whose last owning handle is gone (ENG-ASSET-014); runs in step 2.

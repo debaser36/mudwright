@@ -1,19 +1,23 @@
 //! Scenery colliders (ENG-PHYS, Physics crate and the world layer): each area's scenery block
 //! becomes one static collider per item whose file has collision. Step 2 inserts them in
 //! time slices while the area spawns, and the area counts as loaded only once all of them
-//! are in. Once the area has unloaded, they are removed in time slices too.
+//! are in. Once the area has unloaded, they are removed in time slices too. Scenery that
+//! replaces an area's scenery, as a hot-reloaded place entry's does, goes in once its
+//! collision assets are loaded, and a hot-reloaded collision asset makes the colliders made
+//! from it again (ENG-PHYS, Hot reload).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mudwright_assets::{AssetRef, Assets};
+use mudwright_assets::{AssetId, AssetRef, AssetState, Assets, OwningHandle};
 use mudwright_physics::{
-    BodyDesc, BodyId, BodyKind, COLLISION_SUB_ASSET, CollisionAsset, DEFAULT_MASS, Layer, Owner,
-    PhysicsWorld, Pose,
+    BodyDesc, BodyId, BodyKind, CollisionAsset, DEFAULT_MASS, Layer, Owner, PhysicsWorld, Pose,
 };
 
-use crate::stream::{SceneryItem, Slice};
+use super::loose::collision_of;
+use crate::models::MODEL_PRIORITY;
+use crate::stream::{SceneryItem, Slice, Streaming};
 
 /// The fewest scenery colliders one frame inserts or removes, whatever they cost, so an area
 /// of 3,000 colliders is in within 60 frames.
@@ -54,6 +58,11 @@ struct Version {
     bodies: Vec<BodyId>,
     /// The next item to insert.
     next: usize,
+    /// The collision assets this version requested itself: `None` until it has, if it
+    /// replaced scenery, as by a hot reload; the area's load group holds those of the first.
+    held: Option<Vec<OwningHandle>>,
+    /// Whether its colliders may go in: none of its collision assets is loading.
+    ready: bool,
 }
 
 /// An area's scenery colliders: the version whose colliders are all in, and a newer one being
@@ -96,6 +105,7 @@ impl SceneryColliders {
         let a = areas.entry(area.to_owned()).or_default();
         let latest = a.next.as_ref().or(a.shown.as_ref());
         if !latest.is_some_and(|v| Arc::ptr_eq(&v.items, items)) {
+            let first = latest.is_none();
             if let Some(old) = a.next.take() {
                 removing.extend(old.bodies);
             }
@@ -104,11 +114,16 @@ impl SceneryColliders {
                 area: Arc::from(area),
                 bodies: Vec::new(),
                 next: 0,
+                held: first.then(Vec::new),
+                ready: first,
             });
         }
         let Some(v) = a.next.as_mut() else {
             return true;
         };
+        if !v.ready {
+            return false;
+        }
         let (start, before) = (Instant::now(), slice.spent);
         while v.next < v.items.len() && slice.more() {
             let index = v.next;
@@ -127,6 +142,69 @@ impl SceneryColliders {
             removing.extend(old.bodies);
         }
         true
+    }
+
+    /// Step 2's part of scenery that replaced an area's earlier scenery, as by a hot reload of
+    /// its place entry (ENG-WORLD, Hot reload): requests the collision assets of its items
+    /// that the area's table lists, which the area's load group may not hold, and lets its
+    /// colliders go in once none of them is loading. The version holds them while it lasts.
+    pub(crate) fn request(&mut self, assets: &mut Assets, streaming: &Streaming) {
+        for (area, a) in &mut self.areas {
+            let Some(v) = a.next.as_mut().filter(|v| !v.ready) else {
+                continue;
+            };
+            let held = v.held.get_or_insert_with(|| {
+                let listed: BTreeSet<AssetId> = streaming
+                    .table()
+                    .areas
+                    .get(area)
+                    .into_iter()
+                    .flat_map(|info| &info.assets)
+                    .filter_map(|name| AssetRef::parse(name).ok())
+                    .map(|r| r.id())
+                    .collect();
+                let wanted: BTreeMap<AssetId, AssetRef> = v
+                    .items
+                    .iter()
+                    .filter_map(|item| collision_of(item.asset.as_ref()?))
+                    .filter(|r| listed.contains(&r.id()))
+                    .map(|r| (r.id(), r))
+                    .collect();
+                wanted
+                    .values()
+                    .map(|r| assets.request(r, MODEL_PRIORITY))
+                    .collect()
+            });
+            v.ready = held
+                .iter()
+                .all(|h| assets.state(h.id()) != AssetState::Loading);
+        }
+    }
+
+    /// Makes every scenery collider made from the collision asset `asset` again, from its
+    /// reloaded version (ENG-PHYS, Hot reload).
+    pub(crate) fn swap(&mut self, physics: &mut PhysicsWorld, assets: &Assets, asset: AssetId) {
+        for a in self.areas.values_mut() {
+            for v in [&mut a.shown, &mut a.next].into_iter().flatten() {
+                let mut bodies = Vec::with_capacity(v.bodies.len());
+                for &body in &v.bodies {
+                    let item = match physics.owner(body) {
+                        Some(Owner::Scenery {
+                            item, asset: used, ..
+                        }) if *used == asset => *item as usize,
+                        _ => {
+                            bodies.push(body);
+                            continue;
+                        }
+                    };
+                    physics.remove_body(body);
+                    if let Some(i) = v.items.get(item) {
+                        bodies.extend(collider(physics, assets, &v.area, item, i));
+                    }
+                }
+                v.bodies = bodies;
+            }
+        }
     }
 
     /// The areas whose scenery colliders are going in: spawning ones, and loaded ones whose
@@ -180,7 +258,7 @@ fn collider(
     item: &SceneryItem,
 ) -> Option<BodyId> {
     let mesh = item.asset.as_ref()?;
-    let collision = AssetRef::parse(&format!("{}#{COLLISION_SUB_ASSET}", mesh.path())).ok()?;
+    let collision = collision_of(mesh)?;
     let id = collision.id();
     let value = assets.value(id)?;
     let asset = value.downcast_ref::<CollisionAsset>()?;

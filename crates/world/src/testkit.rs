@@ -424,8 +424,18 @@ pub(crate) fn rebuilt(
     places: &str,
     logic: &LogicRegistry,
 ) -> (Arc<crate::define::Definitions>, AreaTable) {
+    rebuilt_from(world, places, logic, &NoBounds)
+}
+
+/// As [`rebuilt`], with the area table from what `source` says, as the cooker's would.
+pub(crate) fn rebuilt_from(
+    world: &World,
+    places: &str,
+    logic: &LogicRegistry,
+    source: &dyn BoundsSource,
+) -> (Arc<crate::define::Definitions>, AreaTable) {
     let (v, definitions) = validated(world, places, logic);
-    let table = area_tables(v.entries.values(), &NoBounds)
+    let table = area_tables(v.entries.values(), source)
         .remove("vale")
         .unwrap_or_default();
     (definitions, table)

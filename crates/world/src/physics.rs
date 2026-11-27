@@ -25,13 +25,14 @@ use crate::stream::{Persistent, SceneryItem, Streaming};
 mod loose;
 mod movement;
 mod navigation;
+mod reload;
 mod rescue;
 mod saved;
 mod scenery;
 mod statics;
 
 pub use loose::{BodyCollision, DynamicBody, LooseObject, Mass, load_body_collision};
-pub(crate) use loose::{CollisionLoads, VolumeShape, waits_for_body};
+pub(crate) use loose::{CollisionLoads, Parts, VolumeShape, volume_asset, waits_for_body};
 pub use movement::Movement;
 pub(crate) use movement::{check_movement, fit_warning, movement_field};
 pub use navigation::{NAVIGATION, NAVIGATION_RADIUS_BEYOND_FULL, NavTarget, step_navigation};

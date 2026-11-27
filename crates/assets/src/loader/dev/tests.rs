@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::*;
 use crate::kinds::{AssetKind, CookOutput, CookedPart};
 use crate::loader::{AssetState, LoadGroup, Value, step2};
+use crate::package::KindId;
 
 struct Dir(PathBuf);
 
@@ -185,7 +186,13 @@ fn a_changed_source_of_a_loaded_asset_reaches_the_running_game() {
         d.value("textures/wood").as_deref(),
         Some(&b"wood v2, changed"[..])
     );
-    assert_eq!(d.assets.take_reloaded(), [handle.id()]);
+    // Only the subsystem that owns its kind takes it.
+    assert!(d.assets.take_reloaded(&[KindId::of("mesh")]).is_empty());
+    assert_eq!(
+        d.assets.take_reloaded(&[KindId::of("texture")]),
+        [handle.id()]
+    );
+    assert!(d.assets.take_reloaded(&[KindId::of("texture")]).is_empty());
     // The handle held before the change is still the asset's.
     assert!(d.assets.is_loaded(handle.id()));
 }
@@ -200,7 +207,7 @@ fn a_changed_asset_that_fails_keeps_the_previous_version() {
     d.assets.check_sources();
     d.settle();
     assert_eq!(d.value("textures/wood").as_deref(), Some(&b"wood v1"[..]));
-    assert!(d.assets.take_reloaded().is_empty());
+    assert!(d.assets.take_reloaded(&[KindId::of("texture")]).is_empty());
     // A valid version then reloads.
     d.src.write("textures/wood.tex", "wood v3, fixed");
     d.assets.check_sources();
@@ -228,7 +235,10 @@ fn a_changed_source_of_a_failed_asset_retries_it() {
         Some(&b"wood, valid"[..])
     );
     // Its subsystem learns of it as of a reload, to replace the placeholder.
-    assert_eq!(d.assets.take_reloaded(), [handle.id()]);
+    assert_eq!(
+        d.assets.take_reloaded(&[KindId::of("texture")]),
+        [handle.id()]
+    );
 }
 
 // req: ENG-ASSET-017, ENG-ASSET-010

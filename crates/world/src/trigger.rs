@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use mudwright_assets::AssetId;
 use mudwright_content::{
     Checked, CompiledCondition, CompiledEffect, ComponentLogic, Field, FieldType, LogicRegistry,
     RunValue, Schema, Type, Value, ValueKind, eval,
@@ -22,7 +23,7 @@ use crate::access::{id_of, remove, write};
 use crate::effects::{
     Effect, EffectCx, LogicFns, SharedLogic, WorldEnv, content_effects_bound, queue_effect,
 };
-use crate::physics::{CollisionLoads, Physics, Player, VolumeShape};
+use crate::physics::{CollisionLoads, Physics, Player, VolumeShape, volume_asset};
 use crate::stream::Persistent;
 
 /// The trigger component's registered name.
@@ -298,32 +299,11 @@ pub(crate) fn sync_triggers(
         let shape = world
             .get::<Trigger>(e)
             .map_or(VolumeShape::Invalid, |tr| shape_of(&tr, loads));
-        let body = match shape {
-            // Its model's collision is still loading: it spawns once that is loaded.
-            VolumeShape::Loading => continue,
-            VolumeShape::Invalid => {
-                log::warn!("the trigger {id:#x} has no valid shape; it detects nothing");
-                None
-            }
-            VolumeShape::Parts(parts) => {
-                let desc = BodyDesc {
-                    kind: BodyKind::Static,
-                    pose: pose_of(&t),
-                    parts,
-                    scale: t.scale,
-                    layer: Layer::TRIGGER,
-                    owner: Owner::Entity(e.to_bits()),
-                    mass: DEFAULT_MASS,
-                };
-                match physics.add_body(desc) {
-                    Ok(body) => Some(body),
-                    Err(err) => {
-                        log::warn!("the trigger {id:#x} detects nothing: {err}");
-                        None
-                    }
-                }
-            }
-        };
+        // Its model's collision is still loading: it spawns once that is loaded.
+        if matches!(shape, VolumeShape::Loading) {
+            continue;
+        }
+        let body = sensor(physics, id, e, &t, shape);
         triggers.insert(
             e,
             TriggerState {
@@ -334,6 +314,63 @@ pub(crate) fn sync_triggers(
                 inside: BTreeMap::new(),
             },
         );
+    }
+}
+
+/// The sensor of the trigger `id` at `t`; `None`, with a warning, if `shape` gives none.
+fn sensor(
+    physics: &mut PhysicsWorld,
+    id: u64,
+    e: Entity,
+    t: &Transform,
+    shape: VolumeShape,
+) -> Option<BodyId> {
+    let parts = match shape {
+        VolumeShape::Parts(parts) => parts,
+        VolumeShape::Loading | VolumeShape::Invalid => {
+            log::warn!("the trigger {id:#x} has no valid shape; it detects nothing");
+            return None;
+        }
+    };
+    let desc = BodyDesc {
+        kind: BodyKind::Static,
+        pose: pose_of(t),
+        parts,
+        scale: t.scale,
+        layer: Layer::TRIGGER,
+        owner: Owner::Entity(e.to_bits()),
+        mass: DEFAULT_MASS,
+    };
+    match physics.add_body(desc) {
+        Ok(body) => Some(body),
+        Err(err) => {
+            log::warn!("the trigger {id:#x} detects nothing: {err}");
+            None
+        }
+    }
+}
+
+/// Gives each trigger whose shape is the collision asset `asset` a new sensor of its
+/// hot-reloaded shape (ENG-PHYS, Hot reload). Who is inside stays, so the next P5 sends
+/// enter and exit against the new shape.
+pub(crate) fn reshape_triggers(
+    world: &World,
+    physics: &mut PhysicsWorld,
+    triggers: &mut BTreeMap<Entity, TriggerState>,
+    loads: &CollisionLoads,
+    asset: AssetId,
+) {
+    for (&e, s) in triggers.iter_mut() {
+        let Some(t) = world.get::<Trigger>(e) else {
+            continue;
+        };
+        if t.shape != "asset" || volume_asset(&t.asset) != Some(asset) {
+            continue;
+        }
+        if let Some(body) = s.body.take() {
+            physics.remove_body(body);
+        }
+        s.body = sensor(physics, s.id, e, &s.written, shape_of(&t, loads));
     }
 }
 

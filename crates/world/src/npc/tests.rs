@@ -1270,5 +1270,6 @@ mod unloaded {
     }
 }
 
+mod doorway;
 mod interface;
 mod unobserved;

@@ -156,12 +156,25 @@ impl Harness {
         corrupt: &[&str],
         read_delay: Duration,
     ) -> Self {
-        Self::build(places, start, broken, corrupt, read_delay, false)
+        Self::build(places, start, broken, corrupt, read_delay, false, None)
     }
 
     /// A harness whose content may hold invalid entries, which a development build drops.
     fn dropping(places: &str, start: f32) -> Self {
-        Self::build(places, start, &[], &[], Duration::ZERO, true)
+        Self::build(places, start, &[], &[], Duration::ZERO, true, None)
+    }
+
+    /// A harness whose ticks also run the engine's physics in `physics`.
+    fn with_physics(places: &str, start: f32, physics: mudwright_physics::PhysicsWorld) -> Self {
+        Self::build(
+            places,
+            start,
+            &[],
+            &[],
+            Duration::ZERO,
+            false,
+            Some(physics),
+        )
     }
 
     fn build(
@@ -171,6 +184,7 @@ impl Harness {
         corrupt: &[&str],
         read_delay: Duration,
         allow_errors: bool,
+        physics: Option<mudwright_physics::PhysicsWorld>,
     ) -> Self {
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dir = Dir::new();
@@ -208,6 +222,9 @@ impl Harness {
             &mut systems,
             mudwright_world::ClockSettings::default(),
         );
+        if let Some(physics) = physics {
+            mudwright_world::register_physics(&mut world, &mut systems, physics);
+        }
         world.end_startup();
         let schedule = Rc::new(RefCell::new(systems.build(&mut world)));
         let mut kinds = KindRegistry::with_engine_kinds();
@@ -336,8 +353,14 @@ impl Harness {
 
     /// A frame whose ticks run the tick's systems, so the in-game clock advances.
     fn frame_ticking(&mut self) -> FrameReport {
+        self.frame_ticking_with(|_| {})
+    }
+
+    /// A ticking frame whose ticks first run `before` on the session.
+    fn frame_ticking_with(&mut self, mut before: impl FnMut(&mut Session)) -> FrameReport {
         let schedule = self.schedule.clone();
         self.frame_with(&mut |s, _| {
+            before(s);
             let mut schedule = schedule.borrow_mut();
             for phase in [
                 mudwright_ecs::Phase::PreTick,
@@ -1175,6 +1198,149 @@ fn post_tick_destroys_an_entity_that_leaves_the_bound() {
     );
     assert_eq!(s.reports.len(), 1, "{:?}", s.reports);
     assert!(s.reports[0].contains(&format!("{coin:#x}")));
+}
+
+mod leaving_the_bound {
+    use mudwright_physics::{BodyDesc, BodyId, BodyKind, Layer, Layers, Owner, Pose, Shape};
+    use mudwright_world::{MovementIntent, Physics};
+
+    use super::*;
+
+    /// A physics world whose ground, a slab owned by the terrain with its top at height 0,
+    /// reaches 100 m around the origin, and the ground's body.
+    fn grounded() -> (mudwright_physics::PhysicsWorld, BodyId) {
+        let mut w = mudwright_physics::PhysicsWorld::new(Layers::new(), TICK.as_secs_f32());
+        let ground = w
+            .add_body(BodyDesc::new(
+                BodyKind::Static,
+                Pose::at(Vec3::new(0.0, -0.5, 0.0)),
+                Shape::Box {
+                    half_extents: Vec3::new(100.0, 0.5, 100.0),
+                },
+                Layer::WORLD,
+                Owner::Terrain,
+            ))
+            .unwrap();
+        (w, ground)
+    }
+
+    fn harness() -> (Harness, BodyId) {
+        let (physics, ground) = grounded();
+        let content = place("home", 0.0, "", "tex/a", "");
+        let mut h = Harness::with_physics(&content, 0.0, physics);
+        h.new_game();
+        (h, ground)
+    }
+
+    fn disable(s: &mut Session, ground: BodyId) {
+        assert!(s.world.resource_mut::<Physics>().world.remove_body(ground));
+    }
+
+    fn walk(s: &mut Session, velocity: Vec3) {
+        let player = s.player().unwrap();
+        s.world.insert(
+            player,
+            MovementIntent {
+                velocity,
+                ..MovementIntent::default()
+            },
+        );
+    }
+
+    /// The player's position and whether physics has them on the ground.
+    fn player(s: &Session) -> (Vec3, bool) {
+        let p = s.player().unwrap();
+        let grounded = s
+            .world
+            .get::<CharacterMotion>(p)
+            .is_some_and(|m| m.mode() == MovementMode::Grounded);
+        (s.world.get::<Transform>(p).unwrap().translation, grounded)
+    }
+
+    /// Ticks until the player has left the bound, at most 4,000; the player's position in
+    /// the tick of the return, and the sample the once-a-second sampling last recorded on the
+    /// ground, if any.
+    fn fall_past_the_bound(h: &mut Harness) -> (Vec3, Option<Vec3>) {
+        let mut sample = None;
+        let mut lowest = 0.0f32;
+        for _ in 0..4000 {
+            h.frame_ticking();
+            let s = h.session.borrow();
+            if !s.reports.is_empty() {
+                assert!(lowest < -BOUND_DEPTH, "returned from {lowest} m");
+                return (player(&s).0, sample);
+            }
+            let (at, grounded) = player(&s);
+            lowest = lowest.min(at.y);
+            if s.ticks.is_multiple_of(SECOND_TICKS) && grounded {
+                sample = Some(at);
+            }
+        }
+        panic!("the player never left the bound");
+    }
+
+    /// How deep the player is seen in the tick before the return: the bound is 4,000 m from
+    /// the origin (ADR-0004), and the last tick of the fall covers under 10 m.
+    const BOUND_DEPTH: f32 = 3990.0;
+
+    // req: ENG-WORLD-004
+    #[test]
+    fn a_player_falling_through_the_ground_returns_to_the_last_on_ground_sample() {
+        let (mut h, ground) = harness();
+        // Walking along +x for 3.5 s: the samples follow the player on the ground.
+        let mut sample = None;
+        for _ in 0..210 {
+            h.frame_ticking_with(|s| walk(s, Vec3::new(2.0, 0.0, 0.0)));
+            let s = h.session.borrow();
+            let (at, grounded) = player(&s);
+            if s.ticks.is_multiple_of(SECOND_TICKS) && grounded {
+                sample = Some(at);
+            }
+        }
+        let sample = sample.unwrap();
+        assert!(sample.x > 2.0 && sample.y.abs() < 0.1, "{sample}");
+        // The ground goes, and the player falls on, still walking, until past the bound.
+        h.frame_ticking_with(|s| disable(s, ground));
+        let (returned, later) = fall_past_the_bound(&mut h);
+        assert_eq!(later, None, "no sample while falling");
+        assert!(
+            returned.distance(sample) <= 1.0,
+            "returned to {returned}, last sample {sample}"
+        );
+        let s = h.session.borrow();
+        assert_eq!(s.reports.len(), 1, "{:?}", s.reports);
+        assert!(
+            s.reports[0].contains("left the region's bound"),
+            "{:?}",
+            s.reports
+        );
+    }
+
+    // req: ENG-WORLD-004
+    #[test]
+    fn a_player_falling_right_after_a_teleport_returns_to_the_arrival_position() {
+        let (mut h, ground) = harness();
+        // On the ground at the start for over a second, so a sample there is recorded.
+        for _ in 0..90 {
+            h.frame_ticking();
+        }
+        assert!(h.session.borrow().bound.last_safe().length() < 0.1);
+        let arrival = Vec3::new(20.0, 0.0, 10.0);
+        let mut once = true;
+        h.frame_ticking_with(|s| {
+            if std::mem::take(&mut once) {
+                s.teleport(arrival);
+                disable(s, ground);
+            }
+        });
+        let (returned, sample) = fall_past_the_bound(&mut h);
+        assert_eq!(sample, None);
+        assert!(
+            returned.distance(arrival) <= 1.0,
+            "returned to {returned}, arrival {arrival}"
+        );
+        assert_eq!(h.session.borrow().reports.len(), 1);
+    }
 }
 
 mod saves {

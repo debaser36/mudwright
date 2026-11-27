@@ -12,10 +12,10 @@ use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Entity, Transform, World};
 use mudwright_render::ThumbnailRequests;
 use mudwright_world::{
-    AreaTable, BoundCheck, BuildInfo, Capture, CheckedSave, Current, Declared, Listing, LogicFns,
-    Migration, Places, PlayerStuck, Playthrough, RefreshRequested, Regions, SaveKind, SaveStore,
-    SaveWriter, SavedMod, Slice, Slot, capture, capture_shared, check_save, condition_holds,
-    install, new_playthrough, schema_of,
+    AreaTable, BoundCheck, BuildInfo, Capture, CharacterMotion, CheckedSave, Current, Declared,
+    Listing, LogicFns, Migration, MovementMode, Places, PlayerStuck, Playthrough, RefreshRequested,
+    Regions, SaveKind, SaveStore, SaveWriter, SavedMod, Slice, Slot, capture, capture_shared,
+    check_save, condition_holds, install, new_playthrough, schema_of,
 };
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
@@ -544,8 +544,8 @@ impl Session {
         .map_err(|e| e.0)
     }
 
-    /// Sets whether the player stands on the ground, as physics reports it; the safe
-    /// position is sampled only then.
+    /// Sets whether the player stands on the ground, for a player without a capsule: with
+    /// one, physics' movement mode says it. The safe position is sampled only then.
     pub fn set_on_ground(&mut self, on_ground: bool) {
         self.on_ground = on_ground;
     }
@@ -724,8 +724,13 @@ impl Session {
             self.reports.extend(warnings);
             if self.ticks.is_multiple_of(SECOND_TICKS) {
                 let p = self.world.get::<Transform>(player).map(|t| t.translation);
+                // Physics reports it through the movement mode while the player has a capsule.
+                let on_ground = self
+                    .world
+                    .get::<CharacterMotion>(player)
+                    .map_or(self.on_ground, |m| m.mode() == MovementMode::Grounded);
                 if let Some(p) = p {
-                    self.bound.sample(p, self.on_ground);
+                    self.bound.sample(p, on_ground);
                 }
                 regions.streaming_mut().check_holders(&mut self.world);
             }

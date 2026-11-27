@@ -270,16 +270,26 @@ fn solid_characters(world: &World) -> BTreeMap<Entity, (u64, Transform)> {
         .collect()
 }
 
-/// The settings of the character with persistent ID `id`: the `defaults`, with what its
-/// character entry's `movement` table sets in their place (ENG-PHYS, Character movement).
+/// The settings of the character with persistent ID `id`: the `defaults`, with its routine's
+/// pace as the walking speed (ENG-SIM, Daily routines), and what its character entry's
+/// `movement` table sets in their place (ENG-PHYS, Character movement).
 fn character_settings(world: &World, id: u64, defaults: CharacterSettings) -> CharacterSettings {
     let Some(s) = world.try_resource::<Streaming>() else {
         return defaults;
     };
-    s.entry_of(id)
+    let Some(entry) = s
+        .entry_of(id)
         .filter(|e| e.kind == crate::define::CHARACTER_KIND)
-        .and_then(|e| s.definitions().movement(&e.id).copied())
-        .map_or(defaults, |m| m.apply(defaults))
+    else {
+        return defaults;
+    };
+    let mut settings = defaults;
+    if let Some(r) = s.definitions().routine(&entry.id) {
+        settings.walking_speed = r.pace;
+    }
+    s.definitions()
+        .movement(&entry.id)
+        .map_or(settings, |m| m.apply(settings))
 }
 
 fn pose_of(t: &Transform) -> Pose {

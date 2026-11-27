@@ -15,6 +15,7 @@ use crate::access::{id_of, read, write};
 use crate::clock::{Clock, ClockSettings};
 use crate::define::CHARACTER_KIND;
 use crate::effects::{LogicFns, SharedLogic, WorldEnv};
+use crate::physics::{NavTarget, Physics};
 use crate::sim::{Derived, derive, derive_on_plan};
 use crate::stream::{Persistent, Resolved, Streaming};
 
@@ -67,6 +68,9 @@ pub struct RoutineState {
     pub activity: Option<String>,
     /// Whether the warning about its region, or about a long suspension, was logged.
     pub warned: bool,
+    /// Whether its navigation target is the routine's: its marker, which the crowd walks it
+    /// to while it is fully simulated.
+    pub steering: bool,
 }
 
 impl Default for RoutineState {
@@ -78,6 +82,7 @@ impl Default for RoutineState {
             at_rest: false,
             activity: None,
             warned: false,
+            steering: false,
         }
     }
 }
@@ -380,10 +385,12 @@ pub(crate) fn facing(heading: Vec3) -> Option<Quat> {
 }
 
 /// The routine walk: keeps each live routine NPC on its routine. A fully simulated NPC
-/// updates every tick, and a reduced one on a coarse, staggered update; both walk at their
-/// pace along the cooked route to their current period's marker, with no AI, avoidance, or
-/// reactions, and do the period's activity there. An NPC's plan is rechecked at period
-/// changes and on request, and at no other time (ENG-SIM-010).
+/// updates every tick, and a reduced one on a coarse, staggered update. Where physics runs, a
+/// fully simulated NPC gets its current period's marker as its navigation target, so it walks
+/// there with the crowd's pathfinding and avoidance (ENG-SIM, Routes). Otherwise it walks at
+/// its pace along the cooked route to the marker, with no AI, avoidance, or reactions. At the
+/// marker it does the period's activity. An NPC's plan is rechecked at period changes and on
+/// request, and at no other time (ENG-SIM-010).
 fn routine_system(world: &mut World) {
     let Some(s) = world.try_resource::<Streaming>() else {
         return;
@@ -404,6 +411,9 @@ fn routine_system(world: &mut World) {
         .query::<(Entity, &Persistent, &RoutineState)>()
         .map(|(e, p, _)| (e, p.0))
         .collect();
+    let crowd = world.try_resource::<Physics>().is_some();
+    // The navigation targets the routine sets, `None` to take its own away.
+    let mut targets: Vec<(Entity, Option<Vec3>)> = Vec::new();
     let (mut updates, mut rechecks) = (0, 0);
     for (e, id) in npcs {
         if world.has::<Inert>(e) {
@@ -426,11 +436,17 @@ fn routine_system(world: &mut World) {
                 );
             }
             state.recheck = true;
+            if std::mem::take(&mut state.steering) {
+                targets.push((e, None));
+            }
             continue;
         }
         // A detained NPC stays; when detention ends, it walks on as on release.
         if world.has::<Detained>(e) {
             state.recheck = true;
+            if std::mem::take(&mut state.steering) {
+                targets.push((e, None));
+            }
             continue;
         }
         let Some(entry) = sim.npcs.get(&id) else {
@@ -476,6 +492,19 @@ fn routine_system(world: &mut World) {
         let Some(goal) = entry.roles.get(&period.role) else {
             continue;
         };
+        if full && crowd {
+            let arrived = world
+                .try_resource::<Physics>()
+                .is_some_and(|p| p.arrived_at(e, goal.position));
+            state.at_rest = arrived;
+            state.activity = arrived.then(|| period.activity.clone());
+            state.steering = true;
+            targets.push((e, Some(goal.position)));
+            continue;
+        }
+        if std::mem::take(&mut state.steering) {
+            targets.push((e, None));
+        }
         let Some(mut t) = world.get_mut::<Transform>(e) else {
             continue;
         };
@@ -516,6 +545,17 @@ fn routine_system(world: &mut World) {
         }
     }
     drop(s);
+    for (e, target) in targets {
+        match target {
+            Some(p) if world.get::<NavTarget>(e).map(|t| t.0) != Some(p) => {
+                world.insert(e, NavTarget(p));
+            }
+            None if world.has::<NavTarget>(e) => {
+                world.remove::<NavTarget>(e);
+            }
+            _ => {}
+        }
+    }
     if let Some(mut state) = world.try_resource_mut::<SimState>() {
         state.tick += 1;
         state.reduced_updates += updates;

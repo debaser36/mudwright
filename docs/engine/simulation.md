@@ -80,7 +80,7 @@ roles = { post = "gate_west", bed = "barracks#bunk_3", square = "market#stall_ro
 
 A role the routine names and the placement doesn't bind is invalid content. Two different character entries that want one routine must each hold a copy; a shared kind can be added later without changing existing content.
 
-The character entry may set `pace`, the NPC's walking speed in meters per second, which must be positive; the default is 1.4 m/s.
+The character entry may set `pace`, the NPC's walking speed in meters per second, which must be positive; the default is 1.4 m/s. A fully simulated NPC's capsule walks at it too, unless the entry's `movement` table sets a walking speed (ENG-PHYS, Character movement).
 
 A spawned NPC has no placement, so it has no roles. It ignores its entry's routine, and game code or AI drives it. Spawned reinforcements therefore keep no schedule, and a resident who arrives late is placed in a conditional area (ENG-ENT, Entity definitions).
 

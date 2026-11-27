@@ -30,6 +30,7 @@ mod rescue;
 mod saved;
 mod scenery;
 mod statics;
+mod times;
 
 pub use loose::{BodyCollision, DynamicBody, LooseObject, Mass, load_body_collision};
 pub(crate) use loose::{CollisionLoads, Parts, VolumeShape, volume_asset, waits_for_body};
@@ -41,6 +42,7 @@ pub use saved::{CharacterMotion, MovingPlatform, PlatformCrushed, Velocity};
 pub use scenery::{COLLIDER_SLICE, MIN_COLLIDERS_PER_FRAME};
 pub(crate) use scenery::{ColliderSlice, SceneryColliders};
 pub use statics::StaticBody;
+pub use times::PhysicsTimes;
 
 /// The test helpers for collision assets and scenery, for the tests of other modules.
 #[cfg(test)]
@@ -99,6 +101,7 @@ pub struct Physics {
     /// The navmesh tiles around navigation invokers, which step 2 keeps built.
     pub nav: NavTiles,
     pub(crate) links: crate::nav_link::Links,
+    times: PhysicsTimes,
 }
 
 /// An entity's body, and the transform the last sync left on the entity.
@@ -124,6 +127,7 @@ impl Physics {
             statics: BTreeMap::new(),
             nav: NavTiles::new(NavAgent::default()),
             links: crate::nav_link::Links::default(),
+            times: PhysicsTimes::default(),
         }
     }
 
@@ -222,31 +226,52 @@ pub(crate) fn register_physics_components(world: &mut World) {
 
 /// Puts `physics` in the world and registers the physics steps, at the end
 /// of the tick phase: P1 to P6 (ENG-PHYS, Physics crate and the world layer). Game
-/// systems that decide movement go before [`SYNC_IN`].
+/// systems that decide movement go before [`SYNC_IN`]. Each step adds its time to its part
+/// of the budget ([`Physics::take_times`]).
 pub fn register_physics(world: &mut World, schedule: &mut ScheduleBuilder, physics: PhysicsWorld) {
+    use times::timed;
     world.insert_resource(Physics::new(physics));
     world.insert_resource(PlayerStuck::default());
     schedule
-        .add(Phase::Tick, SYNC_IN, sync_in)
+        .add(Phase::Tick, SYNC_IN, timed(|t| &mut t.sync, sync_in))
         .counts_toward(BudgetRow::Physics);
     schedule
         .add(Phase::Tick, NAVIGATION, navigation::navigate)
         .counts_toward(BudgetRow::Physics);
     schedule
-        .add(Phase::Tick, CHARACTERS, |world, _| move_characters(world))
+        .add(
+            Phase::Tick,
+            CHARACTERS,
+            timed(|t| &mut t.characters, |world, _| move_characters(world)),
+        )
         .counts_toward(BudgetRow::Physics);
     schedule
-        .add(Phase::Tick, STEP, |world, _| {
-            if let Some(mut p) = world.try_resource_mut::<Physics>() {
-                p.world.step();
-            }
-        })
+        .add(
+            Phase::Tick,
+            STEP,
+            timed(
+                |t| &mut t.step,
+                |world, _| {
+                    if let Some(mut p) = world.try_resource_mut::<Physics>() {
+                        p.world.step();
+                    }
+                },
+            ),
+        )
         .counts_toward(BudgetRow::Physics);
     schedule
-        .add(Phase::Tick, TRIGGERS, crate::trigger::detect_triggers)
+        .add(
+            Phase::Tick,
+            TRIGGERS,
+            timed(|t| &mut t.sync, crate::trigger::detect_triggers),
+        )
         .counts_toward(BudgetRow::Physics);
     schedule
-        .add(Phase::Tick, SYNC_OUT, |world, _| sync_out(world))
+        .add(
+            Phase::Tick,
+            SYNC_OUT,
+            timed(|t| &mut t.sync, |world, _| sync_out(world)),
+        )
         .counts_toward(BudgetRow::Physics);
 }
 

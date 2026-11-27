@@ -4,15 +4,16 @@
 
 use mudwright::{Game, StateId};
 use mudwright_content::{ContentKind, Field, FieldType, Schema};
-use mudwright_platform::ValueType;
+use mudwright_platform::{ActionRegistry, ValueType};
+use mudwright_world::PlayerActions;
 
 /// The test game's data content sources, hot reloaded in development builds.
 fn content_root() -> std::path::PathBuf {
     std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/content"))
 }
 
-/// The test game's registration: on-foot actions with keyboard bindings, and a simulation
-/// that logs the actions it sees.
+/// The test game's registration: on-foot actions with keyboard and gamepad bindings, and a
+/// simulation that logs the actions it sees.
 pub fn game() -> Game {
     let mut game = Game::new("mudwright-testgame", "Mudwright Test Game");
     let on_foot = game.registry.add_set("on_foot");
@@ -21,6 +22,10 @@ pub fn game() -> Game {
         .add_action(on_foot, "jump", ValueType::Button, false);
     game.registry
         .add_action(on_foot, "move", ValueType::Axis2, false);
+    game.registry
+        .add_action(on_foot, "crouch", ValueType::Button, false);
+    game.registry
+        .add_action(on_foot, "run", ValueType::Button, false);
     // The default bindings are data content (ENG-PLAT-017).
     game.content_sources = Some(content_root());
     game.content_kinds.register(ContentKind {
@@ -44,4 +49,16 @@ pub fn game() -> Game {
         }
     });
     game
+}
+
+/// The on-foot actions the engine's player-movement system moves the character by
+/// (ENG-PHYS, Physics crate and the world layer), from the registry [`game`] fills.
+pub fn player_actions(registry: &ActionRegistry) -> Option<PlayerActions> {
+    let on_foot = registry.set("on_foot")?;
+    Some(PlayerActions {
+        movement: registry.action(on_foot, "move")?,
+        jump: registry.action(on_foot, "jump")?,
+        crouch: registry.action(on_foot, "crouch")?,
+        run: registry.action(on_foot, "run")?,
+    })
 }

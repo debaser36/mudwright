@@ -10,3 +10,11 @@ gamepad = [{ button = "south" }]
 [bindings.actions.move]
 keyboard_mouse = [{ keys = { up = "W", down = "S", left = "A", right = "D" }, match = "position" }]
 gamepad = [{ stick = "left" }]
+
+[bindings.actions.crouch]
+keyboard_mouse = [{ key = "C", match = "position" }]
+gamepad = [{ button = "right_stick" }]
+
+[bindings.actions.run]
+keyboard_mouse = [{ key = "Left Shift", match = "position" }]
+gamepad = [{ button = "left_stick" }]

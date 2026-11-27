@@ -18,5 +18,8 @@ mudwright-platform.workspace = true
 mudwright-world.workspace = true
 log.workspace = true
 
+[dev-dependencies]
+mudwright-physics.workspace = true
+
 [lints]
 workspace = true

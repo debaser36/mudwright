@@ -6,6 +6,7 @@
 //! by to the NPC's movement intent.
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
@@ -50,6 +51,7 @@ impl Physics {
 /// intent of each NPC it steers, stepping aside included. An NPC it hands to a link crosses
 /// it by the movement of the link's kind instead.
 pub(super) fn navigate(world: &mut World, cx: &mut Context<'_>) {
+    let start = Instant::now();
     let crossed: Vec<LinkCrossed> = cx.read_events(world).iter().copied().collect();
     let walking_speed = world
         .try_resource::<CharacterDefaults>()
@@ -77,7 +79,11 @@ pub(super) fn navigate(world: &mut World, cx: &mut Context<'_>) {
         .iter()
         .filter_map(|(&e, c)| Some((e, p.world.nav_velocity(c.body)?)))
         .collect();
+    // The budget counts path planning with NPC door use, and the rest of P2 as the crowd's.
+    let doors = Instant::now();
     crate::door::pass_doors(world, p, &mut steered);
+    let paths = p.world.nav_planning_time() + doors.elapsed();
+    p.times.paths += paths;
     drop(guard);
     for e in ended {
         if world.has::<CrossingLink>(e) {
@@ -100,6 +106,9 @@ pub(super) fn navigate(world: &mut World, cx: &mut Context<'_>) {
             ..MovementIntent::default()
         };
         world.insert(e, intent);
+    }
+    if let Some(mut p) = world.try_resource_mut::<Physics>() {
+        p.times.crowd += start.elapsed().saturating_sub(paths);
     }
 }
 

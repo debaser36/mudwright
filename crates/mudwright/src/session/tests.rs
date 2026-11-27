@@ -11,7 +11,7 @@ use mudwright_assets::{
 use mudwright_content::{Checked, KindRegistry, LogicRegistry, validate};
 use mudwright_platform::{ActionRegistry, InputMapper};
 use mudwright_world::{
-    AreaStage, NoBounds, area_tables, register_components, register_world_kinds,
+    AreaStage, BoundsSource, NoBounds, area_tables, register_components, register_world_kinds,
 };
 
 use super::*;
@@ -94,6 +94,15 @@ impl mudwright_world::PlaceReader for Places {
     }
 }
 
+/// What a harness adds to the package-loaded world without physics.
+#[derive(Default)]
+struct Extras {
+    /// The engine's physics, which the ticks run.
+    physics: Option<mudwright_physics::PhysicsWorld>,
+    /// A development build's sources, with what the cooker knows of them.
+    sources: Option<(PathBuf, Arc<dyn BoundsSource>)>,
+}
+
 struct Harness {
     _dir: Dir,
     runner: Runner,
@@ -156,12 +165,28 @@ impl Harness {
         corrupt: &[&str],
         read_delay: Duration,
     ) -> Self {
-        Self::build(places, start, broken, corrupt, read_delay, false, None)
+        Self::build(
+            places,
+            start,
+            broken,
+            corrupt,
+            read_delay,
+            false,
+            Extras::default(),
+        )
     }
 
     /// A harness whose content may hold invalid entries, which a development build drops.
     fn dropping(places: &str, start: f32) -> Self {
-        Self::build(places, start, &[], &[], Duration::ZERO, true, None)
+        Self::build(
+            places,
+            start,
+            &[],
+            &[],
+            Duration::ZERO,
+            true,
+            Extras::default(),
+        )
     }
 
     /// A harness whose ticks also run the engine's physics in `physics`.
@@ -173,7 +198,34 @@ impl Harness {
             &[],
             Duration::ZERO,
             false,
-            Some(physics),
+            Extras {
+                physics: Some(physics),
+                ..Extras::default()
+            },
+        )
+    }
+
+    /// A development build's harness whose assets no package holds are cooked on demand from
+    /// the sources in `sources` into an empty cook cache, with render's mesh and physics'
+    /// collision kinds, and whose ticks run the engine's physics in `physics`. `bounds` is
+    /// what the cooker knows of the sources.
+    fn cooking(
+        places: &str,
+        sources: &std::path::Path,
+        bounds: Arc<dyn BoundsSource>,
+        physics: mudwright_physics::PhysicsWorld,
+    ) -> Self {
+        Self::build(
+            places,
+            0.0,
+            &[],
+            &[],
+            Duration::ZERO,
+            false,
+            Extras {
+                physics: Some(physics),
+                sources: Some((sources.to_path_buf(), bounds)),
+            },
         )
     }
 
@@ -184,8 +236,9 @@ impl Harness {
         corrupt: &[&str],
         read_delay: Duration,
         allow_errors: bool,
-        physics: Option<mudwright_physics::PhysicsWorld>,
+        extras: Extras,
     ) -> Self {
+        let Extras { physics, sources } = extras;
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
@@ -212,7 +265,21 @@ impl Harness {
         }
         let mut stack = PackageStack::new();
         stack.push(Package::open(&path).unwrap());
-        let assets = Assets::new(Arc::new(asset_kinds()), Arc::new(stack));
+        let (assets, bounds): (Assets, Arc<dyn BoundsSource>) = match sources {
+            None => (
+                Assets::new(Arc::new(asset_kinds()), Arc::new(stack)),
+                Arc::new(NoBounds),
+            ),
+            Some((root, bounds)) => {
+                let mut kinds = AssetKinds::new();
+                kinds.register(mudwright_render::mesh_kind());
+                kinds.register(mudwright_physics::collision_kind());
+                let cache = dir.0.join("cache");
+                let assets =
+                    Assets::with_sources(Arc::new(kinds), Arc::new(stack), &root, &cache, 4);
+                (assets, bounds)
+            }
+        };
         let mut world = World::new();
         register_components(&mut world);
         world.register_serial::<Blob>("blob");
@@ -228,7 +295,7 @@ impl Harness {
         world.end_startup();
         let schedule = Rc::new(RefCell::new(systems.build(&mut world)));
         let mut kinds = KindRegistry::with_engine_kinds();
-        register_world_kinds(&mut kinds, Arc::new(NoBounds));
+        register_world_kinds(&mut kinds, bounds.clone());
         // The test game's player entry is `hero`, where the content defines one.
         let mut entity_kinds =
             mudwright_world::EntityKinds::new(mudwright_world::ComponentTypes::of(&world));
@@ -243,7 +310,7 @@ impl Harness {
         ];
         let v = validate(&files, &kinds, &LogicRegistry::new());
         assert!(allow_errors || v.errors.is_empty(), "{:?}", v.errors);
-        let tables = area_tables(v.entries.values(), &NoBounds);
+        let tables = area_tables(v.entries.values(), &*bounds);
         let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
         let entries = v
             .entries
@@ -2773,3 +2840,5 @@ mod extract {
         assert!(outcomes[0].result.is_ok(), "{:?}", outcomes[0].result);
     }
 }
+
+mod cooking;

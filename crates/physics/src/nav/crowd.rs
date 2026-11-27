@@ -7,6 +7,7 @@
 //! [`blocking`].
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use mudwright_core::math::Vec3;
 use mudwright_navigation as recast;
@@ -82,6 +83,8 @@ pub(crate) struct Crowd {
     agents: HashMap<rp::RigidBodyHandle, Agent>,
     changed: BTreeSet<TileCoord>,
     doors_changed: bool,
+    /// How long the last [`PhysicsWorld::navigate`] spent planning paths.
+    planning: Duration,
 }
 
 impl Crowd {
@@ -245,6 +248,7 @@ impl PhysicsWorld {
     /// result. A character that reaches the start of a link on its path crosses it from then
     /// on ([`Self::nav_link_crossing`]).
     pub fn navigate(&mut self) {
+        self.navmesh.crowd.planning = Duration::ZERO;
         let tick = self.tick_length();
         let mut order: Vec<_> = self
             .characters
@@ -333,6 +337,7 @@ impl PhysicsWorld {
             });
         }
         // Plans, at most PLANS_PER_TICK, in persistent-ID order.
+        let planning = Instant::now();
         let mut planned = 0;
         for &h in &order {
             if planned == PLANS_PER_TICK {
@@ -385,6 +390,7 @@ impl PhysicsWorld {
                 },
             });
         }
+        crowd.planning = planning.elapsed();
         // Where each agent stands, and whether it walks this tick.
         let mut steer = Vec::with_capacity(order.len());
         for &h in &order {
@@ -473,6 +479,12 @@ impl PhysicsWorld {
                 }
             }
         }
+    }
+
+    /// How long the last [`Self::navigate`] spent planning paths, the part of P2 that the
+    /// budget counts with NPC door use (ENG-PHYS, Budget).
+    pub fn nav_planning_time(&self) -> Duration {
+        self.navmesh.crowd.planning
     }
 
     /// How many paths were planned for a character: a test hook.

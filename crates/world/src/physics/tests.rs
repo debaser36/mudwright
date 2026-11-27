@@ -687,3 +687,5 @@ fn a_movement_table_of_a_character_entry_sets_its_capsule() {
     assert!(near(guard), "the guard's capsule is 0.5 m wide");
     assert!(!near(player), "the player's has the default 0.3 m");
 }
+
+mod budget;

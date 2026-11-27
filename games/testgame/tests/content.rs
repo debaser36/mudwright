@@ -6,16 +6,12 @@ use mudwright_content::{
     KindRegistry, Layer, LogicRegistry, bindings_kind, collect_bindings, read_root, validate_stack,
 };
 use mudwright_platform::{
-    ActionRegistry, Bindings, DeviceType, GamepadButton, Input, Slot, Source, ValueType,
+    ActionRegistry, Bindings, DeviceType, GamepadButton, Input, Slot, Source,
 };
 
-/// The actions `main.rs` registers.
+/// The actions the test game registers.
 fn registry() -> ActionRegistry {
-    let mut r = ActionRegistry::new();
-    let on_foot = r.add_set("on_foot");
-    r.add_action(on_foot, "jump", ValueType::Button, false);
-    r.add_action(on_foot, "move", ValueType::Axis2, false);
-    r
+    testgame::game().registry
 }
 
 fn game_layer() -> Layer {

@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle as ThreadHandle};
+use std::time::{Duration, Instant};
 
 /// What a job is, which sets its priority level and whether it survives Exit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -15,6 +16,8 @@ pub enum JobClass {
     Urgent,
     /// Everything else, such as streaming prefetch.
     Background,
+    /// Below every load priority: work no load waits for, such as navmesh tile builds.
+    Lowest,
     /// A save write: urgent, and it finishes at Exit.
     SaveWrite,
     /// The log writer: urgent, and it finishes at Exit.
@@ -22,8 +25,13 @@ pub enum JobClass {
 }
 
 impl JobClass {
-    fn is_urgent(self) -> bool {
-        self != Self::Background
+    /// The index of its priority level: urgent, background, lowest.
+    fn level(self) -> usize {
+        match self {
+            Self::Urgent | Self::SaveWrite | Self::LogWriter => 0,
+            Self::Background => 1,
+            Self::Lowest => 2,
+        }
     }
 
     fn survives_exit(self) -> bool {
@@ -42,42 +50,86 @@ impl JobHandle {
     }
 }
 
+/// A job's start, as the start log records it: a test hook and a profiler's per-job log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobStart {
+    /// The job.
+    pub job: JobHandle,
+    /// Its class.
+    pub class: JobClass,
+    /// Whether it is a long job (see [`WorkerPool::submit_long`]).
+    pub long: bool,
+    /// How long it was queued, from its submission to its start.
+    pub waited: Duration,
+}
+
 type Output = Box<dyn Any + Send>;
 type Work = Box<dyn FnOnce() -> Output + Send>;
 type Apply<C> = Box<dyn FnOnce(Output, &mut C)>;
 
 struct Job {
     class: JobClass,
+    long: bool,
     id: u64,
+    submitted: Instant,
     work: Work,
+}
+
+/// What a test asked the pool to record.
+#[derive(Default)]
+struct StartLog {
+    starts: Vec<JobStart>,
+    /// The most long jobs that ran at once.
+    peak_long: usize,
 }
 
 #[derive(Default)]
 struct Queue {
-    urgent: VecDeque<Job>,
-    background: VecDeque<Job>,
+    /// Queued jobs by level (urgent, background, lowest), short ones and long ones apart.
+    levels: [[VecDeque<Job>; 2]; 3],
+    /// Long jobs running, and the most that may run at once.
+    long_running: usize,
+    long_limit: usize,
     /// Workers exit once the queue is empty.
     stop: bool,
-    /// The order jobs started in, when a test asks for it.
-    start_log: Option<Vec<u64>>,
+    log: Option<StartLog>,
 }
 
 impl Queue {
+    /// The oldest job of the highest level that may start: a long job waits while the long
+    /// limit is reached, and the jobs after it may start first.
     fn take(&mut self) -> Option<Job> {
-        let job = self
-            .urgent
-            .pop_front()
-            .or_else(|| self.background.pop_front())?;
-        if let Some(log) = &mut self.start_log {
-            log.push(job.id);
+        let long_ok = self.long_running < self.long_limit;
+        let level = self.levels.iter_mut().find_map(|[short, long]| {
+            let s = short.front().map(|j| j.id);
+            let l = long.front().filter(|_| long_ok).map(|j| j.id);
+            match (s, l) {
+                (Some(s), Some(l)) if l < s => long.pop_front(),
+                (Some(_), _) => short.pop_front(),
+                (None, Some(_)) => long.pop_front(),
+                (None, None) => None,
+            }
+        });
+        let job = level?;
+        if job.long {
+            self.long_running += 1;
+        }
+        if let Some(log) = &mut self.log {
+            log.starts.push(JobStart {
+                job: JobHandle(job.id),
+                class: job.class,
+                long: job.long,
+                waited: job.submitted.elapsed(),
+            });
+            log.peak_long = log.peak_long.max(self.long_running);
         }
         Some(job)
     }
 
     fn remove(&mut self, id: u64) -> bool {
-        for level in [&mut self.urgent, &mut self.background] {
-            if let Some(i) = level.iter().position(|j| j.id == id) {
-                level.remove(i);
+        for queue in self.levels.iter_mut().flatten() {
+            if let Some(i) = queue.iter().position(|j| j.id == id) {
+                queue.remove(i);
                 return true;
             }
         }
@@ -133,9 +185,11 @@ impl<C> WorkerPool<C> {
     /// A pool sized for `logical_cores` logical cores: a test hook for ENG-ARCH-042, and the
     /// constructor [`WorkerPool::new`] uses.
     pub fn with_logical_cores(logical_cores: usize) -> Self {
+        let workers = worker_count(logical_cores);
         let shared = Arc::new(Shared::default());
+        shared.lock().long_limit = workers - 1;
         let (sender, results) = mpsc::channel();
-        let threads = (0..worker_count(logical_cores))
+        let threads = (0..workers)
             .map(|i| {
                 let shared = Arc::clone(&shared);
                 let sender = sender.clone();
@@ -173,6 +227,27 @@ impl<C> WorkerPool<C> {
         W: FnOnce() -> O + Send + 'static,
         A: FnOnce(O, &mut C) + 'static,
     {
+        self.enqueue(class, false, work, apply)
+    }
+
+    /// Submits a long job, one exempt from the job length limit, such as a cook or a navmesh
+    /// tile build. Long jobs of every level together run on at most one fewer worker than the
+    /// pool has (ENG-PHYS-060); otherwise it is submitted as [`WorkerPool::submit`] does.
+    pub fn submit_long<O, W, A>(&mut self, class: JobClass, work: W, apply: A) -> JobHandle
+    where
+        O: Send + 'static,
+        W: FnOnce() -> O + Send + 'static,
+        A: FnOnce(O, &mut C) + 'static,
+    {
+        self.enqueue(class, true, work, apply)
+    }
+
+    fn enqueue<O, W, A>(&mut self, class: JobClass, long: bool, work: W, apply: A) -> JobHandle
+    where
+        O: Send + 'static,
+        W: FnOnce() -> O + Send + 'static,
+        A: FnOnce(O, &mut C) + 'static,
+    {
         let id = self.next_id;
         self.next_id += 1;
         if self.exiting && !class.survives_exit() {
@@ -189,16 +264,12 @@ impl<C> WorkerPool<C> {
         );
         let job = Job {
             class,
+            long,
             id,
+            submitted: Instant::now(),
             work: Box::new(move || Box::new(work()) as Output),
         };
-        let mut queue = self.shared.lock();
-        if class.is_urgent() {
-            queue.urgent.push_back(job);
-        } else {
-            queue.background.push_back(job);
-        }
-        drop(queue);
+        self.shared.lock().levels[class.level()][usize::from(long)].push_back(job);
         self.shared.wake.notify_one();
         JobHandle(id)
     }
@@ -225,13 +296,16 @@ impl<C> WorkerPool<C> {
     pub fn shutdown(&mut self) {
         self.exiting = true;
         let mut queue = self.shared.lock();
-        let mut dropped: Vec<u64> = queue.background.drain(..).map(|j| j.id).collect();
-        let urgent = std::mem::take(&mut queue.urgent);
-        for job in urgent {
-            if job.class.survives_exit() {
-                queue.urgent.push_back(job);
-            } else {
-                dropped.push(job.id);
+        let mut dropped = Vec::new();
+        for level in &mut queue.levels {
+            for jobs in level {
+                for job in std::mem::take(jobs) {
+                    if job.class.survives_exit() {
+                        jobs.push_back(job);
+                    } else {
+                        dropped.push(job.id);
+                    }
+                }
             }
         }
         drop(queue);
@@ -277,22 +351,36 @@ impl<C> WorkerPool<C> {
         }
     }
 
-    /// Starts recording the order in which jobs start: a test hook for ENG-CORE-010.
+    /// Starts recording job starts: a test hook for ENG-CORE-010 and ENG-PHYS-060.
     #[doc(hidden)]
     pub fn record_starts(&mut self) {
-        self.shared.lock().start_log = Some(Vec::new());
+        self.shared.lock().log = Some(StartLog::default());
     }
 
     /// The jobs started since [`WorkerPool::record_starts`], in start order.
     #[doc(hidden)]
     pub fn started(&self) -> Vec<JobHandle> {
+        self.start_log().into_iter().map(|s| s.job).collect()
+    }
+
+    /// The starts since [`WorkerPool::record_starts`], in start order.
+    #[doc(hidden)]
+    pub fn start_log(&self) -> Vec<JobStart> {
         self.shared
             .lock()
-            .start_log
-            .iter()
-            .flatten()
-            .map(|&id| JobHandle(id))
-            .collect()
+            .log
+            .as_ref()
+            .map_or_else(Vec::new, |log| log.starts.clone())
+    }
+
+    /// The most long jobs that ran at once since [`WorkerPool::record_starts`].
+    #[doc(hidden)]
+    pub fn peak_long(&self) -> usize {
+        self.shared
+            .lock()
+            .log
+            .as_ref()
+            .map_or(0, |log| log.peak_long)
     }
 
     fn collect(&mut self) {
@@ -337,7 +425,13 @@ fn work_loop(shared: &Shared, results: &Sender<(u64, Output)>) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
+        let long = job.long;
         let output = (job.work)();
+        if long {
+            shared.lock().long_running -= 1;
+            // A long job held back may start now, on a worker that is waiting.
+            shared.wake.notify_one();
+        }
         // The pool may be gone; its results are then no longer wanted.
         let _ = results.send((job.id, output));
     }

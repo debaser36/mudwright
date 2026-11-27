@@ -67,11 +67,14 @@ fn the_pool_has_one_worker_fewer_than_the_cores_and_at_least_two() {
 
 // req: ENG-CORE-010
 #[test]
-fn urgent_jobs_start_first_and_each_level_in_submission_order() {
+fn urgent_jobs_start_first_lowest_last_and_each_level_in_submission_order() {
     let mut pool = WorkerPool::<Applied>::new();
     pool.record_starts();
     let gate = Gate::default();
     let blockers = block_workers(&mut pool, &gate);
+    let lowest: Vec<JobHandle> = (0..5)
+        .map(|i| pool.submit(JobClass::Lowest, move || 2_000 + i, record))
+        .collect();
     let background: Vec<JobHandle> = (0..100)
         .map(|i| pool.submit(JobClass::Background, move || i, record))
         .collect();
@@ -87,8 +90,93 @@ fn urgent_jobs_start_first_and_each_level_in_submission_order() {
         .into_iter()
         .filter(|h| !blockers.contains(h))
         .collect();
-    let expected: Vec<JobHandle> = urgent.iter().chain(&background).copied().collect();
+    let expected: Vec<JobHandle> = urgent
+        .iter()
+        .chain(&background)
+        .chain(&lowest)
+        .copied()
+        .collect();
     assert_eq!(started, expected);
+}
+
+/// Counts jobs that started, so a test can wait until some have.
+#[derive(Clone, Default)]
+struct Count(Arc<(Mutex<usize>, Condvar)>);
+
+impl Count {
+    fn bump(&self) {
+        let (n, cv) = &*self.0;
+        *n.lock().unwrap() += 1;
+        cv.notify_all();
+    }
+
+    fn wait_for(&self, at_least: usize) {
+        let (n, cv) = &*self.0;
+        let mut n = n.lock().unwrap();
+        while *n < at_least {
+            n = cv.wait(n).unwrap();
+        }
+    }
+}
+
+// req: ENG-PHYS-060, ENG-CORE-010
+#[test]
+fn long_jobs_leave_one_worker_to_short_ones_whatever_their_level() {
+    // Four workers: three long tile builds hold three of them.
+    let mut pool = WorkerPool::<Applied>::with_logical_cores(5);
+    assert_eq!(pool.workers(), 4);
+    pool.record_starts();
+    let (tiles_gate, tiles_started) = (Gate::default(), Count::default());
+    let tiles: Vec<JobHandle> = (0..3)
+        .map(|i| {
+            let (g, c) = (tiles_gate.clone(), tiles_started.clone());
+            let work = move || {
+                c.bump();
+                g.wait();
+                10 + i
+            };
+            pool.submit_long(JobClass::Lowest, work, record)
+        })
+        .collect();
+    tiles_started.wait_for(3);
+    // A short urgent job holds the fourth while the rest are queued.
+    let (short_gate, short_started) = (Gate::default(), Count::default());
+    let (g, c) = (short_gate.clone(), short_started.clone());
+    let first = pool.submit(
+        JobClass::Urgent,
+        move || {
+            c.bump();
+            g.wait();
+            20
+        },
+        record,
+    );
+    short_started.wait_for(1);
+    let cook = pool.submit_long(JobClass::Urgent, || 30, record);
+    let prefetch = pool.submit(JobClass::Background, || 31, record);
+    let idle = pool.submit(JobClass::Lowest, || 32, record);
+    let load = pool.submit(JobClass::Urgent, || 33, record);
+    let tile = pool.submit_long(JobClass::Lowest, || 34, record);
+
+    // The fourth worker runs only short jobs: the urgent cook waits, and the urgent load
+    // after it starts first.
+    short_gate.open();
+    pool.wait_for_results(4);
+    let mut applied = Applied::default();
+    pool.apply_results(&mut applied, || true);
+    let after_tiles: Vec<JobHandle> = pool.started()[3..].to_vec();
+    assert_eq!(after_tiles, [first, load, prefetch, idle]);
+    assert_eq!(pool.peak_long(), 3);
+
+    // Once tile builds finish, the cook starts before the queued tile build.
+    tiles_gate.open();
+    drain(&mut pool, &mut applied);
+    let started = pool.started();
+    assert_eq!(started[..3], tiles[..]);
+    assert_eq!(started[7..], [cook, tile]);
+    assert_eq!(pool.peak_long(), 3);
+    let longs = pool.start_log().iter().filter(|s| s.long).count();
+    assert_eq!(longs, 5);
 }
 
 // req: ENG-CORE-040

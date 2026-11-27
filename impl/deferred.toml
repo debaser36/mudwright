@@ -96,6 +96,7 @@ ENG-PHYS-033 = { reason = "later:M22", note = "tested in the world crate: two ru
 ENG-PHYS-035 = { reason = "later:M22", note = "tested in the world crate: an area's 3,000 scenery colliders go in and out over several frames, at least 50 a frame and otherwise within the 0.3 ms collider slice; missing: the time per frame measured as areas spawn and despawn in the benchmark scene (M22)" }
 ENG-PHYS-050 = { reason = "later:M22", note = "the test game's 8 × 8 km region comes with its scenes (M22), and terrain with M13" }
 ENG-PHYS-051 = { reason = "later:M20", note = "the mod cooker comes with mods (M20)" }
+ENG-PHYS-059 = { reason = "optional", note = "left out for now: render has no debug drawing yet (ENG-REN, Render API), and the test game draws no world until its scenes (M22)" }
 ENG-PHYS-070 = { reason = "later:M22", note = "the test game's 8 × 8 km region comes with its scenes (M22), and terrain with M13; the time is measured on the reference machine" }
 ENG-PHYS-085 = { reason = "later:M22", note = "tested in the world crate: a test area's 3,000 scenery colliders are all in within 60 frames of its load group becoming ready, and the area counts as loaded only then; missing: the benchmark scene (M22)" }
 ENG-PHYS-086 = { reason = "later:M22", note = "the 1 % low of the ENG-PHYS-035 run needs the benchmark scene (M22)" }

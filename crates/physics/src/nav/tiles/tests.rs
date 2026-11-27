@@ -333,3 +333,152 @@ fn a_pending_tile_keeps_its_last_build_and_is_built_once_it_is_no_longer_pending
         [(T00, true)]
     );
 }
+
+/// A source directory that is removed when dropped.
+#[cfg(debug_assertions)]
+struct TempDir(std::path::PathBuf);
+
+#[cfg(debug_assertions)]
+impl TempDir {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "mudwright-tile-jobs-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        TempDir(path)
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A texture-like kind whose cook takes `COOK`, as a texture's takes seconds, and whose
+/// load function is short.
+#[cfg(debug_assertions)]
+fn slow_kinds() -> mudwright_assets::KindRegistry {
+    use mudwright_assets::{AssetKind, CookOutput, CookedPart, KindRegistry, Value};
+    let mut kinds = KindRegistry::new();
+    kinds.register(AssetKind {
+        name: "slow".to_owned(),
+        extensions: vec!["slow".to_owned()],
+        cook_version: 1,
+        settings: Default::default(),
+        cook: Box::new(|input, _| {
+            std::thread::sleep(Duration::from_millis(30));
+            Ok(CookOutput {
+                assets: vec![CookedPart {
+                    sub_asset: None,
+                    parts: vec![input.bytes.to_vec()],
+                    references: Vec::new(),
+                    kind: None,
+                }],
+                other_files: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }),
+        load: Some(Arc::new(|_, bytes: Vec<u8>| Ok(Arc::new(bytes) as Value))),
+        placeholder: true,
+        adds_to: None,
+    });
+    kinds
+}
+
+// req: ENG-PHYS-060
+#[cfg(debug_assertions)]
+#[test]
+fn after_a_teleport_to_40_tiles_and_uncooked_assets_3_long_jobs_run_at_most_and_urgent_loads_start_within_5_ms()
+ {
+    use mudwright_assets::{AssetRef, Assets, LoadGroup, PackageStack, Priority, step2};
+    use mudwright_core::JobClass;
+
+    // A development build with an empty cook cache, and 4 workers.
+    let (src, cache) = (TempDir::new(), TempDir::new());
+    let files = 12;
+    for i in 0..files {
+        std::fs::write(src.0.join(format!("rock{i}.slow")), format!("rock {i}")).unwrap();
+    }
+    let mut pool = WorkerPool::<Assets>::with_logical_cores(5);
+    assert_eq!(pool.workers(), 4);
+    pool.record_starts();
+    let mut assets = Assets::with_sources(
+        Arc::new(slow_kinds()),
+        Arc::new(PackageStack::new()),
+        &src.0,
+        &cache.0,
+        pool.workers(),
+    );
+    let mut w = world();
+    block(
+        &mut w,
+        "plain",
+        Vec3::new(-80.0, -1.0, -80.0),
+        Vec3::new(130.0, 0.0, 105.0),
+    );
+    let mut nav = NavTiles::new(NavAgent::default());
+
+    // The teleport: the player's 60 m want 32 tiles, and an engaged NPC far away 8 more; the
+    // area's assets are requested for Hold.
+    let invokers = [
+        near(Vec3::ZERO, 60.0),
+        Invoker::Far(Vec3::new(89.6, 0.0, 64.0)),
+    ];
+    let refs: Vec<AssetRef> = (0..files)
+        .map(|i| AssetRef::parse(&format!("rock{i}")).unwrap())
+        .collect();
+    let group = LoadGroup::request(&mut assets, &refs, Priority::Urgent);
+    // Step 2 ends with the assets' submissions, so the main thread waits right after them:
+    // the engine's main thread has a core of its own (ENG-ARCH-042), which 4 workers on a
+    // machine with 4 cores can't give it, and it mustn't hold the core the free worker needs.
+    let mut first = true;
+    loop {
+        nav.update(
+            &mut w,
+            &invokers,
+            &BTreeSet::new(),
+            &mut pool,
+            Some(NAV_SLICE),
+        );
+        step2(&mut pool, &mut assets);
+        if first {
+            assert_eq!(nav.tiles().count(), 40);
+            first = false;
+        }
+        assert!(nav.building() <= 3);
+        if group.progress(&assets) == (files, files) && nav.is_current() {
+            break;
+        }
+        if pool.pending() > 0 {
+            pool.wait_for_results(1);
+        }
+    }
+    assert_eq!(assets.cooked_count(), files);
+    assert_eq!(assets.peak_cooks(), 2);
+
+    // Cooks and tile builds together never held all 4 workers.
+    let log = pool.start_log();
+    let long = |class| log.iter().filter(|s| s.long && s.class == class).count();
+    assert_eq!(long(JobClass::Urgent), files, "the cooks");
+    assert_eq!(long(JobClass::Lowest), 40, "the tile builds");
+    assert!(
+        pool.peak_long() <= 3,
+        "{} long jobs at once",
+        pool.peak_long()
+    );
+    // Each asset's load function is an urgent load job, and each started within 5 ms.
+    let loads: Vec<Duration> = log
+        .iter()
+        .filter(|s| !s.long && s.class == JobClass::Urgent)
+        .map(|s| s.waited)
+        .collect();
+    assert_eq!(loads.len(), files);
+    let slowest = loads.iter().max().copied().unwrap_or_default();
+    assert!(slowest <= Duration::from_millis(5), "{slowest:?}");
+}

@@ -14,7 +14,7 @@ pub mod transition;
 
 pub use error::{Classify, ContentLocation, Position, Severity};
 pub use handle::{Handle, HandleAllocator};
-pub use jobs::{JobClass, JobHandle, WorkerPool, worker_count};
+pub use jobs::{JobClass, JobHandle, JobStart, WorkerPool, worker_count};
 pub use logging::{AudioLog, LogConfig, LogSink};
 pub use timers::{DetailTimer, FrameTimes, Timers};
 pub use timing::BudgetRow;

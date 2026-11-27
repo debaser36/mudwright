@@ -14,3 +14,7 @@ test-group = "trybuild"
 [[profile.default.overrides]]
 filter = "binary(mudwright_render) & test(=present::tests::with_presentation_withheld_every_frame_ends_within_52_ms_of_its_start)"
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "binary(mudwright_physics) & test(=nav::tiles::tests::after_a_teleport_to_40_tiles_and_uncooked_assets_3_long_jobs_run_at_most_and_urgent_loads_start_within_5_ms)"
+threads-required = "num-test-threads"

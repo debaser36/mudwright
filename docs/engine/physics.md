@@ -262,7 +262,7 @@ Tiles are 25.6 m square, with 0.2 m cells and a 1 m border. The navmesh keeps th
 
 #### Tile jobs and the worker pool
 
-A tile build is far longer than ENG-ASSET's job length limit (ENG-ASSET, Background loading), so tile jobs are exempt from it, like cook jobs. Cook jobs already occupy at most half of the workers (ENG-ASSET, Running from sources). Tile jobs, cook jobs, and terrain height field jobs (ENG-TER, Cooked form and memory) together occupy at most one fewer worker than the pool has, so an urgent load always finds a free worker within one job length: 5 ms (ENG-ASSET-026). Tile jobs run below every load priority, and the tiles nearest an invoker are built first.
+A tile build is far longer than ENG-ASSET's job length limit (ENG-ASSET, Background loading), so tile jobs are exempt from it, like cook jobs. Cook jobs already occupy at most half of the workers (ENG-ASSET, Running from sources). Tile jobs, cook jobs, and terrain height field jobs (ENG-TER, Cooked form and memory) together occupy at most one fewer worker than the pool has, so an urgent load always finds a free worker within one job length: 5 ms (ENG-ASSET-026). They are long jobs, whose limit the pool keeps (ENG-CORE, Worker pool). Tile jobs run at the lowest level, below every load priority, and the tiles nearest an invoker are built first.
 
 At most 4 tile jobs run at once, and fewer on a pool with 4 or fewer workers, within the one-fewer-worker limit above. After a teleport, the player's own radius of 60 m wants a 120 m square, at most 6 × 6 = 36 tiles, which the reference machine's 4 tile jobs build in 36 / 4 × 45 ms ≈ 0.4 s, and 3 on a 4-worker pool in about 0.54 s, while Hold waits for the surroundings anyway.
 

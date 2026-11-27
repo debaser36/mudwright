@@ -104,12 +104,15 @@ Timing captures are CSV files, written to the `captures` folder of the user data
 
 #### Worker pool
 
-The worker pool runs jobs on a fixed set of threads, sized as ENG-ARCH (Threading) sets. Jobs are submitted and cancelled on the main thread only, and a job can't submit another, so a long task is split into jobs by its submitter. It has two priority levels:
+The worker pool runs jobs on a fixed set of threads, sized as ENG-ARCH (Threading) sets. Jobs are submitted and cancelled on the main thread only, and a job can't submit another, so a long task is split into jobs by its submitter. It has three priority levels:
 
 - **Urgent**: work without which play can't go on or a save isn't safe, such as a save write, or an area or asset needed now (in Loading or Hold, for example), and the log writer, which must never starve (see Logging).
 - **Background**: everything else, such as streaming prefetch and cooking mods during Boot. The player waits for a mod cook too, but can skip it (ENG-MOD, Cooking mods), and Exit doesn't wait for it.
+- **Lowest**: work below every load priority, which no load waits for: navmesh tile builds (ENG-PHYS, Navigation).
 
-Workers always take the oldest urgent job before any background job; within a level, jobs run in submission order. Background jobs therefore wait as long as urgent jobs are queued; this is intended, because urgent work is what the player is waiting for. The submitter chooses the level. A running job is never interrupted, so submitters keep individual jobs short, and a long task, such as cooking a mod, is split into many jobs. Short jobs are also what bounds how long a new urgent job waits for a free worker.
+Workers always take the oldest urgent job before any background job, and the oldest background job before any lowest job; within a level, jobs run in submission order. Background jobs therefore wait as long as urgent jobs are queued; this is intended, because urgent work is what the player is waiting for. The submitter chooses the level. A running job is never interrupted, so submitters keep individual jobs short, and a long task, such as cooking a mod, is split into many jobs. Short jobs are also what bounds how long a new urgent job waits for a free worker.
+
+A few jobs can't be split: cook jobs, navmesh tile jobs, and terrain height field jobs (ENG-ASSET, Background loading). Their submitter marks them as **long jobs**, at any level. The pool runs at most one fewer long job at once than it has workers, so one worker always takes only short jobs (ENG-PHYS-060). A long job that this limit holds back stays queued, and the jobs after it may start first.
 
 A job is submitted with two functions: the work, which runs on a worker with owned input and returns an output, and an apply function, which receives that output on the main thread in step 2 of the frame sequence (ENG-ARCH, Frame sequence), never earlier or on another thread. The pool is generic over the context the apply function receives, which the facade supplies with the world, so core never names the world type. Submitting a job returns a handle, through which a job that is queued but not yet started can be cancelled; it then never runs and delivers no result. Cancelling a job that has finished but whose output isn't applied yet drops the output. Jobs can't be cancelled while running; a result that is no longer needed, such as an area the player has already left, is discarded when it is applied.
 
@@ -329,8 +332,8 @@ Accepts that check debug-level log lines run with `MUDWRIGHT_LOG=debug` and read
   - Accept: A sender emits 3 events per tick in ticks 1–600, and the test runs 601 ticks. Two readers, one ordered before the sender and one after, each receive all 1,800 events once, in order. A third reader, ordered after the sender and skipped in ticks 100–102, receives in tick 103 the events of ticks 102 and 103, never those of ticks 100 and 101, and no event twice.
 - **ENG-CORE-009** (MUST): An event is dropped in the post-tick upkeep of the tick after the one in which it was sent.
   - Accept: An event sent in tick 10 is readable in ticks 10 and 11 and no longer present in the queue after tick 11's post-tick phase.
-- **ENG-CORE-010** (MUST): Workers start every queued urgent job before any queued background job, and start jobs of the same level in submission order.
-  - Accept: With all workers blocked, 100 background jobs and then 5 urgent jobs are submitted. After the workers are released, the start log shows the 5 urgent jobs started first, and both levels started in submission order.
+- **ENG-CORE-010** (MUST): Workers start every queued urgent job before any queued background job, every queued background job before any queued lowest job, and jobs of the same level in submission order, except for a long job that the long-job limit holds back.
+  - Accept: With all workers blocked, 5 lowest jobs, 100 background jobs, and then 5 urgent jobs are submitted. After the workers are released, the start log shows the 5 urgent jobs started first and the 5 lowest jobs last, and each level started in submission order.
 - **ENG-CORE-011** (MUST): Log lines from engine, game, and third-party code that uses the `log` crate reach the log file and the crash report's ring buffer.
   - Accept: A test logs one line each from an engine crate, the test game, a third-party `log` call, and the audio callback, then, one frame later, panics through a test hook. All four lines appear in the log file and in the crash report.
 - **ENG-CORE-012** (MUST): Release builds contain the per-phase timers and can write a capture.

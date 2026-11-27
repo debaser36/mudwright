@@ -153,7 +153,9 @@ Every project term is defined here exactly once; other docs use the term without
 - **Load set**: The set of areas that are loaded or loading. See [ENG-WORLD](engine/world.md).
 - **Loading status**: What the world layer reports after step 2 about the surroundings the player needs: loading, loaded, or failed, with the error on failure. See [ENG-LOOP](engine/main-loop.md).
 - **Logical path**: An asset's path under the content root, without the file extension, by which content refers to it. See [ADR-0006](decisions/ADR-0006-asset-identity.md).
+- **Long job**: A worker-pool job that can't be split and is exempt from the job length limit: a cook, navmesh tile, or terrain height field job. The pool runs at most one fewer at once than it has workers. See [ENG-CORE](engine/core.md).
 - **Loose object**: An entity with a dynamic rigid body, moved by the physics solver, such as a dropped item or a knockable barrel. See [ENG-PHYS](engine/physics.md).
+- **Lowest job**: A worker-pool job below every load priority, such as a navmesh tile build; workers start it only when no urgent or background job is queued. See [ENG-CORE](engine/core.md).
 - **Main view**: The one camera view per frame that render draws with every pass; contrast with preview view. See [ENG-REN](engine/rendering.md).
 - **Maximum swing time**: How long a door may stay Opening or Closing before the engine completes the swing itself. See [ENG-PHYS](engine/physics.md).
 - **Message**: A player-visible string in one language, text with optional placeholders, plurals, and selects, in the syntax the localization spec defines. See [ENG-LOC](engine/localization.md).

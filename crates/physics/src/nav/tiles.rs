@@ -169,8 +169,10 @@ impl NavTiles {
     /// finished builds go into the navmesh if their version is still current and their tile
     /// isn't `pending`, and are discarded otherwise; then tiles that need a build, nearest an
     /// invoker first, are gathered and submitted to `pool`, at most [`MAX_TILE_JOBS`] at
-    /// once and one fewer than the pool's workers. Gathering and adding stop once `slice`
-    /// is spent; `None` doesn't limit them.
+    /// once and one fewer than the pool's workers. Builds are long jobs below every load
+    /// priority, so the pool runs them, with cooks, on one fewer worker than it has
+    /// (ENG-PHYS-060). Gathering and adding stop once `slice` is spent; `None` doesn't limit
+    /// them.
     pub fn update<C: 'static>(
         &mut self,
         physics: &mut PhysicsWorld,
@@ -264,8 +266,8 @@ impl NavTiles {
             let input = physics.tile_input(coord, self.agent);
             let version = state.version;
             let results = Arc::clone(&self.results);
-            let job = pool.submit(
-                JobClass::Background,
+            let job = pool.submit_long(
+                JobClass::Lowest,
                 move || {
                     let start = Instant::now();
                     let tile = input.build();

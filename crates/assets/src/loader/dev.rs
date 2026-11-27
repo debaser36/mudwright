@@ -221,7 +221,8 @@ impl Assets {
         }
     }
 
-    /// Submits queued cooks, at most half the workers at once.
+    /// Submits queued cooks, at most half the workers at once. Cooks are long jobs, so the
+    /// pool also keeps them, with the other long jobs, off one worker (ENG-PHYS-060).
     pub(super) fn submit_cooks(&mut self, pool: &mut WorkerPool<Assets>) {
         let urgent = self.slots.values().any(|s| s.priority == Priority::Urgent);
         let Some(dev) = self.dev.as_mut() else {
@@ -241,7 +242,7 @@ impl Assets {
                 JobClass::Background
             };
             let job_file = file.clone();
-            pool.submit(
+            pool.submit_long(
                 class,
                 move || {
                     Cooker::new(&kinds, &root)

@@ -1,0 +1,621 @@
+//! Terrain (ENG-TER, Drawing and level of detail, Holes): the region's cooked terrain on the
+//! GPU, the blocks each pass draws, and its draws in the shadow cascades, the prepass, and
+//! opaque shading.
+//!
+//! Render uploads the height grid whole, as a 16-bit integer texture, in the first frame that
+//! draws a terrain, and the hole mask as packed bits in an integer texture, 32 cells along X
+//! per texel, since the GPU has no one-bit format. Each frame, [`Scene::prepare`] walks the
+//! quadtree for the main view and for each shadow cascade, which draws terrain one level
+//! coarser (see [`mudwright_terrain::Lod`]), and each pass draws its blocks with one instanced
+//! draw of the shared block mesh. The vertex shader raises and blends each vertex as
+//! `Lod::vertex` does (`shaders/terrain.wgsl`), and every pass discards the pixels of hole
+//! cells and of blocks' parts beyond the grid. Shading calls the engine's lighting function,
+//! so local lights, shadows, interior volumes, decals, wetness, and the fog pass apply to
+//! terrain as to the standard material; until the material layers are drawn, its surface is a
+//! neutral, rough dielectric.
+
+use std::ops::Range;
+use std::sync::{Arc, Weak};
+
+use mudwright_core::math::{Mat4, Vec4};
+use mudwright_terrain::{Block, Lod, LodView, Terrain, mesh_indices};
+
+use crate::gpu::{Device, Gpu, GpuBuffer, GpuTexture};
+use crate::opaque::{DEPTH_FORMAT, DRAW_BYTES, MOTION_FORMAT, NORMAL_FORMAT};
+use crate::passes::{IMAGE_FORMAT, create_2d};
+use crate::prepare::Prepared;
+use crate::scene::Scene;
+use crate::shadow::Cascade;
+use crate::shadow::pass::{CASCADE_SIZE, cascade_matrix, caster_depth};
+
+#[cfg(test)]
+mod gpu_tests;
+#[cfg(test)]
+mod tests;
+
+const COMMON: &str = include_str!("shaders/terrain.wgsl");
+const DRAW_SHADER: &str = include_str!("shaders/terrain_draw.wgsl");
+const SHADOW_SHADER: &str = include_str!("shaders/terrain_shadow.wgsl");
+/// The terrain uniform: four vectors, then two sets of eight levels' ranges.
+const UNIFORM_BYTES: u64 = 4 * 16 + 4 * 16;
+/// The byte offset of the terrain's index in the opaque draw buffer, in the uniform.
+const DRAW_OFFSET: u64 = 2 * 16 + 4;
+/// A block in the block buffer: its level, first cell along X and Z, and view.
+const BLOCK_BYTES: u64 = 16;
+/// The block buffer's first capacity, in blocks; it doubles when a frame needs more.
+const FIRST_BLOCKS: u64 = 1024;
+/// The levels whose ranges the uniform holds per view: a maximum-size grid's root is level 7.
+const RANGES: u32 = 8;
+/// The bytes of the shadow uniform's cascade matrices, which the terrain's shadow draws read.
+const CASCADE_BYTES: u64 = 4 * 64;
+
+/// The terrain blocks the frame's passes draw (ENG-TER, Drawing and level of detail).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct TerrainBlocks {
+    /// The main view's blocks.
+    pub main: Vec<Block>,
+    /// Each shadow cascade's blocks, near to far, one level coarser than the main view's.
+    pub cascades: Vec<Vec<Block>>,
+}
+
+/// The six planes of the volume that a view-projection maps into wgpu's clip volume, each
+/// pointing inward, as [`LodView::planes`] takes them.
+pub(crate) fn planes(m: Mat4) -> [Vec4; 6] {
+    let (x, y, z, w) = (m.row(0), m.row(1), m.row(2), m.row(3));
+    [w + x, w - x, w + y, w - y, z, w - z].map(|p| p / p.truncate().length().max(f32::MIN_POSITIVE))
+}
+
+impl Scene {
+    /// The blocks of the scene's terrain that the main view, of this width-to-height ratio,
+    /// and each of `cascades` draw; none without a terrain.
+    pub(crate) fn prepare_terrain(&self, aspect: f32, cascades: &[Cascade]) -> TerrainBlocks {
+        let Some(terrain) = &self.terrain else {
+            return TerrainBlocks::default();
+        };
+        let select = |m: Mat4, finest_level: u32| {
+            let planes = planes(m);
+            let view = LodView {
+                camera: self.camera.position,
+                planes: &planes,
+                view_distance: self.view_distance,
+                finest_level,
+            };
+            let mut out = Vec::new();
+            Lod::new(terrain, finest_level).select(terrain, &view, &mut out);
+            out
+        };
+        TerrainBlocks {
+            main: select(crate::opaque::view_proj(&self.camera, aspect), 0),
+            cascades: cascades
+                .iter()
+                .map(|c| select(cascade_matrix(c, CASCADE_SIZE).0, 1))
+                .collect(),
+        }
+    }
+}
+
+/// A terrain's GPU data.
+struct GpuTerrain {
+    /// The terrain it was uploaded from.
+    source: Weak<Terrain>,
+    heights: GpuTexture,
+    holes: GpuTexture,
+    /// The uniform's bytes, without the camera's position, which each frame sets, and the
+    /// terrain's index in the opaque draw buffer, which the prepass sets.
+    uniform: Vec<u8>,
+}
+
+/// Which pipeline a main-view pass draws the terrain with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TerrainStage {
+    Prepass,
+    Shade,
+}
+
+/// The terrain's pipelines, its GPU data, and the frame's blocks.
+pub(crate) struct TerrainPass {
+    layout: wgpu::BindGroupLayout,
+    cascade_layout: wgpu::BindGroupLayout,
+    prepass: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+    indices: GpuBuffer,
+    uniform: GpuBuffer,
+    blocks: GpuBuffer,
+    terrain: Option<GpuTerrain>,
+    bind_group: Option<wgpu::BindGroup>,
+    /// This frame's blocks in the block buffer: the main view's, then each cascade's.
+    main: Range<u32>,
+    cascades: Vec<Range<u32>>,
+}
+
+impl std::fmt::Debug for TerrainPass {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerrainPass")
+            .field("main", &self.main)
+            .field("cascades", &self.cascades)
+            .finish_non_exhaustive()
+    }
+}
+
+fn push(out: &mut Vec<u8>, values: &[f32]) {
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn push_u32(out: &mut Vec<u8>, values: &[u32]) {
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn layout_entry(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+    ty: wgpu::BindingType,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    }
+}
+
+fn texture_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    layout_entry(
+        binding,
+        visibility,
+        wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Uint,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+    )
+}
+
+fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    layout_entry(
+        binding,
+        visibility,
+        wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+    )
+}
+
+/// A terrain pipeline: its vertex and fragment entry points, color targets, and depth state.
+struct PipelineDesc<'a> {
+    label: &'a str,
+    entry: (&'a str, &'a str),
+    targets: &'a [Option<wgpu::ColorTargetState>],
+    depth: wgpu::DepthStencilState,
+}
+
+fn pipeline(
+    device: &Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    desc: &PipelineDesc<'_>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(desc.label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(desc.entry.0),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        // Back faces aren't culled: where vertices have almost blended into the next level, a
+        // block's thin triangles can tilt away from the camera, and culling them would leave
+        // pixel gaps. The far sides of ridges still fail the early depth test.
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(desc.depth.clone()),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(desc.entry.1),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: desc.targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn main_depth(write: bool) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(write),
+        depth_compare: Some(if write {
+            wgpu::CompareFunction::Greater
+        } else {
+            wgpu::CompareFunction::Equal
+        }),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    }
+}
+
+fn target(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
+    Some(wgpu::ColorTargetState {
+        format,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    })
+}
+
+fn block_buffer(gpu: &mut Gpu, blocks: u64) -> GpuBuffer {
+    gpu.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("terrain blocks"),
+        size: blocks * BLOCK_BYTES,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl TerrainPass {
+    /// Creates the pipelines: the prepass's and opaque shading's, whose group 0 is `frame`,
+    /// the opaque passes' frame bind group layout, and the shadow cascades'.
+    pub(crate) fn new(gpu: &mut Gpu, frame: &wgpu::BindGroupLayout) -> Self {
+        let indices = mesh_indices();
+        let index_bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        let index_buffer = gpu.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain block mesh"),
+            size: index_bytes.len() as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue()
+            .write_buffer(&index_buffer.buffer, 0, &index_bytes);
+        let uniform = gpu.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain uniform"),
+            size: UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let blocks = block_buffer(gpu, FIRST_BLOCKS);
+        let device = gpu.device();
+        let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("terrain"),
+            entries: &[
+                uniform_entry(0, both),
+                texture_entry(1, wgpu::ShaderStages::VERTEX),
+                texture_entry(2, wgpu::ShaderStages::FRAGMENT),
+                layout_entry(
+                    3,
+                    wgpu::ShaderStages::VERTEX,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+            ],
+        });
+        let cascade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("terrain cascades"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
+        });
+        let draw_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain"),
+            source: wgpu::ShaderSource::Wgsl(
+                [crate::opaque::SHADER, COMMON, DRAW_SHADER].concat().into(),
+            ),
+        });
+        let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terrain shadow"),
+            source: wgpu::ShaderSource::Wgsl([COMMON, SHADOW_SHADER].concat().into()),
+        });
+        let draw_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain"),
+            bind_group_layouts: &[Some(frame), None, Some(&layout)],
+            immediate_size: 0,
+        });
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terrain shadow"),
+            bind_group_layouts: &[Some(&cascade_layout), None, Some(&layout)],
+            immediate_size: 0,
+        });
+        let prepass = pipeline(
+            device,
+            &draw_layout,
+            &draw_module,
+            &PipelineDesc {
+                label: "terrain prepass",
+                entry: ("terrain_vertex", "terrain_prepass"),
+                targets: &[target(NORMAL_FORMAT), target(MOTION_FORMAT)],
+                depth: main_depth(true),
+            },
+        );
+        let shade = pipeline(
+            device,
+            &draw_layout,
+            &draw_module,
+            &PipelineDesc {
+                label: "terrain shading",
+                entry: ("terrain_vertex", "terrain_shade"),
+                targets: &[target(IMAGE_FORMAT)],
+                depth: main_depth(false),
+            },
+        );
+        let shadow = pipeline(
+            device,
+            &shadow_layout,
+            &shadow_module,
+            &PipelineDesc {
+                label: "terrain shadow",
+                entry: ("terrain_shadow_vertex", "terrain_shadow"),
+                targets: &[],
+                depth: caster_depth(),
+            },
+        );
+        Self {
+            layout,
+            cascade_layout,
+            prepass,
+            shade,
+            shadow,
+            indices: index_buffer,
+            uniform,
+            blocks,
+            terrain: None,
+            bind_group: None,
+            main: 0..0,
+            cascades: Vec::new(),
+        }
+    }
+
+    /// Follows the scene's terrain, uploading a new one whole and releasing the one it
+    /// replaces once the frames in flight are done with it, and writes the frame's blocks;
+    /// called in the Uploads pass.
+    pub(crate) fn sync(&mut self, gpu: &mut Gpu, scene: &Scene, prepared: &Prepared) {
+        self.main = 0..0;
+        self.cascades.clear();
+        self.bind_group = None;
+        let current = match (&scene.terrain, &self.terrain) {
+            (Some(t), Some(g)) if std::ptr::eq(Weak::as_ptr(&g.source), Arc::as_ptr(t)) => None,
+            (t, _) => Some(t),
+        };
+        if let Some(next) = current {
+            if let Some(old) = self.terrain.take() {
+                gpu.release_texture(old.heights);
+                gpu.release_texture(old.holes);
+            }
+            self.terrain = next.as_ref().map(|t| upload(gpu, t));
+        }
+        let Some(terrain) = &self.terrain else {
+            return;
+        };
+
+        let mut bytes = Vec::new();
+        let mut add = |blocks: &[Block], view: u32| {
+            let first = u32::try_from(bytes.len() as u64 / BLOCK_BYTES).unwrap_or(u32::MAX);
+            for b in blocks {
+                push_u32(&mut bytes, &[b.level, b.x, b.z, view]);
+            }
+            let end = u32::try_from(bytes.len() as u64 / BLOCK_BYTES).unwrap_or(u32::MAX);
+            first..end
+        };
+        self.main = add(&prepared.terrain.main, 0);
+        for (n, blocks) in prepared.terrain.cascades.iter().enumerate() {
+            let range = add(blocks, u32::try_from(n + 1).unwrap_or(u32::MAX));
+            self.cascades.push(range);
+        }
+        let needed = bytes.len() as u64;
+        if self.blocks.buffer.size() < needed {
+            let size = (needed / BLOCK_BYTES).next_power_of_two().max(FIRST_BLOCKS);
+            let old = std::mem::replace(&mut self.blocks, block_buffer(gpu, size));
+            gpu.release_buffer(old);
+        }
+        if !bytes.is_empty() {
+            gpu.queue().write_buffer(&self.blocks.buffer, 0, &bytes);
+        }
+        let mut uniform = terrain.uniform.clone();
+        uniform[16..28].copy_from_slice(
+            &[
+                scene.camera.position.x,
+                scene.camera.position.y,
+                scene.camera.position.z,
+            ]
+            .map(f32::to_le_bytes)
+            .concat(),
+        );
+        gpu.queue().write_buffer(&self.uniform.buffer, 0, &uniform);
+        let view = |t: &GpuTexture| {
+            t.texture
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let (heights, holes) = (view(&terrain.heights), view(&terrain.holes));
+        self.bind_group = Some(gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&heights),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&holes),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.blocks.buffer.as_entire_binding(),
+                },
+            ],
+        }));
+    }
+
+    /// Appends the terrain's draw data to the opaque draw buffer's bytes, which lighting reads
+    /// for it as for a draw of the standard material, and points the terrain uniform at it.
+    pub(crate) fn push_draw(&self, gpu: &Gpu, draws: &mut Vec<u8>) {
+        if self.bind_group.is_none() {
+            return;
+        }
+        let index = u32::try_from(draws.len() as u64 / DRAW_BYTES).unwrap_or(u32::MAX);
+        let identity = Mat4::IDENTITY.to_cols_array();
+        for _ in 0..3 {
+            push(draws, &identity);
+        }
+        // Base color, emissive and metallic, then roughness, an opaque cutoff, the normal
+        // scale, and receiving decals; occlusion strength and not transparent; no custom
+        // parameters. The terrain's shader makes its own surface.
+        push(draws, &[0.5, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        push(draws, &[0.9, -1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        push(draws, &[0.0; 16]);
+        gpu.queue()
+            .write_buffer(&self.uniform.buffer, DRAW_OFFSET, &index.to_le_bytes());
+    }
+
+    /// Draws the main view's blocks with one instanced draw, in a pass whose group 0 is the
+    /// opaque frame bind group.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, stage: TerrainStage) {
+        self.draw_blocks(
+            pass,
+            self.main.clone(),
+            match stage {
+                TerrainStage::Prepass => &self.prepass,
+                TerrainStage::Shade => &self.shade,
+            },
+        );
+    }
+
+    /// The bind group of the shadow uniform's cascade matrices, from `uniform`.
+    pub(crate) fn cascade_group(&self, device: &Device, uniform: &wgpu::Buffer) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain cascades"),
+            layout: &self.cascade_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: uniform,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(CASCADE_BYTES),
+                }),
+            }],
+        })
+    }
+
+    /// Draws cascade `n`'s blocks into its shadow map with one instanced draw.
+    pub(crate) fn draw_shadow(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        cascades: &wgpu::BindGroup,
+        n: usize,
+    ) {
+        let Some(range) = self.cascades.get(n) else {
+            return;
+        };
+        pass.set_bind_group(0, cascades, &[]);
+        self.draw_blocks(pass, range.clone(), &self.shadow);
+    }
+
+    fn draw_blocks(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: Range<u32>,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
+        let Some(group) = &self.bind_group else {
+            return;
+        };
+        if range.is_empty() {
+            return;
+        }
+        let indices = u32::try_from(self.indices.buffer.size() / 4).unwrap_or(0);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(2, group, &[]);
+        pass.set_index_buffer(self.indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..indices, 0, range);
+    }
+
+    /// The blocks drawn in the main view and in each cascade this frame.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> (Range<u32>, &[Range<u32>]) {
+        (self.main.clone(), &self.cascades)
+    }
+}
+
+/// Uploads a terrain's heights and hole mask whole, and builds the uniform that describes it.
+fn upload(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    let heights = create_2d(
+        gpu,
+        "terrain heights",
+        (t.width, t.depth),
+        wgpu::TextureFormat::R16Uint,
+        usage,
+    );
+    let bytes: Vec<u8> = t.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
+    write(gpu, &heights, &bytes, t.width * 2);
+
+    let (cx, cz) = (t.cells_x(), t.cells_z());
+    let has_holes = !t.holes.is_empty();
+    let words = cx.div_ceil(32);
+    let size = if has_holes { (words, cz) } else { (1, 1) };
+    let holes = create_2d(
+        gpu,
+        "terrain holes",
+        size,
+        wgpu::TextureFormat::R32Uint,
+        usage,
+    );
+    let mut packed = vec![0u32; (size.0 * size.1) as usize];
+    if has_holes {
+        for z in 0..cz {
+            for x in 0..cx {
+                if t.is_hole(x, z) {
+                    packed[(z * words + x / 32) as usize] |= 1 << (x % 32);
+                }
+            }
+        }
+    }
+    let bytes: Vec<u8> = packed.iter().flat_map(|w| w.to_le_bytes()).collect();
+    write(gpu, &holes, &bytes, size.0 * 4);
+
+    let (lo, hi) = t.height_range;
+    let mut uniform = Vec::with_capacity(UNIFORM_BYTES as usize);
+    push(&mut uniform, &[t.origin[0], t.origin[1], t.spacing, lo]);
+    push(
+        &mut uniform,
+        &[0.0, 0.0, 0.0, (f64::from(hi - lo) / 65535.0) as f32],
+    );
+    let main = Lod::new(t, 0);
+    push_u32(&mut uniform, &[main.root(), 0, cx, cz]);
+    push_u32(&mut uniform, &[u32::from(has_holes), 0, 0, 0]);
+    for lod in [main, Lod::new(t, 1)] {
+        let ranges: Vec<f32> = (0..RANGES).map(|l| lod.range(l)).collect();
+        push(&mut uniform, &ranges);
+    }
+    GpuTerrain {
+        source: Arc::downgrade(t),
+        heights,
+        holes,
+        uniform,
+    }
+}
+
+/// Writes a whole texture's rows of `row` bytes each.
+fn write(gpu: &Gpu, texture: &GpuTexture, bytes: &[u8], row: u32) {
+    let t = &texture.texture;
+    gpu.queue().write_texture(
+        t.as_image_copy(),
+        bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row),
+            rows_per_image: Some(t.height()),
+        },
+        t.size(),
+    );
+}

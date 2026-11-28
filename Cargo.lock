@@ -691,6 +691,7 @@ dependencies = [
  "mudwright-core",
  "mudwright-gltf",
  "mudwright-platform",
+ "mudwright-terrain",
  "png",
  "serde_json",
  "twox-hash",

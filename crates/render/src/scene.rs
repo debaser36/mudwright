@@ -359,6 +359,9 @@ pub struct Scene {
     /// The simulated time in seconds since the previous frame, which run-time decals fade
     /// over: zero in frames of states that run no ticks.
     pub simulated_seconds: f32,
+    /// The region's terrain, which every pass draws (see [`crate::terrain`]); render uploads it
+    /// whole in the first frame that draws it, and again when another replaces it.
+    pub terrain: Option<Arc<mudwright_terrain::Terrain>>,
     /// Whether the engine is in Edit (ENG-LOOP), where a reflection probe is captured again
     /// when anything in its volume changes (ENG-REN-058).
     pub edit_mode: bool,
@@ -408,6 +411,7 @@ impl Scene {
             exposure_bias: 0.0,
             frame_seconds: 0.0,
             simulated_seconds: 0.0,
+            terrain: None,
             edit_mode: false,
             wind_seconds: 0.0,
             frame: FrameInputs::default(),

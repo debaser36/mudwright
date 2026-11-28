@@ -556,6 +556,7 @@ impl Passes {
             };
             let shown = self.draw2d.shown_previews();
             timer.mark(&mut encoder, GpuPass::Uploads);
+            self.opaque.sync_terrain(gpu, scene, prepared);
             self.opaque
                 .record_skinning(gpu, &mut encoder, scene, prepared, shown);
             timer.mark(&mut encoder, GpuPass::Sky);

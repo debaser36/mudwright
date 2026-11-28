@@ -8,7 +8,7 @@
 //! point, exposure adaptation, the skinning pass with worn meshes, the sky pass, custom
 //! material shaders, the texture asset kind with its block-compressing cook and its streaming of
 //! detail parts, the 2D pass
-//! with its draw lists and 2D images, save thumbnails, and per-pass GPU times.
+//! with its draw lists and 2D images, save thumbnails, per-pass GPU times, and the terrain draw.
 
 pub mod bloom;
 pub mod cluster;
@@ -37,6 +37,7 @@ mod smaa;
 pub mod ssao;
 pub mod stream;
 pub mod taa;
+pub mod terrain;
 pub mod texture;
 pub mod thumbnail;
 pub mod timing;
@@ -118,6 +119,7 @@ pub use sky::{
 pub use ssao::SSAO_RADIUS;
 pub use stream::{GpuUploads, TextureStream, TextureUploads};
 pub use taa::{JITTER_SAMPLES, jitter_offset};
+pub use terrain::TerrainBlocks;
 pub use texture::{
     DEFAULT_MAX_SIZE, Image, MAX_SIZE_SETTING, PLACEHOLDER_MAGENTA, PLACEHOLDER_SQUARE,
     PLACEHOLDER_TEXELS, TEXTURE_COOK_VERSION, TEXTURE_KIND, TextureData, TextureFormat,

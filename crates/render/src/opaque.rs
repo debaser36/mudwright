@@ -11,7 +11,8 @@
 //! their reflection probes (see [`probe`]), and can switch the directional light off, by the
 //! rules of [`crate::interior`]; until its probe is complete, a volume dims sky reflections by
 //! its ambient as a share of sky ambient's. Depth is reversed: 1 at the near plane, 0 at the
-//! far plane.
+//! far plane. The region's terrain draws in both passes after the meshes (see
+//! [`crate::terrain`]).
 //!
 //! With TAA, both passes draw with the frame's sub-pixel jitter, which the motion vectors
 //! leave out. An instance teleported this frame writes no motion vectors; the reactive mask
@@ -57,6 +58,7 @@ use crate::shadow::pass::ShadowPass;
 use crate::skin::{MeshSkin, SkinInput, Skinning};
 use crate::sky::Body;
 use crate::sky::cube::SkyCube;
+use crate::terrain::{TerrainPass, TerrainStage};
 use crate::texture::{TextureData, TextureLevel};
 use crate::view::Camera;
 use preview::Previews;
@@ -84,7 +86,7 @@ pub(crate) const SHADER: &str = concat!(
     include_str!("shaders/transparent.wgsl")
 );
 const FRAME_BYTES: u64 = 3 * 64 + 10 * 16;
-const DRAW_BYTES: u64 = 3 * 64 + (4 + CUSTOM_PARAMS as u64) * 16;
+pub(crate) const DRAW_BYTES: u64 = 3 * 64 + (4 + CUSTOM_PARAMS as u64) * 16;
 const LIGHT_BYTES: u64 = 64;
 const VOLUME_BYTES: u64 = 64;
 const DECAL_BYTES: u64 = 64 + 5 * 16;
@@ -227,6 +229,8 @@ pub(crate) struct OpaquePass {
     previews: Previews,
     transparent: TransparentPass,
     skinning: Skinning,
+    /// The region's terrain (see [`crate::terrain`]).
+    terrain: TerrainPass,
     /// This frame's deformed primitives of skinned instances.
     skin_ranges: HashMap<(InstanceHandle, u16), SkinRange>,
 }
@@ -385,6 +389,7 @@ impl OpaquePass {
         let probes = Probes::new(gpu, &pipeline_layout, &module);
         let previews = Previews::new(gpu, &pipeline_layout, &module);
         let skinning = Skinning::new(gpu);
+        let terrain = TerrainPass::new(gpu, &layout);
         let device = gpu.device();
         let reset = render_pipeline(
             device,
@@ -418,6 +423,7 @@ impl OpaquePass {
             previews,
             transparent,
             skinning,
+            terrain,
             skin_ranges: HashMap::new(),
         }
     }
@@ -633,6 +639,7 @@ impl OpaquePass {
 
         let mut draws = self.gather_draws(scene, prepared);
         self.gather_transparent(scene, prepared, &mut draws);
+        self.terrain.push_draw(gpu, &mut draws);
         for r in &self.recorded {
             self.maps.prepare(gpu.device(), &r.textures);
         }
@@ -729,6 +736,7 @@ impl OpaquePass {
             multiview_mask: None,
         });
         self.draw_all(&mut pass, &bind_group, Stage::Prepass);
+        self.terrain.draw(&mut pass, TerrainStage::Prepass);
         drop(pass);
 
         let reactive = view(targets.reactive);
@@ -846,6 +854,17 @@ impl OpaquePass {
             multiview_mask: None,
         });
         self.draw_all(&mut pass, bind_group, Stage::Shade);
+        self.terrain.draw(&mut pass, TerrainStage::Shade);
+    }
+
+    /// Follows the scene's terrain and writes the frame's terrain blocks, in the Uploads pass.
+    pub(crate) fn sync_terrain(&mut self, gpu: &mut Gpu, scene: &Scene, prepared: &Prepared) {
+        self.terrain.sync(gpu, scene, prepared);
+    }
+
+    /// The terrain's pipelines and GPU data, which the shadow pass draws the cascades with.
+    pub(crate) fn terrain(&self) -> &TerrainPass {
+        &self.terrain
     }
 
     /// The main view's draws issued in the last frame.

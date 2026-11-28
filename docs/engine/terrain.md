@@ -144,7 +144,7 @@ Terrain is drawn out to the region's view distance and no farther, like everythi
 
 Near ground blends its terrain layers. Beyond the **far shading distance**, set by the terrain source, terrain shades from a **color map** alone: a low-resolution color and roughness texture of the blended layers, which the cooker bakes: each texel is the mean base color and roughness of each layer's textures, weighted by the layers' blended weights there. Distant ground then costs one texture sample per pixel instead of about twelve, and the layers' tiling doesn't repeat visibly across hillsides. The two blend over the last 30 m before the far shading distance, so the change isn't visible as a line.
 
-The cooker stores each quadtree node's minimum and maximum height for culling. Normals are computed in the shader from neighboring heights, so no normal texture is stored. Shadow cascades draw terrain one level coarser than the main view. The color map has one texel per 2 m, is block-compressed, and is a texture sub-asset of the terrain, so it streams its mip levels like any texture (ADR-0007).
+The cooker stores each quadtree node's minimum and maximum height for culling. Normals are computed in the shader from neighboring heights, so no normal texture is stored. Shadow cascades draw terrain one level coarser than the main view; local lights' shadow maps don't draw it. The color map has one texel per 2 m, is block-compressed, and is a texture sub-asset of the terrain, so it streams its mip levels like any texture (ADR-0007).
 
 ### Ground cover
 

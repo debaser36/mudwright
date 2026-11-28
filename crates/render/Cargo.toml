@@ -13,6 +13,7 @@ layer = 2
 mudwright-core.workspace = true
 mudwright-assets.workspace = true
 mudwright-gltf.workspace = true
+mudwright-terrain.workspace = true
 log.workspace = true
 meshopt-pure.workspace = true
 png.workspace = true
@@ -22,6 +23,7 @@ wgpu.workspace = true
 
 [dev-dependencies]
 mudwright-platform.workspace = true
+mudwright-terrain = { workspace = true, features = ["testkit"] }
 
 [lints]
 workspace = true

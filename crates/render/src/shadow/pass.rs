@@ -114,7 +114,7 @@ impl Maps {
 }
 
 /// Which maps a shadow view draws into.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Cascade,
     Point,
@@ -199,6 +199,21 @@ fn perspective(fov: f32, near: f32, far: f32) -> Mat4 {
         Vec4::new(0.0, 0.0, a, -1.0),
         Vec4::new(0.0, 0.0, a * near, 0.0),
     )
+}
+
+/// The depth test and bias that every caster draws into a shadow map with.
+pub(crate) fn caster_depth() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Less),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState {
+            constant: 0,
+            slope_scale: 1.5,
+            clamp: 0.0,
+        },
+    }
 }
 
 /// A cascade's light view-projection and the world size of one of its texels.
@@ -292,17 +307,7 @@ impl ShadowPass {
                 })],
             },
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 0,
-                    slope_scale: 1.5,
-                    clamp: 0.0,
-                },
-            }),
+            depth_stencil: Some(caster_depth()),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
@@ -522,6 +527,8 @@ impl ShadowPass {
                 resource: self.draws.buffer.as_entire_binding(),
             }],
         });
+        let terrain = opaque.terrain();
+        let cascade_group = terrain.cascade_group(gpu.device(), &self.uniform.buffer);
         for view in &self.views {
             let maps = match view.target {
                 Target::Cascade => &self.cascades,
@@ -550,6 +557,10 @@ impl ShadowPass {
             pass.set_bind_group(0, &bind_group, &[]);
             let range = view.draws.start as usize..view.draws.end as usize;
             opaque.draw_list(&mut pass, &self.records[range], view.draws.start);
+            // Terrain casts into the cascades only (ENG-TER, Drawing and level of detail).
+            if view.target == Target::Cascade {
+                terrain.draw_shadow(&mut pass, &cascade_group, view.layer);
+            }
         }
     }
 

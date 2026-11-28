@@ -17,6 +17,7 @@ use crate::settings::GraphicsSettings;
 use crate::shadow::{Cascade, MAX_SHADOWED_LIGHTS, SHADOW_SWAP, ShadowedLight, cascade_slices};
 use crate::skin::bind_worn;
 use crate::sky::{SkyState, Weather};
+use crate::terrain::TerrainBlocks;
 use crate::view::{Frustum, Sphere};
 use crate::warn::{error, warn};
 
@@ -128,6 +129,8 @@ pub struct Prepared {
     pub main: Vec<Draw>,
     /// The directional light's cascades, near to far; none without a directional light.
     pub cascades: Vec<Cascade>,
+    /// The terrain blocks the main view and the cascades draw.
+    pub terrain: TerrainBlocks,
     /// The shadowed local lights (ENG-REN-005).
     pub shadowed_lights: Vec<ShadowedLight>,
     /// Local lights in view, at most [`MAX_LIGHTS_IN_VIEW`].
@@ -271,6 +274,7 @@ impl Scene {
         self.prepare_previews(&mut out);
         self.prepare_instances(&frustum, &mut shadows, settings, &mut out);
         out.cascades = shadows.cascades;
+        out.terrain = self.prepare_terrain(aspect, &out.cascades);
         out.shadowed_lights = shadows.lights.into_iter().map(|(l, _)| l).collect();
         self.age_decals();
         self.prepare_decals(&frustum, eye, &mut out);

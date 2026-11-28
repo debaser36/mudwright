@@ -105,9 +105,7 @@ fn with_an_empty_cook_cache_play_starts_with_the_scenery_cooked_and_the_player_o
         assert!(s.assets.value(mesh).is_some(), "{:?}", s.assets.state(mesh));
         assert!(s.assets.value(collision).is_some());
     }
-    // After the first tick of Play, the player stands on the slab's collider. Where its feet
-    // are is left out: the controller's ground snap can sink a capsule placed on a large flat
-    // box into it (the deferral note says more).
+    // After the first tick of Play, the player stands on the slab's collider, feet on its top.
     for _ in 0..10 {
         if report.ticks > 0 {
             break;
@@ -128,5 +126,10 @@ fn with_an_empty_cook_cache_play_starts_with_the_scenery_cooked_and_the_player_o
             Some(Owner::Scenery { ref area, item: 0, .. }) if &**area == "home"
         ),
         "the player doesn't stand on the slab"
+    );
+    let feet = physics.world.pose(capsule).unwrap().position.y;
+    assert!(
+        (-1.0e-3..=0.02).contains(&feet),
+        "the player's feet are at {feet}, not on the slab's top"
     );
 }

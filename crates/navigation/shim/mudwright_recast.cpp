@@ -336,6 +336,16 @@ struct MwAgent {
     bool has_leg = false;
     float leg_from[3] = {0.0f, 0.0f, 0.0f};
     float leg_to[3] = {0.0f, 0.0f, 0.0f};
+    // Keeping right: it saw an oncoming agent in the last update. How far right of its leg it
+    // walks, up to MW_LANE, which a new leg keeps; and whether its desired velocity aims at its
+    // lane, MW_LANE right of its leg, in this update.
+    bool keeping_right = false;
+    float lane = 0.0f;
+    bool in_lane = false;
+    // The standing agent it steers past, only compared, never followed: one removed meanwhile
+    // just ends it. On which side: 1 its right, -1 its left.
+    const MwAgent* passing = nullptr;
+    float pass_side = 0.0f;
 };
 
 // The navmesh, its one query object, and the crowd's agents and avoidance query, used only by
@@ -537,6 +547,11 @@ static const float MW_ANTICIPATE = 1.0f;
 // pushed off the leg, it steers back onto it rather than straight for the corner, so it doesn't
 // drift from its route (ENG-PHYS-032).
 static const float MW_LOOKAHEAD = 2.0f;
+// How far right of its leg an agent keeping right walks, in meters: a lane of its own beside the
+// oncoming one, which the next leg keeps, so an agent whose path runs along the far side of a
+// street crosses to its right half. Within 1.5 m, its walked path stays near its route
+// (ENG-PHYS-032).
+static const float MW_LANE = 1.5f;
 
 static MwAgent* mw_agent(MwNavMesh* nav, int idx) {
     if (idx < 0 || (size_t)idx >= nav->agents.size() || !nav->agents[(size_t)idx]->active) {
@@ -618,6 +633,9 @@ int mw_agent_add(MwNavMesh* nav, float radius, float capsule, float height, int 
     a->has_path = false;
     a->steered = false;
     a->has_leg = false;
+    a->keeping_right = false;
+    a->lane = 0.0f;
+    a->passing = nullptr;
     a->has_via = false;
     a->on_link = false;
     a->radius = radius;
@@ -752,6 +770,8 @@ int mw_agent_plan(MwNavMesh* nav, int idx, const float* start, const float* targ
 void mw_agent_clear_path(MwNavMesh* nav, int idx) {
     if (MwAgent* a = mw_agent(nav, idx)) {
         a->has_path = false;
+        a->lane = 0.0f;
+        a->passing = nullptr;
         a->has_via = false;
         a->on_link = false;
         a->ncorners = 0;
@@ -802,6 +822,7 @@ struct MwAvoidance {
 // steering). Further than MW_LOOKAHEAD from the next corner, it follows its leg instead.
 static void mw_desired_velocity(MwNavMesh* nav, MwAgent* a) {
     a->near_end = false;
+    a->in_lane = false;
     const float range = a->radius * MW_QUERY_RADII;
     if (dtVdist2DSqr(a->pos, a->boundary.getCenter()) > dtSqr(range * 0.25f) ||
         !a->boundary.isValid(nav->query, &nav->filter)) {
@@ -839,11 +860,16 @@ static void mw_desired_velocity(MwNavMesh* nav, MwAgent* a) {
     }
     const float outside = std::min(len0 * 0.5f, MW_ANTICIPATE);
     float dir[3] = {dir0[0] - dir1[0] * outside, 0.0f, dir0[2] - dir1[2] * outside};
-    // A new corner to steer to starts a new leg, from where the agent stands.
+    // A new corner to steer to starts a new leg, from where the agent stands, or as far left of
+    // it as it walks right of its leg to keep right, so its lane stays where it was.
     if (!a->has_leg || dtVdist2DSqr(a->leg_to, p0) > 1e-6f) {
         a->has_leg = true;
         dtVcopy(a->leg_from, a->pos);
         dtVcopy(a->leg_to, p0);
+        if (len0 > 0.001f) {
+            const float right[3] = {-dir0[2] / len0, 0.0f, dir0[0] / len0};
+            dtVmad(a->leg_from, a->leg_from, right, -a->lane);
+        }
     }
     // Far from the corner, it aims a little ahead along the leg instead.
     float leg[3];
@@ -854,10 +880,17 @@ static void mw_desired_velocity(MwNavMesh* nav, MwAgent* a) {
         dtVscale(leg, leg, 1.0f / leg_len);
         float along[3];
         dtVsub(along, a->pos, a->leg_from);
+        const float right[3] = {-leg[2], 0.0f, leg[0]};
+        a->lane = dtClamp(dtVdot2D(along, right), 0.0f, MW_LANE);
         const float t = dtClamp(dtVdot2D(along, leg), 0.0f, leg_len);
         if (leg_len - t > MW_LOOKAHEAD) {
             float aim[3];
             dtVmad(aim, a->leg_from, leg, t + MW_LOOKAHEAD);
+            // Keeping right, it aims at its lane instead, the leg moved right.
+            if (a->keeping_right) {
+                dtVmad(aim, aim, right, MW_LANE);
+                a->in_lane = true;
+            }
             dtVsub(dir, aim, a->pos);
             dir[1] = 0.0f;
         }
@@ -909,8 +942,9 @@ static bool mw_enter_link(MwNavMesh* nav, MwAgent* a) {
 }
 
 // How far ahead an oncoming agent makes an agent keep right, in agent radii, and how far
-// it turns its desired velocity then, as the tangent of the angle. Keeping right from 10 m
-// away gives a group time to form its lane before it meets the other.
+// it turns its desired velocity then, as the tangent of the angle, where it doesn't aim at its
+// lane (MW_LANE): near its leg's corner. Keeping right from 10 m away gives a group time to
+// form its lane before it meets the other.
 static const float MW_ONCOMING_RADII = 25.0f;
 static const float MW_KEEP_RIGHT = 0.4f;
 
@@ -945,6 +979,104 @@ static void mw_keep_right(MwAgent* a) {
                     (a->dvel[2] + a->dvel[0] * MW_KEEP_RIGHT) / speed};
     dtVnormalize(dir);
     dtVscale(a->dvel, dir, speed);
+}
+
+// Slower than this, in m/s, an agent the crowd doesn't steer stands: an agent heading for it
+// steers past it. How far ahead it looks for one, in meters, and the sine of the widest turn
+// that steers past one, 60 degrees: one closer in front, which needs a wider turn, blocks it
+// instead (ENG-PHYS, Local avoidance).
+static const float MW_STANDING_SPEED = 0.1f;
+static const float MW_PASS_AHEAD = 4.0f;
+static const float MW_PASS_TURN_SIN = 0.8660254f;
+
+// Whether the navmesh leads straight from where the agent stands to `to`.
+static bool mw_way_clear(MwNavMesh* nav, MwAgent* a, const float* to) {
+    float t = 0.0f;
+    float normal[3];
+    dtPolyRef path[16];
+    int n = 0;
+    const dtPolyRef first = a->corridor.getFirstPoly();
+    return first &&
+           dtStatusSucceed(nav->query->raycast(first, a->corridor.getPos(), to, &nav->filter, &t,
+                                               normal, path, &n, 16)) &&
+           t > 1.0f;
+}
+
+// Turns a steered agent's desired velocity, keeping its speed, past the nearest standing agent
+// its way runs into within MW_PASS_AHEAD: along the tangent of that one's avoidance circle, on a
+// side where the navmesh leads beside it. While keeping right, it passes on its right;
+// otherwise on the side it already leans to, then on that side until it is past. Velocity
+// sampling alone settles for standing still in front of one whose circle covers every way
+// forward.
+static void mw_pass_standing(MwNavMesh* nav, MwAgent* a,
+                             const std::vector<std::pair<float, size_t>>& near,
+                             const std::vector<MwAgent*>& agents) {
+    const float speed = dtVlen(a->dvel);
+    if (speed < 1e-3f) {
+        a->passing = nullptr;
+        return;
+    }
+    const float u[3] = {a->dvel[0] / speed, 0.0f, a->dvel[2] / speed};
+    const MwAgent* best = nullptr;
+    float best_along = MW_PASS_AHEAD;
+    float best_cross = 0.0f;
+    float best_d = 0.0f;
+    float best_r = 0.0f;
+    float best_w[3] = {0.0f, 0.0f, 0.0f};
+    for (const auto& n : near) {
+        const MwAgent* b = agents[n.second];
+        if (b->steered || std::sqrt(dtVdot2D(b->vel, b->vel)) >= MW_STANDING_SPEED) {
+            continue;
+        }
+        const float w[3] = {b->pos[0] - a->pos[0], 0.0f, b->pos[2] - a->pos[2]};
+        const float along = dtVdot2D(w, u);
+        const float r = a->radius + b->radius;
+        const float cross = w[2] * u[0] - w[0] * u[2];
+        const float d = dtVlen(w);
+        if (along <= 0.0f || along >= best_along || std::fabs(cross) >= r ||
+            d * MW_PASS_TURN_SIN < r) {
+            continue;
+        }
+        best = b;
+        best_along = along;
+        best_cross = cross;
+        best_d = d;
+        best_r = r;
+        dtVcopy(best_w, w);
+    }
+    if (!best) {
+        a->passing = nullptr;
+        return;
+    }
+    float side = best_cross > 1e-3f ? -1.0f : 1.0f;
+    if (a->keeping_right) {
+        side = 1.0f;
+    } else if (a->passing == best) {
+        side = a->pass_side;
+    }
+    // The other side if the navmesh leads only there.
+    const float un[3] = {-u[2], 0.0f, u[0]};
+    bool found = false;
+    for (int k = 0; k < 2; ++k, side = -side) {
+        float beside[3];
+        dtVmad(beside, best->pos, un, side * best_r);
+        if (mw_way_clear(nav, a, beside)) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        a->passing = nullptr;
+        return;
+    }
+    a->passing = best;
+    a->pass_side = side;
+    const float wn[3] = {best_w[0] / best_d, 0.0f, best_w[2] / best_d};
+    const float rn[3] = {-wn[2], 0.0f, wn[0]};
+    const float s = std::min(best_r / best_d, 1.0f);
+    const float c = std::sqrt(1.0f - s * s);
+    a->dvel[0] = (wn[0] * c + rn[0] * s * side) * speed;
+    a->dvel[2] = (wn[2] * c + rn[2] * s * side) * speed;
 }
 
 // Steers the agents in `order` whose `steered` flag is set, in that order: each gets a
@@ -1011,14 +1143,22 @@ void mw_crowd_update(MwNavMesh* nav, const int* order, const int* steered, int n
             near[i].resize((size_t)MW_MAX_NEIGHBOURS);
         }
     }
-    // Keeping right, decided from every agent's desired velocity before any changes.
+    // Keeping right, decided from every agent's desired velocity before any changes: one that
+    // aimed at its lane in this update already does. Its desired velocity then steers past
+    // standing agents.
     std::vector<char> right(agents.size(), 0);
     for (size_t i = 0; i < agents.size(); ++i) {
         right[i] = agents[i]->steered && mw_oncoming(agents[i], agents);
     }
     for (size_t i = 0; i < agents.size(); ++i) {
-        if (right[i]) {
+        if (right[i] && !agents[i]->in_lane) {
             mw_keep_right(agents[i]);
+        }
+        agents[i]->keeping_right = right[i] != 0;
+    }
+    for (size_t i = 0; i < agents.size(); ++i) {
+        if (agents[i]->steered) {
+            mw_pass_standing(nav, agents[i], near[i], agents);
         }
     }
     for (size_t i = 0; i < agents.size(); ++i) {

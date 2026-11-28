@@ -323,7 +323,7 @@ The navmesh covers ground and shallow water, never water deep enough for the nav
 
 #### Local avoidance
 
-Fully simulated NPCs predict each other's and the player's movement over the next moments and adjust their velocity to pass without touching. Between those adjustments, a navigating NPC keeps to the straight legs of its path: pushed off one, it steers back onto it, and it swings at most 1 m wide of a corner, so its walked path stays near its route (see Route graph).
+Fully simulated NPCs predict each other's and the player's movement over the next moments and adjust their velocity to pass without touching. Between those adjustments, a navigating NPC keeps to the straight legs of its path: pushed off one, it steers back onto it, and it swings at most 1 m wide of a corner, so its walked path stays near its route (see Route graph). While NPCs come toward it, it keeps right instead, up to 1.5 m right of its leg, and its next leg keeps that lane, so two opposite flows in a street pass in two lanes. It steers past a standing character ahead of it, on its right while it keeps right, otherwise on the side it already leans to, wherever the navmesh leads beside the character; one standing so close in front of it that passing takes a turn of more than 60° blocks it instead, as below.
 
 Only an NPC with a navigation target is steered by the crowd. A fully simulated NPC without one, standing at its marker or driven by its AI, keeps its own intent and is an obstacle to the others, like the player.
 

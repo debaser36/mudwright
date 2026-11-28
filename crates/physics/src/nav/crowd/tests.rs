@@ -153,24 +153,34 @@ fn group_end(j: usize, east: bool) -> Vec3 {
     }
 }
 
-// req: ENG-PHYS-029
-#[test]
-fn two_groups_walk_through_each_other_and_past_a_standing_player_without_touching() {
+/// Two groups of 10 walk through each other in the street and past a standing player at
+/// `player`, each walker starting up to `jitter` meters along each axis from its place in its
+/// group, by `seed`. Asserts ENG-PHYS-029's gap and speed in every tick.
+fn cross_the_street(player: Vec3, jitter: f32, mut seed: u64) {
     let mut w = street();
+    let mut shift = || {
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32 * 2.0 - 1.0
+        };
+        Vec3::new(next(), 0.0, next()) * jitter
+    };
     let mut walkers = Vec::new();
     for j in 0..10 {
-        let east = npc(&mut w, 10 + j as u64, group_start(j, false));
+        let east = npc(&mut w, 10 + j as u64, group_start(j, false) + shift());
         walkers.push((east, group_end(j, true)));
-        let west = npc(&mut w, 30 + j as u64, group_start(j, true));
+        let west = npc(&mut w, 30 + j as u64, group_start(j, true) + shift());
         walkers.push((west, group_end(j, false)));
     }
-    let player = npc(&mut w, 1, Vec3::new(20.0, 0.0, 2.0));
-    w.set_nav_fixed(player, true);
+    let player_id = npc(&mut w, 1, player);
+    w.set_nav_fixed(player_id, true);
     for &(id, target) in &walkers {
         w.set_nav_target(id, Some(target));
     }
     let mut all: Vec<BodyId> = walkers.iter().map(|&(id, _)| id).collect();
-    all.push(player);
+    all.push(player_id);
     let radius = CharacterSettings::default().radius;
     let mut distance: Vec<f32> = walkers.iter().map(|&(id, t)| flat(at(&w, id), t)).collect();
     let mut slow = vec![0usize; walkers.len()];
@@ -180,12 +190,15 @@ fn two_groups_walk_through_each_other_and_past_a_standing_player_without_touchin
         .any(|&(id, _)| w.nav_state(id) != Some(NavState::Arrived))
     {
         ticks += 1;
-        assert!(ticks < 60 * SECOND, "not all arrived");
+        assert!(ticks < 60 * SECOND, "player at {player}: not all arrived");
         step(&mut w);
         for (i, &a) in all.iter().enumerate() {
             for &b in &all[i + 1..] {
                 let gap = flat(at(&w, a), at(&w, b)) - 2.0 * radius;
-                assert!(gap >= 0.05, "tick {ticks}: a gap of {gap} m");
+                assert!(
+                    gap >= 0.05,
+                    "player at {player}, tick {ticks}: a gap of {gap} m"
+                );
             }
         }
         for (i, &(id, target)) in walkers.iter().enumerate() {
@@ -197,10 +210,36 @@ fn two_groups_walk_through_each_other_and_past_a_standing_player_without_touchin
                 continue;
             }
             slow[i] = if toward < 0.1 { slow[i] + 1 } else { 0 };
-            assert!(slow[i] <= 2 * SECOND, "tick {ticks}: NPC {i} slow for 2 s");
+            assert!(
+                slow[i] <= 2 * SECOND,
+                "player at {player}, tick {ticks}: NPC {i} slow for 2 s"
+            );
         }
     }
-    assert_eq!(at(&w, player).with_y(0.0), Vec3::new(20.0, 0.0, 2.0));
+    assert_eq!(at(&w, player_id).with_y(0.0), player);
+}
+
+// req: ENG-PHYS-029
+#[test]
+fn two_groups_walk_through_each_other_and_past_a_standing_player_without_touching() {
+    cross_the_street(Vec3::new(20.0, 0.0, 2.0), 0.0, 1);
+}
+
+// Avoidance that passes the test only by chance fails some of these: the player a little off
+// the middle, and the walkers a little out of their files.
+// req: ENG-PHYS-029
+#[test]
+fn the_street_crossing_holds_with_the_player_and_the_walkers_moved_a_little() {
+    for player in [
+        Vec3::new(19.5, 0.0, 2.3),
+        Vec3::new(21.0, 0.0, 1.8),
+        Vec3::new(18.0, 0.0, 2.1),
+    ] {
+        cross_the_street(player, 0.0, 1);
+    }
+    for seed in [0x9e37_79b9, 0x2545_f491] {
+        cross_the_street(Vec3::new(20.0, 0.0, 2.0), 0.15, seed);
+    }
 }
 
 /// Ground under tiles x 0–2, with (0, 0) and (2, 0) built and (1, 0) held back.

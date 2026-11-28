@@ -623,3 +623,48 @@ fn a_held_character_takes_no_gravity_and_no_intent_and_walks_once_released() {
     w.set_held(d, false);
     assert_eq!(mode(&w, d), MovementMode::Grounded);
 }
+
+/// The ground snap leaves a capsule on top of the box it stands on, whether it was placed
+/// touching it or a skin above, on a small box and on large ones. Parry's shape cast from a
+/// start that touches a 40 m slab once found it 0.125 m down, and the snap sank the capsule
+/// into the slab.
+#[test]
+fn a_capsule_placed_on_a_box_of_any_size_stays_on_its_top() {
+    for half in [3.0, 20.0, 30.0] {
+        for placed in [0.0, SKIN] {
+            let mut w = world();
+            block(
+                &mut w,
+                Vec3::new(-half, -0.2, -half),
+                Vec3::new(half, 0.0, half),
+            );
+            let c = character(&mut w, Vec3::new(0.0, placed, 0.0), 1);
+            for t in 0..120 {
+                tick(&mut w);
+                let y = feet(&w, c).y;
+                assert!(
+                    (-1.0e-3..=SKIN + 1.0e-3).contains(&y),
+                    "{half} m half size, placed at {placed}: feet at {y} in tick {t}"
+                );
+                assert_eq!(mode(&w, c), MovementMode::Grounded);
+            }
+        }
+    }
+}
+
+// req: ENG-PHYS-042
+#[test]
+fn a_player_teleported_beside_an_npc_at_its_height_and_the_npc_separate_within_1_s() {
+    let mut w = world();
+    floor(&mut w);
+    let npc = character(&mut w, Vec3::new(0.3, SKIN, 0.0), 7);
+    let player = character(&mut w, Vec3::new(5.0, SKIN, 0.0), 3);
+    tick(&mut w);
+    // Side by side at exactly the same height, 0.3 m into each other.
+    w.set_pose(player, Pose::at(Vec3::new(0.0, SKIN, 0.0)));
+    run_slowly(&mut w, &[npc, player], 60);
+    let (n, p) = (feet(&w, npc), feet(&w, player));
+    assert!(n.x - p.x >= 0.6 - 1.0e-3, "not apart: {n} and {p}");
+    // Each covered half the way.
+    assert!((n.x + p.x - 0.3).abs() < 0.01, "{n} and {p}");
+}

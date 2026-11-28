@@ -550,6 +550,46 @@ impl PhysicsWorld {
         let mut push = Vec3::ZERO;
         let mut overlaps = false;
         for (_, other) in queries.intersect_aabb_conservative(aabb) {
+            let character = other
+                .parent()
+                .and_then(|p| Some((p, self.characters.get(&p)?, self.rapier.bodies.get(p)?)));
+            if let Some((p, o, other_body)) = character {
+                // Upright capsules: the shortest way apart is horizontal, between the axes. Side
+                // by side, the axes give the depth too, since parry's contact misses the overlap
+                // of two capsules at exactly the same height.
+                let other_feet = vec3(other_body.translation());
+                let apart = feet - other_feet;
+                let apart = Vec3::new(apart.x, 0.0, apart.z);
+                let depth = c.settings.radius + o.settings.radius - apart.length();
+                let lowest = (feet.y + c.settings.radius).max(other_feet.y + o.settings.radius);
+                let highest = (feet.y + c.height() - c.settings.radius)
+                    .min(other_feet.y + o.height() - o.settings.radius);
+                let overlapping = if lowest < highest {
+                    depth > OVERLAP
+                } else {
+                    let pos12 = pose.inv_mul(other.position());
+                    let contact = queries
+                        .dispatcher
+                        .contact(&pos12, c.shape(), other.shape(), 0.0);
+                    matches!(contact, Ok(Some(contact)) if contact.dist <= -OVERLAP)
+                };
+                if !overlapping {
+                    continue;
+                }
+                overlaps = true;
+                let way = if apart.length() < OVERLAP {
+                    // One axis: no shortest way, so along x, the higher ID toward +x.
+                    if c.order(h) > o.order(p) {
+                        Vec3::X
+                    } else {
+                        -Vec3::X
+                    }
+                } else {
+                    apart / apart.length()
+                };
+                push += way * (0.5 * depth.max(0.0));
+                continue;
+            }
             let pos12 = pose.inv_mul(other.position());
             let Ok(Some(contact)) =
                 queries
@@ -562,29 +602,7 @@ impl PhysicsWorld {
                 continue;
             }
             overlaps = true;
-            let character = other
-                .parent()
-                .and_then(|p| Some((p, self.characters.get(&p)?, self.rapier.bodies.get(p)?)));
-            push += match character {
-                None => -vec3(pose.rotation * contact.normal1) * -contact.dist,
-                Some((p, o, other_body)) => {
-                    // Upright capsules: the shortest way apart is horizontal, between the axes.
-                    let apart = feet - vec3(other_body.translation());
-                    let apart = Vec3::new(apart.x, 0.0, apart.z);
-                    let depth = c.settings.radius + o.settings.radius - apart.length();
-                    let way = if apart.length() < OVERLAP {
-                        // One axis: no shortest way, so along x, the higher ID toward +x.
-                        if c.order(h) > o.order(p) {
-                            Vec3::X
-                        } else {
-                            -Vec3::X
-                        }
-                    } else {
-                        apart / apart.length()
-                    };
-                    way * (0.5 * depth)
-                }
-            };
+            push += -vec3(pose.rotation * contact.normal1) * -contact.dist;
         }
         let limit = MAX_PUSH_OUT_SPEED * self.rapier.integration_parameters.dt;
         let push = if push.length() > limit {
@@ -865,15 +883,19 @@ impl PhysicsWorld {
         let queries = self
             .rapier
             .query_pipeline_with_filter(self.solid(h).predicate(&touches));
+        // The cast starts clear of the ground's skin: from within it, parry's cast can miss
+        // the ground under it and find it far lower, as 0.125 m under a capsule touching a
+        // 40 m slab, which sank the capsule into it.
+        let lift = 2.0 * SKIN;
         let options = ShapeCastOptions {
-            max_time_of_impact: distance,
+            max_time_of_impact: distance + lift,
             target_distance: SKIN,
             stop_at_penetration: false,
             compute_impact_geometry_on_penetration: true,
         };
-        let pose = center(feet, c.height());
+        let pose = center(feet + Vec3::Y * lift, c.height());
         let (_, hit) = queries.cast_shape(&pose, -rp::Vector::Y, c.shape(), options)?;
-        Some(hit.time_of_impact)
+        Some((hit.time_of_impact - lift).max(0.0))
     }
 
     /// The walkable ground the character stands on with its lowest point at `feet`. The

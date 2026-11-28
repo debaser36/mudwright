@@ -102,6 +102,8 @@ pub struct Physics {
     pub nav: NavTiles,
     pub(crate) links: crate::nav_link::Links,
     times: PhysicsTimes,
+    /// The region terrain's body, with the generation of the terrain it was built from.
+    pub(crate) terrain: Option<(u64, BodyId)>,
 }
 
 /// An entity's body, and the transform the last sync left on the entity.
@@ -128,7 +130,13 @@ impl Physics {
             nav: NavTiles::new(NavAgent::default()),
             links: crate::nav_link::Links::default(),
             times: PhysicsTimes::default(),
+            terrain: None,
         }
+    }
+
+    /// The body of the region's terrain, once its height field is in.
+    pub fn terrain_body(&self) -> Option<BodyId> {
+        self.terrain.map(|(_, body)| body)
     }
 
     /// The body of the entity's capsule, if it has one.

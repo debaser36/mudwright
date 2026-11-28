@@ -3,9 +3,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use mudwright_assets::{AssetId, CookInput, step2};
+use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
 use mudwright_ecs::Entity;
+use mudwright_physics::{Hit, LayerMask, Layers, Owner, PhysicsWorld, QueryFilter};
 use mudwright_terrain::testkit::{gray16, layer};
+use mudwright_terrain::{Quadtree, WeightResolution};
 
 use super::*;
 use crate::area::AreaTable;
@@ -89,6 +92,8 @@ fn frame(f: &mut Fixture, r: &mut Regions, x: f32) {
     load_assets(f);
     r.streaming_mut()
         .step(&mut f.world, &f.assets, Slice::Unlimited);
+    r.streaming_mut()
+        .step_terrain(&mut f.world, &f.assets, &mut f.pool);
 }
 
 /// Loading at `x`: frames until the surroundings the player needs are loaded.
@@ -272,4 +277,158 @@ fn a_terrain_that_fails_to_load_is_a_load_failure_naming_it() {
     let failures = r.streaming_mut().take_load_failures();
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].contains("terrain/cave"), "{}", failures[0]);
+}
+
+/// The fixture with physics, into which step 2 puts the terrain's height field.
+fn physical(cave_samples: u32) -> Fixture {
+    let mut f = fixture(cave_samples);
+    f.world
+        .insert_resource(Physics::new(PhysicsWorld::new(Layers::new(), 1.0 / 60.0)));
+    f
+}
+
+fn terrain_body(f: &Fixture) -> Option<mudwright_physics::BodyId> {
+    f.world.resource::<Physics>().terrain_body()
+}
+
+/// What a ray straight down from 50 m above `(x, z)` hits.
+fn ground_below(f: &mut Fixture, x: f32, z: f32) -> Option<Hit> {
+    let mut p = f.world.resource_mut::<Physics>();
+    p.world.step();
+    p.world.cast_ray(
+        Vec3::new(x, 50.0, z),
+        Vec3::NEG_Y,
+        100.0,
+        QueryFilter::layers(LayerMask::ALL),
+    )
+}
+
+// req: ENG-TER-034
+#[test]
+fn the_terrain_counts_as_loaded_once_physics_holds_its_height_field() {
+    let mut f = physical(33);
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    let mut building = 0;
+    for _ in 0..100 {
+        frame(&mut f, &mut r, 0.0);
+        if r.streaming().terrain_stage() != Some(TerrainStage::Building) {
+            if building > 0 {
+                break;
+            }
+            continue;
+        }
+        building += 1;
+        assert!(terrain_body(&f).is_none());
+        assert!(
+            !r.streaming().surroundings_loaded(),
+            "loaded before physics holds the terrain"
+        );
+    }
+    assert!(
+        building > 0,
+        "the height field was built in the frame the asset loaded"
+    );
+    assert_eq!(r.streaming().terrain_stage(), Some(TerrainStage::Loaded));
+    assert!(r.streaming().surroundings_loaded());
+    // The player stands on the drawn ground: the flat terrain at height 0, to within its
+    // 3 mm height step, named as terrain.
+    let body = terrain_body(&f).unwrap();
+    let hit = ground_below(&mut f, 10.0, -20.0).unwrap();
+    assert_eq!((hit.body, hit.owner.clone()), (body, Owner::Terrain));
+    assert!(hit.point.y.abs() < 3e-3, "{}", hit.point.y);
+    assert_eq!(hit.terrain_layer, Some(0));
+    // Block jobs, then the one height field job.
+    let jobs = r.streaming().terrain_jobs();
+    assert!(jobs.len() >= 2, "{jobs:?}");
+    let (last, blocks) = jobs.split_last().unwrap();
+    assert_eq!(last.kind, TerrainJobKind::HeightField);
+    assert!(blocks.iter().all(|j| j.kind == TerrainJobKind::Expand));
+}
+
+// req: ENG-TER-034
+#[test]
+fn at_a_crossing_the_old_terrain_leaves_physics_before_the_new_ones_build_and_the_new_one_enters() {
+    let mut f = physical(33);
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    hold(&mut f, &mut r, 300.0);
+    let vale = terrain_body(&f).unwrap();
+    frame(&mut f, &mut r, 460.0);
+    // The prefetched terrain holds only its cooked data: no field is built for it.
+    assert!(f.assets.is_loaded(AssetId::of("terrain/cave")));
+    assert_eq!(terrain_body(&f), Some(vale));
+    let arrival = cross(&mut f, &mut r);
+    frame(&mut f, &mut r, arrival.x);
+    let p = f.world.resource::<Physics>();
+    assert!(
+        p.world.owner(vale).is_none(),
+        "the old terrain's body stays"
+    );
+    assert!(p.terrain_body().is_none());
+    drop(p);
+    hold(&mut f, &mut r, arrival.x);
+    let cave = terrain_body(&f).unwrap();
+    assert_ne!(cave, vale);
+    let hit = ground_below(&mut f, 5.0, 5.0).unwrap();
+    assert_eq!(hit.body, cave);
+}
+
+/// A terrain of the maximum size, 8,001 × 8,001 samples at 1 m, with varied heights.
+fn maximum_terrain() -> Terrain {
+    let side = 8001u32;
+    Terrain {
+        width: side,
+        depth: side,
+        spacing: 1.0,
+        origin: [-4000.0, -4000.0],
+        height_range: (-500.0, 500.0),
+        heights: (0..side as usize * side as usize)
+            .map(|i| (i % 65_536) as u16)
+            .collect(),
+        holes: Vec::new(),
+        quadtree: Quadtree::default(),
+        weight_resolution: WeightResolution::Half,
+        weights: Vec::new(),
+        strongest: Vec::new(),
+        layers: Vec::new(),
+        far_shading_distance: 150.0,
+        cover_distance: 60.0,
+    }
+}
+
+// req: ENG-TER-034
+#[test]
+fn a_maximum_size_terrains_build_logs_expansion_jobs_within_5_ms_and_one_height_field_job() {
+    let terrain = Arc::new(maximum_terrain());
+    let mut pool: WorkerPool<()> = WorkerPool::with_logical_cores(4);
+    let mut build = HeightBuild::start(Arc::clone(&terrain), &mut pool);
+    let mut log = Vec::new();
+    let built = loop {
+        pool.apply_results(&mut (), || true);
+        if let Some(built) = build.poll(&mut pool, &mut log) {
+            break built;
+        }
+        assert!(pool.pending() > 0, "the build waits for nothing");
+        pool.wait_for_results(1);
+    };
+    let (field, _) = built.unwrap();
+    assert_eq!(field.origin(), [-4000.0, -4000.0]);
+    let (last, blocks) = log.split_last().unwrap();
+    assert_eq!(last.kind, TerrainJobKind::HeightField);
+    assert!(blocks.iter().all(|j| j.kind == TerrainJobKind::Expand));
+    assert!(blocks.len() > 2000, "{} expansion jobs", blocks.len());
+    // ENG-ASSET-026's measure, the 99.9th percentile: a shared test machine can preempt a
+    // worker for longer than a job runs, which no job length prevents.
+    let mut times: Vec<Duration> = blocks.iter().map(|j| j.time).collect();
+    times.sort();
+    let p999 = times[(times.len() * 999).div_ceil(1000) - 1];
+    within_budget(
+        "the 99.9th percentile of the expansion jobs",
+        p999,
+        Duration::from_millis(5),
+    );
+    assert!(
+        times[times.len() / 2] < Duration::from_millis(1),
+        "median {:?}",
+        times[times.len() / 2]
+    );
 }

@@ -586,8 +586,8 @@ impl Session {
         }
     }
 
-    /// Step 2: asset results, then spawning and unloading within the state's slice. Returns
-    /// a load failure, if one happened.
+    /// Step 2: asset results, then spawning and unloading within the state's slice, the
+    /// terrain's height field, and navigation. Returns a load failure, if one happened.
     pub fn step2(&mut self, state: StateId) -> Option<String> {
         if self.exiting {
             // Only save writes and the log writer still run; their results still apply.
@@ -604,6 +604,9 @@ impl Session {
         regions
             .streaming_mut()
             .step(&mut self.world, &self.assets, slice);
+        regions
+            .streaming_mut()
+            .step_terrain(&mut self.world, &self.assets, &mut self.pool);
         mudwright_world::step_navigation(
             &mut self.world,
             regions.streaming(),

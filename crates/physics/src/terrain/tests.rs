@@ -22,9 +22,9 @@ const TICK: f32 = 1.0 / 60.0;
 
 /// Builds the collider the way the world layer will: block jobs, then the height field job.
 fn build(terrain: &Terrain) -> TerrainField {
-    let mut matrix = HeightMatrix::new(terrain);
+    let matrix = HeightMatrix::new(terrain);
     for block in matrix.blocks() {
-        block.expand(terrain);
+        block.expand(terrain, &matrix);
     }
     matrix.finish(terrain).unwrap()
 }
@@ -288,18 +288,19 @@ fn block_jobs_expand_the_heights_in_any_order_and_the_field_matches_the_samples(
     let mut files = Files::default();
     files.png("t/height", gray16(97, 65, heights));
     let t = cook(&files, "", 1);
-    let mut matrix = HeightMatrix::new(&t);
+    let matrix = HeightMatrix::new(&t);
     let blocks = matrix.blocks();
     // 65 rows give 1,008 columns to a block, so one block covers the 97 columns; split the
     // check on a taller grid below. Here the order and the values are the point.
     assert_eq!(blocks.iter().map(|b| b.columns().1).sum::<usize>(), 97);
     for block in blocks.into_iter().rev() {
-        block.expand(&t);
+        block.expand(&t, &matrix);
     }
+    let data = matrix.lock().clone();
     for z in 0..65 {
         for x in 0..97 {
             assert_eq!(
-                matrix.data[x as usize * 65 + z as usize],
+                data[x as usize * 65 + z as usize],
                 t.sample_height(x, z).unwrap()
             );
         }
@@ -334,13 +335,13 @@ fn a_maximum_size_terrain_expands_in_jobs_of_at_most_5_ms_and_one_constructor_ca
         far_shading_distance: 150.0,
         cover_distance: 60.0,
     };
-    let mut matrix = HeightMatrix::new(&t);
+    let matrix = HeightMatrix::new(&t);
     let blocks = matrix.blocks();
     assert!(blocks.len() > 2000, "{} jobs", blocks.len());
     let mut times = Vec::with_capacity(blocks.len());
     for block in blocks {
         let start = Instant::now();
-        block.expand(&t);
+        block.expand(&t, &matrix);
         times.push(start.elapsed());
     }
     // ENG-ASSET-026's measure, the 99.9th percentile: a shared test machine can preempt a

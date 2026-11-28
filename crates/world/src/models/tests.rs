@@ -1097,3 +1097,89 @@ fn the_texture_stream_loads_what_render_estimates_the_view_wants() {
     assert_eq!(k.models.stream.0.wanted(granite), Some(base));
     assert_eq!(gpu.0[&granite], 0, "the pool has room: the levels stay");
 }
+
+/// The textures of the two layers of [`two_layer_terrain`].
+const LAYER_TEXTURES: [&str; 6] = [
+    "t/l0_color",
+    "t/l0_normal",
+    "t/l0_orm",
+    "t/l1_color",
+    "t/l1_normal",
+    "t/l1_orm",
+];
+
+/// A flat cooked terrain with two layers, whose textures are [`LAYER_TEXTURES`], as the
+/// asset `name` depending on them.
+fn two_layer_terrain(name: &str) -> CookedAsset {
+    let mut t = mudwright_terrain::testkit::shaped(33, 1.0, |_, _| 0.0);
+    let mut second = t.layers[0].clone();
+    second.base_color = "t/l1_color".to_owned();
+    second.normal = "t/l1_normal".to_owned();
+    second.orm = "t/l1_orm".to_owned();
+    t.layers.push(second);
+    asset(
+        name,
+        crate::terrain::TERRAIN_KIND,
+        t.to_bytes(),
+        &LAYER_TEXTURES,
+    )
+}
+
+// req: ENG-TER-020
+#[test]
+fn a_terrain_layer_whose_base_color_texture_fails_shows_the_checkerboard_and_play_goes_on() {
+    logs::start();
+    let mut list: Vec<CookedAsset> = LAYER_TEXTURES
+        .iter()
+        .filter(|&&t| t != "t/l1_color")
+        .map(|t| texture(t))
+        .collect();
+    list.push(corrupt("t/l1_color", "texture"));
+    list.push(two_layer_terrain("terrain/vale"));
+    let content = format!(
+        "[[region]]\nid = \"vale\"\nterrain = \"terrain/vale\"\n\n{}",
+        place("yard", 0.0, "load_distance = 50\n", "", "tex/other")
+    );
+    let mut k = Kit::new(&content, list);
+    k.f.update(0.0);
+    k.settle();
+    // A failed texture isn't a load failure: the terrain loads, and the surroundings with it.
+    assert_eq!(
+        k.f.streaming.terrain_stage(),
+        Some(crate::terrain::TerrainStage::Loaded)
+    );
+    assert!(k.f.streaming.take_load_failures().is_empty());
+    assert!(k.f.streaming.surroundings_loaded());
+    let p = k.placeholders();
+    let scene = k.f.world.resource::<Scene>();
+    assert!(scene.terrain.is_some(), "render draws the region's terrain");
+    let layers = scene.terrain_textures.layers.clone();
+    assert_eq!(layers.len(), 2);
+    // The failed base color is the checkerboard; every other texture is its own.
+    assert_eq!(layers[1].base_color, p.texture);
+    let own = [
+        layers[0].base_color,
+        layers[0].normal,
+        layers[0].orm,
+        layers[1].normal,
+        layers[1].orm,
+    ];
+    for (i, h) in own.iter().enumerate() {
+        assert_ne!(*h, p.texture, "texture {i}");
+        assert!(scene.texture(*h).is_some());
+        assert!(own[..i].iter().all(|o| o != h), "texture {i} is shared");
+    }
+    drop(scene);
+    let errors = logs::at(Level::Error);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("t/l1_color"), "{}", errors[0]);
+    // The region unloads: its terrain leaves the scene, and its textures with it.
+    let places = k.f.places.clone();
+    k.f.streaming
+        .unload_region(&mut k.f.world, &mut k.f.assets, &mut k.f.pool, &places);
+    k.frame();
+    let scene = k.f.world.resource::<Scene>();
+    assert!(scene.terrain.is_none());
+    assert_eq!(scene.terrain_textures, TerrainTextures::default());
+    assert!(own.iter().all(|&h| scene.texture(h).is_none()));
+}

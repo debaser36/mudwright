@@ -64,8 +64,12 @@ fn asset_kinds() -> AssetKinds {
     kinds
 }
 
-/// The terrain test content names: a flat cooked terrain of 33 samples per side.
+/// The terrain test content names: a flat cooked terrain of 33 samples per side, around the
+/// region's origin, whose one layer's textures are [`TERRAIN_TEXTURES`].
 const TERRAIN: &str = "terrain/cave";
+
+/// The textures of the test terrain's layer, which it depends on.
+const TERRAIN_TEXTURES: [&str; 3] = ["t/l0_color", "t/l0_normal", "t/l0_orm"];
 
 const ASSETS: [(&str, &str); 4] = [
     ("tex/a", "texture"),
@@ -247,8 +251,10 @@ impl Harness {
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
+        let textures = TERRAIN_TEXTURES.map(|t| (t, "texture"));
         let list: Vec<CookedAsset> = ASSETS
             .iter()
+            .chain(&textures)
             .map(|(n, k)| CookedAsset {
                 id: AssetId::of(n),
                 name: (*n).to_owned(),
@@ -265,7 +271,7 @@ impl Harness {
             name: TERRAIN.to_owned(),
             kind: KindId::of(mudwright_world::TERRAIN_KIND),
             parts: vec![mudwright_terrain::testkit::shaped(33, 1.0, |_, _| 0.0).to_bytes()],
-            dependencies: Vec::new(),
+            dependencies: TERRAIN_TEXTURES.iter().map(|t| AssetId::of(t)).collect(),
             sub_assets: Vec::new(),
             file_level: true,
         });
@@ -1074,6 +1080,76 @@ fn hold_after_a_crossing_lasts_until_the_terrain_is_loaded() {
         held_with_hall_loaded,
         "every area was ready while the terrain loaded"
     );
+}
+
+// req: ENG-TER-020, ENG-TER-034
+#[test]
+fn a_region_whose_terrain_layer_texture_is_corrupt_enters_play_standing_on_the_terrain() {
+    use mudwright_physics::{LayerMask, Layers, QueryFilter};
+    use mudwright_world::{Physics, TerrainJobKind};
+    let content = format!(
+        "[[region]]\nid = \"vale\"\nterrain = \"{TERRAIN}\"\n\n[[region]]\nid = \"cave\"\n\n{}",
+        place("home", 0.0, "", "tex/a", "")
+    );
+    let physics = mudwright_physics::PhysicsWorld::new(Layers::new(), TICK.as_secs_f32());
+    let mut h = Harness::build(
+        &content,
+        0.0,
+        &[],
+        &["t/l0_color"],
+        Duration::ZERO,
+        false,
+        Extras {
+            physics: Some(physics),
+            ..Extras::default()
+        },
+    );
+    h.new_game();
+    // The height field was built in Loading: the log holds its one height field job, last.
+    let jobs = h
+        .session
+        .borrow()
+        .regions()
+        .unwrap()
+        .streaming()
+        .terrain_jobs()
+        .to_vec();
+    assert_eq!(
+        jobs.last().map(|j| j.kind),
+        Some(TerrainJobKind::HeightField)
+    );
+    assert_eq!(
+        jobs.iter()
+            .filter(|j| j.kind == TerrainJobKind::HeightField)
+            .count(),
+        1
+    );
+    for _ in 0..120 {
+        h.frame_ticking();
+        assert_eq!(h.state(), StateId::PLAY);
+    }
+    let s = h.session.borrow();
+    // No terrain job ran in Play.
+    assert_eq!(s.regions().unwrap().streaming().terrain_jobs(), &jobs[..]);
+    // The player stands on the terrain's height field, the only ground there is.
+    let player = s.player().unwrap();
+    let at = s.world.get::<Transform>(player).unwrap().translation;
+    assert_eq!(
+        s.world.get::<CharacterMotion>(player).map(|m| m.mode()),
+        Some(MovementMode::Grounded)
+    );
+    assert!(at.y.abs() < 0.05, "the player stands at {at}");
+    let physics = s.world.resource::<Physics>();
+    let beside = physics
+        .world
+        .cast_ray(
+            at + Vec3::new(1.0, 5.0, 0.0),
+            Vec3::NEG_Y,
+            10.0,
+            QueryFilter::layers(LayerMask::ALL),
+        )
+        .unwrap();
+    assert_eq!(Some(beside.body), physics.terrain_body());
 }
 
 // req: ENG-WORLD-033

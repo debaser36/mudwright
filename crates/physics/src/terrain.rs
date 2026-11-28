@@ -2,7 +2,7 @@
 //! workers, in the two stages of ENG-TER (Cooked form and memory), then moved into the world.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use mudwright_core::math::Vec3;
 use mudwright_terrain::Terrain;
@@ -20,19 +20,22 @@ pub const EXPAND_SAMPLES: usize = 1 << 14;
 /// the collider by the height field job (stage 2).
 ///
 /// Parry stores the matrix column by column, with the samples of one X column along Z next to
-/// each other, so a block is a run of whole columns and the blocks are disjoint slices that
-/// workers fill without sharing anything.
+/// each other, so a block is a run of whole columns and the blocks write disjoint parts of
+/// it. A block job expands its heights into a buffer of its own and copies them in under the
+/// matrix's lock, which it holds only for that copy, so jobs on several workers share the
+/// matrix through an `Arc` without a second copy of it.
 pub struct HeightMatrix {
     rows: usize,
     columns: usize,
-    data: Vec<f32>,
+    data: Mutex<Vec<f32>>,
 }
 
 /// One expansion job: a run of whole columns of the matrix (stage 1).
-pub struct HeightBlock<'a> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeightBlock {
     first_column: usize,
+    columns: usize,
     rows: usize,
-    out: &'a mut [f32],
 }
 
 impl HeightMatrix {
@@ -42,24 +45,29 @@ impl HeightMatrix {
         HeightMatrix {
             rows,
             columns,
-            data: vec![0.0; columns * rows],
+            data: Mutex::new(vec![0.0; columns * rows]),
         }
     }
 
     /// The expansion jobs, which together cover the matrix once; run them in any order, on any
     /// threads, with the same `terrain`.
-    pub fn blocks(&mut self) -> Vec<HeightBlock<'_>> {
+    pub fn blocks(&self) -> Vec<HeightBlock> {
         let rows = self.rows;
         let per_block = (EXPAND_SAMPLES / rows.max(1)).max(1);
-        self.data
-            .chunks_mut(per_block * rows)
-            .enumerate()
-            .map(|(i, out)| HeightBlock {
-                first_column: i * per_block,
+        (0..self.columns)
+            .step_by(per_block)
+            .map(|first_column| HeightBlock {
+                first_column,
+                columns: per_block.min(self.columns - first_column),
                 rows,
-                out,
             })
             .collect()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<f32>> {
+        // A worker that panicked aborts the process (ENG-ARCH, Error handling and panics), so
+        // a poisoned lock holds a matrix that is still consistent.
+        self.data.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The height field job: hands the matrix to parry's constructor, which scans every height
@@ -79,8 +87,12 @@ impl HeightMatrix {
             0.0,
             (rows - 1) as f32 * terrain.spacing,
         );
+        let data = self
+            .data
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut field = ParryField::new(
-            Array2::new(rows, columns, self.data),
+            Array2::new(rows, columns, data),
             rp::Vector::new(extent.x, 1.0, extent.z),
         );
         if !terrain.holes.is_empty() {
@@ -104,11 +116,12 @@ impl HeightMatrix {
     }
 }
 
-impl HeightBlock<'_> {
-    /// Expands the block's stored 16-bit heights into 32-bit meters (stage 1).
-    pub fn expand(self, terrain: &Terrain) {
+impl HeightBlock {
+    /// Expands the block's stored 16-bit heights into 32-bit meters in `matrix` (stage 1).
+    pub fn expand(self, terrain: &Terrain, matrix: &HeightMatrix) {
         let width = terrain.width as usize;
-        for (k, column) in self.out.chunks_exact_mut(self.rows).enumerate() {
+        let mut out = vec![0.0; self.columns * self.rows];
+        for (k, column) in out.chunks_exact_mut(self.rows.max(1)).enumerate() {
             let x = self.first_column + k;
             for (z, out) in column.iter_mut().enumerate() {
                 *out = terrain
@@ -117,11 +130,15 @@ impl HeightBlock<'_> {
                     .map_or(0.0, |&raw| terrain.height_of(raw));
             }
         }
+        let start = self.first_column * self.rows;
+        if let Some(part) = matrix.lock().get_mut(start..start + out.len()) {
+            part.copy_from_slice(&out);
+        }
     }
 
     /// The first column and the number of columns the block covers.
     pub fn columns(&self) -> (usize, usize) {
-        (self.first_column, self.out.len() / self.rows.max(1))
+        (self.first_column, self.columns)
     }
 }
 

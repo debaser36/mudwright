@@ -927,6 +927,38 @@ impl Streaming {
         self.terrain.held().map(|(id, _)| id)
     }
 
+    /// The held terrain, by generation and asset, once its asset is loaded.
+    pub(crate) fn terrain_ready(&self) -> Option<(u64, mudwright_assets::AssetId)> {
+        self.terrain.ready()
+    }
+
+    /// The jobs of the last height field build of the region's terrain, in the order they
+    /// finished: a per-job log (ENG-TER-034).
+    pub fn terrain_jobs(&self) -> &[crate::terrain::TerrainJob] {
+        self.terrain.jobs()
+    }
+
+    /// Frame step 2's terrain work, after [`Self::step`]: builds the physics height field of
+    /// the region's loaded terrain with jobs on `pool` and inserts it, and takes the body of a
+    /// terrain no longer held out of physics (ENG-TER, Collision). A field that can't be
+    /// built is a load failure. Without physics there is nothing to do.
+    pub fn step_terrain<C: 'static>(
+        &mut self,
+        world: &mut World,
+        assets: &Assets,
+        pool: &mut mudwright_core::WorkerPool<C>,
+    ) {
+        if let Some(failure) = self.terrain.collide(
+            &self.table.region,
+            self.table.terrain.as_deref(),
+            world,
+            assets,
+            pool,
+        ) {
+            self.load_failures.push(failure);
+        }
+    }
+
     /// Load failures since the last call: required areas whose data or no-placeholder asset
     /// failed.
     pub fn take_load_failures(&mut self) -> Vec<String> {
@@ -936,10 +968,13 @@ impl Streaming {
     /// Step 2's work: finished groups start spawning, and spawning and unloading run within
     /// the slice. One entity with its descendants is the smallest unit.
     pub fn step(&mut self, world: &mut World, assets: &Assets, slice: Slice) {
-        if let Some(failure) =
-            self.terrain
-                .step(&self.table.region, self.table.terrain.as_deref(), assets)
-        {
+        let collides = world.contains_resource::<crate::physics::Physics>();
+        if let Some(failure) = self.terrain.step(
+            &self.table.region,
+            self.table.terrain.as_deref(),
+            assets,
+            collides,
+        ) {
             self.load_failures.push(failure);
         }
         self.step_areas(world, assets, slice);

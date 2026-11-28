@@ -15,6 +15,11 @@
 //! adds the detail levels its visible users want (ENG-REN, Texture residency and VRAM), so
 //! what loads, and with it Loading and Hold, never waits for detail parts (ENG-ASSET-029).
 //!
+//! It hands render the region's terrain once its asset is loaded, with its layers' textures,
+//! which are the terrain's dependencies and so loaded with it; a failed one shows the
+//! texture kind's checkerboard placeholder (ENG-TER, Failures). The terrain leaves the scene,
+//! and its textures are released, when the region's terrain is released.
+//!
 //! It also hands each area's scenery to render as one scenery block (ENG-WORLD, Spawning),
 //! from the step the area's load group is ready until the area has unloaded. The meshes come
 //! from the group, so the block is added in the step the area starts spawning. A reloaded
@@ -29,8 +34,10 @@ use mudwright_ecs::{Entity, With, Without, World, WorldTransform};
 use mudwright_render::{
     Gpu, GpuUploads, MATERIAL_KIND, MESH_KIND, Material, MaterialHandle, MaterialTextures,
     MeshData, MeshHandle, Passes, Scene, SceneryBlock, SceneryHandle, SceneryObject, Sphere,
-    TEXTURE_KIND, TextureData, TextureHandle, TextureSlot, TextureStream, split_clusters,
+    TEXTURE_KIND, TerrainLayerTextures, TerrainTextures, TextureData, TextureHandle, TextureSlot,
+    TextureStream, split_clusters,
 };
+use mudwright_terrain::Terrain;
 
 use crate::extract::{Model, affine};
 use crate::stream::{Persistent, SceneryItem, Streaming};
@@ -116,6 +123,13 @@ struct AreaScenery {
     next: Option<Version>,
 }
 
+/// The region's terrain in render's scene: the held terrain's generation, and the textures it
+/// holds a use of.
+struct ShownTerrain {
+    generation: u64,
+    textures: Vec<AssetId>,
+}
+
 /// Render's texture stream, with no VRAM budget until one is set.
 struct Stream(TextureStream);
 
@@ -151,6 +165,8 @@ pub struct Models {
     stream: Stream,
     /// Reloaded assets waiting for their dependencies to load.
     reloads: Vec<AssetId>,
+    /// The terrain the scene draws.
+    terrain: Option<ShownTerrain>,
 }
 
 impl Models {
@@ -225,6 +241,61 @@ impl Models {
             self.attached.push((e, id));
         }
         self.show_scenery(world, assets);
+        self.show_terrain(world, assets, streaming);
+    }
+
+    /// Keeps the scene's terrain the held terrain whose asset is loaded: the one shown before
+    /// leaves the scene with its textures, and a new one joins it with its layers' textures.
+    fn show_terrain(&mut self, world: &mut World, assets: &mut Assets, streaming: &Streaming) {
+        let wanted = streaming.terrain_ready();
+        if self.terrain.as_ref().map(|t| t.generation) == wanted.map(|(g, _)| g) {
+            return;
+        }
+        let mut scene = world.resource_mut::<Scene>();
+        if let Some(old) = self.terrain.take() {
+            scene.terrain = None;
+            scene.terrain_textures = TerrainTextures::default();
+            for id in old.textures {
+                self.release_texture(&mut scene, assets, id);
+            }
+        }
+        let Some((generation, id)) = wanted else {
+            return;
+        };
+        let Some(terrain) = assets.value(id).and_then(|v| v.downcast::<Terrain>().ok()) else {
+            return;
+        };
+        let p = self.placeholders(&mut scene);
+        let mut textures = Vec::new();
+        let mut layers = Vec::with_capacity(terrain.layers.len());
+        for layer in &terrain.layers {
+            let mut handles = [p.texture; 3];
+            for (h, path) in handles
+                .iter_mut()
+                .zip([&layer.base_color, &layer.normal, &layer.orm])
+            {
+                // The cooker checked the paths, so one that doesn't parse can't occur.
+                if let Ok(r) = AssetRef::parse(path) {
+                    *h = self.use_texture(&mut scene, assets, &r, p);
+                    textures.push(r.id());
+                }
+            }
+            let [base_color, normal, orm] = handles;
+            layers.push(TerrainLayerTextures {
+                base_color,
+                normal,
+                orm,
+            });
+        }
+        scene.terrain = Some(terrain);
+        scene.terrain_textures = TerrainTextures {
+            layers,
+            color_map: None,
+        };
+        self.terrain = Some(ShownTerrain {
+            generation,
+            textures,
+        });
     }
 
     /// Swaps in hot-reloaded textures, materials, and meshes under their render handles (ENG-REN,

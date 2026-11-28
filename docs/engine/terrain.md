@@ -285,7 +285,7 @@ The cooker rejects, as invalid content, a terrain that breaks a rule in the fiel
   - Accept: A point light and an interior volume placed over a test terrain each change the terrain's pixels inside their extent, and no pixel outside it, compared with a render without them.
 - **ENG-TER-019** (RETIRED): Duplicates ENG-WORLD-033, which owns the rule that a failed terrain is a load failure.
 - **ENG-TER-020** (MUST): A failed layer texture, color map, or ground cover mesh shows its kind's placeholder, and play goes on.
-  - Accept: Deleting a test layer's base color texture shows the checkerboard on that layer's ground, while the player stays in Play and keeps standing on the terrain.
+  - Accept: Loading a test region whose layer's base color texture is corrupt shows the checkerboard on that layer's ground, while the other layers show their own textures, and enters Play with the player standing on the terrain.
 - **ENG-TER-021** (MUST): In development builds, an edited terrain image applies without a restart.
   - Accept: With the player standing on flat test ground, raising a 2 m mound beneath them in the heightmap of a 1,025-sample test terrain and saving the file shows the mound within 5 s, with the player standing on top, without leaving Play. Changing a layer's base color texture changes the color map's color for that layer within 5 s.
 - **ENG-TER-022** (MUST): An active maximum-size terrain stays within its memory table.

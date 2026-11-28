@@ -18,3 +18,11 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(mudwright_physics) & test(=nav::tiles::tests::after_a_teleport_to_40_tiles_and_uncooked_assets_3_long_jobs_run_at_most_and_urgent_loads_start_within_5_ms)"
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "binary(mudwright_physics) & test(=terrain::tests::a_maximum_size_terrain_expands_in_jobs_of_at_most_5_ms_and_one_constructor_call)"
+threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "binary(mudwright_world) & test(=terrain::tests::a_maximum_size_terrains_build_logs_expansion_jobs_within_5_ms_and_one_height_field_job)"
+threads-required = "num-test-threads"

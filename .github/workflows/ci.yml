@@ -19,6 +19,10 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    env:
+      # A failing step prints this many lines of its output (tools/quiet.sh); the default 60 cut
+      # off the reason of a failed compile-fail test behind its first compiler lines.
+      QUIET_LINES: 600
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31

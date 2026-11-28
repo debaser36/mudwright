@@ -507,6 +507,62 @@ fn the_crowd_walks_an_npc_to_its_navigation_target_and_ignores_the_players() {
     assert_eq!(world.get::<MovementIntent>(n).unwrap().velocity, Vec3::X);
 }
 
+/// Walks an NPC from `start` toward `target` past a `Player` standing at the origin, in at most
+/// 30 s, and returns the ticks at which it first stood still and first planned around, if they
+/// came. Asserts that they never touch and the player never moves.
+fn walk_past_the_player(start: Vec3, target: Vec3) -> (Option<usize>, Option<usize>) {
+    let (mut world, mut schedule) = sim(floor, |_, _| {});
+    build_tiles(&mut world, [(-1, -1), (-1, 0), (0, -1), (0, 0)]);
+    let spot = Vec3::new(0.0, SKIN, 0.0);
+    let p = player(&mut world, spot);
+    let n = npc(&mut world, 5, start, true);
+    world.insert(n, NavTarget(target));
+    let reach = 2.0 * mudwright_physics::CharacterSettings::default().radius;
+    let flat = |a: Vec3, b: Vec3| (a - b).with_y(0.0).length();
+    let (mut stopped, mut detoured) = (None, None);
+    for t in 0..30 * 60 {
+        let before = at(&world, n);
+        tick(&mut world, &mut schedule);
+        let gap = flat(at(&world, n), at(&world, p)) - reach;
+        assert!(gap >= -1.0e-3, "tick {t}: a gap of {gap} m");
+        assert_eq!(at(&world, p).with_y(0.0), spot.with_y(0.0), "tick {t}");
+        let physics = world.resource::<Physics>();
+        let body = physics.capsule(n).unwrap();
+        if stopped.is_none() && t > 0 && flat(at(&world, n), before) / TICK < 0.1 {
+            stopped = Some(t);
+        }
+        if detoured.is_none() && physics.world.nav_detours(body) > 0 {
+            detoured = Some(t);
+        }
+        if physics.nav_state(n) == Some(NavState::Arrived) {
+            break;
+        }
+    }
+    let state = world.resource::<Physics>().nav_state(n);
+    assert_eq!(state, Some(NavState::Arrived), "at {}", at(&world, n));
+    assert!(flat(at(&world, n), target) <= 0.1, "at {}", at(&world, n));
+    (stopped, detoured)
+}
+
+// req: ENG-PHYS-029
+#[test]
+fn an_npc_walking_past_the_standing_player_never_touches_them_and_arrives() {
+    walk_past_the_player(Vec3::new(-3.0, SKIN, 0.0), Vec3::new(6.0, 0.0, 0.0));
+}
+
+// req: ENG-PHYS-092
+#[test]
+fn an_npc_held_up_by_the_standing_player_plans_around_them_after_3_s() {
+    // It starts just in front of the player, heading straight at them.
+    let (stopped, detoured) =
+        walk_past_the_player(Vec3::new(-0.8, SKIN, 0.0), Vec3::new(6.0, 0.0, 0.0));
+    let after = (detoured.unwrap() - stopped.unwrap()) as f32 / 60.0;
+    assert!(
+        (2.95..=3.1).contains(&after),
+        "planned around {after} s after it stopped"
+    );
+}
+
 /// A floor, and on it a wall 12 m thick and 10 m high from x = 0: at 2 m/s, 2 s of push-out
 /// leave a capsule placed at [`INSIDE`] still in the wall.
 fn walled(w: &mut PhysicsWorld) {

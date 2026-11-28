@@ -97,7 +97,7 @@ fn a_standing_npc_steps_into_an_alcove_for_a_navigating_one_and_returns() {
 
 // req: ENG-PHYS-077
 #[test]
-fn an_engaged_standing_npc_stays_and_the_navigating_one_plans_around_it_or_waits() {
+fn an_engaged_standing_npc_stays_and_the_navigating_one_re_plans_once_and_waits_in_front_of_it() {
     let mut w = corridor(Some(12.0));
     let walker = npc(&mut w, 10, Vec3::new(3.0, 0.0, LINE));
     let home = Vec3::new(13.0, 0.0, LINE);
@@ -114,11 +114,12 @@ fn an_engaged_standing_npc_stays_and_the_navigating_one_plans_around_it_or_waits
             break;
         }
     }
-    // It passed through the alcove around the engaged one, or waits in front of it.
+    // The 1 m corridor leaves no room to pass an NPC standing in it, so it plans around once
+    // and then waits in front of it, short of arriving.
     let p = at(&w, walker);
-    let passed = w.nav_state(walker) == Some(NavState::Arrived) && flat(p, target) <= 0.1;
-    let waits = p.x < home.x && flat(p, home) <= 2.0;
-    assert!(passed || waits, "at {p}");
+    assert!(w.nav_detours(walker) >= 1, "never planned around it");
+    assert_eq!(w.nav_state(walker), Some(NavState::Walking), "at {p}");
+    assert!(p.x < home.x && flat(p, home) <= 2.0, "at {p}");
 }
 
 // req: ENG-PHYS-096

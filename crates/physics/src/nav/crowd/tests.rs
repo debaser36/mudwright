@@ -242,6 +242,49 @@ fn the_street_crossing_holds_with_the_player_and_the_walkers_moved_a_little() {
     }
 }
 
+/// Every tick's pose, velocity, steering velocity, and navigation state of two groups crossing
+/// the street and a standing player, for 30 s.
+fn crossing_trace() -> Vec<String> {
+    let mut w = street();
+    let mut ids = Vec::new();
+    for j in 0..10 {
+        let east = npc(&mut w, 10 + j as u64, group_start(j, false));
+        w.set_nav_target(east, Some(group_end(j, true)));
+        let west = npc(&mut w, 30 + j as u64, group_start(j, true));
+        w.set_nav_target(west, Some(group_end(j, false)));
+        ids.extend([east, west]);
+    }
+    let player = npc(&mut w, 1, Vec3::new(20.0, 0.0, 2.0));
+    w.set_nav_fixed(player, true);
+    ids.push(player);
+    let mut trace = Vec::new();
+    for _ in 0..30 * SECOND {
+        step(&mut w);
+        for &id in &ids {
+            trace.push(format!(
+                "{:?} {:?} {:?} {:?}",
+                w.pose(id),
+                w.linear_velocity(id),
+                w.nav_velocity(id),
+                w.nav_state(id)
+            ));
+        }
+    }
+    trace
+}
+
+// req: ENG-PHYS-033
+#[test]
+fn two_runs_of_the_street_crossing_give_identical_poses_velocities_and_steering() {
+    let (a, b) = (crossing_trace(), crossing_trace());
+    assert_eq!(a.len(), b.len());
+    for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+        assert_eq!(a, b, "tick {}, body {}", i / 21, i % 21);
+    }
+    // The crowd moved: the first walker's last tick differs from its first.
+    assert_ne!(a[0], a[a.len() - 21]);
+}
+
 /// Ground under tiles x 0–2, with (0, 0) and (2, 0) built and (1, 0) held back.
 fn three_tiles() -> PhysicsWorld {
     let mut w = world();

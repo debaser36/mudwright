@@ -49,6 +49,9 @@ panic = "abort"
 # Development builds run the game: unoptimized code misses frame and main-thread budgets
 # that development builds share with release (ENG-ASSET-016), so they optimize a little.
 opt-level = 1
+# Line tables keep file and line in backtraces at a fraction of full debug info's size;
+# full debug info made each test binary several hundred MB.
+debug = "line-tables-only"
 
 [profile.release]
 panic = "abort"

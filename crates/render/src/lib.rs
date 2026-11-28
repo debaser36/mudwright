@@ -119,7 +119,7 @@ pub use sky::{
 pub use ssao::SSAO_RADIUS;
 pub use stream::{GpuUploads, TextureStream, TextureUploads};
 pub use taa::{JITTER_SAMPLES, jitter_offset};
-pub use terrain::TerrainBlocks;
+pub use terrain::{TerrainBlocks, TerrainLayerTextures, TerrainTextures, TerrainView};
 pub use texture::{
     DEFAULT_MAX_SIZE, Image, MAX_SIZE_SETTING, PLACEHOLDER_MAGENTA, PLACEHOLDER_SQUARE,
     PLACEHOLDER_TEXELS, TEXTURE_COOK_VERSION, TEXTURE_KIND, TextureData, TextureFormat,

@@ -11,19 +11,36 @@
 //! `Lod::vertex` does (`shaders/terrain.wgsl`), and every pass discards the pixels of hole
 //! cells and of blocks' parts beyond the grid. Shading calls the engine's lighting function,
 //! so local lights, shadows, interior volumes, decals, wetness, and the fog pass apply to
-//! terrain as to the standard material; until the material layers are drawn, its surface is a
-//! neutral, rough dielectric.
+//! terrain as to the standard material.
+//!
+//! The weight points are uploaded with the heights, 5 bytes each as cooked: the layer indices
+//! and the first two weights in a 32-bit texel, the third weight in an 8-bit one. A terrain
+//! without weight images uploads one point of layer 0 alone, which every pixel reads. Shading
+//! blends the layers of the four weight points around a pixel by their distance, keeps the
+//! four strongest, and samples each one's textures, tiled by its tiling size, through the three
+//! binding arrays of ADR-0036. Beyond the far shading distance, the color map alone shades:
+//! its color and roughness, which span the grid's extent edge to edge, with the ground's own
+//! normal. The two blend over the last 30 m before that distance, measured from the camera.
+//! The prepass writes the ground's own normal, without the layers' normal maps.
+//!
+//! The scene names the layers' and the color map's textures ([`TerrainTextures`]). A texture it
+//! names that isn't uploaded shows the checkerboard placeholder, as a material's does; a layer
+//! it names none for, and distant ground without a color map, shade as a neutral, rough
+//! dielectric.
 
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use mudwright_core::math::{Mat4, Vec4};
-use mudwright_terrain::{Block, Lod, LodView, Terrain, mesh_indices};
+use mudwright_terrain::source::MAX_LAYERS;
+use mudwright_terrain::{Block, Lod, LodView, Terrain, WeightPoint, mesh_indices};
 
 use crate::gpu::{Device, Gpu, GpuBuffer, GpuTexture};
+use crate::maps::MaterialMaps;
 use crate::opaque::{DEPTH_FORMAT, DRAW_BYTES, MOTION_FORMAT, NORMAL_FORMAT};
 use crate::passes::{IMAGE_FORMAT, create_2d};
 use crate::prepare::Prepared;
+use crate::residency::TextureHandle;
 use crate::scene::Scene;
 use crate::shadow::Cascade;
 use crate::shadow::pass::{CASCADE_SIZE, cascade_matrix, caster_depth};
@@ -33,15 +50,28 @@ mod capture;
 #[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]
+mod layer_tests;
+#[cfg(test)]
 mod tests;
 
 const COMMON: &str = include_str!("shaders/terrain.wgsl");
 const DRAW_SHADER: &str = include_str!("shaders/terrain_draw.wgsl");
 const SHADOW_SHADER: &str = include_str!("shaders/terrain_shadow.wgsl");
-/// The terrain uniform: four vectors, then two sets of eight levels' ranges.
-const UNIFORM_BYTES: u64 = 4 * 16 + 4 * 16;
+/// The directive the draw shader's binding arrays of layer textures need, which must come
+/// before everything else in the module.
+const ENABLE: &str = "enable wgpu_binding_array;\n";
+/// The terrain uniform: four vectors, two sets of eight levels' ranges, the shading vector,
+/// and the sixteen layers' tiling sizes.
+const UNIFORM_BYTES: u64 = 4 * 16 + 4 * 16 + 16 + 4 * 16;
 /// The byte offset of the terrain's index in the opaque draw buffer, in the uniform.
 const DRAW_OFFSET: u64 = 2 * 16 + 4;
+/// The byte offset of the view the opaque shading shows, in the uniform.
+const VIEW_OFFSET: usize = 3 * 16 + 4;
+/// The distance in meters over which layer shading blends into the color map's, ending at the
+/// far shading distance (ENG-TER-013).
+const FAR_BLEND: f32 = 30.0;
+/// The elements of the terrain's three binding arrays of layer textures (ADR-0036).
+pub(crate) const LAYER_BINDINGS: u32 = 3 * MAX_LAYERS as u32;
 /// A block in the block buffer: its level, first cell along X and Z, and view.
 const BLOCK_BYTES: u64 = 16;
 /// The block buffer's first capacity, in blocks; it doubles when a frame needs more.
@@ -50,6 +80,37 @@ const FIRST_BLOCKS: u64 = 1024;
 const RANGES: u32 = 8;
 /// The bytes of the shadow uniform's cascade matrices, which the terrain's shadow draws read.
 const CASCADE_BYTES: u64 = 4 * 64;
+
+/// The textures of one terrain layer, as the scene's textures (ENG-TER, Material layers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerrainLayerTextures {
+    /// The base color texture.
+    pub base_color: TextureHandle,
+    /// The tangent-space normal texture.
+    pub normal: TextureHandle,
+    /// The occlusion, roughness, and metallic texture.
+    pub orm: TextureHandle,
+}
+
+/// The textures the scene's terrain shades with (see [`crate::terrain`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TerrainTextures {
+    /// Entry n is layer n's textures; a layer without an entry shades as a neutral surface.
+    pub layers: Vec<TerrainLayerTextures>,
+    /// The color map, whose color and roughness shade distant ground (ENG-TER, Drawing and
+    /// level of detail); without one, distant ground shades as a neutral surface.
+    pub color_map: Option<TextureHandle>,
+}
+
+/// What the terrain's opaque shading shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TerrainView {
+    /// The lit surface.
+    #[default]
+    Shaded,
+    /// The shading path, unlit: red is the share of layer shading, blue the color map's.
+    ShadingPath,
+}
 
 /// The terrain blocks the frame's passes draw (ENG-TER, Drawing and level of detail).
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -102,6 +163,10 @@ struct GpuTerrain {
     source: Weak<Terrain>,
     heights: GpuTexture,
     holes: GpuTexture,
+    /// Each weight point's layer indices and first two weights.
+    weights: GpuTexture,
+    /// Each weight point's third weight.
+    third: GpuTexture,
     /// The uniform's bytes, without the camera's position, which each frame sets, and the
     /// terrain's index in the opaque draw buffer, which the prepass sets.
     uniform: Vec<u8>,
@@ -114,10 +179,25 @@ pub(crate) enum TerrainStage {
     Shade,
 }
 
+/// The textures that stand in for those the scene doesn't name: a neutral base color, a flat
+/// normal, a rough dielectric's `orm`, and a neutral color map.
+struct Defaults {
+    base_color: wgpu::TextureView,
+    normal: wgpu::TextureView,
+    orm: wgpu::TextureView,
+    color_map: wgpu::TextureView,
+    /// The textures the views are of, kept alive with them.
+    _textures: [GpuTexture; 4],
+}
+
 /// The terrain's pipelines, its GPU data, and the frame's blocks.
 pub(crate) struct TerrainPass {
     layout: wgpu::BindGroupLayout,
+    layer_layout: wgpu::BindGroupLayout,
     cascade_layout: wgpu::BindGroupLayout,
+    /// The layer textures' sampler, which repeats, and the color map's, which clamps.
+    samplers: [wgpu::Sampler; 2],
+    defaults: Defaults,
     prepass: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
@@ -126,6 +206,8 @@ pub(crate) struct TerrainPass {
     blocks: GpuBuffer,
     terrain: Option<GpuTerrain>,
     bind_group: Option<wgpu::BindGroup>,
+    /// This frame's layer textures and color map.
+    layer_group: Option<wgpu::BindGroup>,
     /// This frame's blocks in the block buffer: the main view's, then each cascade's.
     main: Range<u32>,
     cascades: Vec<Range<u32>>,
@@ -251,6 +333,111 @@ fn target(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
     })
 }
 
+/// A 1×1 texture of one texel, and its view.
+fn single(
+    gpu: &mut Gpu,
+    label: &str,
+    format: wgpu::TextureFormat,
+    texel: &[u8],
+) -> (GpuTexture, wgpu::TextureView) {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    let texture = create_2d(gpu, label, (1, 1), format, usage);
+    let row = u32::try_from(texel.len()).unwrap_or(u32::MAX);
+    write(gpu, &texture, texel, row);
+    let view = texture
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
+}
+
+impl Defaults {
+    fn new(gpu: &mut Gpu) -> Self {
+        use wgpu::TextureFormat::{Rgba8Unorm, Rgba8UnormSrgb, Rgba16Float};
+        // sRGB 188 is a linear 0.5; roughness 230 / 255 is 0.9.
+        let (base_texture, base_color) = single(
+            gpu,
+            "terrain base color",
+            Rgba8UnormSrgb,
+            &[188, 188, 188, 255],
+        );
+        // (0.5, 0.5, 1, 1) in half floats: a flat normal, exactly.
+        let flat: Vec<u8> = [0x3800u16, 0x3800, 0x3c00, 0x3c00]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let (normal_texture, normal) = single(gpu, "terrain normal", Rgba16Float, &flat);
+        let (orm_texture, orm) = single(gpu, "terrain orm", Rgba8Unorm, &[255, 230, 0, 255]);
+        let (map_texture, color_map) = single(
+            gpu,
+            "terrain color map",
+            Rgba8UnormSrgb,
+            &[188, 188, 188, 230],
+        );
+        Self {
+            base_color,
+            normal,
+            orm,
+            color_map,
+            _textures: [base_texture, normal_texture, orm_texture, map_texture],
+        }
+    }
+}
+
+/// The layout of the layer textures' bind group: the three binding arrays, the color map, and
+/// the two samplers.
+fn layer_layout(device: &Device) -> wgpu::BindGroupLayout {
+    let fragment = wgpu::ShaderStages::FRAGMENT;
+    let texture = |binding, count| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: fragment,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count,
+    };
+    let layers = std::num::NonZeroU32::new(MAX_LAYERS as u32);
+    let sampler = |binding| {
+        layout_entry(
+            binding,
+            fragment,
+            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        )
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("terrain layers"),
+        entries: &[
+            texture(0, layers),
+            texture(1, layers),
+            texture(2, layers),
+            texture(3, None),
+            sampler(4),
+            sampler(5),
+        ],
+    })
+}
+
+fn samplers(device: &Device) -> [wgpu::Sampler; 2] {
+    let sampler = |label, address_mode| {
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some(label),
+            address_mode_u: address_mode,
+            address_mode_v: address_mode,
+            address_mode_w: address_mode,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        })
+    };
+    [
+        sampler("terrain layers", wgpu::AddressMode::Repeat),
+        sampler("terrain color map", wgpu::AddressMode::ClampToEdge),
+    ]
+}
+
 fn block_buffer(gpu: &mut Gpu, blocks: u64) -> GpuBuffer {
     gpu.create_buffer(&wgpu::BufferDescriptor {
         label: Some("terrain blocks"),
@@ -298,8 +485,12 @@ impl TerrainPass {
                         min_binding_size: None,
                     },
                 ),
+                texture_entry(4, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(5, wgpu::ShaderStages::FRAGMENT),
             ],
         });
+        let layer_layout = layer_layout(device);
+        let samplers = samplers(device);
         let cascade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("terrain cascades"),
             entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
@@ -307,7 +498,9 @@ impl TerrainPass {
         let draw_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("terrain"),
             source: wgpu::ShaderSource::Wgsl(
-                [crate::opaque::SHADER, COMMON, DRAW_SHADER].concat().into(),
+                [ENABLE, crate::opaque::SHADER, COMMON, DRAW_SHADER]
+                    .concat()
+                    .into(),
             ),
         });
         let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -316,7 +509,7 @@ impl TerrainPass {
         });
         let draw_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("terrain"),
-            bind_group_layouts: &[Some(frame), None, Some(&layout)],
+            bind_group_layouts: &[Some(frame), Some(&layer_layout), Some(&layout)],
             immediate_size: 0,
         });
         let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -357,9 +550,13 @@ impl TerrainPass {
                 depth: caster_depth(),
             },
         );
+        let defaults = Defaults::new(gpu);
         Self {
             layout,
+            layer_layout,
             cascade_layout,
+            samplers,
+            defaults,
             prepass,
             shade,
             shadow,
@@ -368,18 +565,26 @@ impl TerrainPass {
             blocks,
             terrain: None,
             bind_group: None,
+            layer_group: None,
             main: 0..0,
             cascades: Vec::new(),
         }
     }
 
     /// Follows the scene's terrain, uploading a new one whole and releasing the one it
-    /// replaces once the frames in flight are done with it, and writes the frame's blocks;
-    /// called in the Uploads pass.
-    pub(crate) fn sync(&mut self, gpu: &mut Gpu, scene: &Scene, prepared: &Prepared) {
+    /// replaces once the frames in flight are done with it, and writes the frame's blocks and
+    /// binds its layers' textures from `maps`; called in the Uploads pass.
+    pub(crate) fn sync(
+        &mut self,
+        gpu: &mut Gpu,
+        scene: &Scene,
+        prepared: &Prepared,
+        maps: &MaterialMaps,
+    ) {
         self.main = 0..0;
         self.cascades.clear();
         self.bind_group = None;
+        self.layer_group = None;
         let current = match (&scene.terrain, &self.terrain) {
             (Some(t), Some(g)) if std::ptr::eq(Weak::as_ptr(&g.source), Arc::as_ptr(t)) => None,
             (t, _) => Some(t),
@@ -388,6 +593,8 @@ impl TerrainPass {
             if let Some(old) = self.terrain.take() {
                 gpu.release_texture(old.heights);
                 gpu.release_texture(old.holes);
+                gpu.release_texture(old.weights);
+                gpu.release_texture(old.third);
             }
             self.terrain = next.as_ref().map(|t| upload(gpu, t));
         }
@@ -428,12 +635,15 @@ impl TerrainPass {
             .map(f32::to_le_bytes)
             .concat(),
         );
+        let view = u32::from(scene.terrain_view == TerrainView::ShadingPath);
+        uniform[VIEW_OFFSET..VIEW_OFFSET + 4].copy_from_slice(&view.to_le_bytes());
         gpu.queue().write_buffer(&self.uniform.buffer, 0, &uniform);
         let view = |t: &GpuTexture| {
             t.texture
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
         let (heights, holes) = (view(&terrain.heights), view(&terrain.holes));
+        let (weights, third) = (view(&terrain.weights), view(&terrain.third));
         self.bind_group = Some(gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("terrain"),
             layout: &self.layout,
@@ -454,8 +664,72 @@ impl TerrainPass {
                     binding: 3,
                     resource: self.blocks.buffer.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&weights),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&third),
+                },
             ],
         }));
+        self.layer_group = Some(self.layer_group(gpu.device(), &scene.terrain_textures, maps));
+    }
+
+    /// The bind group of the layers' textures and the color map that `textures` names, as
+    /// uploaded in `maps`, with the defaults for what it doesn't name.
+    fn layer_group(
+        &self,
+        device: &Device,
+        textures: &TerrainTextures,
+        maps: &MaterialMaps,
+    ) -> wgpu::BindGroup {
+        let d = &self.defaults;
+        let kind = |pick: fn(&TerrainLayerTextures) -> TextureHandle, default| {
+            (0..MAX_LAYERS)
+                .map(|n| {
+                    textures
+                        .layers
+                        .get(n)
+                        .map_or(default, |l| maps.view(pick(l)))
+                })
+                .collect::<Vec<_>>()
+        };
+        let base_colors = kind(|l| l.base_color, &d.base_color);
+        let normals = kind(|l| l.normal, &d.normal);
+        let orms = kind(|l| l.orm, &d.orm);
+        let color_map = textures.color_map.map_or(&d.color_map, |h| maps.view(h));
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain layers"),
+            layout: &self.layer_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureViewArray(&base_colors),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureViewArray(&normals),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureViewArray(&orms),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(color_map),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.samplers[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.samplers[1]),
+                },
+            ],
+        })
     }
 
     /// Appends the terrain's draw data to the opaque draw buffer's bytes, which lighting reads
@@ -482,6 +756,10 @@ impl TerrainPass {
     /// Draws the main view's blocks with one instanced draw, in a pass whose group 0 is the
     /// opaque frame bind group.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, stage: TerrainStage) {
+        let Some(layers) = &self.layer_group else {
+            return;
+        };
+        pass.set_bind_group(1, layers, &[]);
         self.draw_blocks(
             pass,
             self.main.clone(),
@@ -548,7 +826,40 @@ impl TerrainPass {
     }
 }
 
-/// Uploads a terrain's heights and hole mask whole, and builds the uniform that describes it.
+/// Uploads a terrain's weight points: the 32-bit texels of their indices and first two
+/// weights, and the 8-bit texels of their third weights; without weight images, one point of
+/// layer 0 alone.
+fn upload_weights(gpu: &mut Gpu, t: &Terrain) -> (GpuTexture, GpuTexture) {
+    let alone = [WeightPoint::new([0; 4], [255, 0, 0])];
+    let (points, size) = if t.weights.is_empty() {
+        (&alone[..], (1, 1))
+    } else {
+        (&t.weights[..], t.weight_points())
+    };
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    let weights = create_2d(
+        gpu,
+        "terrain weights",
+        size,
+        wgpu::TextureFormat::R32Uint,
+        usage,
+    );
+    let third = create_2d(
+        gpu,
+        "terrain third weights",
+        size,
+        wgpu::TextureFormat::R8Uint,
+        usage,
+    );
+    let bytes: Vec<u8> = points.iter().flat_map(|p| &p.0[..4]).copied().collect();
+    write(gpu, &weights, &bytes, size.0 * 4);
+    let bytes: Vec<u8> = points.iter().map(|p| p.0[4]).collect();
+    write(gpu, &third, &bytes, size.0);
+    (weights, third)
+}
+
+/// Uploads a terrain's heights, hole mask, and weights whole, and builds the uniform that
+/// describes it.
 fn upload(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
     let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
     let heights = create_2d(
@@ -594,15 +905,32 @@ fn upload(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
     );
     let main = Lod::new(t, 0);
     push_u32(&mut uniform, &[main.root(), 0, cx, cz]);
-    push_u32(&mut uniform, &[u32::from(has_holes), 0, 0, 0]);
+    let points = if t.weights.is_empty() {
+        (1, 1)
+    } else {
+        t.weight_points()
+    };
+    push_u32(&mut uniform, &[u32::from(has_holes), 0, points.0, points.1]);
     for lod in [main, Lod::new(t, 1)] {
         let ranges: Vec<f32> = (0..RANGES).map(|l| lod.range(l)).collect();
         push(&mut uniform, &ranges);
     }
+    let divisor = t.weight_resolution.divisor() as f32;
+    push(
+        &mut uniform,
+        &[t.far_shading_distance, FAR_BLEND, divisor, 0.0],
+    );
+    let tiling: Vec<f32> = (0..MAX_LAYERS)
+        .map(|n| t.layers.get(n).map_or(1.0, |l| l.tiling))
+        .collect();
+    push(&mut uniform, &tiling);
+    let (weights, third) = upload_weights(gpu, t);
     GpuTerrain {
         source: Arc::downgrade(t),
         heights,
         holes,
+        weights,
+        third,
         uniform,
     }
 }

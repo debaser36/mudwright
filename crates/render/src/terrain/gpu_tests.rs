@@ -21,7 +21,7 @@ use crate::terrain::TerrainBlocks;
 use crate::terrain::capture::Capture;
 use crate::testing::{assert_no_gpu_errors, gpu, read_f16, read_texels};
 
-const OUTPUT: (u32, u32) = (320, 180);
+pub(super) const OUTPUT: (u32, u32) = (320, 180);
 
 /// A flat terrain of 256 × 256 cells at 1 m spacing, centered on the origin, whose cells
 /// (x, z) for which `hole` holds are holes.
@@ -59,11 +59,11 @@ fn ground_y(t: &Terrain, x: f32, z: f32) -> f32 {
 
 /// What a frame drew: the 3D image's RGB values before exposure, the prepass's depth, and
 /// the view-projection it was drawn with.
-struct Frame {
-    image: Vec<[f32; 3]>,
-    depth: Vec<f32>,
+pub(super) struct Frame {
+    pub(super) image: Vec<[f32; 3]>,
+    pub(super) depth: Vec<f32>,
     view_proj: Mat4,
-    size: (u32, u32),
+    pub(super) size: (u32, u32),
     /// The terrain blocks it drew.
     blocks: TerrainBlocks,
 }
@@ -89,14 +89,14 @@ impl Frame {
     }
 
     /// The point that pixel (px, py)'s depth puts on its view ray.
-    fn surface(&self, px: u32, py: u32) -> Vec3 {
+    pub(super) fn surface(&self, px: u32, py: u32) -> Vec3 {
         let (x, y) = self.ndc(px, py);
         let d = self.depth[(py * self.size.0 + px) as usize];
         self.view_proj.inverse().project_point3(Vec3::new(x, y, d))
     }
 
     /// Each pixel with the point where its view ray meets the flat ground at height `y`.
-    fn on_plane(&self, eye: Vec3, y: f32) -> impl Iterator<Item = (usize, Vec3)> + '_ {
+    pub(super) fn on_plane(&self, eye: Vec3, y: f32) -> impl Iterator<Item = (usize, Vec3)> + '_ {
         let (w, h) = self.size;
         (0..h)
             .flat_map(move |py| (0..w).map(move |px| (px, py)))
@@ -109,7 +109,7 @@ impl Frame {
 }
 
 /// Draws one frame of `scene` at `size`, with the directional light only if `sun`.
-fn draw(
+pub(super) fn draw(
     gpu: &mut Gpu,
     passes: &mut Passes,
     scene: &mut Scene,
@@ -147,7 +147,7 @@ fn draw(
 }
 
 /// A camera at `position` looking straight down.
-fn look_down(scene: &mut Scene, position: Vec3) {
+pub(super) fn look_down(scene: &mut Scene, position: Vec3) {
     scene.camera.position = position;
     scene.camera.rotation = Quat::from_rotation_x(-FRAC_PI_2);
 }
@@ -161,7 +161,7 @@ fn look_along(scene: &mut Scene, position: Vec3, along: Vec3, pitch: f32) {
 }
 
 /// Sets the in-game time to noon and checks the sun is up.
-fn noon(scene: &mut Scene) {
+pub(super) fn noon(scene: &mut Scene) {
     scene.time = TimeOfDay {
         day: 0,
         fraction: 0.5,

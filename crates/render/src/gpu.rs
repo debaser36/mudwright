@@ -192,17 +192,24 @@ impl Drop for Gpu {
     }
 }
 
-/// Render's minimum limits: wgpu's defaults, which the reference GPU (ENG-GOAL, a GTX 1650)
+/// Render's minimum limits: wgpu's defaults, with room for the terrain's three binding arrays
+/// of layer textures (ADR-0036), all of which the reference GPU (ENG-GOAL, a GTX 1650)
 /// exceeds. Tests request these rather than the device's, so they fail here wherever the
 /// reference card would.
 pub(crate) fn minimum_limits() -> wgpu::Limits {
-    wgpu::Limits::default()
+    wgpu::Limits {
+        max_binding_array_elements_per_shader_stage: crate::terrain::LAYER_BINDINGS,
+        ..wgpu::Limits::default()
+    }
 }
 
-/// Render's minimum features: block-compressed textures (ENG-REN, Asset kinds), which the
-/// reference GPU has.
+/// Render's minimum features: block-compressed textures (ENG-REN, Asset kinds), and texture
+/// binding arrays indexed per pixel, which terrain shading reads its layers through
+/// (ADR-0036); the reference GPU has all of them.
 pub(crate) fn minimum_features() -> wgpu::Features {
     wgpu::Features::TEXTURE_COMPRESSION_BC
+        | wgpu::Features::TEXTURE_BINDING_ARRAY
+        | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
 }
 
 /// The features per-pass GPU times need: timestamps between passes (ENG-REN, GPU budget).

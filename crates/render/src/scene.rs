@@ -362,6 +362,10 @@ pub struct Scene {
     /// The region's terrain, which every pass draws (see [`crate::terrain`]); render uploads it
     /// whole in the first frame that draws it, and again when another replaces it.
     pub terrain: Option<Arc<mudwright_terrain::Terrain>>,
+    /// The textures the terrain's layers and its color map shade with.
+    pub terrain_textures: crate::terrain::TerrainTextures,
+    /// What the terrain's opaque shading shows: its lit surface, or a debug view.
+    pub terrain_view: crate::terrain::TerrainView,
     /// Whether the engine is in Edit (ENG-LOOP), where a reflection probe is captured again
     /// when anything in its volume changes (ENG-REN-058).
     pub edit_mode: bool,
@@ -412,6 +416,8 @@ impl Scene {
             frame_seconds: 0.0,
             simulated_seconds: 0.0,
             terrain: None,
+            terrain_textures: crate::terrain::TerrainTextures::default(),
+            terrain_view: crate::terrain::TerrainView::default(),
             edit_mode: false,
             wind_seconds: 0.0,
             frame: FrameInputs::default(),

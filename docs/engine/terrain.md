@@ -3,7 +3,7 @@ id: ENG-TER
 title: Terrain
 status: review
 summary: The height grid of ADR-0010: source format, grid spacing, cooking, holes, material layers, drawing and level of detail, ground cover, collision, memory, budgets, hot reload, and failures.
-depends: [ENG-GOAL, ENG-ARCH, ENG-LOOP, ENG-ASSET, ENG-WORLD, ENG-REN, ENG-PHYS, ADR-0004, ADR-0007, ADR-0008, ADR-0010, ADR-0019, ADR-0020]
+depends: [ENG-GOAL, ENG-ARCH, ENG-LOOP, ENG-ASSET, ENG-WORLD, ENG-REN, ENG-PHYS, ADR-0004, ADR-0007, ADR-0008, ADR-0010, ADR-0019, ADR-0020, ADR-0036]
 ---
 
 # Terrain
@@ -120,7 +120,7 @@ The terrain source sets the **weight resolution**: full, half, or quarter of the
 
 The cooker keeps the four strongest weights at each point and renormalizes them, so at most four layers blend at any point, and the shading cost per pixel is fixed whatever the number of layers. A layer that loses at a point is not drawn there. Between equal weights, the lower layer index wins. A point whose weights are all zero, and every point of a terrain without weight images, is layer 0 alone. A slot of the four that has no weight holds the index of the point's strongest layer, so points that shade alike hold the same data.
 
-A layer names the textures of the standard material (base color, normal, and a combined occlusion, roughness, and metallic texture; ENG-REN, Materials) and a tiling size in meters. Layer textures stream their mip levels like any other texture (ADR-0007). A weight point is stored in 5 bytes: four 4-bit layer indices and three 8-bit weights, the fourth being the rest to 1.
+A layer names the textures of the standard material (base color, normal, and a combined occlusion, roughness, and metallic texture; ENG-REN, Materials) and a tiling size in meters. Layer textures stream their mip levels like any other texture (ADR-0007), and terrain shading reads them through texture binding arrays (ADR-0036). A weight point is stored in 5 bytes: four 4-bit layer indices and three 8-bit weights, the fourth being the rest to 1.
 
 ### Holes
 

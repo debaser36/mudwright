@@ -859,7 +859,7 @@ impl OpaquePass {
 
     /// Follows the scene's terrain and writes the frame's terrain blocks, in the Uploads pass.
     pub(crate) fn sync_terrain(&mut self, gpu: &mut Gpu, scene: &Scene, prepared: &Prepared) {
-        self.terrain.sync(gpu, scene, prepared);
+        self.terrain.sync(gpu, scene, prepared, &self.maps);
     }
 
     /// The terrain's pipelines and GPU data, which the shadow pass draws the cascades with.

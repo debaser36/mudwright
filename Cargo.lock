@@ -697,6 +697,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mudwright-terrain"
+version = "0.1.0"
+dependencies = [
+ "mudwright-core",
+ "png",
+ "toml",
+]
+
+[[package]]
 name = "mudwright-world"
 version = "0.1.0"
 dependencies = [

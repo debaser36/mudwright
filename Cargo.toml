@@ -22,6 +22,7 @@ mudwright-render = { path = "crates/render" }
 mudwright-physics = { path = "crates/physics" }
 mudwright-gltf = { path = "crates/gltf" }
 mudwright-navigation = { path = "crates/navigation" }
+mudwright-terrain = { path = "crates/terrain" }
 glam = "=0.34.1"
 # Pinned exactly, and upgraded only on purpose (ADR-0019). The parallel feature stays off:
 # the solver runs on the main thread (ENG-PHYS, Determinism and saves).

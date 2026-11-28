@@ -1,0 +1,392 @@
+//! The cooked terrain: plain data, its byte form, and the lookups that need no other crate
+//! (ENG-TER, Cooked form and memory).
+
+use crate::source::{
+    BLOCK_CELLS, Cover, Layer, MAX_COVER_KINDS, MAX_LAYERS, MAX_SAMPLES, WeightResolution,
+};
+
+/// The cooked format's version; the kind's cook version moves with it.
+pub const FORMAT_VERSION: u32 = 1;
+const MAGIC: [u8; 4] = *b"MWTR";
+
+/// One weight point in 5 bytes: four 4-bit layer indices and three 8-bit weights, the fourth
+/// weight being the rest to 1 (ENG-TER, Material layers). Slot 0 holds the strongest layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WeightPoint(pub [u8; 5]);
+
+impl WeightPoint {
+    /// A point from four layer indices below 16 and the first three weights.
+    pub fn new(layers: [u8; 4], weights: [u8; 3]) -> Self {
+        let l = u16::from(layers[0] & 15)
+            | u16::from(layers[1] & 15) << 4
+            | u16::from(layers[2] & 15) << 8
+            | u16::from(layers[3] & 15) << 12;
+        let l = l.to_le_bytes();
+        Self([l[0], l[1], weights[0], weights[1], weights[2]])
+    }
+
+    /// The four layer indices, strongest first.
+    pub fn layers(self) -> [u8; 4] {
+        let l = u16::from_le_bytes([self.0[0], self.0[1]]);
+        [
+            (l & 15) as u8,
+            (l >> 4 & 15) as u8,
+            (l >> 8 & 15) as u8,
+            (l >> 12) as u8,
+        ]
+    }
+
+    /// The four weights as stored, in units of 1/255, summing to 255.
+    pub fn raw_weights(self) -> [u8; 4] {
+        let [_, _, a, b, c] = self.0;
+        [a, b, c, 255 - a.saturating_add(b).saturating_add(c)]
+    }
+
+    /// The four weights, summing to 1.
+    pub fn weights(self) -> [f32; 4] {
+        self.raw_weights().map(|w| f32::from(w) / 255.0)
+    }
+}
+
+/// A cooked terrain (ENG-TER, Cooked form and memory).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Terrain {
+    /// The samples along +X.
+    pub width: u32,
+    /// The samples along +Z.
+    pub depth: u32,
+    /// The distance between neighboring samples, in meters.
+    pub spacing: f32,
+    /// The region-space X and Z of sample (0, 0).
+    pub origin: [f32; 2],
+    /// The heights of stored value 0 and 65,535, in meters.
+    pub height_range: (f32, f32),
+    /// The heights as stored, row by row from Z = 0.
+    pub heights: Vec<u16>,
+    /// One bit per cell, row by row, lowest bit first, set for a hole; empty without holes.
+    pub holes: Vec<u8>,
+    /// How many weight points the terrain has per cell.
+    pub weight_resolution: WeightResolution,
+    /// The weight points, row by row; empty without weight images, where all is layer 0.
+    pub weights: Vec<WeightPoint>,
+    /// The strongest layer at each weight point; empty exactly when `weights` is.
+    pub strongest: Vec<u8>,
+    /// The layers: entry n is layer n.
+    pub layers: Vec<Layer>,
+    /// The distance in meters beyond which terrain shades from the color map alone.
+    pub far_shading_distance: f32,
+    /// The distance in meters within which ground cover grows.
+    pub cover_distance: f32,
+}
+
+/// Whether a grid side of `samples` samples follows the grid rules: a multiple of 32 cells
+/// plus one sample, at most 8,001 samples (ENG-TER-003).
+pub fn valid_side(samples: u32) -> bool {
+    (BLOCK_CELLS + 1..=MAX_SAMPLES).contains(&samples) && (samples - 1).is_multiple_of(BLOCK_CELLS)
+}
+
+impl Terrain {
+    /// The cells along +X.
+    pub fn cells_x(&self) -> u32 {
+        self.width - 1
+    }
+
+    /// The cells along +Z.
+    pub fn cells_z(&self) -> u32 {
+        self.depth - 1
+    }
+
+    /// The weight points along X and Z.
+    pub fn weight_points(&self) -> (u32, u32) {
+        (
+            self.weight_resolution.points(self.cells_x()),
+            self.weight_resolution.points(self.cells_z()),
+        )
+    }
+
+    /// The region-space X and Z of a sample.
+    pub fn sample_position(&self, sx: u32, sz: u32) -> [f32; 2] {
+        [
+            self.origin[0] + sx as f32 * self.spacing,
+            self.origin[1] + sz as f32 * self.spacing,
+        ]
+    }
+
+    /// The height of a sample in meters, or `None` outside the grid.
+    pub fn sample_height(&self, sx: u32, sz: u32) -> Option<f32> {
+        if sx >= self.width || sz >= self.depth {
+            return None;
+        }
+        let v = f64::from(
+            *self
+                .heights
+                .get(sz as usize * self.width as usize + sx as usize)?,
+        );
+        let (lo, hi) = (
+            f64::from(self.height_range.0),
+            f64::from(self.height_range.1),
+        );
+        Some((lo + v / 65535.0 * (hi - lo)) as f32)
+    }
+
+    /// Whether a cell is a hole; a cell beyond the grid is not.
+    pub fn is_hole(&self, cx: u32, cz: u32) -> bool {
+        if cx >= self.cells_x() || cz >= self.cells_z() {
+            return false;
+        }
+        let bit = cz as usize * self.cells_x() as usize + cx as usize;
+        self.holes
+            .get(bit / 8)
+            .is_some_and(|b| b >> (bit % 8) & 1 == 1)
+    }
+
+    /// The weight point at a position of the weight grid; without weight images, layer 0 alone.
+    pub fn weight_point(&self, px: u32, pz: u32) -> Option<WeightPoint> {
+        let (nx, nz) = self.weight_points();
+        if px >= nx || pz >= nz {
+            return None;
+        }
+        if self.weights.is_empty() {
+            return Some(WeightPoint::new([0; 4], [255, 0, 0]));
+        }
+        self.weights
+            .get(pz as usize * nx as usize + px as usize)
+            .copied()
+    }
+
+    /// The strongest layer at the weight point nearest a region-space position, which is what a
+    /// query hit names (ENG-TER-017); `None` beyond the grid's extent.
+    pub fn strongest_layer_at(&self, x: f32, z: f32) -> Option<u8> {
+        let step = f64::from(self.spacing) * f64::from(self.weight_resolution.divisor());
+        let nearest = |p: f32, origin: f32, points: u32| -> Option<u32> {
+            let i = ((f64::from(p) - f64::from(origin)) / step + 0.5).floor();
+            (i >= 0.0 && i < f64::from(points)).then_some(i as u32)
+        };
+        let (nx, nz) = self.weight_points();
+        let (px, pz) = (
+            nearest(x, self.origin[0], nx)?,
+            nearest(z, self.origin[1], nz)?,
+        );
+        if self.strongest.is_empty() {
+            return Some(0);
+        }
+        self.strongest
+            .get(pz as usize * nx as usize + px as usize)
+            .copied()
+    }
+
+    /// The cooked bytes: the asset's one base part.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.heights.len() * 2 + self.holes.len() + 1024);
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        for v in [self.width, self.depth] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [
+            self.spacing,
+            self.origin[0],
+            self.origin[1],
+            self.height_range.0,
+            self.height_range.1,
+            self.far_shading_distance,
+            self.cover_distance,
+        ] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.push(match self.weight_resolution {
+            WeightResolution::Full => 0,
+            WeightResolution::Half => 1,
+            WeightResolution::Quarter => 2,
+        });
+        out.push(u8::from(!self.holes.is_empty()));
+        out.push(u8::from(!self.weights.is_empty()));
+        out.push(self.layers.len() as u8);
+        for layer in &self.layers {
+            for s in [&layer.base_color, &layer.normal, &layer.orm] {
+                put_text(&mut out, s);
+            }
+            out.extend_from_slice(&layer.tiling.to_le_bytes());
+            out.push(u8::from(layer.surface.is_some()));
+            put_text(&mut out, layer.surface.as_deref().unwrap_or(""));
+            out.push(layer.cover.len() as u8);
+            for c in &layer.cover {
+                put_text(&mut out, &c.mesh);
+                for v in [c.density, c.size.0, c.size.1, c.min_weight] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+        for h in &self.heights {
+            out.extend_from_slice(&h.to_le_bytes());
+        }
+        out.extend_from_slice(&self.holes);
+        for w in &self.weights {
+            out.extend_from_slice(&w.0);
+        }
+        out.extend_from_slice(&self.strongest);
+        out
+    }
+
+    /// Reads cooked bytes. Fails, without panicking, on bytes that aren't a cooked terrain.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let mut r = Reader { bytes, at: 0 };
+        if r.take(4)? != MAGIC {
+            return Err("not a cooked terrain".into());
+        }
+        let version = r.u32()?;
+        if version != FORMAT_VERSION {
+            return Err(format!(
+                "cooked terrain format {version}, {FORMAT_VERSION} needed"
+            ));
+        }
+        let (width, depth) = (r.u32()?, r.u32()?);
+        if !valid_side(width) || !valid_side(depth) {
+            return Err(format!("a {width} × {depth} grid breaks the grid rules"));
+        }
+        let spacing = r.f32()?;
+        let origin = [r.f32()?, r.f32()?];
+        let height_range = (r.f32()?, r.f32()?);
+        let far_shading_distance = r.f32()?;
+        let cover_distance = r.f32()?;
+        let weight_resolution = match r.u8()? {
+            0 => WeightResolution::Full,
+            1 => WeightResolution::Half,
+            2 => WeightResolution::Quarter,
+            n => return Err(format!("weight resolution {n} doesn't exist")),
+        };
+        let (has_holes, has_weights) = (r.flag()?, r.flag()?);
+        let layer_count = usize::from(r.u8()?);
+        if layer_count == 0 || layer_count > MAX_LAYERS {
+            return Err(format!("{layer_count} layers"));
+        }
+        let mut layers = Vec::with_capacity(layer_count);
+        for _ in 0..layer_count {
+            let (base_color, normal, orm) = (r.text()?, r.text()?, r.text()?);
+            let tiling = r.f32()?;
+            let has_surface = r.flag()?;
+            let surface = r.text()?;
+            let cover_count = usize::from(r.u8()?);
+            if cover_count > MAX_COVER_KINDS {
+                return Err(format!("{cover_count} ground cover entries in a layer"));
+            }
+            let mut cover = Vec::with_capacity(cover_count);
+            for _ in 0..cover_count {
+                cover.push(Cover {
+                    mesh: r.text()?,
+                    density: r.f32()?,
+                    size: (r.f32()?, r.f32()?),
+                    min_weight: r.f32()?,
+                });
+            }
+            layers.push(Layer {
+                base_color,
+                normal,
+                orm,
+                tiling,
+                cover,
+                surface: has_surface.then_some(surface),
+            });
+        }
+        let (w, d) = (width as usize, depth as usize);
+        let heights = r
+            .take(w * d * 2)?
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        let holes = if has_holes {
+            r.take(((w - 1) * (d - 1)).div_ceil(8))?.to_vec()
+        } else {
+            Vec::new()
+        };
+        let mut terrain = Self {
+            width,
+            depth,
+            spacing,
+            origin,
+            height_range,
+            heights,
+            holes,
+            weight_resolution,
+            weights: Vec::new(),
+            strongest: Vec::new(),
+            layers,
+            far_shading_distance,
+            cover_distance,
+        };
+        if has_weights {
+            let (nx, nz) = terrain.weight_points();
+            let n = nx as usize * nz as usize;
+            terrain.weights = r
+                .take(n * 5)?
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .map(|c| WeightPoint(*c))
+                .collect();
+            terrain.strongest = r.take(n)?.to_vec();
+            let layers = layer_count as u8;
+            if terrain.strongest.iter().any(|&l| l >= layers)
+                || terrain
+                    .weights
+                    .iter()
+                    .any(|w| w.layers().iter().any(|&l| l >= layers))
+            {
+                return Err("a weight point names a layer that doesn't exist".into());
+            }
+        }
+        if r.at != bytes.len() {
+            return Err("bytes left after the terrain".into());
+        }
+        Ok(terrain)
+    }
+}
+
+fn put_text(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&(text.len().min(usize::from(u16::MAX)) as u16).to_le_bytes());
+    out.extend_from_slice(&text.as_bytes()[..text.len().min(usize::from(u16::MAX))]);
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let end = self.at.checked_add(n).filter(|&e| e <= self.bytes.len());
+        let end = end.ok_or("the cooked terrain is cut short")?;
+        let out = &self.bytes[self.at..end];
+        self.at = end;
+        Ok(out)
+    }
+
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn flag(&mut self) -> Result<bool, String> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            n => Err(format!("flag {n} isn't 0 or 1")),
+        }
+    }
+
+    fn u32(&mut self) -> Result<u32, String> {
+        let b = self.take(4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn f32(&mut self) -> Result<f32, String> {
+        self.u32().map(f32::from_bits)
+    }
+
+    fn text(&mut self) -> Result<String, String> {
+        let b = self.take(2)?;
+        let len = usize::from(u16::from_le_bytes([b[0], b[1]]));
+        String::from_utf8(self.take(len)?.to_vec()).map_err(|_| "text isn't UTF-8".to_owned())
+    }
+}

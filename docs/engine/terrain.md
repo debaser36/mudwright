@@ -90,11 +90,13 @@ A ground cover entry:
 
 The terrain source uses the extension `.terrain` and the data content text format, like an import rules file (ENG-ASSET, Import settings).
 
+Its keys are the field names above in lower case with underscores: `heightmap`, `height_range` and `origin` (lists of two numbers), `spacing`, `hole_mask`, `weight_images` (a list of paths), `weight_resolution` (`"full"`, `"half"`, or `"quarter"`), `far_shading_distance`, and `cover_distance`. Each layer is a `[[layer]]` table and each of its ground cover entries a `[[layer.cover]]` table, with `size` a list of the minimum and maximum. A key that isn't named here is invalid content. A logical path names an asset without its file extension, so an image's file is the logical path with `.png`: `terrain/mudwood/height` is the file `terrain/mudwood/height.png`.
+
 ### Grid and precision
 
 Each region's terrain source sets its own **grid spacing**, the distance between neighboring samples: from 0.5 m to 4 m, with a default of 1 m. A small, detailed region can use 0.5 m, and a wide wilderness can use 2 m to save memory.
 
-Each side of the grid has a multiple of 32 cells, plus one sample, so the grid divides evenly into the square blocks that level of detail uses (see Drawing and level of detail). A side has at most 8,001 samples, which at 1 m covers the whole 8 km of a region's bound (ADR-0004). The grid's extent and its height range must lie within the region's bound; the cooker rejects a terrain that breaks any of these rules.
+Each side of the grid has a multiple of 32 cells, plus one sample, so the grid divides evenly into the square blocks that level of detail uses (see Drawing and level of detail). A side has at most 8,001 samples, which at 1 m covers the whole 8 km of a region's bound (ADR-0004). The two sides need not be equal. The grid's extent and its height range must lie within the region's bound; the cooker rejects a terrain that breaks any of these rules.
 
 | Grid | Samples per side | Extent at 1 m | Extent at 2 m |
 | --- | --- | --- | --- |
@@ -116,7 +118,7 @@ The terrain source sets the **weight resolution**: full, half, or quarter of the
 | Half (default) | 4,001 | About 80 MB |
 | Quarter | 2,001 | About 20 MB |
 
-The cooker keeps the four strongest weights at each point and renormalizes them, so at most four layers blend at any point, and the shading cost per pixel is fixed whatever the number of layers. A layer that loses at a point is not drawn there. Between equal weights, the lower layer index wins. A point whose weights are all zero, and every point of a terrain without weight images, is layer 0 alone.
+The cooker keeps the four strongest weights at each point and renormalizes them, so at most four layers blend at any point, and the shading cost per pixel is fixed whatever the number of layers. A layer that loses at a point is not drawn there. Between equal weights, the lower layer index wins. A point whose weights are all zero, and every point of a terrain without weight images, is layer 0 alone. A slot of the four that has no weight holds the index of the point's strongest layer, so points that shade alike hold the same data.
 
 A layer names the textures of the standard material (base color, normal, and a combined occlusion, roughness, and metallic texture; ENG-REN, Materials) and a tiling size in meters. Layer textures stream their mip levels like any other texture (ADR-0007). A weight point is stored in 5 bytes: four 4-bit layer indices and three 8-bit weights, the fourth being the rest to 1.
 

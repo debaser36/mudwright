@@ -559,6 +559,8 @@ impl Passes {
             self.opaque.sync_terrain(gpu, scene, prepared);
             self.opaque
                 .record_skinning(gpu, &mut encoder, scene, prepared, shown);
+            self.opaque
+                .record_cover(gpu, &mut encoder, settings.draw_distance_scale());
             timer.mark(&mut encoder, GpuPass::Sky);
             let image = &targets.image.texture;
             self.sky

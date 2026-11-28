@@ -862,6 +862,12 @@ impl OpaquePass {
         self.terrain.sync(gpu, scene, prepared, &self.maps);
     }
 
+    /// Records ground cover's scatter, with the draw distance scale `scale` (ENG-TER, Ground
+    /// cover).
+    pub(crate) fn record_cover(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, scale: f32) {
+        self.terrain.record_cover(gpu, encoder, scale);
+    }
+
     /// The terrain's pipelines and GPU data, which the shadow pass draws the cascades with.
     pub(crate) fn terrain(&self) -> &TerrainPass {
         &self.terrain

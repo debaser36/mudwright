@@ -27,6 +27,9 @@
 //! names that isn't uploaded shows the checkerboard placeholder, as a material's does; a layer
 //! it names none for, and distant ground without a color map, shade as a neutral, rough
 //! dielectric.
+//!
+//! Ground cover's scatter, a compute pass after skinning, reads the terrain through the same
+//! bind group (see `cover`).
 
 use std::ops::Range;
 use std::sync::{Arc, Weak};
@@ -47,6 +50,9 @@ use crate::shadow::pass::{CASCADE_SIZE, cascade_matrix, caster_depth};
 
 #[cfg(test)]
 mod capture;
+mod cover;
+#[cfg(test)]
+mod cover_tests;
 #[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]
@@ -198,6 +204,8 @@ pub(crate) struct TerrainPass {
     /// The layer textures' sampler, which repeats, and the color map's, which clamps.
     samplers: [wgpu::Sampler; 2],
     defaults: Defaults,
+    /// Ground cover's scatter, which reads the terrain's bind group.
+    cover: cover::CoverScatter,
     prepass: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
@@ -467,15 +475,16 @@ impl TerrainPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        use wgpu::ShaderStages as S;
         let blocks = block_buffer(gpu, FIRST_BLOCKS);
         let device = gpu.device();
-        let both = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("terrain"),
             entries: &[
-                uniform_entry(0, both),
-                texture_entry(1, wgpu::ShaderStages::VERTEX),
-                texture_entry(2, wgpu::ShaderStages::FRAGMENT),
+                // Ground cover's scatter reads the grid, its heights, holes, and weights.
+                uniform_entry(0, S::VERTEX | S::FRAGMENT | S::COMPUTE),
+                texture_entry(1, S::VERTEX | S::COMPUTE),
+                texture_entry(2, S::FRAGMENT | S::COMPUTE),
                 layout_entry(
                     3,
                     wgpu::ShaderStages::VERTEX,
@@ -485,10 +494,11 @@ impl TerrainPass {
                         min_binding_size: None,
                     },
                 ),
-                texture_entry(4, wgpu::ShaderStages::FRAGMENT),
-                texture_entry(5, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(4, S::FRAGMENT | S::COMPUTE),
+                texture_entry(5, S::FRAGMENT | S::COMPUTE),
             ],
         });
+        let cover = cover::CoverScatter::new(device, &layout);
         let layer_layout = layer_layout(device);
         let samplers = samplers(device);
         let cascade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -557,6 +567,7 @@ impl TerrainPass {
             cascade_layout,
             samplers,
             defaults,
+            cover,
             prepass,
             shade,
             shadow,
@@ -597,6 +608,7 @@ impl TerrainPass {
                 gpu.release_texture(old.third);
             }
             self.terrain = next.as_ref().map(|t| upload(gpu, t));
+            self.cover.set_terrain(gpu, next.as_deref());
         }
         let Some(terrain) = &self.terrain else {
             return;
@@ -730,6 +742,14 @@ impl TerrainPass {
                 },
             ],
         })
+    }
+
+    /// Records ground cover's scatter around the camera, with the draw distance scale `scale`;
+    /// called after skinning and before the shadow pass.
+    pub(crate) fn record_cover(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, scale: f32) {
+        if let Some(group) = &self.bind_group {
+            self.cover.record(gpu, encoder, group, scale);
+        }
     }
 
     /// Appends the terrain's draw data to the opaque draw buffer's bytes, which lighting reads

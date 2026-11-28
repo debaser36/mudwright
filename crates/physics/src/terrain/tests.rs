@@ -8,7 +8,8 @@ use mudwright_terrain::testkit::{
     Files, fractal, gray8, gray16, painted, rgba8, shaped, source, weight_pngs, with_weights,
 };
 use mudwright_terrain::{
-    Lod, LodView, MESH_QUADS, Quadtree, Terrain, WeightResolution, mesh_indices,
+    Cover, Lod, LodView, MAX_INSTANCES, MESH_QUADS, Quadtree, Terrain, WeightResolution,
+    mesh_indices, scatter,
 };
 
 use super::{HeightMatrix, TerrainField};
@@ -359,4 +360,27 @@ fn a_maximum_size_terrain_expands_in_jobs_of_at_most_5_ms_and_one_constructor_ca
     // The one constructor job moves the matrix into the field without a second copy of it.
     let field = matrix.finish(&t).unwrap();
     assert_eq!(field.origin(), [-4000.0, -4000.0]);
+}
+
+// req: ENG-TER-016
+#[test]
+fn rays_down_through_100_scattered_grass_instances_all_hit_the_terrain_beneath_them() {
+    let mut t = shaped(129, 1.0, |c, r| fractal(c as f32, r as f32, 8.0));
+    t.layers[0].cover.push(Cover {
+        mesh: "t/grass".to_owned(),
+        density: 10.0,
+        size: (0.8, 1.2),
+        min_weight: 0.5,
+    });
+    let w = world_with(&t);
+    let eye = Vec3::new(0.0, t.ground_height(64.0, 64.0) + 1.7, 0.0);
+    let grass = scatter(&t, eye, 60.0, MAX_INSTANCES).instances;
+    assert!(grass.len() > 10_000);
+    let step = grass.len() / 100;
+    for g in grass.iter().step_by(step).take(100) {
+        let p = g.position;
+        let hit = down(&w, p.x, p.y + 2.0, p.z).expect("a hit");
+        assert_eq!(hit.owner, Owner::Terrain, "{g:?}");
+        assert!((hit.distance - 2.0).abs() < 0.01, "{g:?}: {}", hit.distance);
+    }
 }

@@ -148,7 +148,7 @@ The cooker stores each quadtree node's minimum and maximum height for culling. N
 
 ### Ground cover
 
-A terrain layer can name up to four kinds of **ground cover**: small meshes such as grass tufts, flowers, or pebbles, each with a density per square meter, a size range, and the minimum layer weight at which it grows. Ground cover is scattered on the GPU around the camera, from the layer weights, every frame. Nothing is stored or cooked, so dense grass across a whole region costs no memory beyond the ground cover's meshes.
+A terrain layer can name up to four kinds of **ground cover**: small meshes such as grass tufts, flowers, or pebbles, each with a density per square meter, a size range, and the minimum layer weight at which it grows. Ground cover is scattered on the GPU around the camera, from the layer weights, every frame. Nothing is stored or cooked, so dense grass across a whole region costs no memory beyond the ground cover's meshes and one frame's instances, a fixed buffer of about 6.4 MB at the cap whatever the region's size.
 
 - Placement is a function of position, the layer weights, and the cover distance, never of what happened in earlier frames: a tuft stays where it is as the camera moves and reappears in the same place when the camera returns.
 - Ground cover grows within a **cover distance** from the camera, set by the terrain source, and thins out toward its edge instead of ending in a line. The draw distance scale setting shortens it (ENG-REN, Graphics settings).

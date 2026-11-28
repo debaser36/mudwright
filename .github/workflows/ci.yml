@@ -23,7 +23,17 @@ jobs:
       # A failing step prints this many lines of its output (tools/quiet.sh); the default 60 cut
       # off the reason of a failed compile-fail test behind its first compiler lines.
       QUIET_LINES: 600
+      # The workspace's debug build, with the compile-fail test's second copy of every
+      # dependency, filled the runner's disk (it warned at 52 MB left, and a linker died with a
+      # bus error). Line tables keep backtraces readable at a fraction of full debug info.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
+      # The runner image's toolchains for other languages take about 25 GB this job doesn't use.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
       - name: Gate
@@ -32,6 +42,9 @@ jobs:
         run: nix develop --command just test-devices
       - name: No rapier, parry, or Recast type in the physics crate's public API, on the pinned nightly
         run: nix develop .#public-api --command tools/public-api.sh
+      - name: Disk space left
+        if: always()
+        run: df -h /
 
   windows:
     runs-on: windows-latest

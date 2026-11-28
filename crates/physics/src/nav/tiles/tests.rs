@@ -39,9 +39,20 @@ impl Rig {
 
     /// One frame's step 2: worker results, then the tiles, in Play's slice.
     fn frame(&mut self, w: &mut PhysicsWorld, invokers: &[Invoker], pending: &BTreeSet<TileCoord>) {
+        self.frame_in(w, invokers, pending, Some(NAV_SLICE));
+    }
+
+    /// One frame's step 2 in `slice`; with none, how many builds it submits depends only on the
+    /// workers, not on how fast the thread happens to run.
+    fn frame_in(
+        &mut self,
+        w: &mut PhysicsWorld,
+        invokers: &[Invoker],
+        pending: &BTreeSet<TileCoord>,
+        slice: Option<Duration>,
+    ) {
         self.pool.apply_results(&mut (), || true);
-        self.nav
-            .update(w, invokers, pending, &mut self.pool, Some(NAV_SLICE));
+        self.nav.update(w, invokers, pending, &mut self.pool, slice);
     }
 
     /// Runs frames until `done` holds after one, waiting for a build between frames rather
@@ -133,7 +144,8 @@ fn the_tiles_nearest_an_invoker_build_first_and_one_fewer_job_than_workers_runs(
     ground(&mut w, "valley");
     let mut rig = Rig::new();
     let invokers = [near(CENTER, 20.0)];
-    rig.frame(&mut w, &invokers, &BTreeSet::new());
+    // Without the slice: a slow first tile input would otherwise use it up and leave one job.
+    rig.frame_in(&mut w, &invokers, &BTreeSet::new(), None);
     assert_eq!(rig.nav.building(), 2, "3 workers run 2 tile jobs");
     // Both finish before the next frame submits more.
     rig.pool.wait_for_results(2);

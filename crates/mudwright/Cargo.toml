@@ -21,6 +21,7 @@ log.workspace = true
 
 [dev-dependencies]
 mudwright-physics.workspace = true
+mudwright-terrain = { workspace = true, features = ["testkit"] }
 
 [lints]
 workspace = true

@@ -59,12 +59,23 @@ fn test_kind(name: &str, placeholder: bool) -> AssetKind {
     }
 }
 
+/// The test texture and collision kinds, with the world layer's terrain kind.
 pub(crate) fn asset_kinds() -> AssetKinds {
     let mut kinds = AssetKinds::new();
     for (name, placeholder) in [("texture", true), ("collision", false)] {
         kinds.register(test_kind(name, placeholder));
     }
+    kinds.register(crate::terrain::terrain_kind());
     kinds
+}
+
+/// A cooked flat test terrain of `samples` per side at 1 m spacing, as the asset `name`.
+pub(crate) fn terrain_asset(name: &str, samples: u32) -> CookedAsset {
+    let terrain = mudwright_terrain::testkit::shaped(samples, 1.0, |_, _| 0.0);
+    CookedAsset {
+        parts: vec![terrain.to_bytes()],
+        ..cooked(name, crate::terrain::TERRAIN_KIND)
+    }
 }
 
 /// Render's texture, mesh, and material kinds, with the test collision kind.
@@ -74,6 +85,7 @@ pub(crate) fn render_kinds() -> AssetKinds {
     kinds.register(mudwright_render::mesh_kind());
     kinds.register(mudwright_render::material_kind());
     kinds.register(test_kind("collision", false));
+    kinds.register(crate::terrain::terrain_kind());
     kinds
 }
 
@@ -82,6 +94,7 @@ pub(crate) fn physics_kinds() -> AssetKinds {
     let mut kinds = AssetKinds::new();
     kinds.register(test_kind("texture", true));
     kinds.register(mudwright_physics::collision_kind());
+    kinds.register(crate::terrain::terrain_kind());
     kinds
 }
 
@@ -157,6 +170,21 @@ impl Fixture {
     /// As [`Self::rendered`], with cooked assets that replace or join the fixture's own.
     pub(crate) fn rendered_with(places: &str, extra: Vec<CookedAsset>) -> Self {
         Self::build(places, |_| {}, &LogicRegistry::new(), Some(extra))
+    }
+
+    /// A fixture as [`Self::new`], whose package also holds `extra`.
+    pub(crate) fn with_assets(places: &str, extra: Vec<CookedAsset>) -> Self {
+        Self::build_with(
+            places,
+            |_| {},
+            &LogicRegistry::new(),
+            Setup {
+                extra,
+                rendered: false,
+                physical: false,
+                source: &NoBounds,
+            },
+        )
     }
 
     /// A fixture as [`Self::new_full`]; with `extra`, as [`Self::rendered_with`].
@@ -351,8 +379,9 @@ impl Fixture {
     }
 }
 
-/// Validates test content in the regions `vale` and `cave`, with its definitions. Text after
-/// a line `#!dlg`, a TOML comment, is a dialogue file of its own.
+/// Validates test content in the regions `vale` and `cave`, with its definitions; content
+/// with region entries of its own replaces those two. Text after a line `#!dlg`, a TOML
+/// comment, is a dialogue file of its own.
 pub(crate) fn validate_content(
     world: &World,
     places: &str,
@@ -378,10 +407,13 @@ pub(crate) fn validate_with(
     register_world_kinds(&mut kinds, source);
     let entity_kinds = crate::define::EntityKinds::new(crate::define::ComponentTypes::of(world));
     entity_kinds.register(&mut kinds);
-    let mut files = vec![(
-        "r.toml".to_owned(),
-        "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
-    )];
+    let mut files = Vec::new();
+    if !places.contains("[[region]]") {
+        files.push((
+            "r.toml".to_owned(),
+            "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
+        ));
+    }
     match places.split_once("\n#!dlg\n") {
         Some((toml, dlg)) => {
             files.push(("p.toml".to_owned(), toml.to_owned()));

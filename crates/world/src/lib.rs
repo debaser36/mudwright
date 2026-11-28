@@ -37,6 +37,7 @@ pub mod sim;
 pub mod slots;
 pub mod state;
 pub mod stream;
+pub mod terrain;
 #[cfg(test)]
 mod testkit;
 pub mod timeskip;
@@ -142,6 +143,7 @@ pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, StoredExtra,
     Streaming, register_components,
 };
+pub use terrain::{TERRAIN_EXTENSION, TERRAIN_KIND, TerrainStage, terrain_kind};
 pub use ui_commands::{
     EquipCheck, TransferCheck, TransferRequest, drop_stack, equip_stack, move_stack, pickup,
     unequip_stack, use_stack,

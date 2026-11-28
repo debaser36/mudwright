@@ -122,6 +122,9 @@ pub struct AreaTable {
     pub sim: std::sync::Arc<crate::sim::SimTable>,
     /// The region's view distance (ENG-WORLD, Beyond the loaded areas).
     pub view_distance: f32,
+    /// The region's terrain asset, from its region entry, or `None` for a region without
+    /// terrain (ENG-WORLD, Terrain).
+    pub terrain: Option<String>,
     /// The region's route graph, in memory with the table while the region is active
     /// (ENG-PHYS, Route graph); `None` for a table cooked with straight routes.
     pub route_graph: Option<std::sync::Arc<mudwright_physics::RouteGraph>>,
@@ -272,6 +275,13 @@ fn volume_collision(fields: &Value, source: &dyn BoundsSource) -> Vec<String> {
     out
 }
 
+/// The region entry `region` among validated entries.
+fn region_entry<'a>(all: &[&'a Checked], region: &str) -> Option<&'a mudwright_content::Entry> {
+    all.iter()
+        .find(|c| c.entry.kind == crate::place::REGION_KIND && c.entry.id == region)
+        .map(|c| &c.entry)
+}
+
 /// The area tables of every region, from validated place entries, with the default clock
 /// and straight routes for the routines.
 pub fn area_tables<'a>(
@@ -375,12 +385,14 @@ fn area_tables_plain<'a>(
                 named: named.clone(),
                 sim: std::sync::Arc::default(),
                 route_graph: None,
-                view_distance: all
-                    .iter()
-                    .find(|c| c.entry.kind == crate::place::REGION_KIND && c.entry.id == region)
-                    .map_or(crate::place::DEFAULT_VIEW_DISTANCE, |c| {
-                        crate::place::view_distance(&c.entry)
-                    }),
+                view_distance: region_entry(&all, region).map_or(
+                    crate::place::DEFAULT_VIEW_DISTANCE,
+                    crate::place::view_distance,
+                ),
+                terrain: region_entry(&all, region)
+                    .and_then(|e| e.fields.get("terrain"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             });
         for (name, item) in entity_items(c) {
             let carrier = crate::ids::placed_id(&e.id, name);

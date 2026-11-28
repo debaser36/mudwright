@@ -12,6 +12,7 @@ layer = 3
 [dev-dependencies]
 png.workspace = true
 trybuild.workspace = true
+mudwright-terrain = { workspace = true, features = ["testkit"] }
 
 [dependencies]
 mudwright-assets.workspace = true
@@ -24,6 +25,7 @@ ruzstd.workspace = true
 mudwright-platform.workspace = true
 mudwright-render.workspace = true
 mudwright-physics.workspace = true
+mudwright-terrain.workspace = true
 
 [lints]
 workspace = true

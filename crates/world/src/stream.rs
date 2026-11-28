@@ -383,6 +383,8 @@ pub struct Streaming {
     /// The last NPC the rolling check derived.
     rolling_cursor: u64,
     derivations: u64,
+    /// The active region's terrain (ENG-WORLD, Terrain).
+    terrain: crate::terrain::RegionTerrain,
 }
 
 /// Most derivations the rolling check runs per tick.
@@ -433,6 +435,7 @@ impl Streaming {
             in_plan: std::cell::Cell::new(false),
             rolling_cursor: 0,
             derivations: 0,
+            terrain: crate::terrain::RegionTerrain::default(),
         }
     }
 
@@ -760,6 +763,13 @@ impl Streaming {
                 _ => {}
             }
         }
+        // The region's terrain loads whole with the region and stays until it unloads.
+        if let Some(failure) =
+            self.terrain
+                .request(&self.table.region, self.table.terrain.as_deref(), assets)
+        {
+            self.load_failures.push(failure);
+        }
         // Then releases.
         for info in &infos {
             let active = self.active.contains(&info.id);
@@ -875,8 +885,10 @@ impl Streaming {
         area
     }
 
-    /// Raises the groups of the areas the player waits for, as entering Hold does.
+    /// Raises the groups of the areas the player waits for, and the terrain, as entering Hold
+    /// does.
     pub fn raise_required(&mut self, assets: &mut Assets) {
+        self.terrain.raise(assets);
         for info in self.table.areas.values() {
             if self.relation(info, self.focus) == Relation::Required
                 && let Some(group) = self.areas.get(&info.id).and_then(|a| a.group.as_ref())
@@ -886,8 +898,8 @@ impl Streaming {
         }
     }
 
-    /// Whether every required area is loaded: the surroundings the player needs, terrain
-    /// aside (ENG-WORLD, Surroundings the player needs).
+    /// Whether every required area and the region's terrain are loaded: the surroundings the
+    /// player needs (ENG-WORLD, Surroundings the player needs).
     pub fn surroundings_loaded(&self) -> bool {
         self.surroundings_loaded_at(self.focus)
     }
@@ -895,10 +907,24 @@ impl Streaming {
     /// The same, measured from where the focus is now: the Hold check runs every tick and
     /// doesn't wait for the next load-set update (ENG-WORLD, Surroundings the player needs).
     pub fn surroundings_loaded_at(&self, focus: Vec3) -> bool {
-        self.table.areas.values().all(|info| {
-            self.relation(info, focus) != Relation::Required
-                || self.stage(&info.id) == Some(AreaStage::Loaded)
-        })
+        let terrain = self.table.terrain.is_none()
+            || self.terrain_stage() == Some(crate::terrain::TerrainStage::Loaded);
+        terrain
+            && self.table.areas.values().all(|info| {
+                self.relation(info, focus) != Relation::Required
+                    || self.stage(&info.id) == Some(AreaStage::Loaded)
+            })
+    }
+
+    /// The region's terrain stage, or `None` before the first load-set update requests it and
+    /// for a region without terrain.
+    pub fn terrain_stage(&self) -> Option<crate::terrain::TerrainStage> {
+        self.terrain.held().map(|(_, stage)| stage)
+    }
+
+    /// The region's terrain asset while it is held.
+    pub fn terrain_asset(&self) -> Option<mudwright_assets::AssetId> {
+        self.terrain.held().map(|(id, _)| id)
     }
 
     /// Load failures since the last call: required areas whose data or no-placeholder asset
@@ -910,6 +936,12 @@ impl Streaming {
     /// Step 2's work: finished groups start spawning, and spawning and unloading run within
     /// the slice. One entity with its descendants is the smallest unit.
     pub fn step(&mut self, world: &mut World, assets: &Assets, slice: Slice) {
+        if let Some(failure) =
+            self.terrain
+                .step(&self.table.region, self.table.terrain.as_deref(), assets)
+        {
+            self.load_failures.push(failure);
+        }
         self.step_areas(world, assets, slice);
         // The stored records follow what this step stored and spawned.
         crate::state::refresh_stored(self);
@@ -1407,6 +1439,7 @@ impl Streaming {
         self.store_far_region_entities(world);
         self.step(world, assets, Slice::Unlimited);
         self.focus = focus;
+        self.terrain.release();
     }
 
     /// Makes another region active, after [`Streaming::unload_region`]: its area table and
@@ -1416,6 +1449,7 @@ impl Streaming {
         self.cache.get_mut().placed = None;
         self.table = table;
         self.active = active;
+        self.terrain.reset();
         self.note_named();
     }
 

@@ -25,9 +25,10 @@ pub struct Regions {
     prefetch: Option<Prefetch>,
 }
 
-/// The assets of the areas required at a position of a region, ignoring conditions.
-fn required_assets(table: &AreaTable, at: Vec3) -> Vec<AssetRef> {
-    let mut paths = BTreeSet::new();
+/// The far side of a transition point: the region's terrain and the assets of the areas
+/// required at a position of it, ignoring conditions.
+fn far_side(table: &AreaTable, at: Vec3) -> Vec<AssetRef> {
+    let mut paths: BTreeSet<String> = table.terrain.iter().cloned().collect();
     for a in table.areas.values() {
         if a.relation(at, true) == Relation::Required {
             paths.extend(a.assets.iter().cloned());
@@ -106,7 +107,7 @@ impl Regions {
                 let list = self
                     .tables
                     .get(&n.region)
-                    .map(|t| required_assets(t, n.target_position))
+                    .map(|t| far_side(t, n.target_position))
                     .unwrap_or_default();
                 // The new group is requested before the old one drops.
                 let group = LoadGroup::request(assets, &list, Priority::Background);

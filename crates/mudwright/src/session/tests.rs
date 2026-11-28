@@ -11,7 +11,8 @@ use mudwright_assets::{
 use mudwright_content::{Checked, KindRegistry, LogicRegistry, validate};
 use mudwright_platform::{ActionRegistry, InputMapper};
 use mudwright_world::{
-    AreaStage, BoundsSource, NoBounds, area_tables, register_components, register_world_kinds,
+    AreaStage, BoundsSource, NoBounds, TerrainStage, area_tables, register_components,
+    register_world_kinds,
 };
 
 use super::*;
@@ -59,8 +60,12 @@ fn asset_kinds() -> AssetKinds {
             adds_to: None,
         });
     }
+    kinds.register(mudwright_world::terrain_kind());
     kinds
 }
+
+/// The terrain test content names: a flat cooked terrain of 33 samples per side.
+const TERRAIN: &str = "terrain/cave";
 
 const ASSETS: [(&str, &str); 4] = [
     ("tex/a", "texture"),
@@ -254,6 +259,16 @@ impl Harness {
                 file_level: true,
             })
             .collect();
+        let mut list = list;
+        list.push(CookedAsset {
+            id: AssetId::of(TERRAIN),
+            name: TERRAIN.to_owned(),
+            kind: KindId::of(mudwright_world::TERRAIN_KIND),
+            parts: vec![mudwright_terrain::testkit::shaped(33, 1.0, |_, _| 0.0).to_bytes()],
+            dependencies: Vec::new(),
+            sub_assets: Vec::new(),
+            file_level: true,
+        });
         write_package(&path, &list).unwrap();
         for name in corrupt {
             use std::io::{Seek, SeekFrom, Write};
@@ -301,13 +316,14 @@ impl Harness {
             mudwright_world::EntityKinds::new(mudwright_world::ComponentTypes::of(&world));
         entity_kinds.set_player("hero");
         entity_kinds.register(&mut kinds);
-        let files = vec![
-            (
+        // Content with region entries of its own replaces the two default regions.
+        let mut files = vec![("p.toml".to_owned(), places.to_owned())];
+        if !places.contains("[[region]]") {
+            files.push((
                 "r.toml".to_owned(),
                 "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n".to_owned(),
-            ),
-            ("p.toml".to_owned(), places.to_owned()),
-        ];
+            ));
+        }
         let v = validate(&files, &kinds, &LogicRegistry::new());
         assert!(allow_errors || v.errors.is_empty(), "{:?}", v.errors);
         let tables = area_tables(v.entries.values(), &*bounds);
@@ -1007,6 +1023,74 @@ fn crossing_a_transition_point_holds_in_hold_not_loading() {
     let s = h.session.borrow();
     assert_eq!(s.regions().unwrap().region(), "cave");
     assert_eq!(s.focus_position(), Vec3::new(1000.0, 0.0, 0.0));
+}
+
+/// Home in `vale` with a gate to the hall in `cave`, whose region has the test terrain and
+/// whose hall needs no assets.
+fn terrain_crossing() -> String {
+    format!(
+        "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\nterrain = \"{TERRAIN}\"\n\n{}[[place]]\nid = \"hall\"\nregion = \"cave\"\nentities = [{{ id = \"entry\", position = [1000, 0, 0] }}]\n",
+        place(
+            "home",
+            0.0,
+            "",
+            "tex/a",
+            "{ id = \"gate\", position = [500, 0, 0], transition = { region = \"cave\", target = \"hall#entry\" } }",
+        )
+    )
+}
+
+// req: ENG-WORLD-016
+#[test]
+fn hold_after_a_crossing_lasts_until_the_terrain_is_loaded() {
+    let mut h = Harness::new(&terrain_crossing(), 0.0, &[], &[]);
+    h.new_game();
+    h.session
+        .borrow_mut()
+        .assets
+        .set_read_delay(Duration::from_millis(300));
+    let hold = h.session.borrow_mut().cross("home#gate").expect("Hold");
+    h.runner.request(hold);
+    let mut held_with_hall_loaded = false;
+    for _ in 0..1000 {
+        h.frame();
+        let s = h.session.borrow();
+        let terrain = s.regions().unwrap().streaming().terrain_stage();
+        if h.state() == StateId::PLAY {
+            assert_eq!(terrain, Some(TerrainStage::Loaded), "Hold ended first");
+            break;
+        }
+        assert_eq!(h.state(), StateId::HOLD);
+        if s.regions().unwrap().streaming().stage("hall") == Some(AreaStage::Loaded) {
+            held_with_hall_loaded = true;
+        }
+        drop(s);
+        if h.session.borrow().pool.pending() > 0 {
+            h.session.borrow_mut().pool.wait_for_results(1);
+        }
+    }
+    assert_eq!(h.state(), StateId::PLAY);
+    assert!(
+        held_with_hall_loaded,
+        "every area was ready while the terrain loaded"
+    );
+}
+
+// req: ENG-WORLD-033
+#[test]
+fn crossing_into_a_region_whose_terrain_is_corrupted_ends_in_main_menu() {
+    let mut h = Harness::new(&terrain_crossing(), 0.0, &[], &[TERRAIN]);
+    h.new_game();
+    let hold = h.session.borrow_mut().cross("home#gate").expect("Hold");
+    h.runner.request(hold);
+    h.until(StateId::MAIN_MENU, 500);
+    let shown = h.shown.borrow().clone().unwrap_or_default();
+    assert!(shown.contains(TERRAIN), "the error names the file: {shown}");
+    // The process keeps running: frames go on in Main menu.
+    for _ in 0..5 {
+        h.frame();
+    }
+    assert_eq!(h.state(), StateId::MAIN_MENU);
 }
 
 // req: ENG-LOOP-032

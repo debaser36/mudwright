@@ -594,6 +594,7 @@ dependencies = [
  "mudwright-physics",
  "mudwright-platform",
  "mudwright-render",
+ "mudwright-terrain",
  "mudwright-world",
 ]
 
@@ -719,6 +720,7 @@ dependencies = [
  "mudwright-physics",
  "mudwright-platform",
  "mudwright-render",
+ "mudwright-terrain",
  "png",
  "ruzstd",
  "trybuild",

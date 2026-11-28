@@ -1,12 +1,14 @@
-//! The terrain drawn on the GPU: hole cells, gaps between levels of detail, the drawn surface
-//! against the collision surface, lighting, and decals.
+//! The terrain drawn on the GPU: hole cells, gaps between levels of detail, vertices moving
+//! between frames, blocks beyond the view distance, the drawn surface against the collision
+//! surface, lighting, and decals.
 
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::{Arc, OnceLock};
 
 use mudwright_core::math::{Affine3A, Mat4, Quat, Vec3, Vec4};
-use mudwright_terrain::Terrain;
 use mudwright_terrain::testkit::{fractal, shaped};
+use mudwright_terrain::{Block, MESH_QUADS, Terrain, block_cells};
 
 use crate::gpu::Gpu;
 use crate::material::Material;
@@ -16,6 +18,7 @@ use crate::passes::Passes;
 use crate::scene::{Decal, InteriorVolume, Scene};
 use crate::sky::{Body, TimeOfDay};
 use crate::terrain::TerrainBlocks;
+use crate::terrain::capture::Capture;
 use crate::testing::{assert_no_gpu_errors, gpu, read_f16, read_texels};
 
 const OUTPUT: (u32, u32) = (320, 180);
@@ -298,6 +301,138 @@ fn no_pixel_along_a_60_s_path_at_12_m_s_lacks_terrain() {
         levels.extend(drawn.blocks.main.iter().map(|b| b.level));
     }
     assert!(levels.len() >= 3, "the path drew levels {levels:?}");
+    assert_no_gpu_errors(&gpu);
+}
+
+// req: ENG-TER-009
+#[test]
+#[ignore = "device: GPU"]
+fn no_captured_vertex_moves_more_than_5_cm_between_frames_at_12_m_s() {
+    // The CPU model's path (mudwright_terrain::lod): 2 m above the ground, pitched 35° down,
+    // 10 s at 12 m/s and 60 fps, along a line at 30° from +X.
+    const FPS: f32 = 60.0;
+    const SPEED: f32 = 12.0;
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let capture = Capture::new(&gpu);
+    let terrain = noise();
+    let mut scene = Scene::new();
+    scene.terrain = Some(terrain.clone());
+    scene.view_distance = 250.0;
+    let yaw = 30f32.to_radians();
+    let along = Vec3::new(yaw.cos(), 0.0, yaw.sin());
+    let start = Vec3::new(-312.0, 0.0, -180.0);
+    let mut before: HashMap<(u32, u32), Vec3> = HashMap::new();
+    let mut drawn_before: HashSet<Block> = HashSet::new();
+    let (mut worst, mut splits) = (0f32, 0u32);
+    for frame in 0..(10.0 * FPS) as u32 {
+        let flat = start + along * (SPEED * frame as f32 / FPS);
+        let eye = Vec3::new(flat.x, ground_y(&terrain, flat.x, flat.z) + 2.0, flat.z);
+        look_along(&mut scene, eye, along, 35f32.to_radians());
+        let drawn = draw(&mut gpu, &mut passes, &mut scene, false, (64, 36));
+        let positions = capture.vertices(&mut gpu, passes.opaque().terrain());
+        let blocks = &drawn.blocks.main;
+        let side = MESH_QUADS + 1;
+        assert_eq!(positions.len(), blocks.len() * (side * side) as usize);
+        let mut now: HashMap<(u32, u32), Vec3> = HashMap::new();
+        for (n, &b) in blocks.iter().enumerate() {
+            let parent = b.level + 1;
+            let split = frame > 0
+                && !drawn_before.contains(&b)
+                && drawn_before.contains(&Block {
+                    level: parent,
+                    x: b.x / block_cells(parent) * block_cells(parent),
+                    z: b.z / block_cells(parent) * block_cells(parent),
+                });
+            splits += u32::from(split);
+            for j in 0..side {
+                for i in 0..side {
+                    let at = (b.x + i * b.step(), b.z + j * b.step());
+                    let p = positions[n * (side * side) as usize + (j * side + i) as usize];
+                    if let Some(old) = before.get(&at) {
+                        worst = worst.max(p.distance(*old));
+                    } else if split {
+                        // A vertex new in a block that just split starts where the coarser
+                        // vertex it blends onto was drawn.
+                        let even = |v: u32| v - v % (2 * b.step());
+                        worst = worst.max(p.distance(before[&(even(at.0), even(at.1))]));
+                    }
+                    now.entry(at).or_insert(p);
+                }
+            }
+        }
+        assert!(worst <= 0.05, "frame {frame}: a vertex moved {worst} m");
+        before = now;
+        drawn_before = blocks.iter().copied().collect();
+    }
+    assert!(splits > 10, "{splits} splits");
+    assert!(worst > 0.001, "nothing blended: {worst} m");
+    assert_no_gpu_errors(&gpu);
+}
+
+/// The distance from `eye` to the nearest point of block `b`'s bounding box.
+fn nearest_point(t: &Terrain, b: Block, eye: Vec3) -> f32 {
+    let [lo, hi] = t
+        .quadtree
+        .bounds(b.level, b.x / b.cells(), b.z / b.cells())
+        .unwrap();
+    let edge = |first: u32, cells: u32| (first + b.cells()).min(cells) as f32;
+    let min = Vec3::new(
+        t.origin[0] + b.x as f32 * t.spacing,
+        t.height_of(lo),
+        t.origin[1] + b.z as f32 * t.spacing,
+    );
+    let max = Vec3::new(
+        t.origin[0] + edge(b.x, t.cells_x()) * t.spacing,
+        t.height_of(hi),
+        t.origin[1] + edge(b.z, t.cells_z()) * t.spacing,
+    );
+    (min - eye).max(eye - max).max(Vec3::ZERO).length()
+}
+
+// req: ENG-TER-011
+#[test]
+#[ignore = "device: GPU"]
+fn a_top_down_capture_shows_no_block_wholly_beyond_a_500_m_view_distance() {
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let capture = Capture::new(&gpu);
+    let terrain = noise();
+    let mut scene = Scene::new();
+    scene.terrain = Some(terrain.clone());
+    scene.view_distance = 500.0;
+    noon(&mut scene);
+    let eye = Vec3::new(0.0, ground_y(&terrain, 0.0, 0.0) + 2.0, 0.0);
+    // The whole 1,600 m grid at 4 m per pixel: its smallest blocks are 32 m.
+    let (center, half, size) = ([0.0, 0.0], 800.0, 400);
+    let (mut farthest, mut seen) = (0f32, HashSet::new());
+    for yaw in [0.0f32, 90.0, 180.0, 270.0] {
+        let along = Vec3::new(yaw.to_radians().cos(), 0.0, yaw.to_radians().sin());
+        look_along(&mut scene, eye, along, 10f32.to_radians());
+        draw(&mut gpu, &mut passes, &mut scene, true, (64, 36));
+        let pass = passes.opaque().terrain();
+        let (main, cascades) = pass.drawn();
+        assert!(!cascades.is_empty(), "the sun's cascades draw terrain");
+        for range in std::iter::once(main).chain(cascades.iter().cloned()) {
+            let image = capture.top_down(&mut gpu, pass, range, center, half, size);
+            for (i, b) in image.blocks.iter().enumerate() {
+                let Some(b) = *b else {
+                    continue;
+                };
+                let nearest = nearest_point(&terrain, b, eye);
+                assert!(
+                    nearest <= 500.0,
+                    "{b:?}, facing {yaw}°, is {nearest} m away"
+                );
+                seen.insert(b);
+                let [x, z] = image.point(i);
+                farthest = farthest.max(Vec3::new(x - eye.x, 0.0, z - eye.z).length());
+            }
+        }
+    }
+    assert!(seen.len() > 50, "{} blocks captured", seen.len());
+    // The drawn ground does reach the view distance.
+    assert!(farthest > 500.0, "{farthest}");
     assert_no_gpu_errors(&gpu);
 }
 

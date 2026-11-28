@@ -29,6 +29,8 @@ use crate::shadow::Cascade;
 use crate::shadow::pass::{CASCADE_SIZE, cascade_matrix, caster_depth};
 
 #[cfg(test)]
+mod capture;
+#[cfg(test)]
 mod gpu_tests;
 #[cfg(test)]
 mod tests;

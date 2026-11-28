@@ -14,6 +14,7 @@ mudwright-core.workspace = true
 mudwright-assets.workspace = true
 mudwright-gltf.workspace = true
 mudwright-navigation.workspace = true
+mudwright-terrain.workspace = true
 log.workspace = true
 meshopt-pure.workspace = true
 rapier3d.workspace = true
@@ -21,6 +22,7 @@ parry3d.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+mudwright-terrain = { workspace = true, features = ["testkit"] }
 
 [lints]
 workspace = true

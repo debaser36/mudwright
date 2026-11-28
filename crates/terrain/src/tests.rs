@@ -2,43 +2,12 @@
 
 use crate::cooked::Terrain;
 use crate::source::TerrainError;
-use crate::testkit::{FILE, Files, gray8, gray16, layer, rgba8, source};
+use crate::testkit::{
+    FILE, Files, gray8, gray16, layer, painted, rgba8, source, weight_pngs, with_weights,
+};
 
 fn named(errors: &[TerrainError]) -> bool {
     !errors.is_empty() && errors.iter().all(|e| e.source == FILE)
-}
-
-/// Weight images for `points` × `points` weight points, painted with `weights(x, z)`: the
-/// weight of each of the `images` × 4 layers.
-fn weight_pngs(points: u32, images: usize, weights: impl Fn(u32, u32) -> Vec<u8>) -> Vec<Vec<u8>> {
-    (0..images)
-        .map(|i| {
-            rgba8(points, points, |x, z| {
-                let w = weights(x, z);
-                std::array::from_fn(|k| w.get(4 * i + k).copied().unwrap_or(0))
-            })
-        })
-        .collect()
-}
-
-fn with_weights(files: &mut Files, images: Vec<Vec<u8>>) -> String {
-    let names: Vec<String> = (0..images.len()).map(|i| format!("\"t/w{i}\"")).collect();
-    for (i, png) in images.into_iter().enumerate() {
-        files.png(&format!("t/w{i}"), png);
-    }
-    format!("weight_images = [{}]", names.join(", "))
-}
-
-/// One layer painted fully at each weight point, chosen by `layer_of`.
-fn painted(layer_of: impl Fn(u32, u32) -> usize) -> Terrain {
-    let mut files = Files::flat(33);
-    let images = weight_pngs(17, 4, |x, z| {
-        let mut w = vec![0; 16];
-        w[layer_of(x, z)] = 255;
-        w
-    });
-    let top = with_weights(&mut files, images);
-    files.cook(&source(&top, 16)).unwrap().terrain
 }
 
 // req: ENG-TER-001

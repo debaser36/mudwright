@@ -7,6 +7,7 @@ use std::sync::Arc;
 use mudwright_assets::AssetId;
 use mudwright_core::Handle;
 use mudwright_core::math::Vec3;
+use mudwright_terrain::LayerMap;
 use rapier3d::prelude as rp;
 
 use crate::character::{Character, Landing};
@@ -15,6 +16,7 @@ use crate::loose::{Frozen, Touches};
 use crate::nav::Navmesh;
 use crate::platform::{Crushed, CrushedPairs, Platform};
 use crate::shape::{Pose, QueryShape, Shape, ShapeError, from_pose, to_pose, vec3, vector};
+use crate::terrain::TerrainField;
 use crate::water::Loose;
 
 /// The engine's default gravity, in m/s² (ENG-PHYS, Character movement).
@@ -126,6 +128,9 @@ pub struct Hit {
     pub normal: Vec3,
     /// How far the ray or shape travelled to the hit, in meters.
     pub distance: f32,
+    /// For a hit on the terrain: the strongest terrain layer at the weight point nearest the
+    /// hit (ENG-TER-017); `None` for anything else, and beyond the terrain's grid.
+    pub terrain_layer: Option<u8>,
 }
 
 /// The physics world of the active region.
@@ -139,6 +144,8 @@ pub struct PhysicsWorld {
     pub(crate) stuck: Vec<BodyId>,
     /// Water bodies and the heights of their surfaces.
     pub(crate) waters: HashMap<rp::RigidBodyHandle, f32>,
+    /// Terrain bodies and their maps of the strongest layer at each weight point.
+    pub(crate) terrain_layers: HashMap<rp::RigidBodyHandle, Arc<LayerMap>>,
     /// Dynamic bodies: loose objects.
     pub(crate) loose: HashMap<rp::RigidBodyHandle, Loose>,
     /// Kinematic bodies other than characters: moving platforms and doors.
@@ -171,6 +178,7 @@ impl PhysicsWorld {
             landings: Vec::new(),
             stuck: Vec::new(),
             waters: HashMap::new(),
+            terrain_layers: HashMap::new(),
             loose: HashMap::new(),
             platforms: HashMap::new(),
             crushed: CrushedPairs::default(),
@@ -251,6 +259,27 @@ impl PhysicsWorld {
         Ok(body_id(handle))
     }
 
+    /// Adds the region's terrain: one static height field on `layer`, whose hits name the
+    /// terrain and the strongest layer from `layers` (ENG-TER, Collision). The field moves in;
+    /// nothing is copied.
+    pub fn add_terrain(
+        &mut self,
+        field: TerrainField,
+        layers: Arc<LayerMap>,
+        layer: Layer,
+    ) -> Result<BodyId, ShapeError> {
+        let origin = field.origin();
+        let id = self.add_body(BodyDesc::new(
+            BodyKind::Static,
+            Pose::at(Vec3::new(origin[0], 0.0, origin[1])),
+            Shape::Terrain(field),
+            layer,
+            Owner::Terrain,
+        ))?;
+        self.terrain_layers.insert(rapier_handle(id), layers);
+        Ok(id)
+    }
+
     pub(crate) fn collider(
         &self,
         shape: rp::SharedShape,
@@ -296,6 +325,7 @@ impl PhysicsWorld {
         self.owners.remove(&handle);
         self.characters.remove(&handle);
         self.waters.remove(&handle);
+        self.terrain_layers.remove(&handle);
         self.loose.remove(&handle);
         self.platforms.remove(&handle);
         self.crushed.forget(handle);
@@ -559,6 +589,10 @@ impl PhysicsWorld {
             point,
             normal,
             distance: d,
+            terrain_layer: self
+                .terrain_layers
+                .get(&parent)
+                .and_then(|map| map.layer_at(point.x, point.z)),
         })
     }
 

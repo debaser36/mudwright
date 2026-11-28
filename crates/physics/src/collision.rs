@@ -617,7 +617,7 @@ impl Writer {
                 }
             }
             // A collision asset never holds a height field: the terrain has its own asset.
-            Shape::HeightField(HeightField { .. }) => self.u32(u32::MAX),
+            Shape::HeightField(HeightField { .. }) | Shape::Terrain(_) => self.u32(u32::MAX),
         }
     }
 }

@@ -6,6 +6,8 @@ use mudwright_core::math::{Quat, Vec3};
 use parry3d::utils::Array2;
 use rapier3d::prelude as rp;
 
+use crate::terrain::TerrainField;
+
 /// A rigid placement: a position and a rotation, without scale.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Pose {
@@ -63,8 +65,11 @@ pub enum Shape {
         /// Triangles, as indices into `vertices`.
         triangles: Vec<[u32; 3]>,
     },
-    /// A height field: the terrain's collider (ADR-0010).
+    /// A plain height field of 32-bit heights, for small grids.
     HeightField(HeightField),
+    /// The region's terrain, built from its cooked heights and hole mask (ADR-0010). It is
+    /// scale-free: a body's scale doesn't apply to it.
+    Terrain(TerrainField),
 }
 
 /// A grid of heights. Sample (x, z) sits at (x × spacing, height, z × spacing) in its part's
@@ -116,7 +121,10 @@ impl std::error::Error for ShapeError {}
 impl Shape {
     /// Whether the shape encloses a volume: false for a triangle mesh and a height field.
     pub fn has_inside(&self) -> bool {
-        !matches!(self, Shape::TriMesh { .. } | Shape::HeightField(_))
+        !matches!(
+            self,
+            Shape::TriMesh { .. } | Shape::HeightField(_) | Shape::Terrain(_)
+        )
     }
 
     /// The rapier shape for this shape at uniform `scale`, and the pose offset its
@@ -148,6 +156,7 @@ impl Shape {
                 let (shape, extent) = field.to_rapier(scale)?;
                 return Ok((shape, extent * 0.5));
             }
+            Shape::Terrain(field) => return Ok(field.to_rapier()),
         };
         Ok((shape, Vec3::ZERO))
     }

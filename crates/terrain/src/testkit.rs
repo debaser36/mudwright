@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use png::{BitDepth, ColorType};
 
 use crate::cook::{Cooked, Inputs, cook, image_file};
+use crate::cooked::Terrain;
 use crate::source::TerrainError;
 
 /// The terrain source's file name in the tests.
@@ -17,9 +18,13 @@ fn encode(width: u32, height: u32, color: ColorType, depth: BitDepth, data: &[u8
     encoder.set_depth(depth);
     encoder.set_compression(png::Compression::Fast);
     encoder.set_filter(png::Filter::NoFilter);
-    let mut writer = encoder.write_header().expect("header");
-    writer.write_image_data(data).expect("data");
-    writer.finish().expect("finish");
+    let written = encoder.write_header().and_then(|mut writer| {
+        writer.write_image_data(data)?;
+        writer.finish()
+    });
+    if let Err(e) = written {
+        panic!("the test image doesn't encode: {e}");
+    }
     out
 }
 
@@ -111,4 +116,47 @@ pub fn layer(n: usize, extra: &str) -> String {
 pub fn source(top: &str, layers: usize) -> String {
     let tables: String = (0..layers).map(|n| layer(n, "")).collect();
     format!("heightmap = \"t/height\"\nheight_range = [-20.0, 380.0]\n{top}\n{tables}")
+}
+
+/// Weight images for `points` × `points` weight points, painted with `weights(x, z)`: the
+/// weight of each of the `images` × 4 layers.
+pub fn weight_pngs(
+    points: u32,
+    images: usize,
+    weights: impl Fn(u32, u32) -> Vec<u8>,
+) -> Vec<Vec<u8>> {
+    (0..images)
+        .map(|i| {
+            rgba8(points, points, |x, z| {
+                let w = weights(x, z);
+                std::array::from_fn(|k| w.get(4 * i + k).copied().unwrap_or(0))
+            })
+        })
+        .collect()
+}
+
+/// Adds weight images `t/w0`, `t/w1`, … to `files`; the result is the source line that names
+/// them.
+pub fn with_weights(files: &mut Files, images: Vec<Vec<u8>>) -> String {
+    let names: Vec<String> = (0..images.len()).map(|i| format!("\"t/w{i}\"")).collect();
+    for (i, png) in images.into_iter().enumerate() {
+        files.png(&format!("t/w{i}"), png);
+    }
+    format!("weight_images = [{}]", names.join(", "))
+}
+
+/// A 33-sample terrain with 16 layers, one painted fully at each weight point, chosen by
+/// `layer_of(x, z)` over the 17 × 17 weight points.
+pub fn painted(layer_of: impl Fn(u32, u32) -> usize) -> Terrain {
+    let mut files = Files::flat(33);
+    let images = weight_pngs(17, 4, |x, z| {
+        let mut w = vec![0; 16];
+        w[layer_of(x, z)] = 255;
+        w
+    });
+    let top = with_weights(&mut files, images);
+    match files.cook(&source(&top, 16)) {
+        Ok(cooked) => cooked.terrain,
+        Err(e) => panic!("the painted terrain doesn't cook: {e:?}"),
+    }
 }

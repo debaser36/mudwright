@@ -79,6 +79,49 @@ pub struct Terrain {
     pub cover_distance: f32,
 }
 
+/// Where the weight points lie: the region-space X and Z of point (0, 0), the distance between
+/// points, and their counts along X and Z.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LayerGrid {
+    origin: [f32; 2],
+    step: f32,
+    points: (u32, u32),
+}
+
+/// The strongest layer at each weight point, one byte per point (ENG-TER-017).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerMap {
+    grid: LayerGrid,
+    strongest: Vec<u8>,
+}
+
+impl LayerMap {
+    /// The strongest layer at the weight point nearest a region-space position; `None` beyond
+    /// the grid's extent.
+    pub fn layer_at(&self, x: f32, z: f32) -> Option<u8> {
+        nearest_layer(self.grid, &self.strongest, x, z)
+    }
+}
+
+/// The entry of `strongest` at the weight point nearest (x, z); without entries, layer 0 alone
+/// everywhere in the extent (ENG-TER-030).
+fn nearest_layer(grid: LayerGrid, strongest: &[u8], x: f32, z: f32) -> Option<u8> {
+    let step = f64::from(grid.step);
+    let nearest = |p: f32, origin: f32, points: u32| -> Option<u32> {
+        let i = ((f64::from(p) - f64::from(origin)) / step + 0.5).floor();
+        (i >= 0.0 && i < f64::from(points)).then_some(i as u32)
+    };
+    let (nx, nz) = grid.points;
+    let px = nearest(x, grid.origin[0], nx)?;
+    let pz = nearest(z, grid.origin[1], nz)?;
+    if strongest.is_empty() {
+        return Some(0);
+    }
+    strongest
+        .get(pz as usize * nx as usize + px as usize)
+        .copied()
+}
+
 /// Whether a grid side of `samples` samples follows the grid rules: a multiple of 32 cells
 /// plus one sample, at most 8,001 samples (ENG-TER-003).
 pub fn valid_side(samples: u32) -> bool {
@@ -117,16 +160,20 @@ impl Terrain {
         if sx >= self.width || sz >= self.depth {
             return None;
         }
-        let v = f64::from(
-            *self
-                .heights
-                .get(sz as usize * self.width as usize + sx as usize)?,
-        );
+        let raw = *self
+            .heights
+            .get(sz as usize * self.width as usize + sx as usize)?;
+        Some(self.height_of(raw))
+    }
+
+    /// The height in meters of a stored 16-bit value: the one conversion that drawing, physics,
+    /// and these lookups share.
+    pub fn height_of(&self, raw: u16) -> f32 {
         let (lo, hi) = (
             f64::from(self.height_range.0),
             f64::from(self.height_range.1),
         );
-        Some((lo + v / 65535.0 * (hi - lo)) as f32)
+        (lo + f64::from(raw) / 65535.0 * (hi - lo)) as f32
     }
 
     /// Whether a cell is a hole; a cell beyond the grid is not.
@@ -157,22 +204,24 @@ impl Terrain {
     /// The strongest layer at the weight point nearest a region-space position, which is what a
     /// query hit names (ENG-TER-017); `None` beyond the grid's extent.
     pub fn strongest_layer_at(&self, x: f32, z: f32) -> Option<u8> {
-        let step = f64::from(self.spacing) * f64::from(self.weight_resolution.divisor());
-        let nearest = |p: f32, origin: f32, points: u32| -> Option<u32> {
-            let i = ((f64::from(p) - f64::from(origin)) / step + 0.5).floor();
-            (i >= 0.0 && i < f64::from(points)).then_some(i as u32)
-        };
-        let (nx, nz) = self.weight_points();
-        let (px, pz) = (
-            nearest(x, self.origin[0], nx)?,
-            nearest(z, self.origin[1], nz)?,
-        );
-        if self.strongest.is_empty() {
-            return Some(0);
+        nearest_layer(self.layer_grid(), &self.strongest, x, z)
+    }
+
+    /// The map of the strongest layer at each weight point, which physics holds to name a
+    /// hit's layer; the loaded asset keeps this one copy (ENG-TER, Cooked form and memory).
+    pub fn layer_map(&self) -> LayerMap {
+        LayerMap {
+            grid: self.layer_grid(),
+            strongest: self.strongest.clone(),
         }
-        self.strongest
-            .get(pz as usize * nx as usize + px as usize)
-            .copied()
+    }
+
+    fn layer_grid(&self) -> LayerGrid {
+        LayerGrid {
+            origin: self.origin,
+            step: self.spacing * self.weight_resolution.divisor() as f32,
+            points: self.weight_points(),
+        }
     }
 
     /// The cooked bytes: the asset's one base part.

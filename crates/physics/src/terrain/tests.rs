@@ -1,0 +1,273 @@
+//! Tests of the terrain's collider: holes, the layer a hit names, and the two-stage build.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use mudwright_core::math::Vec3;
+use mudwright_terrain::testkit::{
+    Files, gray8, gray16, painted, rgba8, source, weight_pngs, with_weights,
+};
+use mudwright_terrain::{Terrain, WeightResolution};
+
+use super::{HeightMatrix, TerrainField};
+use crate::{
+    BodyDesc, BodyKind, Hit, Layer, LayerMask, Layers, Owner, PhysicsWorld, Pose, QueryFilter,
+    Shape,
+};
+
+const TICK: f32 = 1.0 / 60.0;
+
+/// Builds the collider the way the world layer will: block jobs, then the height field job.
+fn build(terrain: &Terrain) -> TerrainField {
+    let mut matrix = HeightMatrix::new(terrain);
+    for block in matrix.blocks() {
+        block.expand(terrain);
+    }
+    matrix.finish(terrain).unwrap()
+}
+
+fn world_with(terrain: &Terrain) -> PhysicsWorld {
+    let mut w = PhysicsWorld::new(Layers::new(), TICK);
+    w.add_terrain(build(terrain), Arc::new(terrain.layer_map()), Layer::WORLD)
+        .unwrap();
+    w.step();
+    w
+}
+
+fn down(w: &PhysicsWorld, x: f32, y: f32, z: f32) -> Option<Hit> {
+    w.cast_ray(
+        Vec3::new(x, y, z),
+        Vec3::NEG_Y,
+        1000.0,
+        QueryFilter::layers(LayerMask::ALL),
+    )
+}
+
+fn cook(files: &Files, top: &str, layers: usize) -> Terrain {
+    files.cook(&source(top, layers)).unwrap().terrain
+}
+
+// req: ENG-TER-024
+#[test]
+fn a_ray_down_through_each_hole_cells_center_hits_the_mesh_not_the_terrain() {
+    // A 32 × 32 cell terrain with a 4 × 4 cell hole, over a mesh that lies below it.
+    let inside = |c: u32, r: u32| (10..14).contains(&c) && (6..10).contains(&r);
+    let mut files = Files::flat(33);
+    files.png("t/holes", gray8(33, 33, |c, r| u8::from(inside(c, r))));
+    let t = cook(&files, "hole_mask = \"t/holes\"", 1);
+    let ground = t.sample_height(0, 0).unwrap();
+
+    let mut w = PhysicsWorld::new(Layers::new(), TICK);
+    w.add_terrain(build(&t), Arc::new(t.layer_map()), Layer::WORLD)
+        .unwrap();
+    let mesh = w
+        .add_body(BodyDesc::new(
+            BodyKind::Static,
+            Pose::at(Vec3::new(0.0, ground - 3.0, 0.0)),
+            Shape::Box {
+                half_extents: Vec3::new(20.0, 0.1, 20.0),
+            },
+            Layer::WORLD,
+            Owner::Entity(7),
+        ))
+        .unwrap();
+    w.step();
+
+    let mut holes = 0;
+    for cz in 0..32 {
+        for cx in 0..32 {
+            let [x, z] = t.sample_position(cx, cz);
+            let (x, z) = (x + 0.5 * t.spacing, z + 0.5 * t.spacing);
+            let hit = down(&w, x, ground + 10.0, z).unwrap();
+            if inside(cx, cz) {
+                holes += 1;
+                assert_eq!(
+                    (hit.body, &hit.owner),
+                    (mesh, &Owner::Entity(7)),
+                    "({cx}, {cz})"
+                );
+                assert_eq!(hit.terrain_layer, None);
+            } else {
+                assert_eq!(hit.owner, Owner::Terrain, "cell ({cx}, {cz})");
+                assert!((hit.point.y - ground).abs() < 1e-3);
+            }
+        }
+    }
+    assert_eq!(holes, 16);
+    // A cell's edge is exact: just inside the hole falls through, just outside stands.
+    let [x0, z0] = t.sample_position(10, 6);
+    assert_eq!(
+        down(&w, x0 + 0.01, ground + 5.0, z0 + 0.01).unwrap().body,
+        mesh
+    );
+    assert_eq!(
+        down(&w, x0 - 0.01, ground + 5.0, z0 + 0.01).unwrap().owner,
+        Owner::Terrain
+    );
+}
+
+// req: ENG-TER-010
+#[test]
+fn a_cell_is_split_along_the_diagonal_from_its_low_z_high_x_corner_to_its_high_z_low_x_one() {
+    // One raised sample, the corner of cell (5, 5) with the highest X and Z. The cell's
+    // center lies on the split diagonal, so its height is the mean of the two corners that
+    // the diagonal joins: the flat ground, if the diagonal joins the other two corners.
+    let raised = 16384;
+    let mut files = Files::default();
+    files.png(
+        "t/height",
+        gray16(33, 33, |c, r| if (c, r) == (6, 6) { raised } else { 1000 }),
+    );
+    let t = cook(&files, "", 1);
+    let w = world_with(&t);
+    let flat = t.sample_height(0, 0).unwrap();
+    let [x, z] = t.sample_position(5, 5);
+    let center = down(&w, x + 0.5, flat + 200.0, z + 0.5).unwrap();
+    assert!((center.point.y - flat).abs() < 1e-3, "{center:?}");
+    // Near the raised corner the ground does rise.
+    let corner = down(&w, x + 0.95, flat + 200.0, z + 0.95).unwrap();
+    assert!(corner.point.y > flat + 1.0, "{corner:?}");
+}
+
+// req: ENG-TER-017
+#[test]
+fn a_ray_hit_names_the_strongest_layer_at_the_nearest_weight_point() {
+    // Patches of layers 0, 7, and 15; weight points are 2 m apart from x = -16.
+    let t = painted(|x, _| match x {
+        0..6 => 0,
+        6..12 => 7,
+        _ => 15,
+    });
+    let w = world_with(&t);
+    for (px, layer) in [(2, 0), (8, 7), (14, 15)] {
+        let x = -16.0 + 2.0 * px as f32;
+        let hit = down(&w, x, 100.0, 1.0).unwrap();
+        assert_eq!(
+            (hit.owner, hit.terrain_layer),
+            (Owner::Terrain, Some(layer)),
+            "x = {x}"
+        );
+    }
+    // A sharp border between layers 2 and 5 at the weight points 7 and 8: their midpoint is
+    // x = -1, and a tenth of a cell either side belongs to the nearer point.
+    let t = painted(|x, _| if x <= 7 { 2 } else { 5 });
+    let w = world_with(&t);
+    assert_eq!(down(&w, -1.1, 100.0, 0.0).unwrap().terrain_layer, Some(2));
+    assert_eq!(down(&w, -0.9, 100.0, 0.0).unwrap().terrain_layer, Some(5));
+    // Beyond the grid there is no ground, so there is no hit to name a layer.
+    assert!(down(&w, 40.0, 100.0, 0.0).is_none());
+}
+
+// req: ENG-TER-029
+#[test]
+fn a_ray_hit_reports_layer_6_for_the_second_images_blue_channel() {
+    let mut files = Files::flat(33);
+    let mut images = weight_pngs(17, 2, |_, _| vec![0; 8]);
+    images[1] = rgba8(17, 17, |_, _| [0, 0, 255, 0]);
+    let top = with_weights(&mut files, images);
+    let w = world_with(&cook(&files, &top, 8));
+    for (x, z) in [(-15.0, -15.0), (0.0, 0.0), (7.5, -3.0), (15.5, 15.5)] {
+        let hit = down(&w, x, 100.0, z).unwrap();
+        assert_eq!(hit.terrain_layer, Some(6), "({x}, {z})");
+    }
+}
+
+// req: ENG-TER-030
+#[test]
+fn a_ray_hit_on_zero_weights_or_without_weight_images_names_layer_0() {
+    let mut files = Files::flat(33);
+    let plain = cook(&files, "", 3);
+    let top = with_weights(&mut files, weight_pngs(17, 1, |_, _| vec![0; 4]));
+    let zeros = cook(&files, &top, 3);
+    for t in [&plain, &zeros] {
+        assert_eq!(t.weight_resolution, WeightResolution::Half);
+        let w = world_with(t);
+        for (x, z) in [(-15.5, -15.5), (0.5, 3.5), (15.5, 15.5)] {
+            assert_eq!(
+                down(&w, x, 100.0, z).unwrap().terrain_layer,
+                Some(0),
+                "({x}, {z})"
+            );
+        }
+    }
+}
+
+// req: ENG-TER-034
+#[test]
+fn block_jobs_expand_the_heights_in_any_order_and_the_field_matches_the_samples() {
+    let heights = |c: u32, r: u32| ((c * 977 + r * 31) % 40_000) as u16;
+    let mut files = Files::default();
+    files.png("t/height", gray16(97, 65, heights));
+    let t = cook(&files, "", 1);
+    let mut matrix = HeightMatrix::new(&t);
+    let blocks = matrix.blocks();
+    // 65 rows give 1,008 columns to a block, so one block covers the 97 columns; split the
+    // check on a taller grid below. Here the order and the values are the point.
+    assert_eq!(blocks.iter().map(|b| b.columns().1).sum::<usize>(), 97);
+    for block in blocks.into_iter().rev() {
+        block.expand(&t);
+    }
+    for z in 0..65 {
+        for x in 0..97 {
+            assert_eq!(
+                matrix.data[x as usize * 65 + z as usize],
+                t.sample_height(x, z).unwrap()
+            );
+        }
+    }
+    let w = world_with(&t);
+    for (sx, sz) in [(3u32, 9u32), (50, 60), (96, 0)] {
+        let [x, z] = t.sample_position(sx, sz);
+        let hit = down(&w, x, 500.0, z).unwrap();
+        assert!((hit.point.y - t.sample_height(sx, sz).unwrap()).abs() < 1e-3);
+    }
+}
+
+// req: ENG-TER-034
+#[test]
+fn a_maximum_size_terrain_expands_in_jobs_of_at_most_5_ms_and_one_constructor_call() {
+    let side = 8001u32;
+    let t = Terrain {
+        width: side,
+        depth: side,
+        spacing: 1.0,
+        origin: [-4000.0, -4000.0],
+        height_range: (-500.0, 500.0),
+        heights: (0..side as usize * side as usize)
+            .map(|i| (i % 65_536) as u16)
+            .collect(),
+        holes: Vec::new(),
+        weight_resolution: WeightResolution::Half,
+        weights: Vec::new(),
+        strongest: Vec::new(),
+        layers: Vec::new(),
+        far_shading_distance: 150.0,
+        cover_distance: 60.0,
+    };
+    let mut matrix = HeightMatrix::new(&t);
+    let blocks = matrix.blocks();
+    assert!(blocks.len() > 2000, "{} jobs", blocks.len());
+    let mut times = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let start = Instant::now();
+        block.expand(&t);
+        times.push(start.elapsed());
+    }
+    // ENG-ASSET-026's measure, the 99.9th percentile: a shared test machine can preempt a
+    // thread for longer than a job runs, which no job length prevents.
+    times.sort();
+    let p999 = times[(times.len() * 999).div_ceil(1000) - 1];
+    assert!(
+        p999 <= Duration::from_millis(5),
+        "p99.9 {p999:?}, longest {:?}",
+        times.last()
+    );
+    assert!(
+        times[times.len() / 2] < Duration::from_millis(1),
+        "median {:?}",
+        times[times.len() / 2]
+    );
+    // The one constructor job moves the matrix into the field without a second copy of it.
+    let field = matrix.finish(&t).unwrap();
+    assert_eq!(field.origin(), [-4000.0, -4000.0]);
+}

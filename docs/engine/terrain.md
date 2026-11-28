@@ -164,7 +164,7 @@ Ground cover receives shadows but doesn't cast them.
 
 ### Collision
 
-The terrain is one static height-field collider in the world collision layer, inserted when the region becomes active (ENG-PHYS, Physics crate and the world layer). Physics builds it from the cooked heights and hole mask, so the ground that characters stand on is the ground that is drawn: where the finest level is drawn unblended, the drawn surface and the collider are the same triangles. Render splits each cell into two triangles along the same diagonal as physics' height field, so this holds inside cells too, not only at samples.
+The terrain is one static height-field collider in the world collision layer, inserted when the region becomes active (ENG-PHYS, Physics crate and the world layer). Physics builds it from the cooked heights and hole mask, so the ground that characters stand on is the ground that is drawn: where the finest level is drawn unblended, the drawn surface and the collider are the same triangles. Render splits each cell into two triangles along the same diagonal as physics' height field, so this holds inside cells too, not only at samples. In both, a cell's diagonal runs from its corner at the highest X and lowest Z to its corner at the lowest X and highest Z.
 
 A query hit on the terrain names the terrain (ENG-PHYS-007) and also the strongest terrain layer at the weight point nearest the hit, so a game or the audio spec can, for example, choose a footstep sound for grass or rock, as a hit on scenery carries its collision asset (ENG-PHYS, Collision layers and queries).
 
@@ -196,7 +196,7 @@ Memory scales with the number of samples, so a 2 × 2 km region at 1 m costs one
 
 The physics height field is built on workers from the loaded heights and then handed to physics by moving it, so the main thread's insert copies nothing. The build has two stages:
 
-1. Block jobs expand the 16-bit heights into the 32-bit matrix that parry takes, one stored block each, within ENG-ASSET's job length.
+1. Block jobs expand the 16-bit heights into the 32-bit matrix that parry takes, within ENG-ASSET's job length. Parry holds the matrix by columns along Z and the cooked heights are stored by rows, so each job fills a run of whole columns, and the jobs write disjoint parts of the matrix.
 2. One **height field job** passes the matrix to parry's constructor and marks the hole cells. The constructor scans every height for the bounds and allocates a status per cell in one call, which can't be split from outside the library (ADR-0019); for a maximum-size grid it takes tens of milliseconds.
 
 The height field job is therefore exempt from the job length, like cook jobs and navmesh tile jobs, and counts with them toward the limit that keeps one worker free for urgent loads (ENG-PHYS, Navigation). It runs when a region becomes active, which happens only in Loading or Hold, when no ticks run, and in development builds on a hot reload, during Play. There the same two stages run on workers under the same limit, and the old height field stays in use until the new one is swapped in at step 2.

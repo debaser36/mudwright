@@ -665,6 +665,7 @@ dependencies = [
  "mudwright-core",
  "mudwright-gltf",
  "mudwright-navigation",
+ "mudwright-terrain",
  "parry3d",
  "rapier3d",
  "serde_json",

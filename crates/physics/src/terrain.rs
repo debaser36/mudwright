@@ -1,0 +1,169 @@
+//! The terrain's collider: a height field built from the cooked heights and hole mask on
+//! workers, in the two stages of ENG-TER (Cooked form and memory), then moved into the world.
+
+use std::fmt;
+use std::sync::Arc;
+
+use mudwright_core::math::Vec3;
+use mudwright_terrain::Terrain;
+use parry3d::shape::{HeightField as ParryField, HeightFieldCellStatus};
+use parry3d::utils::Array2;
+use rapier3d::prelude as rp;
+
+use crate::shape::ShapeError;
+
+/// The samples one expansion job writes at most, so that a job stays far within ENG-ASSET's job
+/// length (ENG-TER-034): 16 Ki floats are 64 KiB of writes, tens of microseconds.
+pub const EXPAND_SAMPLES: usize = 1 << 14;
+
+/// The 32-bit height matrix in parry's layout, filled by block jobs (stage 1) and turned into
+/// the collider by the height field job (stage 2).
+///
+/// Parry stores the matrix column by column, with the samples of one X column along Z next to
+/// each other, so a block is a run of whole columns and the blocks are disjoint slices that
+/// workers fill without sharing anything.
+pub struct HeightMatrix {
+    rows: usize,
+    columns: usize,
+    data: Vec<f32>,
+}
+
+/// One expansion job: a run of whole columns of the matrix (stage 1).
+pub struct HeightBlock<'a> {
+    first_column: usize,
+    rows: usize,
+    out: &'a mut [f32],
+}
+
+impl HeightMatrix {
+    /// An empty matrix for `terrain`'s grid; the zeroed allocation is the only large step.
+    pub fn new(terrain: &Terrain) -> Self {
+        let (columns, rows) = (terrain.width as usize, terrain.depth as usize);
+        HeightMatrix {
+            rows,
+            columns,
+            data: vec![0.0; columns * rows],
+        }
+    }
+
+    /// The expansion jobs, which together cover the matrix once; run them in any order, on any
+    /// threads, with the same `terrain`.
+    pub fn blocks(&mut self) -> Vec<HeightBlock<'_>> {
+        let rows = self.rows;
+        let per_block = (EXPAND_SAMPLES / rows.max(1)).max(1);
+        self.data
+            .chunks_mut(per_block * rows)
+            .enumerate()
+            .map(|(i, out)| HeightBlock {
+                first_column: i * per_block,
+                rows,
+                out,
+            })
+            .collect()
+    }
+
+    /// The height field job: hands the matrix to parry's constructor, which scans every height
+    /// for the bounds and allocates a status per cell in one call, and marks the hole cells.
+    /// It can't be split, so it is the one job exempt from the job length (ENG-TER-034). The
+    /// matrix moves into the collider; nothing is copied.
+    pub fn finish(self, terrain: &Terrain) -> Result<TerrainField, ShapeError> {
+        let (columns, rows) = (self.columns, self.rows);
+        if columns < 2
+            || rows < 2
+            || (columns, rows) != (terrain.width as usize, terrain.depth as usize)
+        {
+            return Err(ShapeError::HeightField);
+        }
+        let extent = Vec3::new(
+            (columns - 1) as f32 * terrain.spacing,
+            0.0,
+            (rows - 1) as f32 * terrain.spacing,
+        );
+        let mut field = ParryField::new(
+            Array2::new(rows, columns, self.data),
+            rp::Vector::new(extent.x, 1.0, extent.z),
+        );
+        if !terrain.holes.is_empty() {
+            for cz in 0..terrain.cells_z() {
+                for cx in 0..terrain.cells_x() {
+                    if terrain.is_hole(cx, cz) {
+                        field.set_cell_status(
+                            cz as usize,
+                            cx as usize,
+                            HeightFieldCellStatus::CELL_REMOVED,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(TerrainField {
+            shape: rp::SharedShape::new(field),
+            extent,
+            origin: terrain.origin,
+        })
+    }
+}
+
+impl HeightBlock<'_> {
+    /// Expands the block's stored 16-bit heights into 32-bit meters (stage 1).
+    pub fn expand(self, terrain: &Terrain) {
+        let width = terrain.width as usize;
+        for (k, column) in self.out.chunks_exact_mut(self.rows).enumerate() {
+            let x = self.first_column + k;
+            for (z, out) in column.iter_mut().enumerate() {
+                *out = terrain
+                    .heights
+                    .get(z * width + x)
+                    .map_or(0.0, |&raw| terrain.height_of(raw));
+            }
+        }
+    }
+
+    /// The first column and the number of columns the block covers.
+    pub fn columns(&self) -> (usize, usize) {
+        (self.first_column, self.out.len() / self.rows.max(1))
+    }
+}
+
+/// A built terrain height field, ready to become the terrain's body: use
+/// [`crate::PhysicsWorld::add_terrain`]. Cloning shares the field.
+#[derive(Clone)]
+pub struct TerrainField {
+    pub(crate) shape: rp::SharedShape,
+    /// The full extent of the grid along X and Z, in meters.
+    pub(crate) extent: Vec3,
+    /// The region-space X and Z of sample (0, 0).
+    pub(crate) origin: [f32; 2],
+}
+
+impl TerrainField {
+    /// The region-space X and Z of the field's sample (0, 0).
+    pub fn origin(&self) -> [f32; 2] {
+        self.origin
+    }
+
+    /// The rapier shape and the offset that centers it on the part's origin as rapier's are.
+    pub(crate) fn to_rapier(&self) -> (rp::SharedShape, Vec3) {
+        (self.shape.clone(), self.extent * 0.5)
+    }
+}
+
+impl PartialEq for TerrainField {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shape.0, &other.shape.0)
+            && self.extent == other.extent
+            && self.origin == other.origin
+    }
+}
+
+impl fmt::Debug for TerrainField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TerrainField")
+            .field("extent", &self.extent)
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests;

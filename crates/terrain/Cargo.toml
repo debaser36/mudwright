@@ -14,5 +14,9 @@ mudwright-core.workspace = true
 png.workspace = true
 toml.workspace = true
 
+[features]
+# The test helpers (PNG encoders, files to cook from, painted terrains), for other crates' tests.
+testkit = []
+
 [lints]
 workspace = true

@@ -16,6 +16,7 @@ mod loose;
 mod nav;
 mod platform;
 mod shape;
+mod terrain;
 mod water;
 mod world;
 
@@ -37,6 +38,7 @@ pub use nav::{
 };
 pub use platform::{BlockedMode, Crushed};
 pub use shape::{HeightField, Pose, QueryShape, Shape, ShapeError};
+pub use terrain::{EXPAND_SAMPLES, HeightBlock, HeightMatrix, TerrainField};
 pub use water::{FLOAT_HEIGHT, SWIM_DEPTH, WATER_DENSITY, WaterDesc};
 pub use world::{
     BodyDesc, BodyId, BodyKind, BodyMarker, DEFAULT_MASS, DEFAULT_PUSH_LIMIT, GRAVITY, Hit, Owner,

@@ -9,13 +9,13 @@ pub mod cook;
 pub mod cooked;
 pub mod source;
 
-#[cfg(test)]
-mod testkit;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 #[cfg(test)]
 mod tests;
 
 pub use cook::{Cooked, Inputs, cook, image_file};
-pub use cooked::{FORMAT_VERSION, Terrain, WeightPoint, valid_side};
+pub use cooked::{FORMAT_VERSION, LayerMap, Terrain, WeightPoint, valid_side};
 pub use source::{
     Cover, Layer, TerrainError, TerrainSource, WeightResolution, is_logical_path, parse_source,
 };

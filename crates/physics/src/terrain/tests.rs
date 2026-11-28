@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 
 use mudwright_core::math::Vec3;
 use mudwright_terrain::testkit::{
-    Files, gray8, gray16, painted, rgba8, source, weight_pngs, with_weights,
+    Files, fractal, gray8, gray16, painted, rgba8, shaped, source, weight_pngs, with_weights,
 };
-use mudwright_terrain::{Terrain, WeightResolution};
+use mudwright_terrain::{
+    Lod, LodView, MESH_QUADS, Quadtree, Terrain, WeightResolution, mesh_indices,
+};
 
 use super::{HeightMatrix, TerrainField};
 use crate::{
@@ -129,6 +131,92 @@ fn a_cell_is_split_along_the_diagonal_from_its_low_z_high_x_corner_to_its_high_z
     assert!(corner.point.y > flat + 1.0, "{corner:?}");
 }
 
+/// The distance along a ray to a triangle, by the Möller–Trumbore test.
+fn ray_triangle(origin: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
+    let (e1, e2) = (b - a, c - a);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let s = origin - a;
+    let u = s.dot(p) / det;
+    let q = s.cross(e1);
+    let v = dir.dot(q) / det;
+    let t = e2.dot(q) / det;
+    (u >= -1e-6 && v >= -1e-6 && u + v <= 1.0 + 1e-6 && t > 0.0).then_some(t)
+}
+
+// req: ENG-TER-010
+#[test]
+fn within_40_cells_the_drawn_triangles_and_the_collider_agree_along_view_rays() {
+    // ENG-TER-008's test terrain, smaller: 1 m spacing and fractal noise of 50 m amplitude.
+    let t = shaped(257, 1.0, |c, r| fractal(c as f32, r as f32, 50.0));
+    let w = world_with(&t);
+    let ground = |x: f32, z: f32| {
+        let g = |v: f32, o: f32| (v - o) / t.spacing;
+        Vec3::new(x, t.ground_height(g(x, t.origin[0]), g(z, t.origin[1])), z)
+    };
+    let eye = ground(10.0, -5.0) + Vec3::Y * 2.0;
+    let lod = Lod::new(&t, 0);
+    let mut blocks = Vec::new();
+    let view = LodView {
+        camera: eye,
+        planes: &[],
+        view_distance: 250.0,
+        finest_level: 0,
+    };
+    lod.select(&t, &view, &mut blocks);
+    // The drawn triangles of the blocks near the camera, as the vertex shader places them.
+    let indices = mesh_indices();
+    let mut triangles = Vec::new();
+    for &b in &blocks {
+        let center = ground(
+            t.origin[0] + (b.x + b.cells() / 2) as f32 * t.spacing,
+            t.origin[1] + (b.z + b.cells() / 2) as f32 * t.spacing,
+        );
+        if center.distance(eye) > 40.0 + b.cells() as f32 {
+            continue;
+        }
+        let row = MESH_QUADS + 1;
+        let vertices: Vec<Vec3> = (0..row * row)
+            .map(|v| lod.vertex(&t, eye, b, v % row, v / row))
+            .collect();
+        for tri in indices.as_chunks::<3>().0 {
+            triangles.push((b, tri.map(|i| vertices[i as usize])));
+        }
+    }
+    let mut seed = 99u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let mut checked = 0;
+    while checked < 100 {
+        let (a, r) = (next() * std::f32::consts::TAU, next() * 40.0);
+        let target = ground(eye.x + a.cos() * r, eye.z + a.sin() * r);
+        if target.distance(eye) > 40.0 {
+            continue;
+        }
+        let dir = (target - eye).normalize();
+        let (drawn, block) = triangles
+            .iter()
+            .filter_map(|&(b, tri)| ray_triangle(eye, dir, tri).map(|d| (d, b)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        assert_eq!(block.level, 0, "{block:?} is drawn coarser within 40 cells");
+        let hit = w
+            .cast_ray(eye, dir, 100.0, QueryFilter::layers(LayerMask::ALL))
+            .unwrap();
+        assert!(
+            (drawn - hit.distance).abs() <= 0.01,
+            "toward {target}: drawn at {drawn} m, collider at {} m",
+            hit.distance
+        );
+        checked += 1;
+    }
+}
+
 // req: ENG-TER-017
 #[test]
 fn a_ray_hit_names_the_strongest_layer_at_the_nearest_weight_point() {
@@ -237,6 +325,7 @@ fn a_maximum_size_terrain_expands_in_jobs_of_at_most_5_ms_and_one_constructor_ca
             .map(|i| (i % 65_536) as u16)
             .collect(),
         holes: Vec::new(),
+        quadtree: Quadtree::default(),
         weight_resolution: WeightResolution::Half,
         weights: Vec::new(),
         strongest: Vec::new(),

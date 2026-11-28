@@ -160,3 +160,55 @@ pub fn painted(layer_of: impl Fn(u32, u32) -> usize) -> Terrain {
         Err(e) => panic!("the painted terrain doesn't cook: {e:?}"),
     }
 }
+
+/// A cooked terrain of `samples` × `samples` samples at `spacing`, centered on the origin, with
+/// one plain layer and `height(column, row)` in meters as each sample's height, within ±100 m.
+pub fn shaped(samples: u32, spacing: f32, height: impl Fn(u32, u32) -> f32) -> Terrain {
+    let mut files = Files::default();
+    files.png(
+        "t/height",
+        gray16(samples, samples, |c, r| {
+            ((height(c, r) + 100.0) / 200.0 * 65535.0)
+                .round()
+                .clamp(0.0, 65535.0) as u16
+        }),
+    );
+    let text = format!(
+        "heightmap = \"t/height\"\nheight_range = [-100.0, 100.0]\nspacing = {spacing}\n{}",
+        layer(0, "")
+    );
+    match files.cook(&text) {
+        Ok(cooked) => cooked.terrain,
+        Err(e) => panic!("the shaped terrain doesn't cook: {e:?}"),
+    }
+}
+
+/// Fractal value noise at (x, z) in meters, within ±`amplitude`: six octaves from 256 m down
+/// to 8 m wavelength, each half as strong as the one before, from a fixed seed.
+pub fn fractal(x: f32, z: f32, amplitude: f32) -> f32 {
+    let lattice = |lx: i32, lz: i32, octave: u32| -> f32 {
+        let mut h = (lx as u32).wrapping_mul(0x9E37_79B1)
+            ^ (lz as u32).wrapping_mul(0x85EB_CA77)
+            ^ octave.wrapping_mul(0xC2B2_AE3D);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        h as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    let (mut sum, mut total, mut strength, mut wavelength) = (0.0, 0.0, 1.0, 256.0);
+    for octave in 0..6 {
+        let (u, v) = (x / wavelength, z / wavelength);
+        let (iu, iv) = (u.floor() as i32, v.floor() as i32);
+        let (fu, fv) = (smooth(u - u.floor()), smooth(v - v.floor()));
+        let a =
+            lattice(iu, iv, octave) + fu * (lattice(iu + 1, iv, octave) - lattice(iu, iv, octave));
+        let b = lattice(iu, iv + 1, octave)
+            + fu * (lattice(iu + 1, iv + 1, octave) - lattice(iu, iv + 1, octave));
+        sum += strength * (a + fv * (b - a));
+        total += strength;
+        strength *= 0.5;
+        wavelength *= 0.5;
+    }
+    sum / total * amplitude
+}

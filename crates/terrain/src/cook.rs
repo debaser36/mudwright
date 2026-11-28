@@ -8,6 +8,7 @@ use std::io::Cursor;
 use png::{BitDepth, ColorType};
 
 use crate::cooked::{Terrain, WeightPoint, valid_side};
+use crate::quadtree::Quadtree;
 use crate::source::{
     BOUND, MAX_COVER_TRIANGLES, MAX_SAMPLES, TerrainError, TerrainSource, parse_source,
 };
@@ -400,6 +401,7 @@ pub fn cook(file: &str, source: &[u8], inputs: &Inputs<'_>) -> Result<Cooked, Ve
         spacing: src.spacing,
         origin: origin(&src, width, depth),
         height_range: src.height_range,
+        quadtree: Quadtree::build(width, depth, &heights),
         heights,
         holes,
         weight_resolution: src.weight_resolution,

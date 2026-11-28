@@ -1,12 +1,13 @@
 //! The cooked terrain: plain data, its byte form, and the lookups that need no other crate
 //! (ENG-TER, Cooked form and memory).
 
+use crate::quadtree::Quadtree;
 use crate::source::{
     BLOCK_CELLS, Cover, Layer, MAX_COVER_KINDS, MAX_LAYERS, MAX_SAMPLES, WeightResolution,
 };
 
 /// The cooked format's version; the kind's cook version moves with it.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 const MAGIC: [u8; 4] = *b"MWTR";
 
 /// One weight point in 5 bytes: four 4-bit layer indices and three 8-bit weights, the fourth
@@ -65,6 +66,8 @@ pub struct Terrain {
     pub heights: Vec<u16>,
     /// One bit per cell, row by row, lowest bit first, set for a hole; empty without holes.
     pub holes: Vec<u8>,
+    /// The height bounds of the quadtree's nodes.
+    pub quadtree: Quadtree,
     /// How many weight points the terrain has per cell.
     pub weight_resolution: WeightResolution,
     /// The weight points, row by row; empty without weight images, where all is layer 0.
@@ -176,6 +179,27 @@ impl Terrain {
         (lo + f64::from(raw) / 65535.0 * (hi - lo)) as f32
     }
 
+    /// The height in meters of the ground at grid position (`gx`, `gz`), in cells from sample
+    /// (0, 0): on the cell's two triangles, split along the diagonal from its corner at the
+    /// highest X and lowest Z to its corner at the lowest X and highest Z, as physics splits it
+    /// (ENG-TER, Collision). Beyond the grid, the height at its nearest edge.
+    pub fn ground_height(&self, gx: f32, gz: f32) -> f32 {
+        let (cx, cz) = (self.cells_x(), self.cells_z());
+        let (x, z) = (gx.clamp(0.0, cx as f32), gz.clamp(0.0, cz as f32));
+        // The cell: the last one for a point on the grid's far edges.
+        let (sx, sz) = (
+            (x as u32).min(cx.saturating_sub(1)),
+            (z as u32).min(cz.saturating_sub(1)),
+        );
+        let (fx, fz) = (x - sx as f32, z - sz as f32);
+        let h = |dx: u32, dz: u32| self.sample_height(sx + dx, sz + dz).unwrap_or(0.0);
+        if fx + fz <= 1.0 {
+            h(0, 0) + fx * (h(1, 0) - h(0, 0)) + fz * (h(0, 1) - h(0, 0))
+        } else {
+            h(1, 1) + (1.0 - fx) * (h(0, 1) - h(1, 1)) + (1.0 - fz) * (h(1, 0) - h(1, 1))
+        }
+    }
+
     /// Whether a cell is a hole; a cell beyond the grid is not.
     pub fn is_hole(&self, cx: u32, cz: u32) -> bool {
         if cx >= self.cells_x() || cz >= self.cells_z() {
@@ -270,6 +294,7 @@ impl Terrain {
             out.extend_from_slice(&h.to_le_bytes());
         }
         out.extend_from_slice(&self.holes);
+        self.quadtree.write(&mut out);
         for w in &self.weights {
             out.extend_from_slice(&w.0);
         }
@@ -350,6 +375,11 @@ impl Terrain {
         } else {
             Vec::new()
         };
+        let quadtree = Quadtree::read(
+            width - 1,
+            depth - 1,
+            r.take(Quadtree::byte_len(width - 1, depth - 1))?,
+        )?;
         let mut terrain = Self {
             width,
             depth,
@@ -358,6 +388,7 @@ impl Terrain {
             height_range,
             heights,
             holes,
+            quadtree,
             weight_resolution,
             weights: Vec::new(),
             strongest: Vec::new(),

@@ -16,6 +16,10 @@ use mudwright_render::{BonePose, Scene, Skeleton, TickPoses};
 use super::bind::{Bound, wrap_angle};
 use super::clip::{ClipSet, Layer};
 use super::playback::{Animator, MissingCues, PlaybackEvent, Priority, Request};
+use super::procedural::{
+    Adjusted, CONVERSATION_LOOK_AT, Inputs, LookAt, LookTarget, adjust, conversation_look_at,
+    eye_of, foot_weight, mode_of,
+};
 use super::rate::{self, PoseState, UpdateRate, View};
 use crate::extract::Extracted;
 use crate::npc::{Npc, reduced_update};
@@ -83,8 +87,9 @@ pub struct Animation {
     /// bone check.
     bound: BTreeMap<(Arc<str>, Arc<str>), Binding>,
     missing: MissingCues,
-    /// Each character's position when locomotion last measured its speed, and that tick.
-    positions: BTreeMap<Entity, (Vec3, u64)>,
+    /// Each character's position when locomotion last measured its speed, that tick, and the
+    /// speed.
+    positions: BTreeMap<Entity, (Vec3, u64, f32)>,
 }
 
 impl Animation {
@@ -103,6 +108,23 @@ impl Animation {
     /// A clip set by name.
     pub fn clip_set(&self, name: &str) -> Option<&Arc<ClipSet>> {
         self.sets.get(name)
+    }
+
+    /// The point a look-at target stands for, in region space.
+    fn look_point(&self, world: &World, target: LookTarget) -> Option<Vec3> {
+        match target {
+            LookTarget::Point(p) => Some(p),
+            LookTarget::Entity(t) => {
+                let bound = world
+                    .get::<Animator>(t)
+                    .zip(world.get::<AnimatedSkeleton>(t))
+                    .and_then(|(a, s)| {
+                        let key = (Arc::clone(&a.clip_set), Arc::clone(&s.0.mesh));
+                        self.bound.get(&key).cloned().flatten()
+                    });
+                eye_of(world, t, bound.as_deref())
+            }
+        }
     }
 
     /// `set` bound to `target`, binding it on first use; `None` if it fails the bone check,
@@ -135,15 +157,23 @@ pub(crate) fn register_animation_components(world: &mut World) {
     world.register_transient::<AnimatedSkeleton>("animated_skeleton");
     world.register_transient::<TickPose>("tick_pose");
     world.register_transient::<PoseState>("pose_state");
+    world.register_transient::<LookAt>("look_at");
+    world.register_transient::<Adjusted>("pose_adjusted");
     world.register_event::<ClipEventSent>("clip_event");
     world.register_event::<CueFinished>("cue_finished");
 }
 
 /// Puts the [`Animation`] resource in the world and registers [`LOCOMOTION`] and
-/// [`PLAYBACK`] before physics P1 and [`POSE`] after P6. Register it after
-/// [`crate::register_physics`].
+/// [`PLAYBACK`] before physics P1, [`POSE`] after P6, and [`CONVERSATION_LOOK_AT`] before
+/// it. Register it after [`crate::register_physics`].
 pub fn register_animation(world: &mut World, schedule: &mut ScheduleBuilder) {
     world.insert_resource(Animation::default());
+    schedule
+        .add(Phase::Tick, CONVERSATION_LOOK_AT, |world, _| {
+            conversation_look_at(world);
+        })
+        .before(POSE)
+        .counts_toward(BudgetRow::Animation);
     schedule
         .add(Phase::Tick, LOCOMOTION, |world, _| locomotion(world))
         .before(PLAYBACK)
@@ -185,12 +215,12 @@ fn locomotion(world: &mut World) {
         };
         let mut last = std::mem::take(&mut anim.positions);
         for (e, at) in characters {
-            let speed = last.remove(&e).map_or(0.0, |(p, then)| {
+            let speed = last.remove(&e).map_or(0.0, |(p, then, _)| {
                 let d = at - p;
                 let ticks = now.saturating_sub(then).max(1) as f32;
                 (d.x * d.x + d.z * d.z).sqrt() / (dt * ticks)
             });
-            anim.positions.insert(e, (at, now));
+            anim.positions.insert(e, (at, now, speed));
             let mode = world
                 .get::<CharacterMotion>(e)
                 .map_or(MovementMode::Grounded, |m| m.mode());
@@ -424,7 +454,8 @@ fn move_by_root_motion(world: &World, e: Entity, root: Option<RootMotion>) {
 
 /// Sends every animator's tick pose by its update rate: evaluated on its entity's skeleton
 /// when due, the bind pose while its clip set can't bind, and interpolated between its last
-/// two evaluations otherwise. An animator out of view sends nothing.
+/// two evaluations otherwise. An animator out of view sends nothing. One evaluated every tick
+/// has foot placement and look-at applied (ENG-ANIM, Procedural adjustments).
 fn pose(world: &mut World) {
     let entities: Vec<Entity> = world
         .query::<(Entity, &Animator, &AnimatedSkeleton)>()
@@ -442,7 +473,10 @@ fn pose(world: &mut World) {
             .map(|e| (e, rate::due(world, e, view)))
             .collect()
     };
+    let dt = tick_length(world);
+    let tick = world.tick();
     let mut sent = Vec::with_capacity(dues.len());
+    let mut adjusted = Vec::new();
     {
         let Some(mut anim) = world.try_resource_mut::<Animation>() else {
             return;
@@ -459,16 +493,38 @@ fn pose(world: &mut World) {
             else {
                 continue;
             };
+            let set = anim.sets.get(&animator.clip_set).cloned();
+            let bound = set.as_deref().and_then(|set| anim.bound(set, &skeleton.0));
+            let inputs = match (&set, &bound, dt) {
+                (Some(set), Some(b), Some(dt))
+                    if due.rate == UpdateRate::EveryTick && b.rig().adjusts() =>
+                {
+                    let speed = anim.positions.get(&e).map_or(0.0, |p| p.2);
+                    let look = world
+                        .get::<LookAt>(e)
+                        .and_then(|l| l.current())
+                        .and_then(|target| anim.look_point(world, target));
+                    Some(Inputs {
+                        dt,
+                        tick,
+                        look,
+                        feet: foot_weight(set, mode_of(world, e), speed),
+                    })
+                }
+                _ => None,
+            };
             let old = world.get::<PoseState>(e).map(|s| s.clone());
+            let mut state = None;
             let evaluate = || -> Arc<[BonePose]> {
-                let bound = anim
-                    .sets
-                    .get(&animator.clip_set)
-                    .cloned()
-                    .and_then(|set| anim.bound(&set, &skeleton.0));
-                match bound {
-                    Some(b) if due.rate == UpdateRate::Reduced => animator.base_pose(&b).into(),
-                    Some(b) => animator.pose(&b).into(),
+                match &bound {
+                    Some(b) if due.rate == UpdateRate::Reduced => animator.base_pose(b).into(),
+                    Some(b) => {
+                        let mut pose = animator.pose(b);
+                        if let Some(inputs) = &inputs {
+                            state = Some(adjust(world, e, b, inputs, &mut pose));
+                        }
+                        pose.into()
+                    }
                     None => skeleton.0.bones.iter().map(BonePose::bind).collect(),
                 }
             };
@@ -476,6 +532,16 @@ fn pose(world: &mut World) {
             if let Some(s) = rate::step(old.as_ref(), due, teleported, evaluate) {
                 sent.push((e, s));
             }
+            adjusted.extend(state.map(|s| (e, s)));
+        }
+    }
+    for (e, state) in adjusted {
+        let kept = world
+            .get_mut::<Adjusted>(e)
+            .map(|mut a| *a = state)
+            .is_some();
+        if !kept {
+            world.insert(e, state);
         }
     }
     for (e, s) in sent {

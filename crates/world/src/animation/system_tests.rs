@@ -43,7 +43,7 @@ pub(super) fn block(w: &mut PhysicsWorld, min: Vec3, max: Vec3) {
 }
 
 /// A floor whose top is at height 0.
-fn floor(w: &mut PhysicsWorld) {
+pub(super) fn floor(w: &mut PhysicsWorld) {
     block(w, Vec3::new(-30.0, -0.2, -30.0), Vec3::new(30.0, 0.0, 30.0));
 }
 
@@ -68,14 +68,14 @@ pub(super) fn sim(
     (world, schedule)
 }
 
-fn tick(world: &mut World, schedule: &mut Schedule) {
+pub(super) fn tick(world: &mut World, schedule: &mut Schedule) {
     for phase in [Phase::PreTick, Phase::Tick, Phase::PostTick] {
         schedule.run_phase(world, phase);
     }
 }
 
 /// The player, playing `set` on `skeleton`, standing at `at`.
-fn character(world: &mut World, set: &str, skeleton: Skeleton, at: Vec3) -> Entity {
+pub(super) fn character(world: &mut World, set: &str, skeleton: Skeleton, at: Vec3) -> Entity {
     let e = world.spawn();
     world.insert(e, Persistent(1));
     world.insert(e, Transform::from_translation(at));

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_render::{Bone, BonePose, Skeleton, bone_globals};
 
+use super::adjust::Rig;
 use super::clip::{Clip, ClipSet, Layer};
 
 /// Heights at or below this are at the ground, in meters.
@@ -88,6 +89,7 @@ pub struct Bound {
     root_scale: f32,
     cues: BTreeMap<Arc<str>, BoundClip>,
     masks: [Option<Vec<bool>>; 3],
+    rig: Rig,
 }
 
 impl Bound {
@@ -134,6 +136,7 @@ impl Bound {
         bound.root = root;
         bound.root_scale = root_scale(&reference.bones, &target.bones);
         bound.cues = cues;
+        bound.rig = Rig::new(set, &target.bones, &target.mesh);
         for (layer, names) in &set.masks {
             let mut mask: Vec<bool> = Vec::with_capacity(target.bones.len());
             for bone in target.bones.iter() {
@@ -156,6 +159,7 @@ impl Bound {
             root_scale: 1.0,
             cues: BTreeMap::new(),
             masks: [None, None, None],
+            rig: Rig::default(),
         }
     }
 
@@ -167,6 +171,11 @@ impl Bound {
     /// The bind pose.
     pub fn bind(&self) -> &[BonePose] {
         &self.bind
+    }
+
+    /// The bones of the procedural adjustments.
+    pub(super) fn rig(&self) -> &Rig {
+        &self.rig
     }
 
     /// Whether a layer changes a bone.

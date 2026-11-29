@@ -157,6 +157,27 @@ impl Layer {
     }
 }
 
+/// The bones look-at turns (ENG-ANIM, Procedural adjustments): each with its share of the
+/// chain's turn, lowest first. The last bone faces the target, such as the head; the shares
+/// of it and of its ancestors in the list are scaled to sum to 1. Every bone turns by its
+/// share and those of its ancestors in the list, so two eyes listed after the head both turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LookAtBones {
+    /// Each bone's name and share.
+    pub chain: Vec<(String, f32)>,
+}
+
+/// The bones foot placement uses (ENG-ANIM, Procedural adjustments): the pelvis it lowers,
+/// and the feet it places. Each foot's parent and that bone's parent are the lower and upper
+/// bones of its leg, which two-bone IK bends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FootBones {
+    /// The pelvis.
+    pub pelvis: String,
+    /// The feet.
+    pub feet: Vec<String>,
+}
+
 /// A clip set: the clips that play an animator's cues on one skeleton.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipSet {
@@ -169,6 +190,10 @@ pub struct ClipSet {
     /// The bone mask of a layer above the base: the named bones and their descendants. A layer
     /// without one covers every bone.
     pub masks: BTreeMap<Layer, Vec<String>>,
+    /// The bones look-at turns; without them, it doesn't run.
+    pub look_at: Option<LookAtBones>,
+    /// The bones foot placement uses; without them, it doesn't run.
+    pub feet: Option<FootBones>,
 }
 
 impl ClipSet {
@@ -179,6 +204,8 @@ impl ClipSet {
             mesh: mesh.into(),
             cues: BTreeMap::new(),
             masks: BTreeMap::new(),
+            look_at: None,
+            feet: None,
         }
     }
 
@@ -192,6 +219,22 @@ impl ClipSet {
     pub fn with_mask(mut self, layer: Layer, bones: &[&str]) -> Self {
         self.masks
             .insert(layer, bones.iter().map(|&b| b.to_owned()).collect());
+        self
+    }
+
+    /// Names the bones look-at turns, each with its share of the turn.
+    pub fn with_look_at(mut self, chain: &[(&str, f32)]) -> Self {
+        let chain = chain.iter().map(|&(b, s)| (b.to_owned(), s)).collect();
+        self.look_at = Some(LookAtBones { chain });
+        self
+    }
+
+    /// Names the pelvis and the feet foot placement uses.
+    pub fn with_feet(mut self, pelvis: &str, feet: &[&str]) -> Self {
+        self.feet = Some(FootBones {
+            pelvis: pelvis.to_owned(),
+            feet: feet.iter().map(|&f| f.to_owned()).collect(),
+        });
         self
     }
 

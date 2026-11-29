@@ -187,14 +187,14 @@ The near distance is 20 m, every 2nd tick to 40 m, and every 4th tick beyond. As
 
 Two adjustments correct the pose after the clips are blended, for the player and engaged NPCs at any distance, so that their pose doesn't depend on the camera (ADR-0023), and for other fully simulated NPCs within the adjustment distance (see Update rate):
 
-- **Look-at** turns the head, neck, and eyes toward a target entity or point, within angle limits per bone, and eases toward a new target instead of snapping. The engine's **conversation look-at** system sets each participant of a running conversation (ENG-DLG) as the other's target, and clears it when the conversation ends; the combat spec's AI and game code set others, and a target set by them takes precedence.
+- **Look-at** turns the head, neck, and eyes toward a target entity or point, within angle limits per bone, and eases toward a new target instead of snapping. The engine's **conversation look-at** system sets each participant of a running conversation (ENG-DLG) as the other's target, and clears it when the conversation ends: each NPC taking part looks at the player, and the player at the NPC speaking the shown line, or else at the conversation's owner; the combat spec's AI and game code set others, and a target set by them takes precedence.
 - **Foot placement** casts one ray per foot against the ground through the physics query API (ENG-PHYS, Collision layers and queries), bends each leg with two-bone IK so the foot rests on the hit point and tilts with the surface normal, and lowers the pelvis so the lower foot reaches its ground. Sloped terrain and stairs are the cases it exists for.
 
 Hand IK is not provided; a game can add an adjustment of its own.
 
 Look-at turns the chain at most 360° per second, easing in and out within that cap, so a new target within the limits and up to 120° from the head's current direction is faced within 0.5 s.
 
-Look-at limits are 70° of yaw and 40° of pitch in total, spread across the chain; beyond them, the head returns to rest, at the same speed. Foot placement corrects up to 0.4 m and fades out while the character runs or is airborne. The bones each adjustment uses are named in the clip set.
+Look-at limits are 70° of yaw and 40° of pitch in total, spread across the chain; beyond them, the head returns to rest, at the same speed. Foot placement corrects up to 0.4 m and fades out while the character runs or is airborne. The bones each adjustment uses are named in the clip set: look-at's chain as bones, each with its share of the turn, the last one facing the target; and foot placement's pelvis and feet, each foot's parent and grandparent being the lower and upper bones its leg bends.
 
 ### Ragdolls
 

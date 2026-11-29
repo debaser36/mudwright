@@ -538,8 +538,27 @@ pub(crate) mod logs {
 /// quiet dev server checks the bound itself, and the reference machine confirms it
 /// (`ref-machine`).
 pub(crate) fn within_budget(what: &str, measured: std::time::Duration, bound: std::time::Duration) {
-    let shared = std::env::var_os("CI").is_some() || std::env::var_os("MUDWRIGHT_SLOT").is_some();
-    let allowed = if shared { bound * 3 } else { bound };
+    let allowed = if shared_machine() { bound * 3 } else { bound };
     eprintln!("{what}: {measured:?} (bound {bound:?})");
     assert!(measured <= allowed, "{what}: {measured:?} over {allowed:?}");
+}
+
+/// Whether the tests run on a shared machine: a CI runner, or a slot of a parallel batch.
+pub(crate) fn shared_machine() -> bool {
+    std::env::var_os("CI").is_some() || std::env::var_os("MUDWRIGHT_SLOT").is_some()
+}
+
+/// The tail of short jobs' times that ENG-ASSET-026 bounds, its name, and its value. A shared
+/// machine takes a worker off its core for a time slice of 20 ms or more, a few times in a
+/// run of 2,000 jobs, which only the slowest 1 % absorbs: there the 99th percentile counts.
+/// The quiet dev server checks the 99.9th, and the reference machine confirms it.
+pub(crate) fn job_tail(mut times: Vec<std::time::Duration>) -> (&'static str, std::time::Duration) {
+    times.sort();
+    let (name, per_mille) = if shared_machine() {
+        ("99th", 990)
+    } else {
+        ("99.9th", 999)
+    };
+    let at = (times.len() * per_mille).div_ceil(1000).max(1) - 1;
+    (name, times.get(at).copied().unwrap_or_default())
 }

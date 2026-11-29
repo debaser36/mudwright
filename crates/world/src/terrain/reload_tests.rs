@@ -18,7 +18,7 @@ use crate::models::Models;
 use crate::physics::scenery_tests::{Cooked, tick};
 use crate::physics::{Physics, Player, register_physics};
 use crate::stream::{Persistent, Slice};
-use crate::testkit::{Dir, Fixture, cooked, physics_kinds, render_kinds, within_budget};
+use crate::testkit::{Dir, Fixture, cooked, job_tail, physics_kinds, render_kinds, within_budget};
 
 const CONTENT: &str = r#"[[region]]
 id = "vale"
@@ -287,9 +287,10 @@ fn a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_ove
 
     // The OS may take a thread off its core for a time slice or two, once, in any run: shared
     // runners held a step and an expansion job for tens of milliseconds. A step or a job that
-    // really overruns does so in every reload, so the best of three counts.
+    // really overruns does so in every reload, so the best of three counts. The jobs' tail is
+    // ENG-ASSET-026's 99.9th percentile, the 99th on a shared machine (`job_tail`).
     let bound = Duration::from_millis(5);
-    let (mut longest, mut p999) = (Duration::MAX, Duration::MAX);
+    let (mut longest, mut tail) = (Duration::MAX, ("", Duration::MAX));
     for version in &edited {
         let old = world.resource::<Physics>().terrain_body().unwrap();
         // The edited version, as the asset loader's swap hands it over; the jobs' lengths
@@ -324,19 +325,20 @@ fn a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_ove
         assert_eq!(field.kind, TerrainJobKind::HeightField);
         assert!(blocks.iter().all(|j| j.kind == TerrainJobKind::Expand));
         assert!(blocks.len() > 2000, "{} expansion jobs", blocks.len());
-        let mut times: Vec<Duration> = blocks.iter().map(|j| j.time).collect();
-        times.sort();
         let slowest = steps.iter().max().copied().unwrap_or_default();
         longest = longest.min(slowest);
-        p999 = p999.min(times[(times.len() * 999).div_ceil(1000) - 1]);
-        if longest <= bound && p999 <= bound {
+        let this = job_tail(blocks.iter().map(|j| j.time).collect());
+        if this.1 < tail.1 {
+            tail = this;
+        }
+        if longest <= bound && tail.1 <= bound {
             break;
         }
     }
     within_budget("the longest terrain step of the reload", longest, bound);
     within_budget(
-        "the 99.9th percentile of the reload's expansion jobs",
-        p999,
+        &format!("the {} percentile of the reload's expansion jobs", tail.0),
+        tail.1,
         bound,
     );
 }

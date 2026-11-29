@@ -68,6 +68,9 @@ impl PrivateDisplay {
     /// A private display with the given screen, such as `3840x2160x24`.
     pub(super) fn start_with(window_manager: bool, screen: &str) -> Self {
         use std::io::{BufRead, BufReader};
+        // Without -noreset, the server resets when its last client leaves, and a test that
+        // starts the platform again connects during the reset and finds no display: CI's
+        // runner once failed a third `Platform::init` that way.
         let mut xvfb = Command::new("Xvfb")
             .args([
                 "-displayfd",
@@ -77,6 +80,7 @@ impl PrivateDisplay {
                 screen,
                 "-nolisten",
                 "tcp",
+                "-noreset",
             ])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())

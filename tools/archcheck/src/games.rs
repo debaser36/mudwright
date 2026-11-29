@@ -50,7 +50,7 @@ fn normalize(name: &str) -> String {
 }
 
 /// Every `.rs` file under `dir`, skipping `target` directories.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };

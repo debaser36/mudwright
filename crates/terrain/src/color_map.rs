@@ -176,7 +176,7 @@ pub fn bake(terrain: &Terrain, looks: &[LayerLook]) -> ColorMap {
         [r, g, b, (roughness.clamp(0.0, 1.0) * 255.0).round() as u8]
     };
     let count = width as usize * height as usize;
-    let texels = if terrain.weights.is_empty() {
+    let texels = if !terrain.has_weights() {
         vec![texel([(0, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]); count]
     } else {
         let mut texels = Vec::with_capacity(count);

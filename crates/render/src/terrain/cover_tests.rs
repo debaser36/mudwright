@@ -169,7 +169,7 @@ fn the_gpu_scatters_none_in_an_8_by_8_cell_hole_painted_with_grass() {
             bits[i / 8] |= 1 << (i % 8);
         }
     }
-    t.holes = bits;
+    t.grid_mut().holes = bits;
     let t = Arc::new(t);
     scene.terrain = Some(Arc::clone(&t));
     let s = scattered(&mut gpu, &mut passes, &mut scene, eye(&t), 100);

@@ -137,16 +137,37 @@ fn untrusted_input_crates_forbid_unwrap_and_expect() {
     );
     let deny = "#![deny(clippy::unwrap_used, clippy::expect_used)]\n";
     fx.file("crates/mudwright-terrain/src/lib.rs", deny);
+    // A crate that registers an importer joins them; one that makes an asset kind only in
+    // its tests doesn't.
+    let kind = "#[allow(dead_code)]\npub struct AssetKind {\n    pub name: u8,\n}\n\n\
+                pub fn kind() -> AssetKind {\n    AssetKind { name: 1 }\n}\n";
+    fx.krate("mudwright-render", "layer = 2", &[]);
+    fx.file("crates/mudwright-render/src/lib.rs", "pub mod mesh;\n");
+    fx.file("crates/mudwright-render/src/mesh.rs", kind);
+    fx.krate("mudwright-audio", "layer = 2", &[]);
+    fx.file(
+        "crates/mudwright-audio/src/lib.rs",
+        "#[cfg(test)]\nmod tests;\n",
+    );
+    fx.file(
+        "crates/mudwright-audio/src/tests.rs",
+        &format!("#![allow(dead_code)]\n{kind}"),
+    );
     let errors = check_panic_lints(&fx.load());
-    assert_eq!(errors.len(), 3, "{errors:?}");
-    assert!(
-        errors[0].starts_with("mudwright-assets:") && errors[0].ends_with("clippy::expect_used")
-    );
-    assert!(
-        errors[1].starts_with("mudwright-terrain:") && errors[1].ends_with("clippy::unwrap_used")
-    );
-    assert!(
-        errors[2].starts_with("mudwright-terrain:") && errors[2].ends_with("clippy::expect_used")
+    assert_eq!(errors.len(), 5, "{errors:?}");
+    let expected = [
+        ("mudwright-assets:", "clippy::expect_used"),
+        ("mudwright-render:", "clippy::unwrap_used"),
+        ("mudwright-render:", "clippy::expect_used"),
+        ("mudwright-terrain:", "clippy::unwrap_used"),
+        ("mudwright-terrain:", "clippy::expect_used"),
+    ];
+    for (error, (krate, lint)) in errors.iter().zip(expected) {
+        assert!(error.starts_with(krate) && error.ends_with(lint), "{error}");
+    }
+    fx.file(
+        "crates/mudwright-render/src/lib.rs",
+        &format!("{forbid}pub mod mesh;\n"),
     );
 
     // Clippy as CI runs it, with the workspace's clippy.toml, which lets test code unwrap.

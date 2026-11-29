@@ -8,10 +8,10 @@ use mudwright_assets::{AssetId, Assets, step2};
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
 use mudwright_ecs::{Entity, Schedule, ScheduleBuilder, Transform, World};
-use mudwright_physics::{Layers, MovementMode, PhysicsWorld};
+use mudwright_physics::{Layer, Layers, MovementMode, PhysicsWorld, QueryFilter};
 use mudwright_render::Scene;
+use mudwright_terrain::Terrain;
 use mudwright_terrain::testkit::{gray16, layer};
-use mudwright_terrain::{Quadtree, Terrain, WeightResolution};
 
 use super::{Held, Incoming, RegionTerrain, TerrainJobKind, TerrainStage};
 use crate::models::Models;
@@ -201,8 +201,26 @@ fn a_2_m_mound_saved_beneath_the_player_shows_within_5_s_with_the_player_standin
         saved.elapsed(),
         Duration::from_secs(5),
     );
+    // Physics and render hold the new version's grid, so the asset doesn't any more; the
+    // mound's top is read from the field.
     let new = scene_terrain(&f).unwrap();
-    let top = new.ground_height((SAMPLES / 2) as f32, (SAMPLES / 2) as f32);
+    assert!(
+        new.grid().is_none(),
+        "the new version's grid stays in the asset"
+    );
+    let top = f
+        .world
+        .resource::<Physics>()
+        .world
+        .cast_ray(
+            Vec3::new(0.0, 50.0, 0.0),
+            Vec3::NEG_Y,
+            100.0,
+            QueryFilter::layers(Layer::WORLD.mask()),
+        )
+        .unwrap()
+        .point
+        .y;
     assert!((top - 2.0).abs() < 0.01, "{top}");
     for _ in 0..30 {
         frame(&mut f, &mut schedule, &mut models);
@@ -221,43 +239,22 @@ fn a_2_m_mound_saved_beneath_the_player_shows_within_5_s_with_the_player_standin
     assert!(f.world.resource::<Scene>().next_terrain.is_none());
 }
 
-/// A terrain of the maximum size, 8,001 × 8,001 samples at 1 m, with varied heights.
-fn maximum_terrain() -> Terrain {
-    let side = 8001u32;
-    Terrain {
-        width: side,
-        depth: side,
-        spacing: 1.0,
-        origin: [-4000.0, -4000.0],
-        height_range: (-500.0, 500.0),
-        heights: (0..side as usize * side as usize)
-            .map(|i| (i % 65_536) as u16)
-            .collect(),
-        holes: Vec::new(),
-        quadtree: Quadtree::default(),
-        weight_resolution: WeightResolution::Half,
-        weights: Vec::new(),
-        strongest: Vec::new(),
-        layers: Vec::new(),
-        far_shading_distance: 150.0,
-        cover_distance: 60.0,
-        color_map: None,
-    }
-}
-
 // req: ENG-TER-034
 #[test]
 fn a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_over_5_ms() {
     let mut world = World::new();
     world.insert_resource(Physics::new(PhysicsWorld::new(Layers::new(), 1.0 / 60.0)));
     let mut pool: WorkerPool<()> = WorkerPool::with_logical_cores(4);
-    let terrain = Arc::new(maximum_terrain());
+    let terrain = Arc::new(mudwright_terrain::testkit::maximum(false));
+    // The edited version shares the grid, which stays in its slot when the first version
+    // releases its own.
+    let edited = Arc::new((*terrain).clone());
     let mut slot = RegionTerrain {
         held: Some(Held {
             id: AssetId::of("terrain/vale"),
             handle: None,
             stage: TerrainStage::Building,
-            collided: false,
+            field: None,
             generation: u64::MAX,
             terrain: Some(Arc::clone(&terrain)),
             incoming: None,
@@ -285,7 +282,7 @@ fn a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_ove
     // The edited version, as the asset loader's swap hands it over; the jobs' lengths don't
     // depend on its heights, so it keeps them.
     slot.held.as_mut().unwrap().incoming = Some(Incoming {
-        terrain: Arc::clone(&terrain),
+        terrain: Arc::clone(&edited),
         field: None,
     });
     let mut steps = Vec::new();

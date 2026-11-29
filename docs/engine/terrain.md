@@ -176,7 +176,7 @@ The terrain keeps a map of the strongest layer at each weight point in RAM, one 
 
 The cooker turns a terrain source into one cooked **terrain asset**, of an asset kind that the world layer registers with the terrain crate's functions (ENG-ASSET, Asset kinds). It holds the heights, the hole mask, the weights, the quadtree's height bounds, and the strongest-layer map, and depends on the color map, the layers' textures, and the ground cover meshes. It has a base part only: the whole grid loads with the region and stays until the region unloads (ADR-0010), and nothing about it streams except its textures' mip levels. The height texture is uploaded whole to VRAM, so the ground never looks coarse after a teleport.
 
-The loaded asset hands its data over and keeps only what nobody else holds: physics takes the height field, render takes the height texture, weights, and hole mask, and the asset keeps the quadtree bounds and the strongest-layer map. Each copy exists once while the region is active.
+The loaded asset hands its data over and keeps only what nobody else holds: physics takes the height field, render takes the height texture, weights, and hole mask, and the asset keeps the quadtree bounds and the strongest-layer map, which physics' hits share. Each copy exists once while the region is active. A terrain asset therefore serves one region at a time: a region whose terrain is the asset another region holds fails to load it (ENG-WORLD-033).
 
 | Memory for an 8,001 × 8,001 grid, half weight resolution | RAM | VRAM |
 | --- | --- | --- |

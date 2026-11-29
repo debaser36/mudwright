@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use mudwright_core::{JobClass, WorkerPool};
 
-use super::{Assets, Next, OwningHandle, Part, Priority, Slot, Stage, Token};
+use super::{Assets, Next, OwningHandle, Part, PartBytes, Priority, Slot, Stage, Token};
 use crate::cooker::{CookResult, Cooker};
 use crate::identity::{AssetId, AssetRef, LogicalPath};
 use crate::kinds::KindRegistry;
@@ -201,7 +201,7 @@ impl Assets {
             generation,
             stage: Stage::Load {
                 part: 0,
-                bytes: Arc::new(cooked.parts.first().cloned().unwrap_or_default()),
+                bytes: PartBytes::new(cooked.parts.first().cloned().unwrap_or_default()),
                 list: None,
                 reload: false,
             },
@@ -333,7 +333,9 @@ impl Assets {
                         generation: slot.generation,
                         stage: Stage::Load {
                             part: 0,
-                            bytes: Arc::new(cooked.parts.first().cloned().unwrap_or_default()),
+                            bytes: PartBytes::new(
+                                cooked.parts.first().cloned().unwrap_or_default(),
+                            ),
                             list: None,
                             reload: true,
                         },

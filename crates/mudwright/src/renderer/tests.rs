@@ -140,31 +140,7 @@ fn a_world_frame_estimates_the_wanted_levels_of_what_it_draws() {
 /// A terrain of the maximum size, 8,001 × 8,001 samples, with a hole mask and weights at half
 /// resolution: 216 MB of GPU data.
 fn maximum_terrain() -> mudwright_terrain::Terrain {
-    use mudwright_terrain::{WeightPoint, WeightResolution};
-    let mut t = mudwright_terrain::Terrain {
-        width: 8001,
-        depth: 8001,
-        spacing: 1.0,
-        origin: [-4000.0, -4000.0],
-        height_range: (-500.0, 500.0),
-        heights: (0..8001usize * 8001).map(|i| (i % 65_536) as u16).collect(),
-        holes: Vec::new(),
-        quadtree: mudwright_terrain::Quadtree::default(),
-        weight_resolution: WeightResolution::Half,
-        weights: Vec::new(),
-        strongest: Vec::new(),
-        layers: Vec::new(),
-        far_shading_distance: 150.0,
-        cover_distance: 60.0,
-        color_map: None,
-    };
-    let cells = (t.cells_x() * t.cells_z()) as usize;
-    t.holes = (0..cells.div_ceil(8))
-        .map(|i| (i % 251 == 0) as u8)
-        .collect();
-    let (px, pz) = t.weight_points();
-    t.weights = vec![WeightPoint::new([0, 1, 2, 3], [100, 80, 50]); (px * pz) as usize];
-    t
+    mudwright_terrain::testkit::maximum(true)
 }
 
 // req: ENG-TER-031
@@ -219,6 +195,58 @@ fn a_maximum_size_terrain_uploads_at_most_64_mb_per_frame_in_hold_and_4_mb_in_a_
     assert_eq!(r.passes.terrain_upload_bytes(), 0);
     assert!(scene.terrain_uploaded(&edited));
     assert!(!scene.terrain_uploaded(&terrain));
+    assert_eq!(r.gpu.validation_errors(), 0);
+    assert_eq!(r.gpu.failure(), None);
+}
+
+// req: ENG-TER-022
+#[test]
+#[ignore = "device: GPU"]
+fn an_active_maximum_size_terrain_adds_at_most_250_mb_to_the_counted_vram_and_render_keeps_no_grid()
+{
+    use mudwright_render::{TERRAIN_UPLOAD_CAP_LOADING, TextureInfo};
+    let (mut r, _presented) = renderer();
+    let settings = GraphicsSettings::default();
+    let mut scene = Scene::new();
+    scene.terrain_upload_cap = TERRAIN_UPLOAD_CAP_LOADING;
+    // The world drawn without terrain first, so the count holds every other resource its
+    // frames make.
+    for _ in 0..2 {
+        assert!(r.frame(FrameView::World, &mut scene, &settings, OUTPUT, far()));
+    }
+    let before = r.gpu.memory().total();
+    let terrain = Arc::new(maximum_terrain());
+    let grid = terrain.grid().unwrap();
+    scene.terrain = Some(Arc::clone(&terrain));
+    let mut frames = 0;
+    while !scene.terrain_uploaded(&terrain) {
+        frames += 1;
+        assert!(frames < 100, "the upload never ends");
+        assert!(r.frame(FrameView::World, &mut scene, &settings, OUTPUT, far()));
+    }
+    // Render's copy is on the GPU: it holds none of the grid, so the world layer's release
+    // frees it.
+    assert_eq!(Arc::strong_count(&grid), 2, "render holds the grid");
+    terrain.release_grid();
+    assert_eq!(Arc::strong_count(&grid), 1);
+    // Drawn as an active region's terrain is.
+    for _ in 0..3 {
+        assert!(r.frame(FrameView::World, &mut scene, &settings, OUTPUT, far()));
+    }
+    let added = r.gpu.memory().total() - before;
+    // The heights, the hole words, and the weight points' two textures count: 216 MB.
+    assert!(added >= 216_000_000, "{added} bytes counted");
+    // The color map is a texture of its own, which streams; it counts with all its levels
+    // resident, as render's residency counts them, in BC7's 8 bits per texel.
+    let extent = f64::from(terrain.cells_x()) * f64::from(terrain.spacing);
+    let side = mudwright_terrain::color_map_side(extent);
+    let color_map: u64 = TextureInfo::from_size(side, side, 8).levels.iter().sum();
+    assert!(
+        added + color_map <= 250_000_000,
+        "the terrain adds {} MB and its color map {} MB to the counted VRAM",
+        added / 1_000_000,
+        color_map / 1_000_000
+    );
     assert_eq!(r.gpu.validation_errors(), 0);
     assert_eq!(r.gpu.failure(), None);
 }

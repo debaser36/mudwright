@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use mudwright_terrain::{Terrain, WeightPoint};
+use mudwright_terrain::{Grid, Terrain, WeightPoint};
 
 use super::GpuTerrain;
 use crate::gpu::{Gpu, GpuTexture};
@@ -31,6 +31,9 @@ const PARTS: [Part; 4] = [Part::Heights, Part::Holes, Part::Weights, Part::Third
 /// A terrain whose GPU data is being uploaded.
 pub(super) struct Upload {
     pub(super) terrain: Arc<Terrain>,
+    /// The terrain's grid, held until the last row is written; a released one uploads as
+    /// empty.
+    grid: Arc<Grid>,
     pub(super) gpu: GpuTerrain,
     /// The part being filled, an index into `PARTS`, and the rows of it written.
     part: usize,
@@ -42,6 +45,7 @@ impl Upload {
     pub(super) fn new(gpu: &mut Gpu, terrain: &Arc<Terrain>) -> Self {
         Self {
             terrain: Arc::clone(terrain),
+            grid: terrain.grid().unwrap_or_default(),
             gpu: super::create(gpu, terrain),
             part: 0,
             row: 0,
@@ -76,6 +80,10 @@ impl Upload {
                 self.row = 0;
             }
         }
+        if self.done() {
+            // The GPU holds its copy now (ENG-TER, Cooked form and memory).
+            self.grid = Arc::default();
+        }
         written
     }
 
@@ -90,25 +98,26 @@ impl Upload {
 
     /// The bytes of a part's rows `from..to`.
     fn rows(&self, part: Part, from: u32, to: u32) -> Vec<u8> {
-        let t = &*self.terrain;
+        let (t, g) = (&*self.terrain, &*self.grid);
         let width = self.texture(part).texture.width();
         let span = (from * width) as usize..(to * width) as usize;
         match part {
-            Part::Heights => t.heights[span]
-                .iter()
-                .flat_map(|h| h.to_le_bytes())
-                .collect(),
-            Part::Holes if t.holes.is_empty() => vec![0; 4 * span.len()],
+            // A released grid has no heights: its texture is written with zeros.
+            Part::Heights => match g.heights.get(span.clone()) {
+                Some(heights) => heights.iter().flat_map(|h| h.to_le_bytes()).collect(),
+                None => vec![0; 2 * span.len()],
+            },
+            Part::Holes if g.holes.is_empty() => vec![0; 4 * span.len()],
             Part::Holes => (from..to)
-                .flat_map(|z| (0..width).map(move |k| hole_word(t, z, k)))
+                .flat_map(|z| (0..width).map(move |k| hole_word(t, g, z, k)))
                 .flat_map(u32::to_le_bytes)
                 .collect(),
-            Part::Weights => points(t)[span]
+            Part::Weights => points(g)[span]
                 .iter()
                 .flat_map(|p| &p.0[..4])
                 .copied()
                 .collect(),
-            Part::Third => points(t)[span].iter().map(|p| p.0[4]).collect(),
+            Part::Third => points(g)[span].iter().map(|p| p.0[4]).collect(),
         }
     }
 }
@@ -123,26 +132,26 @@ fn texel_bytes(part: Part) -> u32 {
 }
 
 /// The weight points as uploaded: without weight images, one point of layer 0 alone.
-fn points(t: &Terrain) -> &[WeightPoint] {
+fn points(g: &Grid) -> &[WeightPoint] {
     // `WeightPoint::new([0; 4], [255, 0, 0])`, packed.
     const ALONE: [WeightPoint; 1] = [WeightPoint([0, 0, 255, 0, 0])];
-    if t.weights.is_empty() {
+    if g.weights.is_empty() {
         &ALONE
     } else {
-        &t.weights
+        &g.weights
     }
 }
 
 /// The hole bits of cells `32k..32k + 32` along X in row `z`, the first in the lowest bit; the
 /// cooked mask holds one bit per cell, row after row, the first in each byte's lowest bit.
-pub(super) fn hole_word(t: &Terrain, z: u32, k: u32) -> u32 {
+pub(super) fn hole_word(t: &Terrain, g: &Grid, z: u32, k: u32) -> u32 {
     let cells = t.cells_x();
     let first = u64::from(z) * u64::from(cells) + u64::from(32 * k);
     let count = (cells - 32 * k).min(32);
     let byte = (first / 8) as usize;
     let mut window = [0u8; 8];
-    let end = (byte + 5).min(t.holes.len());
-    window[..end - byte].copy_from_slice(&t.holes[byte..end]);
+    let end = (byte + 5).min(g.holes.len());
+    window[..end - byte].copy_from_slice(&g.holes[byte..end]);
     let bits = u64::from_le_bytes(window) >> (first % 8);
     let mask = if count == 32 {
         u32::MAX

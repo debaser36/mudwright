@@ -84,7 +84,7 @@ fn grids_follow_the_side_and_bound_rules() {
     let terrain = files.cook(&source("", 1)).unwrap().terrain;
     assert_eq!((terrain.width, terrain.depth), (8001, 8001));
     assert_eq!(terrain.origin, [-4000.0; 2]);
-    assert_eq!(terrain.heights.len(), 8001 * 8001);
+    assert_eq!(terrain.grid().unwrap().heights.len(), 8001 * 8001);
     drop(terrain);
     let errors = files
         .cook(&source("origin = [-3900, -3900]", 1))
@@ -171,7 +171,10 @@ fn the_weight_resolution_sets_the_weight_points_per_side() {
             .unwrap()
             .terrain;
         assert_eq!(t.weight_points(), (points, points), "{top}");
-        assert_eq!(t.weights.len(), points as usize * points as usize);
+        assert_eq!(
+            t.grid().unwrap().weights.len(),
+            points as usize * points as usize
+        );
     }
     // Images of the other resolutions' sizes don't fit.
     let errors = files
@@ -384,7 +387,7 @@ fn without_weights_a_point_is_layer_0_alone() {
         assert_eq!((p.layers()[0], p.raw_weights()), (0, [255, 0, 0, 0]));
     }
     // The painted patches cook to the same weights, so they shade alike.
-    assert_eq!(zeros.weights, full.weights);
+    assert_eq!(zeros.grid().unwrap().weights, full.grid().unwrap().weights);
 }
 
 // req: ENG-TER-017
@@ -429,7 +432,7 @@ fn hole_cells_follow_the_masks_pixels_but_not_its_last_row_and_column() {
     }
     assert!(!t.is_hole(32, 3) && !t.is_hole(3, 32));
     let plain = Files::flat(33).cook(&source("", 1)).unwrap().terrain;
-    assert!(plain.holes.is_empty() && !plain.is_hole(10, 6));
+    assert!(!plain.has_holes() && !plain.is_hole(10, 6));
 }
 
 #[test]
@@ -473,4 +476,41 @@ fn the_cooked_bytes_round_trip_and_bad_bytes_fail_without_panicking() {
     let mut bad = bytes;
     bad.push(0);
     assert!(Terrain::from_bytes(&bad).is_err());
+}
+
+// req: ENG-TER-022
+#[test]
+fn a_released_grid_reads_as_empty_while_a_clones_stays_and_the_strongest_layers_stay_shared() {
+    use std::sync::Arc;
+
+    use crate::cooked::WeightPoint;
+    let t = painted(|x, z| ((x + 3 * z) % 16) as usize);
+    let map = t.layer_map();
+    let copy = t.clone();
+    let grid = t.grid().unwrap();
+    let at = t.sample_position(6, 2);
+    t.release_grid();
+    // What physics and render took is gone from the asset.
+    assert!(t.grid().is_none() && !t.has_weights() && !t.has_holes());
+    assert_eq!(t.sample_height(3, 3), None);
+    assert_eq!(
+        t.weight_point(2, 2),
+        Some(WeightPoint::new([0; 4], [255, 0, 0]))
+    );
+    // A clone's slot keeps the grid it shares.
+    assert!(Arc::ptr_eq(&copy.grid().unwrap(), &grid));
+    assert!(copy.has_weights());
+    drop(copy);
+    assert_eq!(
+        Arc::strong_count(&grid),
+        1,
+        "only this test's handle is left"
+    );
+    // The strongest-layer map stays, one copy that physics' map shares.
+    assert_eq!(Arc::strong_count(&t.strongest), 2);
+    assert!(map.layer_at(at[0], at[1]).is_some());
+    assert_eq!(
+        map.layer_at(at[0], at[1]),
+        t.strongest_layer_at(at[0], at[1])
+    );
 }

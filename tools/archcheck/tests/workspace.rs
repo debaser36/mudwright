@@ -21,6 +21,21 @@ fn this_workspace_passes_every_check() {
     );
 }
 
+// req: ENG-ARCH-043
+#[test]
+fn the_crates_that_register_importers_are_found_and_forbid_unwrap_and_expect() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+    let ws = Workspace::load(&manifest).expect("the workspace loads");
+    let importers = archcheck::importer_crates(&ws);
+    for name in ["mudwright-physics", "mudwright-render", "mudwright-world"] {
+        assert!(
+            importers.contains(name),
+            "{name} isn't found: {importers:?}"
+        );
+    }
+    assert_eq!(archcheck::check_panic_lints(&ws), Vec::<String>::new());
+}
+
 // req: ENG-CORE-047
 #[test]
 fn glam_is_a_direct_dependency_of_core_only() {

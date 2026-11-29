@@ -9,6 +9,9 @@
 //! material shaders, the texture asset kind with its block-compressing cook and its streaming of
 //! detail parts, the 2D pass
 //! with its draw lists and 2D images, save thumbnails, per-pass GPU times, and the terrain draw.
+//! It registers importers, so `unwrap` and `expect` are denied outside tests (ENG-ARCH-043).
+
+#![forbid(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod bloom;
 pub mod cluster;

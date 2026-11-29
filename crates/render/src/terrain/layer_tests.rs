@@ -148,7 +148,7 @@ fn unpainted_and_zero_weight_ground_shades_as_ground_painted_with_layer_0() {
     noon(&mut scene);
 
     let unpainted = cooked(&Files::flat(33), "");
-    assert!(unpainted.weights.is_empty());
+    assert!(!unpainted.has_weights());
     let mut files = Files::flat(33);
     let top = with_weights(&mut files, weight_pngs(17, 4, |_, _| vec![0; 16]));
     let zero = cooked(&files, &top);

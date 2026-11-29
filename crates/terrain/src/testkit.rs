@@ -1,12 +1,14 @@
 //! Test helpers: PNG encoders, a file set to cook from, and terrain sources.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use png::{BitDepth, ColorType};
 
 use crate::cook::{Cooked, Inputs, cook, image_file};
-use crate::cooked::Terrain;
-use crate::source::TerrainError;
+use crate::cooked::{Grid, Terrain, WeightPoint};
+use crate::quadtree::Quadtree;
+use crate::source::{Layer, MAX_SAMPLES, TerrainError, WeightResolution};
 
 /// The terrain source's file name in the tests.
 pub const FILE: &str = "t.terrain";
@@ -211,4 +213,55 @@ pub fn fractal(x: f32, z: f32, amplitude: f32) -> f32 {
         wavelength *= 0.5;
     }
     sum / total * amplitude
+}
+
+/// A terrain of the maximum size, 8,001 × 8,001 samples at 1 m around the origin, with varied
+/// heights and its quadtree; `painted`, also with a hole mask and four layers' weight points at
+/// half resolution, the largest grid of ENG-TER's memory table.
+pub fn maximum(painted: bool) -> Terrain {
+    let side = MAX_SAMPLES;
+    let heights: Vec<u16> = (0..side as usize * side as usize)
+        .map(|i| (i % 65_536) as u16)
+        .collect();
+    let layers = if painted { 4 } else { 1 };
+    let mut t = Terrain {
+        width: side,
+        depth: side,
+        spacing: 1.0,
+        origin: [-4000.0, -4000.0],
+        height_range: (-500.0, 500.0),
+        quadtree: Quadtree::build(side, side, &heights),
+        grid: Grid {
+            heights,
+            ..Grid::default()
+        }
+        .into(),
+        weight_resolution: WeightResolution::Half,
+        strongest: Arc::default(),
+        layers: (0..layers)
+            .map(|n| Layer {
+                base_color: format!("t/l{n}_color"),
+                normal: format!("t/l{n}_normal"),
+                orm: format!("t/l{n}_orm"),
+                tiling: 4.0,
+                cover: Vec::new(),
+                surface: None,
+            })
+            .collect(),
+        far_shading_distance: 150.0,
+        cover_distance: 60.0,
+        color_map: None,
+    };
+    if painted {
+        let cells = (t.cells_x() * t.cells_z()) as usize;
+        let (px, pz) = t.weight_points();
+        let points = (px * pz) as usize;
+        t.strongest = vec![0; points].into();
+        let grid = t.grid_mut();
+        grid.holes = (0..cells.div_ceil(8))
+            .map(|i| u8::from(i % 251 == 0))
+            .collect();
+        grid.weights = vec![WeightPoint::new([0, 1, 2, 3], [100, 80, 50]); points];
+    }
+    t
 }

@@ -73,8 +73,10 @@ impl HeightMatrix {
     /// The height field job: hands the matrix to parry's constructor, which scans every height
     /// for the bounds and allocates a status per cell in one call, and marks the hole cells.
     /// It can't be split, so it is the one job exempt from the job length (ENG-TER-034). The
-    /// matrix moves into the collider; nothing is copied.
+    /// matrix moves into the collider; nothing is copied. A terrain whose grid is released has
+    /// no field.
     pub fn finish(self, terrain: &Terrain) -> Result<TerrainField, ShapeError> {
+        let grid = terrain.grid().ok_or(ShapeError::HeightField)?;
         let (columns, rows) = (self.columns, self.rows);
         if columns < 2
             || rows < 2
@@ -95,16 +97,18 @@ impl HeightMatrix {
             Array2::new(rows, columns, data),
             rp::Vector::new(extent.x, 1.0, extent.z),
         );
-        if !terrain.holes.is_empty() {
-            for cz in 0..terrain.cells_z() {
-                for cx in 0..terrain.cells_x() {
-                    if terrain.is_hole(cx, cz) {
-                        field.set_cell_status(
-                            cz as usize,
-                            cx as usize,
-                            HeightFieldCellStatus::CELL_REMOVED,
-                        );
-                    }
+        // The mask's set bits, one per cell, row by row; whole bytes without holes are skipped.
+        let cells_x = terrain.cells_x() as usize;
+        let cells = cells_x * terrain.cells_z() as usize;
+        for (byte, &bits) in grid.holes.iter().enumerate().filter(|(_, b)| **b != 0) {
+            for bit in (0..8).filter(|b| bits >> b & 1 == 1) {
+                let cell = byte * 8 + bit;
+                if cell < cells {
+                    field.set_cell_status(
+                        cell / cells_x,
+                        cell % cells_x,
+                        HeightFieldCellStatus::CELL_REMOVED,
+                    );
                 }
             }
         }
@@ -117,14 +121,16 @@ impl HeightMatrix {
 }
 
 impl HeightBlock {
-    /// Expands the block's stored 16-bit heights into 32-bit meters in `matrix` (stage 1).
+    /// Expands the block's stored 16-bit heights into 32-bit meters in `matrix` (stage 1); a
+    /// released grid's stay 0.
     pub fn expand(self, terrain: &Terrain, matrix: &HeightMatrix) {
+        let Some(grid) = terrain.grid() else { return };
         let width = terrain.width as usize;
         let mut out = vec![0.0; self.columns * self.rows];
         for (k, column) in out.chunks_exact_mut(self.rows.max(1)).enumerate() {
             let x = self.first_column + k;
             for (z, out) in column.iter_mut().enumerate() {
-                *out = terrain
+                *out = grid
                     .heights
                     .get(z * width + x)
                     .map_or(0.0, |&raw| terrain.height_of(raw));
@@ -157,6 +163,24 @@ impl TerrainField {
     /// The region-space X and Z of the field's sample (0, 0).
     pub fn origin(&self) -> [f32; 2] {
         self.origin
+    }
+
+    /// The height of the field's top surface at a region-space X and Z, where a ray straight
+    /// down meets it; `None` beyond the grid and over a hole. The world layer reads an old
+    /// field's ground with it, once the terrain's grid is released (ENG-TER, Hot reload).
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        let aabb = self.shape.compute_local_aabb();
+        let top = aabb.maxs.y + 1.0;
+        let local = rp::Vector::new(
+            x - self.origin[0] - self.extent.x * 0.5,
+            top,
+            z - self.origin[1] - self.extent.z * 0.5,
+        );
+        let ray = rp::Ray::new(local, -rp::Vector::Y);
+        let toi = self
+            .shape
+            .cast_local_ray(&ray, top - aabb.mins.y + 1.0, true)?;
+        Some(top - toi)
     }
 
     /// The rapier shape and the offset that centers it on the part's origin as rapier's are.

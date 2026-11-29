@@ -1,6 +1,6 @@
 //! The platform crate: the engine's only contact with the OS's windowing and input
-//! facilities, input bindings and their mapping to actions, frame pacing, and file system
-//! paths (ENG-PLAT).
+//! facilities, input bindings and their mapping to actions, frame pacing, file system paths
+//! (ENG-PLAT), and a count of the RAM the process allocates.
 
 pub mod action;
 pub mod binding;
@@ -8,6 +8,7 @@ pub mod device;
 pub mod error;
 pub mod files;
 pub mod mapper;
+pub mod memory;
 pub mod names;
 pub mod options;
 pub mod overrides;
@@ -28,6 +29,7 @@ pub use device::{
 pub use error::PlatformError;
 pub use files::{ReplaceStep, replace_file, temporary_path};
 pub use mapper::{EnabledSets, InputMapper, ScreenRead, Tuning};
+pub use memory::{CountingAllocator, allocated};
 pub use names::{keycode_from_name, scancode_from_name};
 pub use options::Options;
 pub use overrides::{Override, OverrideValue, OverrideWarning, Overrides, rebound_key};

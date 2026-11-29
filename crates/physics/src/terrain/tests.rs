@@ -8,8 +8,8 @@ use mudwright_terrain::testkit::{
     Files, fractal, gray8, gray16, painted, rgba8, shaped, source, weight_pngs, with_weights,
 };
 use mudwright_terrain::{
-    Cover, Lod, LodView, MAX_INSTANCES, MESH_QUADS, Quadtree, Terrain, WeightResolution,
-    mesh_indices, scatter,
+    Cover, Lod, LodView, MAX_INSTANCES, MESH_QUADS, Terrain, WeightResolution, mesh_indices,
+    scatter,
 };
 
 use super::{HeightMatrix, TerrainField};
@@ -130,6 +130,40 @@ fn a_cell_is_split_along_the_diagonal_from_its_low_z_high_x_corner_to_its_high_z
     // Near the raised corner the ground does rise.
     let corner = down(&w, x + 0.95, flat + 200.0, z + 0.95).unwrap();
     assert!(corner.point.y > flat + 1.0, "{corner:?}");
+}
+
+// req: ENG-TER-021
+#[test]
+fn the_fields_height_lookup_is_the_cooked_ground_and_finds_none_in_a_hole_or_beyond_the_grid() {
+    // The world layer reads an old field's ground with it once the grid is released.
+    let inside = |c: u32, r: u32| (10..14).contains(&c) && (6..10).contains(&r);
+    let mut files = Files::default();
+    files.png(
+        "t/height",
+        gray16(33, 33, |c, r| (1000 + 997 * c + 1499 * r) as u16),
+    );
+    files.png("t/holes", gray8(33, 33, |c, r| u8::from(inside(c, r))));
+    let t = cook(&files, "hole_mask = \"t/holes\"", 1);
+    let field = build(&t);
+    t.release_grid();
+    let ground = cook(&files, "hole_mask = \"t/holes\"", 1);
+    for k in 0..200u32 {
+        let (gx, gz) = ((k * 37 % 320) as f32 * 0.1, (k * 53 % 320) as f32 * 0.1);
+        let [x, z] = t.sample_position(0, 0);
+        let (x, z) = (x + gx * t.spacing, z + gz * t.spacing);
+        let got = field.height_at(x, z);
+        if ground.is_hole(gx as u32, gz as u32) {
+            assert_eq!(got, None, "({gx}, {gz})");
+        } else {
+            let want = ground.ground_height(gx, gz);
+            assert!(
+                got.is_some_and(|h| (h - want).abs() < 1e-3),
+                "{got:?} for {want}"
+            );
+        }
+    }
+    let [far, z] = t.sample_position(32, 3);
+    assert_eq!(field.height_at(far + 0.5, z), None);
 }
 
 /// The distance along a ray to a triangle, by the Möller–Trumbore test.
@@ -316,26 +350,7 @@ fn block_jobs_expand_the_heights_in_any_order_and_the_field_matches_the_samples(
 // req: ENG-TER-034
 #[test]
 fn a_maximum_size_terrain_expands_in_jobs_of_at_most_5_ms_and_one_constructor_call() {
-    let side = 8001u32;
-    let t = Terrain {
-        width: side,
-        depth: side,
-        spacing: 1.0,
-        origin: [-4000.0, -4000.0],
-        height_range: (-500.0, 500.0),
-        heights: (0..side as usize * side as usize)
-            .map(|i| (i % 65_536) as u16)
-            .collect(),
-        holes: Vec::new(),
-        quadtree: Quadtree::default(),
-        weight_resolution: WeightResolution::Half,
-        weights: Vec::new(),
-        strongest: Vec::new(),
-        layers: Vec::new(),
-        far_shading_distance: 150.0,
-        cover_distance: 60.0,
-        color_map: None,
-    };
+    let t = mudwright_terrain::testkit::maximum(false);
     let matrix = HeightMatrix::new(&t);
     let blocks = matrix.blocks();
     assert!(blocks.len() > 2000, "{} jobs", blocks.len());

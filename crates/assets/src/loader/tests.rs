@@ -140,6 +140,37 @@ fn an_asset_unloads_when_its_last_owning_handle_drops() {
     assert_eq!(w.assets.loaded_count(), 0);
 }
 
+// req: ENG-TER-022
+#[test]
+fn a_part_of_several_blocks_reaches_its_load_function_in_one_exact_buffer_and_none_stays() {
+    // What is in memory is what is in use: once the value is loaded, the loader holds none of
+    // the bytes it was made from, and the load function got them without a copy.
+    let bytes: Vec<u8> = (0..3 * crate::package::BLOCK_SIZE + 17)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let mut w = world(&[asset("textures/big", "texture", &bytes, &[])]);
+    let _h = w
+        .assets
+        .request(&World::r("textures/big"), Priority::Urgent);
+    w.settle();
+    let id = AssetId::of("textures/big");
+    let value = w.assets.value(id).unwrap().downcast::<Vec<u8>>().unwrap();
+    assert!(*value == bytes, "the part arrives whole");
+    assert_eq!(
+        value.capacity(),
+        bytes.len(),
+        "the part's buffer has its exact size"
+    );
+    for (_, stage) in &w.assets.slots[&id].jobs {
+        if let Stage::Load { bytes, .. } = stage {
+            assert!(
+                bytes.0.lock().unwrap().is_none(),
+                "the loader keeps the bytes"
+            );
+        }
+    }
+}
+
 // req: ENG-ASSET-015
 #[test]
 fn requests_for_a_loading_or_loaded_asset_read_it_once() {

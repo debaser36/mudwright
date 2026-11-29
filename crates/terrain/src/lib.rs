@@ -20,7 +20,7 @@ mod tests;
 
 pub use color_map::{COLOR_MAP_TEXEL, ColorMap, LayerLook, bake, color_map_side};
 pub use cook::{Cooked, Inputs, cook, image_file};
-pub use cooked::{FORMAT_VERSION, LayerMap, Terrain, WeightPoint, valid_side};
+pub use cooked::{FORMAT_VERSION, Grid, GridSlot, LayerMap, Terrain, WeightPoint, valid_side};
 pub use cover::{CoverInstance, CoverKind, MAX_INSTANCES, Scatter, scatter};
 pub use lod::{BLEND_FRACTION, Block, FINEST_RANGE_CELLS, Lod, LodView, MESH_QUADS, mesh_indices};
 pub use quadtree::{Quadtree, block_cells, root_level};

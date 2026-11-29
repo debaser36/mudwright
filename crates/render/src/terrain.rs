@@ -936,14 +936,14 @@ fn create(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
         wgpu::TextureFormat::R16Uint,
     );
     let (cx, cz) = (t.cells_x(), t.cells_z());
-    let has_holes = !t.holes.is_empty();
+    let has_holes = t.has_holes();
     let size = if has_holes {
         (cx.div_ceil(32), cz)
     } else {
         (1, 1)
     };
     let holes = texture("terrain holes", size, wgpu::TextureFormat::R32Uint);
-    let points = if t.weights.is_empty() {
+    let points = if !t.has_weights() {
         (1, 1)
     } else {
         t.weight_points()

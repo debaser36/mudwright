@@ -383,7 +383,7 @@ fn each_node_bounds_the_heights_of_its_samples() {
                 let samples = (z * side..=((z + 1) * side).min(96))
                     .flat_map(|sz| (x * side..=((x + 1) * side).min(96)).map(move |sx| (sx, sz)));
                 let hs: Vec<u16> = samples
-                    .map(|(sx, sz)| t.heights[(sz * 97 + sx) as usize])
+                    .map(|(sx, sz)| t.grid().unwrap().heights[(sz * 97 + sx) as usize])
                     .collect();
                 let want = [*hs.iter().min().unwrap(), *hs.iter().max().unwrap()];
                 assert_eq!(

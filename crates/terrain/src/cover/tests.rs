@@ -79,7 +79,7 @@ fn no_instance_grows_in_an_8_by_8_cell_hole_painted_with_grass() {
             bits[i / 8] |= 1 << (i % 8);
         }
     }
-    t.holes = bits;
+    t.grid_mut().holes = bits;
     let cell_of = |p: Vec3| {
         (
             ((p.x - t.origin[0]) / t.spacing).floor() as u32,

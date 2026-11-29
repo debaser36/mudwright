@@ -38,7 +38,7 @@ fn flat(hole: impl Fn(u32, u32) -> bool) -> Terrain {
         }
     }
     if bits.iter().any(|&b| b != 0) {
-        t.holes = bits;
+        t.grid_mut().holes = bits;
     }
     t
 }

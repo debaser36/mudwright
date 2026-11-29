@@ -10,7 +10,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use mudwright_core::{JobClass, JobHandle, WorkerPool};
@@ -116,13 +116,32 @@ enum Stage {
     },
     Load {
         part: usize,
-        bytes: Arc<Vec<u8>>,
+        bytes: PartBytes,
         list: Option<usize>,
         /// A hot reload: on failure the previous version stays.
         reload: bool,
     },
     /// Cancel a queued job and submit its stage again at the slot's new priority.
     Cancel(JobHandle, Box<Stage>),
+}
+
+/// A part's bytes on their way to its load job, which takes them out without copying them.
+/// The stage kept for a resubmission shares the cell, so a load cancelled before it ran still
+/// has its bytes, and one that ran holds none (ENG-ASSET, Lifetime and memory).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PartBytes(Arc<Mutex<Option<Vec<u8>>>>);
+
+impl PartBytes {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(Mutex::new(Some(bytes))))
+    }
+
+    /// The bytes, once; afterwards empty.
+    fn take(&self) -> Vec<u8> {
+        // Taking can't leave the cell half changed, so a poisoned lock holds a valid one.
+        let mut cell = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cell.take().unwrap_or_default()
+    }
 }
 
 /// The most detail reads one wish list has submitted and unfinished.
@@ -313,7 +332,7 @@ impl Assets {
                 generation,
                 stage: Stage::Load {
                     part,
-                    bytes: Arc::new(Vec::new()),
+                    bytes: PartBytes::default(),
                     list: None,
                     reload: false,
                 },
@@ -527,17 +546,18 @@ impl Assets {
         blocks[index] = Some(bytes);
         *left -= 1;
         if *left == 0 {
-            let whole: Vec<u8> = blocks
-                .iter_mut()
-                .flat_map(|b| b.take().unwrap_or_default())
-                .collect();
+            let total = blocks.iter().flatten().map(Vec::len).sum();
+            let mut whole = Vec::with_capacity(total);
+            for block in blocks.iter_mut() {
+                whole.extend(block.take().unwrap_or_default());
+            }
             *state = Part::Loading;
             self.outbox.push(Next {
                 id,
                 generation,
                 stage: Stage::Load {
                     part,
-                    bytes: Arc::new(whole),
+                    bytes: PartBytes::new(whole),
                     list,
                     reload: false,
                 },
@@ -706,7 +726,7 @@ impl Assets {
                         generation,
                         stage: Stage::Load {
                             part,
-                            bytes: Arc::new(bytes.clone()),
+                            bytes: PartBytes::new(bytes.clone()),
                             list: Some(l),
                             reload: false,
                         },
@@ -871,7 +891,7 @@ impl Assets {
                     pool.submit(
                         class,
                         move || {
-                            let bytes = Arc::try_unwrap(bytes).unwrap_or_else(|b| (*b).clone());
+                            let bytes = bytes.take();
                             match kind {
                                 Some(load) => load(part, bytes)
                                     .map_err(|e| format!("the asset `{name}` failed to load: {e}")),

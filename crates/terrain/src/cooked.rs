@@ -1,6 +1,8 @@
 //! The cooked terrain: plain data, its byte form, and the lookups that need no other crate
 //! (ENG-TER, Cooked form and memory).
 
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
+
 use crate::quadtree::Quadtree;
 use crate::source::{
     BLOCK_CELLS, Cover, Layer, MAX_COVER_KINDS, MAX_LAYERS, MAX_SAMPLES, WeightResolution,
@@ -62,18 +64,15 @@ pub struct Terrain {
     pub origin: [f32; 2],
     /// The heights of stored value 0 and 65,535, in meters.
     pub height_range: (f32, f32),
-    /// The heights as stored, row by row from Z = 0.
-    pub heights: Vec<u16>,
-    /// One bit per cell, row by row, lowest bit first, set for a hole; empty without holes.
-    pub holes: Vec<u8>,
+    /// The heights, the hole mask, and the weight points, until they are released.
+    pub grid: GridSlot,
     /// The height bounds of the quadtree's nodes.
     pub quadtree: Quadtree,
     /// How many weight points the terrain has per cell.
     pub weight_resolution: WeightResolution,
-    /// The weight points, row by row; empty without weight images, where all is layer 0.
-    pub weights: Vec<WeightPoint>,
-    /// The strongest layer at each weight point; empty exactly when `weights` is.
-    pub strongest: Vec<u8>,
+    /// The strongest layer at each weight point; empty exactly when the grid has no weights.
+    /// The [`LayerMap`]s made from the terrain share it.
+    pub strongest: Arc<[u8]>,
     /// The layers: entry n is layer n.
     pub layers: Vec<Layer>,
     /// The distance in meters beyond which terrain shades from the color map alone.
@@ -83,6 +82,66 @@ pub struct Terrain {
     /// The logical path of the color map, the texture sub-asset that the asset kind cooks with
     /// the terrain (ENG-TER-035); `None` for a terrain cooked without one.
     pub color_map: Option<String>,
+}
+
+/// The heights, the hole mask, and the weight points of a terrain: the data that physics and
+/// render take their own copies of (ENG-TER, Cooked form and memory).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Grid {
+    /// The heights as stored, row by row from Z = 0.
+    pub heights: Vec<u16>,
+    /// One bit per cell, row by row, lowest bit first, set for a hole; empty without holes.
+    pub holes: Vec<u8>,
+    /// The weight points, row by row; empty without weight images, where all is layer 0.
+    pub weights: Vec<WeightPoint>,
+}
+
+/// A terrain's grid until it is released. Physics builds its height field from the grid and
+/// render uploads it; then the world layer releases it, so that each copy exists once while
+/// the region is active (ENG-TER, Cooked form and memory). A released grid reads as an empty
+/// one: no heights, no holes, and no weight points.
+///
+/// Cloning shares the grid, and releasing a clone's leaves the original's in place.
+#[derive(Default)]
+pub struct GridSlot(RwLock<Option<Arc<Grid>>>);
+
+impl GridSlot {
+    fn read(&self) -> RwLockReadGuard<'_, Option<Arc<Grid>>> {
+        // Only a release writes the slot, and it can't leave it half written.
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl From<Grid> for GridSlot {
+    fn from(grid: Grid) -> Self {
+        Self(RwLock::new(Some(Arc::new(grid))))
+    }
+}
+
+impl Clone for GridSlot {
+    fn clone(&self) -> Self {
+        Self(RwLock::new(self.read().clone()))
+    }
+}
+
+impl PartialEq for GridSlot {
+    fn eq(&self, other: &Self) -> bool {
+        *self.read() == *other.read()
+    }
+}
+
+impl std::fmt::Debug for GridSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.read().as_deref() {
+            Some(g) => f
+                .debug_struct("GridSlot")
+                .field("heights", &g.heights.len())
+                .field("holes", &g.holes.len())
+                .field("weights", &g.weights.len())
+                .finish(),
+            None => f.write_str("GridSlot(released)"),
+        }
+    }
 }
 
 /// Where the weight points lie: the region-space X and Z of point (0, 0), the distance between
@@ -98,7 +157,7 @@ struct LayerGrid {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerMap {
     grid: LayerGrid,
-    strongest: Vec<u8>,
+    strongest: Arc<[u8]>,
 }
 
 impl LayerMap {
@@ -161,12 +220,54 @@ impl Terrain {
         ]
     }
 
+    /// The grid, until it is released.
+    pub fn grid(&self) -> Option<Arc<Grid>> {
+        self.grid.read().clone()
+    }
+
+    /// The grid to change, as a cook or a test does; a released one comes back empty. Changing
+    /// a grid that a clone shares copies it first.
+    pub fn grid_mut(&mut self) -> &mut Grid {
+        let slot = self
+            .grid
+            .0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::make_mut(slot.get_or_insert_with(Arc::default))
+    }
+
+    /// Releases the grid, once physics and render hold their copies of it; the memory goes
+    /// with the last of the [`Self::grid`]s still held.
+    pub fn release_grid(&self) {
+        *self.grid.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Whether the grid has a hole mask; a released one has none.
+    pub fn has_holes(&self) -> bool {
+        self.grid
+            .read()
+            .as_ref()
+            .is_some_and(|g| !g.holes.is_empty())
+    }
+
+    /// Whether the grid has weight points; a released one has none.
+    pub fn has_weights(&self) -> bool {
+        self.grid
+            .read()
+            .as_ref()
+            .is_some_and(|g| !g.weights.is_empty())
+    }
+
     /// The height of a sample in meters, or `None` outside the grid.
     pub fn sample_height(&self, sx: u32, sz: u32) -> Option<f32> {
+        self.sample_in(self.grid.read().as_deref()?, sx, sz)
+    }
+
+    fn sample_in(&self, grid: &Grid, sx: u32, sz: u32) -> Option<f32> {
         if sx >= self.width || sz >= self.depth {
             return None;
         }
-        let raw = *self
+        let raw = *grid
             .heights
             .get(sz as usize * self.width as usize + sx as usize)?;
         Some(self.height_of(raw))
@@ -195,7 +296,12 @@ impl Terrain {
             (z as u32).min(cz.saturating_sub(1)),
         );
         let (fx, fz) = (x - sx as f32, z - sz as f32);
-        let h = |dx: u32, dz: u32| self.sample_height(sx + dx, sz + dz).unwrap_or(0.0);
+        let grid = self.grid.read();
+        let h = |dx: u32, dz: u32| {
+            grid.as_deref()
+                .and_then(|g| self.sample_in(g, sx + dx, sz + dz))
+                .unwrap_or(0.0)
+        };
         if fx + fz <= 1.0 {
             h(0, 0) + fx * (h(1, 0) - h(0, 0)) + fz * (h(0, 1) - h(0, 0))
         } else {
@@ -209,21 +315,28 @@ impl Terrain {
             return false;
         }
         let bit = cz as usize * self.cells_x() as usize + cx as usize;
-        self.holes
-            .get(bit / 8)
-            .is_some_and(|b| b >> (bit % 8) & 1 == 1)
+        self.grid.read().as_ref().is_some_and(|g| {
+            g.holes
+                .get(bit / 8)
+                .is_some_and(|b| b >> (bit % 8) & 1 == 1)
+        })
     }
 
     /// The weight point at a position of the weight grid; without weight images, layer 0 alone.
     pub fn weight_point(&self, px: u32, pz: u32) -> Option<WeightPoint> {
+        let grid = self.grid.read();
+        self.point_in(grid.as_deref().map_or(&[], |g| &g.weights), px, pz)
+    }
+
+    fn point_in(&self, weights: &[WeightPoint], px: u32, pz: u32) -> Option<WeightPoint> {
         let (nx, nz) = self.weight_points();
         if px >= nx || pz >= nz {
             return None;
         }
-        if self.weights.is_empty() {
+        if weights.is_empty() {
             return Some(WeightPoint::new([0; 4], [255, 0, 0]));
         }
-        self.weights
+        weights
             .get(pz as usize * nx as usize + px as usize)
             .copied()
     }
@@ -234,7 +347,9 @@ impl Terrain {
     /// Material layers). Each entry is a layer and its weight; the weights sum to 1, and an
     /// unused entry has weight 0.
     pub fn layer_blend(&self, gx: f32, gz: f32) -> [(u8, f32); 4] {
-        let (nx, nz) = if self.weights.is_empty() {
+        let grid = self.grid.read();
+        let weights = grid.as_deref().map_or(&[][..], |g| &g.weights);
+        let (nx, nz) = if weights.is_empty() {
             (1, 1)
         } else {
             self.weight_points()
@@ -261,7 +376,7 @@ impl Terrain {
                 if dx { p1[0] } else { p0[0] },
                 if dz { p1[1] } else { p0[1] },
             ];
-            let Some(point) = self.weight_point(at[0], at[1]) else {
+            let Some(point) = self.point_in(weights, at[0], at[1]) else {
                 continue;
             };
             for (l, w) in point.layers().into_iter().zip(point.weights()) {
@@ -316,7 +431,8 @@ impl Terrain {
     }
 
     /// The map of the strongest layer at each weight point, which physics holds to name a
-    /// hit's layer; the loaded asset keeps this one copy (ENG-TER, Cooked form and memory).
+    /// hit's layer; it shares the terrain's, so the loaded asset and physics hold one copy
+    /// (ENG-TER, Cooked form and memory).
     pub fn layer_map(&self) -> LayerMap {
         LayerMap {
             grid: self.layer_grid(),
@@ -332,9 +448,11 @@ impl Terrain {
         }
     }
 
-    /// The cooked bytes: the asset's one base part.
+    /// The cooked bytes: the asset's one base part, of a terrain whose grid is in place.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.heights.len() * 2 + self.holes.len() + 1024);
+        let (grid, empty) = (self.grid(), Grid::default());
+        let g = grid.as_deref().unwrap_or(&empty);
+        let mut out = Vec::with_capacity(g.heights.len() * 2 + g.holes.len() + 1024);
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         for v in [self.width, self.depth] {
@@ -356,8 +474,8 @@ impl Terrain {
             WeightResolution::Half => 1,
             WeightResolution::Quarter => 2,
         });
-        out.push(u8::from(!self.holes.is_empty()));
-        out.push(u8::from(!self.weights.is_empty()));
+        out.push(u8::from(!g.holes.is_empty()));
+        out.push(u8::from(!g.weights.is_empty()));
         out.push(self.layers.len() as u8);
         for layer in &self.layers {
             for s in [&layer.base_color, &layer.normal, &layer.orm] {
@@ -376,12 +494,12 @@ impl Terrain {
         }
         out.push(u8::from(self.color_map.is_some()));
         put_text(&mut out, self.color_map.as_deref().unwrap_or(""));
-        for h in &self.heights {
+        for h in &g.heights {
             out.extend_from_slice(&h.to_le_bytes());
         }
-        out.extend_from_slice(&self.holes);
+        out.extend_from_slice(&g.holes);
         self.quadtree.write(&mut out);
-        for w in &self.weights {
+        for w in &g.weights {
             out.extend_from_slice(&w.0);
         }
         out.extend_from_slice(&self.strongest);
@@ -468,18 +586,21 @@ impl Terrain {
             depth - 1,
             r.take(Quadtree::byte_len(width - 1, depth - 1))?,
         )?;
+        let mut grid = Grid {
+            heights,
+            holes,
+            weights: Vec::new(),
+        };
         let mut terrain = Self {
             width,
             depth,
             spacing,
             origin,
             height_range,
-            heights,
-            holes,
+            grid: GridSlot::default(),
             quadtree,
             weight_resolution,
-            weights: Vec::new(),
-            strongest: Vec::new(),
+            strongest: Arc::default(),
             layers,
             far_shading_distance,
             cover_distance,
@@ -488,17 +609,17 @@ impl Terrain {
         if has_weights {
             let (nx, nz) = terrain.weight_points();
             let n = nx as usize * nz as usize;
-            terrain.weights = r
+            grid.weights = r
                 .take(n * 5)?
                 .as_chunks::<5>()
                 .0
                 .iter()
                 .map(|c| WeightPoint(*c))
                 .collect();
-            terrain.strongest = r.take(n)?.to_vec();
+            terrain.strongest = r.take(n)?.into();
             let layers = layer_count as u8;
             if terrain.strongest.iter().any(|&l| l >= layers)
-                || terrain
+                || grid
                     .weights
                     .iter()
                     .any(|w| w.layers().iter().any(|&l| l >= layers))
@@ -506,6 +627,7 @@ impl Terrain {
                 return Err("a weight point names a layer that doesn't exist".into());
             }
         }
+        terrain.grid = grid.into();
         if r.at != bytes.len() {
             return Err("bytes left after the terrain".into());
         }

@@ -2,20 +2,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use mudwright_assets::{AssetId, CookInput, step2};
+use mudwright_assets::{AssetId, CookInput, CookedAsset, step2};
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
 use mudwright_ecs::Entity;
 use mudwright_physics::{Hit, LayerMask, Layers, Owner, PhysicsWorld, QueryFilter};
 use mudwright_terrain::testkit::{gray16, layer};
-use mudwright_terrain::{Quadtree, WeightResolution};
 
 use super::*;
 use crate::area::AreaTable;
 use crate::ids::placed_id;
 use crate::regions::Regions;
 use crate::stream::{Persistent, Slice};
-use crate::testkit::{Fixture, terrain_asset, within_budget};
+use crate::testkit::{Fixture, cooked, terrain_asset, within_budget};
 
 /// Two regions with terrain: `vale`, walked across from -450 m to 440 m, with a gate at 500 m
 /// whose prefetch distance is 50 m, and `cave`, whose hall the gate leads to.
@@ -294,6 +293,32 @@ fn a_terrain_that_fails_to_load_is_a_load_failure_naming_it() {
     assert!(failures[0].contains("terrain/cave"), "{}", failures[0]);
 }
 
+// req: ENG-WORLD-033
+#[test]
+fn a_region_whose_terrain_another_region_handed_over_fails_to_load_naming_it() {
+    // Both regions name one terrain asset. The cave's prefetch holds the vale's loaded asset,
+    // whose grid is with physics already, so the cave would get ground without data.
+    let shared = CONTENT.replace("terrain/cave", "terrain/vale");
+    let mut f = Fixture::with_assets(&shared, vec![terrain_asset("terrain/vale", 33)]);
+    f.world
+        .insert_resource(Physics::new(PhysicsWorld::new(Layers::new(), 1.0 / 60.0)));
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    hold(&mut f, &mut r, 300.0);
+    frame(&mut f, &mut r, 460.0);
+    let arrival = cross(&mut f, &mut r);
+    for _ in 0..3 {
+        frame(&mut f, &mut r, arrival.x);
+    }
+    assert_eq!(r.streaming().terrain_stage(), Some(TerrainStage::Failed));
+    let failures = r.streaming_mut().take_load_failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].contains("terrain/vale") && failures[0].contains("`cave`"),
+        "{}",
+        failures[0]
+    );
+}
+
 /// The fixture with physics, into which step 2 puts the terrain's height field.
 fn physical(cave_samples: u32) -> Fixture {
     let mut f = fixture(cave_samples);
@@ -428,34 +453,10 @@ fn at_a_crossing_the_old_terrain_leaves_physics_before_the_new_ones_build_and_th
     assert_eq!(hit.body, cave);
 }
 
-/// A terrain of the maximum size, 8,001 × 8,001 samples at 1 m, with varied heights.
-fn maximum_terrain() -> Terrain {
-    let side = 8001u32;
-    Terrain {
-        width: side,
-        depth: side,
-        spacing: 1.0,
-        origin: [-4000.0, -4000.0],
-        height_range: (-500.0, 500.0),
-        heights: (0..side as usize * side as usize)
-            .map(|i| (i % 65_536) as u16)
-            .collect(),
-        holes: Vec::new(),
-        quadtree: Quadtree::default(),
-        weight_resolution: WeightResolution::Half,
-        weights: Vec::new(),
-        strongest: Vec::new(),
-        layers: Vec::new(),
-        far_shading_distance: 150.0,
-        cover_distance: 60.0,
-        color_map: None,
-    }
-}
-
 // req: ENG-TER-034
 #[test]
 fn a_maximum_size_terrains_build_logs_expansion_jobs_within_5_ms_and_one_height_field_job() {
-    let terrain = Arc::new(maximum_terrain());
+    let terrain = Arc::new(mudwright_terrain::testkit::maximum(false));
     let mut pool: WorkerPool<()> = WorkerPool::with_logical_cores(4);
     let mut build = HeightBuild::start(Arc::clone(&terrain), &mut pool);
     let mut log = Vec::new();
@@ -487,5 +488,57 @@ fn a_maximum_size_terrains_build_logs_expansion_jobs_within_5_ms_and_one_height_
         times[times.len() / 2] < Duration::from_millis(1),
         "median {:?}",
         times[times.len() / 2]
+    );
+}
+
+// req: ENG-TER-022
+#[test]
+fn an_active_maximum_size_terrain_adds_at_most_355_mb_of_ram_once_physics_and_render_hold_it() {
+    // The memory table's grid, 8,001 × 8,001 samples with weights at half resolution, read
+    // from the fixture's package as a game reads it.
+    let cave = CookedAsset {
+        parts: vec![mudwright_terrain::testkit::maximum(true).to_bytes()],
+        ..cooked("terrain/cave", TERRAIN_KIND)
+    };
+    let mut f = Fixture::with_assets(CONTENT, vec![terrain_asset("terrain/vale", 129), cave]);
+    f.world
+        .insert_resource(Physics::new(PhysicsWorld::new(Layers::new(), 1.0 / 60.0)));
+    let mut scene = Scene::new();
+    scene.rendered = true;
+    f.world.insert_resource(scene);
+    let mut r = Regions::new(f.tables.clone(), "cave");
+    // The counting allocator counts the process's RAM, and nextest runs each test in a process
+    // of its own, so the count is this test's.
+    let before = mudwright_platform::allocated();
+
+    // Loading in the hall: physics builds its height field, and render's upload, which the
+    // renderer reports, completes.
+    for _ in 0..1000 {
+        frame(&mut f, &mut r, 1000.0);
+        if terrain_body(&f).is_some() {
+            break;
+        }
+    }
+    assert!(terrain_body(&f).is_some(), "physics never got the field");
+    let id = r.streaming().terrain_asset().unwrap();
+    let terrain = f.assets.value(id).unwrap().downcast::<Terrain>().unwrap();
+    assert!(terrain.has_weights() && terrain.has_holes());
+    {
+        let mut scene = f.world.resource_mut::<Scene>();
+        scene.terrain = Some(Arc::clone(&terrain));
+        scene.uploaded_terrain = Arc::downgrade(&terrain);
+    }
+    frame(&mut f, &mut r, 1000.0);
+    assert_eq!(r.streaming().terrain_stage(), Some(TerrainStage::Loaded));
+    assert!(r.streaming().surroundings_loaded());
+
+    // The asset keeps only the quadtree's bounds and the strongest-layer map, which physics'
+    // hits share; physics' height field is the rest.
+    assert!(terrain.grid().is_none(), "the asset keeps its grid");
+    let added = mudwright_platform::allocated().saturating_sub(before);
+    assert!(
+        added <= 355_000_000,
+        "the active terrain adds {} MB of RAM",
+        added / 1_000_000
     );
 }

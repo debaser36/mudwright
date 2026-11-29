@@ -22,7 +22,10 @@ use std::path::Path;
 pub use editor::{EDITOR, EDITOR_FEATURE, FACADE, check_editor_feature, check_release_tree};
 pub use games::{cfg_names, check_game_names};
 pub use layers::{ECS, ECS_FREE, check_ecs_free, check_layers};
-pub use lints::{PANIC_LINTS, UNTRUSTED_INPUT, check_panic_lints, forbidden_lints};
+pub use lints::{
+    PANIC_LINTS, UNTRUSTED_INPUT, check_panic_lints, forbidden_lints, importer_crates,
+    makes_asset_kind,
+};
 pub use math::{GLAM, GLAM_OWNER, check_glam};
 pub use native::{ALLOWLIST, Allowlist, RELEASE_TARGETS, check_native};
 pub use pins::{EXACT_PINS, check_pins};

@@ -27,10 +27,10 @@ fn painted(samples: u32) -> Terrain {
     for i in (0..cells).filter(|&i| hole(i)) {
         bits[(i / 8) as usize] |= 1 << (i % 8);
     }
-    t.holes = bits;
     t.weight_resolution = WeightResolution::Half;
     let (px, pz) = t.weight_points();
-    t.weights = (0..px * pz)
+    t.grid_mut().holes = bits;
+    t.grid_mut().weights = (0..px * pz)
         .map(|i| {
             let n = (i % 16) as u8;
             WeightPoint::new([n, 15 - n, 1, 2], [(i % 200) as u8, 30, 25])
@@ -41,7 +41,8 @@ fn painted(samples: u32) -> Terrain {
 
 /// The bytes the four textures should hold: heights, hole words, weights, third weights.
 fn expected(t: &Terrain) -> [Vec<u8>; 4] {
-    let heights = t.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
+    let g = t.grid().unwrap();
+    let heights = g.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
     let words = t.cells_x().div_ceil(32);
     let mut packed = vec![0u32; (words * t.cells_z()) as usize];
     for z in 0..t.cells_z() {
@@ -52,8 +53,8 @@ fn expected(t: &Terrain) -> [Vec<u8>; 4] {
         }
     }
     let holes = packed.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let weights = t.weights.iter().flat_map(|p| &p.0[..4]).copied().collect();
-    let third = t.weights.iter().map(|p| p.0[4]).collect();
+    let weights = g.weights.iter().flat_map(|p| &p.0[..4]).copied().collect();
+    let third = g.weights.iter().map(|p| p.0[4]).collect();
     [heights, holes, weights, third]
 }
 
@@ -78,7 +79,11 @@ fn hole_words_pack_32_cells_along_x_from_the_cooked_bits() {
             for x in (32 * k..(32 * k + 32).min(t.cells_x())).filter(|&x| t.is_hole(x, z)) {
                 word |= 1 << (x - 32 * k);
             }
-            assert_eq!(hole_word(&t, z, k), word, "row {z}, word {k}");
+            assert_eq!(
+                hole_word(&t, &t.grid().unwrap(), z, k),
+                word,
+                "row {z}, word {k}"
+            );
         }
     }
 }

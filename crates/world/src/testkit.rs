@@ -22,6 +22,10 @@ use mudwright_core::math::Vec3;
 use mudwright_ecs::World;
 use std::collections::BTreeMap;
 
+/// Counts the RAM the tests allocate, for the memory budgets they check (ENG-TER-022).
+#[global_allocator]
+static ALLOCATOR: mudwright_platform::CountingAllocator = mudwright_platform::CountingAllocator;
+
 pub(crate) struct Dir(pub(crate) PathBuf);
 
 impl Dir {

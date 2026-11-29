@@ -151,8 +151,9 @@ struct Held {
     id: AssetId,
     handle: Option<OwningHandle>,
     stage: TerrainStage,
-    /// Whether physics holds its height field.
-    collided: bool,
+    /// The height field physics holds, shared with physics' body: a hot reload reads the old
+    /// ground from it once the terrain's grid is released.
+    field: Option<TerrainField>,
     /// Which request this is, so a body or build of an earlier one is told apart.
     generation: u64,
     /// The version physics and render use, once loaded.
@@ -206,7 +207,7 @@ impl RegionTerrain {
                     id: r.id(),
                     handle: Some(handle),
                     stage: TerrainStage::Loading,
-                    collided: false,
+                    field: None,
                     generation,
                     terrain: None,
                     incoming: None,
@@ -218,7 +219,7 @@ impl RegionTerrain {
                     id: AssetId::of(path),
                     handle: None,
                     stage: TerrainStage::Failed,
-                    collided: false,
+                    field: None,
                     generation,
                     terrain: None,
                     incoming: None,
@@ -257,6 +258,13 @@ impl RegionTerrain {
             }
             AssetState::Ready => {
                 h.terrain = assets.value(h.id).and_then(|v| v.downcast().ok());
+                if h.terrain.as_ref().is_some_and(|t| t.grid().is_none()) {
+                    // Another region holds the same asset and handed its grid over already.
+                    h.stage = TerrainStage::Failed;
+                    let error =
+                        "another region holds it, which handed its grid to physics and render";
+                    return Some(failure(region, path.unwrap_or_default(), error));
+                }
                 h.stage = if collides || rendered {
                     TerrainStage::Building
                 } else {
@@ -289,7 +297,7 @@ impl RegionTerrain {
         // What to build: the held terrain's field, then a hot reload's new version's.
         let h = self.held.as_mut();
         let target = h.and_then(|h| match h.stage {
-            TerrainStage::Building if !h.collided => h.terrain.clone(),
+            TerrainStage::Building if h.field.is_none() => h.terrain.clone(),
             TerrainStage::Loaded => h
                 .incoming
                 .as_ref()
@@ -312,7 +320,7 @@ impl RegionTerrain {
         let (_, build) = self.build.as_mut()?;
         let built = build.poll(pool, &mut self.log)?;
         self.build = None;
-        if let Some(incoming) = h.incoming.as_mut().filter(|_| h.collided) {
+        if let Some(incoming) = h.incoming.as_mut().filter(|_| h.field.is_some()) {
             match built {
                 Ok(field) => incoming.field = Some(field),
                 Err(e) => {
@@ -328,12 +336,13 @@ impl RegionTerrain {
         let inserted = built.and_then(|(field, layers)| {
             physics
                 .world
-                .add_terrain(field, Arc::new(layers), Layer::WORLD)
+                .add_terrain(field.clone(), Arc::new(layers), Layer::WORLD)
+                .map(|body| (body, field))
         });
         match inserted {
-            Ok(body) => {
+            Ok((body, field)) => {
                 physics.terrain = Some((h.generation, body));
-                h.collided = true;
+                h.field = Some(field);
                 None
             }
             Err(e) => {
@@ -349,7 +358,8 @@ impl RegionTerrain {
 
     /// Step 2's last terrain work, after [`Self::collide`]: a terrain being built becomes
     /// loaded once physics holds its field, with physics, and render has uploaded it, with a
-    /// renderer drawing the scene.
+    /// renderer drawing the scene. Then both hold their copies of its grid, which the asset
+    /// releases (ENG-TER, Cooked form and memory).
     pub(crate) fn finish(&mut self, world: &World) {
         let Some(h) = self
             .held
@@ -358,9 +368,12 @@ impl RegionTerrain {
         else {
             return;
         };
-        let collided = h.collided || !world.contains_resource::<Physics>();
+        let collided = h.field.is_some() || !world.contains_resource::<Physics>();
         if collided && uploaded(world, h.terrain.as_ref()) {
             h.stage = TerrainStage::Loaded;
+            if let Some(t) = &h.terrain {
+                t.release_grid();
+            }
         }
     }
 
@@ -388,8 +401,8 @@ impl RegionTerrain {
     /// Step 2's hot-reload swap, after [`Self::collide`]: once the incoming version's field is
     /// built, with physics, and render's upload of it is complete, with a renderer drawing the
     /// scene, it replaces the version in use in physics and, through the models, in the scene,
-    /// in the same frame. Each character that stood on the old ground and is below the new one
-    /// is lifted onto it.
+    /// in the same frame, and its grid is released as the first version's was. Each character
+    /// that stood on the old ground and is below the new one is lifted onto it.
     pub(crate) fn swap(&mut self, world: &mut World) {
         let Some(h) = self
             .held
@@ -409,20 +422,27 @@ impl RegionTerrain {
         let Some(incoming) = h.incoming.take() else {
             return;
         };
-        let old = h.terrain.replace(Arc::clone(&incoming.terrain));
+        h.terrain = Some(Arc::clone(&incoming.terrain));
+        incoming.terrain.release_grid();
         let (Some(mut p), Some((field, layers))) =
             (world.try_resource_mut::<Physics>(), incoming.field)
         else {
             return;
         };
-        let lifts: Vec<(BodyId, f32)> = old
-            .map(|old| buried(&p, &old, &incoming.terrain))
+        let lifts: Vec<(BodyId, f32)> = h
+            .field
+            .as_ref()
+            .map(|old| buried(&p, old, &field))
             .unwrap_or_default();
-        match p.world.add_terrain(field, Arc::new(layers), Layer::WORLD) {
+        match p
+            .world
+            .add_terrain(field.clone(), Arc::new(layers), Layer::WORLD)
+        {
             Ok(body) => {
                 if let Some((_, previous)) = p.terrain.replace((h.generation, body)) {
                     p.world.remove_body(previous);
                 }
+                h.field = Some(field);
                 for (character, height) in lifts {
                     p.world.lift_character(character, height);
                 }
@@ -481,27 +501,17 @@ const ON_GROUND: f32 = 0.1;
 
 /// The characters now inside the ground, with the new ground's height beneath each: those
 /// whose feet were on or above the old ground and are below the new one. One in a cave below
-/// the ground, or over a hole, is not.
-fn buried(p: &Physics, old: &Terrain, new: &Terrain) -> Vec<(BodyId, f32)> {
+/// the ground, or over a hole, is not. Both grounds are read from the height fields, since the
+/// grids are released by then.
+fn buried(p: &Physics, old: &TerrainField, new: &TerrainField) -> Vec<(BodyId, f32)> {
     p.capsules()
         .filter_map(|(_, body)| {
             let feet = p.world.pose(body)?.position;
-            let before = surface(old, feet.x, feet.z)?;
-            let after = surface(new, feet.x, feet.z)?;
+            let before = old.height_at(feet.x, feet.z)?;
+            let after = new.height_at(feet.x, feet.z)?;
             (feet.y >= before - ON_GROUND && feet.y < after).then_some((body, after))
         })
         .collect()
-}
-
-/// The ground's height at a region-space position; `None` beyond the grid and over a hole.
-fn surface(t: &Terrain, x: f32, z: f32) -> Option<f32> {
-    let (gx, gz) = ((x - t.origin[0]) / t.spacing, (z - t.origin[1]) / t.spacing);
-    let (cx, cz) = (t.cells_x(), t.cells_z());
-    if !(0.0..=cx as f32).contains(&gx) || !(0.0..=cz as f32).contains(&gz) {
-        return None;
-    }
-    let cell = ((gx as u32).min(cx - 1), (gz as u32).min(cz - 1));
-    (!t.is_hole(cell.0, cell.1)).then(|| t.ground_height(gx, gz))
 }
 
 fn failure(region: &str, path: &str, error: &str) -> String {

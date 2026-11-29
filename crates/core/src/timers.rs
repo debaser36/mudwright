@@ -17,7 +17,7 @@ pub const CAPTURE_FRAMES: std::ops::RangeInclusive<u32> = 1..=100_000;
 /// The rows of the last frames kept for ENG-DIAG's bug report bundles.
 pub const RECENT_FRAMES: usize = 300;
 /// The most detail timers the timers keep.
-pub const MAX_DETAILS: usize = 16;
+pub const MAX_DETAILS: usize = 32;
 
 /// A detail timer: a named time that breaks a budget row down or times work off the main
 /// thread (ENG-CORE, Per-phase timers), from [`Timers::register_detail`].

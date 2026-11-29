@@ -1,6 +1,11 @@
 //! Render's timers (ENG-REN, GPU budget): per-pass GPU times from timestamp queries, read
 //! back without waiting, and the columns render adds to the per-phase timers, one per row of
-//! both budget tables.
+//! both budget tables and one per row of ENG-TER's Budget table.
+//!
+//! A timestamp starts a span of GPU time that lasts until the next one and counts toward a
+//! pass, and toward a terrain share of it where one is given. Pass boundaries write their
+//! timestamps between passes; terrain's and ground cover's draws write theirs inside the
+//! passes that draw them (ENG-TER, Budget), so a share's time also counts toward its pass.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -98,18 +103,88 @@ impl GpuPass {
     }
 }
 
-/// One frame's GPU time per pass.
+/// The rows of ENG-TER's Budget table: terrain's and ground cover's shares of render's budget
+/// rows, each with its own column in the per-phase timers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TerrainShare {
+    /// Terrain in the shadow cascades, a share of [`GpuPass::Shadows`].
+    Shadows,
+    /// Terrain in the prepass, a share of [`GpuPass::Prepass`].
+    Prepass,
+    /// Terrain shading, a share of [`GpuPass::OpaqueShading`].
+    Shading,
+    /// Ground cover's scatter, prepass, and shading, a share of [`GpuPass::OpaqueShading`].
+    Cover,
+    /// The quadtree walk and culling on the main thread, a share of [`MainPart::Submit`].
+    Culling,
+}
+
+/// The [`TerrainShare`]s the GPU measures: all but [`TerrainShare::Culling`].
+const GPU_SHARES: usize = 4;
+
+impl TerrainShare {
+    /// Every share, in the Budget table's order.
+    pub const ALL: [Self; 5] = [
+        Self::Shadows,
+        Self::Prepass,
+        Self::Shading,
+        Self::Cover,
+        Self::Culling,
+    ];
+
+    /// The share's column in the per-phase timers.
+    pub fn column(self) -> &'static str {
+        match self {
+            Self::Shadows => "gpu_terrain_shadows",
+            Self::Prepass => "gpu_terrain_prepass",
+            Self::Shading => "gpu_terrain_shading",
+            Self::Cover => "gpu_ground_cover",
+            Self::Culling => "terrain_culling",
+        }
+    }
+
+    /// The share's budget per frame at High, 1080p.
+    pub fn budget(self) -> Duration {
+        Duration::from_micros(match self {
+            Self::Shadows => 500,
+            Self::Prepass => 300,
+            Self::Shading => 1_000,
+            Self::Cover => 800,
+            Self::Culling => 200,
+        })
+    }
+
+    /// The GPU pass it is a share of; `None` for the main thread's culling, a share of
+    /// [`MainPart::Submit`].
+    pub fn pass(self) -> Option<GpuPass> {
+        match self {
+            Self::Shadows => Some(GpuPass::Shadows),
+            Self::Prepass => Some(GpuPass::Prepass),
+            Self::Shading | Self::Cover => Some(GpuPass::OpaqueShading),
+            Self::Culling => None,
+        }
+    }
+}
+
+/// One frame's GPU time per pass, and per terrain share.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GpuTimes {
     /// The frame measured, as [`Gpu::frame`] numbered it.
     pub frame: u64,
     times: [Duration; GPU_PASSES],
+    shares: [Duration; GPU_SHARES],
 }
 
 impl GpuTimes {
-    /// The GPU time of one pass.
+    /// The GPU time of one pass, its terrain shares included.
     pub fn pass(&self, pass: GpuPass) -> Duration {
         self.times[pass.index()]
+    }
+
+    /// The GPU time of one terrain share; zero for [`TerrainShare::Culling`], which the main
+    /// thread measures (see [`crate::Prepared::terrain_time`]).
+    pub fn share(&self, share: TerrainShare) -> Duration {
+        self.shares.get(share as usize).copied().unwrap_or_default()
     }
 
     /// The GPU time of every pass together.
@@ -122,7 +197,7 @@ impl GpuTimes {
 /// flight, so a slot is free again before it is needed.
 const SLOTS: usize = FRAMES_IN_FLIGHT + 2;
 /// The most timestamps one frame writes.
-const MAX_MARKS: u32 = 32;
+const MAX_MARKS: u32 = 64;
 const BUFFER_BYTES: u64 = MAX_MARKS as u64 * wgpu::QUERY_SIZE as u64;
 
 /// A slot's readback, shared with its map callback.
@@ -143,8 +218,8 @@ struct Slot {
     readback: wgpu::Buffer,
     /// The frame recorded into the slot.
     frame: u64,
-    /// The pass of each interval: interval `i` runs from timestamp `i` to `i + 1`.
-    passes: Vec<GpuPass>,
+    /// The span of each interval: interval `i` runs from timestamp `i` to `i + 1`.
+    passes: Vec<Span>,
     state: Arc<Mutex<Readback>>,
 }
 
@@ -154,8 +229,34 @@ impl Slot {
     }
 }
 
-/// Writes a timestamp at each pass boundary of a frame's commands and reads the results back
-/// in a later frame, without waiting for the GPU.
+/// What a span of GPU time counts toward: a pass, and a terrain share of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    pass: GpuPass,
+    share: Option<TerrainShare>,
+}
+
+/// Where a timestamp can be written: between passes, or inside a render pass.
+pub(crate) trait Stamp {
+    /// Writes timestamp `index` of `queries`.
+    fn stamp(&mut self, queries: &wgpu::QuerySet, index: u32);
+}
+
+impl Stamp for wgpu::CommandEncoder {
+    fn stamp(&mut self, queries: &wgpu::QuerySet, index: u32) {
+        self.write_timestamp(queries, index);
+    }
+}
+
+impl Stamp for wgpu::RenderPass<'_> {
+    fn stamp(&mut self, queries: &wgpu::QuerySet, index: u32) {
+        self.write_timestamp(queries, index);
+    }
+}
+
+/// Writes a timestamp at each pass boundary of a frame's commands, and around terrain's and
+/// ground cover's draws inside passes, and reads the results back in a later frame, without
+/// waiting for the GPU.
 pub(crate) struct GpuTimer {
     /// Empty when the device has no timestamp queries.
     slots: Vec<Slot>,
@@ -230,8 +331,19 @@ impl GpuTimer {
         self.next = (self.next + 1) % SLOTS;
     }
 
-    /// Writes a timestamp: the GPU time up to the next one counts toward `pass`.
+    /// Writes a timestamp between passes: the GPU time up to the next one counts toward `pass`.
     pub(crate) fn mark(&mut self, encoder: &mut wgpu::CommandEncoder, pass: GpuPass) {
+        self.mark_share(encoder, pass, None);
+    }
+
+    /// Writes a timestamp at `at`: the GPU time up to the next one counts toward `pass`, and
+    /// toward `share` too if given.
+    pub(crate) fn mark_share(
+        &mut self,
+        at: &mut impl Stamp,
+        pass: GpuPass,
+        share: Option<TerrainShare>,
+    ) {
         let Some(slot) = self.recording.and_then(|i| self.slots.get_mut(i)) else {
             return;
         };
@@ -240,11 +352,12 @@ impl GpuTimer {
         if index + 1 >= MAX_MARKS {
             return;
         }
-        if slot.passes.last() == Some(&pass) {
+        let span = Span { pass, share };
+        if slot.passes.last() == Some(&span) {
             return;
         }
-        encoder.write_timestamp(&slot.queries, index);
-        slot.passes.push(pass);
+        at.stamp(&slot.queries, index);
+        slot.passes.push(span);
     }
 
     /// Writes the frame's last timestamp and copies the frame's timestamps for reading;
@@ -318,9 +431,13 @@ impl GpuTimer {
                 frame: slot.frame,
                 ..GpuTimes::default()
             };
-            for (pass, pair) in slot.passes.iter().zip(ticks.windows(2)) {
+            for (span, pair) in slot.passes.iter().zip(ticks.windows(2)) {
                 let nanos = pair[1].saturating_sub(pair[0]) as f64 * self.period;
-                times.times[pass.index()] += Duration::from_nanos(nanos as u64);
+                let time = Duration::from_nanos(nanos as u64);
+                times.times[span.pass.index()] += time;
+                if let Some(share) = span.share.and_then(|s| times.shares.get_mut(s as usize)) {
+                    *share += time;
+                }
             }
             if self.latest.is_none_or(|l| l.frame < times.frame) {
                 self.latest = Some(times);
@@ -363,11 +480,13 @@ impl MainPart {
     }
 }
 
-/// Render's columns in the per-phase timers: one per GPU pass, then one per main-thread part.
+/// Render's columns in the per-phase timers: one per GPU pass, one per main-thread part, then
+/// one per terrain share.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderTimers {
     gpu: [DetailTimer; GPU_PASSES],
     main: [DetailTimer; 3],
+    terrain: [DetailTimer; 5],
 }
 
 impl RenderTimers {
@@ -382,9 +501,14 @@ impl RenderTimers {
             .iter()
             .map(|p| timers.register_detail(p.column()))
             .collect::<Option<_>>()?;
+        let terrain: Vec<DetailTimer> = TerrainShare::ALL
+            .iter()
+            .map(|s| timers.register_detail(s.column()))
+            .collect::<Option<_>>()?;
         Some(Self {
             gpu: gpu.try_into().ok()?,
             main: main.try_into().ok()?,
+            terrain: terrain.try_into().ok()?,
         })
     }
 
@@ -399,6 +523,15 @@ impl RenderTimers {
         for pass in GpuPass::ALL {
             timers.add_detail(self.gpu[pass.index()], times.pass(pass));
         }
+        for share in TerrainShare::ALL.into_iter().filter(|s| s.pass().is_some()) {
+            timers.add_detail(self.terrain[share as usize], times.share(share));
+        }
+    }
+
+    /// Adds the main-thread time of the terrain's quadtree walk and culling to the running
+    /// frame (see [`crate::Prepared::terrain_time`]).
+    pub fn add_terrain_culling(&self, timers: &mut Timers, time: Duration) {
+        timers.add_detail(self.terrain[TerrainShare::Culling as usize], time);
     }
 }
 

@@ -1183,3 +1183,78 @@ fn a_terrain_layer_whose_base_color_texture_fails_shows_the_checkerboard_and_pla
     assert_eq!(scene.terrain_textures, TerrainTextures::default());
     assert!(own.iter().all(|&h| scene.texture(h).is_none()));
 }
+
+/// A flat cooked terrain whose one layer grows two kinds of ground cover, the meshes `t/tuft`
+/// and `t/stone`, as the asset `name` depending on them and on its layer's textures.
+fn covered_terrain(name: &str) -> CookedAsset {
+    let mut t = mudwright_terrain::testkit::shaped(33, 1.0, |_, _| 0.0);
+    for mesh in ["t/tuft", "t/stone"] {
+        t.layers[0].cover.push(mudwright_terrain::source::Cover {
+            mesh: mesh.to_owned(),
+            density: 1.0,
+            size: (1.0, 1.0),
+            min_weight: 0.5,
+        });
+    }
+    let deps: Vec<&str> = LAYER_TEXTURES[..3]
+        .iter()
+        .copied()
+        .chain(["t/tuft", "t/stone"])
+        .collect();
+    asset(name, crate::terrain::TERRAIN_KIND, t.to_bytes(), &deps)
+}
+
+// req: ENG-TER-020
+#[test]
+fn a_ground_cover_mesh_that_fails_draws_the_checkered_cube_and_play_goes_on() {
+    logs::start();
+    let mut list: Vec<CookedAsset> = LAYER_TEXTURES[..3].iter().map(|t| texture(t)).collect();
+    list.extend([
+        texture("tex/grass"),
+        material("t/tuft#mat", "tex/grass"),
+        mesh("t/tuft", "t/tuft#mat"),
+        corrupt("t/stone", "mesh"),
+        covered_terrain("terrain/vale"),
+    ]);
+    let content = format!(
+        "[[region]]\nid = \"vale\"\nterrain = \"terrain/vale\"\n\n{}",
+        place("yard", 0.0, "load_distance = 50\n", "", "tex/other")
+    );
+    let mut k = Kit::new(&content, list);
+    k.f.update(0.0);
+    k.settle();
+    assert_eq!(
+        k.f.streaming.terrain_stage(),
+        Some(crate::terrain::TerrainStage::Loaded)
+    );
+    assert!(k.f.streaming.take_load_failures().is_empty());
+    assert!(k.f.streaming.surroundings_loaded());
+    let p = k.placeholders();
+    let scene = k.f.world.resource::<Scene>();
+    let cover = scene.terrain_cover.clone();
+    assert_eq!(cover.len(), 2, "one mesh per kind");
+    // The tuft draws its own mesh and material; the failed stone the checkered cube.
+    let tuft = cover[0].clone().expect("the tuft's mesh is made");
+    assert_ne!(tuft.mesh, p.mesh);
+    assert_ne!(tuft.materials[0], p.material);
+    let stone = cover[1].clone().expect("the stone's placeholder is made");
+    assert_eq!(stone.mesh, p.mesh);
+    assert_eq!(&*stone.materials, &[p.material]);
+    drop(scene);
+    let errors = logs::at(Level::Error);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("`t/stone`"), "{}", errors[0]);
+    // The game keeps running.
+    k.frame();
+
+    // The region unloads: the terrain's ground cover leaves the scene, its meshes released.
+    let places = k.f.places.clone();
+    k.f.streaming
+        .unload_region(&mut k.f.world, &mut k.f.assets, &mut k.f.pool, &places);
+    k.frame();
+    assert!(k.f.world.resource::<Scene>().terrain_cover.is_empty());
+    for name in ["t/tuft", "t/stone"] {
+        let id = AssetRef::parse(name).unwrap().id();
+        assert!(!k.models.meshes.contains_key(&id), "{name} is released");
+    }
+}

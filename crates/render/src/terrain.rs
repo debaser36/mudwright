@@ -32,7 +32,9 @@
 //! dielectric.
 //!
 //! Ground cover's scatter, a compute pass after skinning, reads the terrain through the same
-//! bind group (see `cover`).
+//! bind group (see `cover`), and ground cover draws the meshes the scene names for its kinds
+//! ([`CoverMesh`]) in the prepass and opaque shading, after the terrain (see `crate::opaque`'s
+//! `cover`).
 
 use std::ops::Range;
 use std::sync::{Arc, Weak};
@@ -43,11 +45,12 @@ use mudwright_terrain::{Block, Lod, LodView, Terrain, mesh_indices};
 
 use crate::gpu::{Device, Gpu, GpuBuffer, GpuTexture};
 use crate::maps::MaterialMaps;
+use crate::material::MaterialHandle;
 use crate::opaque::{DEPTH_FORMAT, DRAW_BYTES, MOTION_FORMAT, NORMAL_FORMAT};
 use crate::passes::{IMAGE_FORMAT, create_2d};
 use crate::prepare::Prepared;
 use crate::residency::TextureHandle;
-use crate::scene::Scene;
+use crate::scene::{MeshHandle, Scene};
 use crate::shadow::Cascade;
 use crate::shadow::pass::{CASCADE_SIZE, cascade_matrix, caster_depth};
 
@@ -66,6 +69,7 @@ mod upload;
 #[cfg(test)]
 mod upload_tests;
 
+pub(crate) use cover::{CoverDraw, draw_layout as cover_draw_layout};
 pub use upload::{TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER};
 
 const COMMON: &str = include_str!("shaders/terrain.wgsl");
@@ -114,6 +118,16 @@ pub struct TerrainTextures {
     /// The color map, whose color and roughness shade distant ground (ENG-TER, Drawing and
     /// level of detail); without one, distant ground shades as a neutral surface.
     pub color_map: Option<TextureHandle>,
+}
+
+/// The mesh one kind of the terrain's ground cover draws with, and its materials, as an
+/// instance's (ENG-TER, Ground cover).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoverMesh {
+    /// The mesh.
+    pub mesh: MeshHandle,
+    /// Entry n is primitive n's material; the last stands in for the primitives beyond.
+    pub materials: Arc<[MaterialHandle]>,
 }
 
 /// What the terrain's opaque shading shows.
@@ -470,8 +484,13 @@ fn block_buffer(gpu: &mut Gpu, blocks: u64) -> GpuBuffer {
 
 impl TerrainPass {
     /// Creates the pipelines: the prepass's and opaque shading's, whose group 0 is `frame`,
-    /// the opaque passes' frame bind group layout, and the shadow cascades'.
-    pub(crate) fn new(gpu: &mut Gpu, frame: &wgpu::BindGroupLayout) -> Self {
+    /// the opaque passes' frame bind group layout, and the shadow cascades'. `cover_draws` is
+    /// group 2 of the ground cover draw pipelines (see [`cover_draw_layout`]).
+    pub(crate) fn new(
+        gpu: &mut Gpu,
+        frame: &wgpu::BindGroupLayout,
+        cover_draws: &wgpu::BindGroupLayout,
+    ) -> Self {
         let indices = mesh_indices();
         let index_bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let index_buffer = gpu.create_buffer(&wgpu::BufferDescriptor {
@@ -511,7 +530,7 @@ impl TerrainPass {
                 texture_entry(5, S::FRAGMENT | S::COMPUTE),
             ],
         });
-        let cover = cover::CoverScatter::new(device, &layout);
+        let cover = cover::CoverScatter::new(device, &layout, cover_draws);
         let layer_layout = layer_layout(device);
         let samplers = samplers(device);
         let cascade_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -825,6 +844,47 @@ impl TerrainPass {
         if let Some(group) = &self.bind_group {
             self.cover.record(gpu, encoder, group, scale);
         }
+    }
+
+    /// Whether the frame's scatter runs: the terrain is uploaded and has ground cover.
+    pub(crate) fn has_cover(&self) -> bool {
+        self.bind_group.is_some() && self.cover.kinds() > 0
+    }
+
+    /// The kinds of ground cover of the uploaded terrain.
+    pub(crate) fn cover_kinds(&self) -> usize {
+        if self.bind_group.is_some() {
+            self.cover.kinds()
+        } else {
+            0
+        }
+    }
+
+    /// Sets the frame's ground cover draws (see `cover`).
+    pub(crate) fn set_cover_draws(&mut self, gpu: &mut Gpu, draws: &[CoverDraw]) {
+        self.cover.set_draws(gpu, draws);
+    }
+
+    /// Copies the scatter's instance counts into the frame's ground cover draws.
+    pub(crate) fn copy_cover_counts(&self, encoder: &mut wgpu::CommandEncoder) {
+        if self.bind_group.is_some() {
+            self.cover.copy_counts(encoder);
+        }
+    }
+
+    /// Draws ground cover draw `n` of the frame.
+    pub(crate) fn draw_cover(&self, pass: &mut wgpu::RenderPass<'_>, n: usize) {
+        self.cover.draw(pass, n);
+    }
+
+    /// Whether the main view draws terrain blocks this frame.
+    pub(crate) fn draws_main(&self) -> bool {
+        self.layer_group.is_some() && self.bind_group.is_some() && !self.main.is_empty()
+    }
+
+    /// Whether cascade `n` draws terrain blocks this frame.
+    pub(crate) fn draws_cascade(&self, n: usize) -> bool {
+        self.bind_group.is_some() && self.cascades.get(n).is_some_and(|r| !r.is_empty())
     }
 
     /// Appends the terrain's draw data to the opaque draw buffer's bytes, which lighting reads

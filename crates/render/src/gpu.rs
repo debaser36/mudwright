@@ -212,9 +212,12 @@ pub(crate) fn minimum_features() -> wgpu::Features {
         | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
 }
 
-/// The features per-pass GPU times need: timestamps between passes (ENG-REN, GPU budget).
+/// The features per-pass GPU times need: timestamps between passes (ENG-REN, GPU budget), and
+/// inside them for terrain's shares (ENG-TER, Budget). Vulkan has all three or none.
 fn timestamp_features() -> wgpu::Features {
-    wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+    wgpu::Features::TIMESTAMP_QUERY
+        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
 }
 
 impl Gpu {

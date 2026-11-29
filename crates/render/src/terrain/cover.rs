@@ -10,6 +10,11 @@
 //! kind's count and first instance. The third evaluates the candidates again and writes those
 //! below the kept bins, each kind's together, so a kind's instances are one range of the
 //! instance buffer. Nothing carries over from a frame to the next: the bins are cleared first.
+//!
+//! Each primitive of a kind's mesh draws its instances with one indexed indirect draw, whose
+//! instance count a copy takes from the state after the scatter. Its slot in the slot buffer
+//! names its kind and its draw data, which the cover vertex shader reads (`shaders/opaque.wgsl`)
+//! to find the kind's first instance.
 
 use mudwright_terrain::Terrain;
 use mudwright_terrain::cover::{BINS, CoverKind, MAX_INSTANCES, MAX_KINDS, THIN_FRACTION, kinds};
@@ -29,6 +34,39 @@ const STATE_WORDS: u64 = 4 + 3 * MAX_KINDS as u64;
 pub(crate) const INSTANCE_BYTES: u64 = 32;
 /// The scatter dispatches' workgroup side, in candidate cells.
 const GROUP: u32 = 8;
+/// A draw's slot in the slot buffer, at the dynamic offset alignment: its draw data's index in
+/// the opaque draw buffer and its kind.
+const SLOT_BYTES: u64 = 256;
+/// The bytes of a slot that the vertex shader reads.
+const SLOT_USED: u64 = 16;
+/// An indexed indirect draw's arguments: indices, instances, first index, base vertex, first
+/// instance.
+const ARGS_BYTES: u64 = 20;
+/// The draw buffers' first capacity, in draws; it doubles when a frame needs more.
+const FIRST_DRAWS: u64 = 16;
+
+/// One draw of ground cover: one primitive of a kind's mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CoverDraw {
+    /// The kind whose instances it draws.
+    pub(crate) kind: u32,
+    /// Its draw data's index in the opaque draw buffer.
+    pub(crate) draw: u32,
+    /// The primitive's first index, its indices, and its base vertex in its mesh's buffers.
+    pub(crate) first_index: u32,
+    pub(crate) indices: u32,
+    pub(crate) base_vertex: i32,
+}
+
+/// The frame's draws' buffers: their indirect arguments and their slots.
+struct DrawBuffers {
+    args: GpuBuffer,
+    slots: GpuBuffer,
+    /// The draw pipelines' group 2: the instances, the state, and a slot.
+    group: wgpu::BindGroup,
+    /// Draws they have room for.
+    capacity: u64,
+}
 
 /// The GPU data of a terrain with ground cover.
 struct CoverBuffers {
@@ -40,15 +78,52 @@ struct CoverBuffers {
     state: GpuBuffer,
     instances: GpuBuffer,
     group: wgpu::BindGroup,
+    draws: Option<DrawBuffers>,
+    /// The frame's draws.
+    drawn: Vec<CoverDraw>,
 }
 
-/// The scatter's pipelines, and the current terrain's buffers if it has ground cover.
+/// The scatter's pipelines, the layout of the draw pipelines' group 2, and the current
+/// terrain's buffers if it has ground cover.
 pub(crate) struct CoverScatter {
     layout: wgpu::BindGroupLayout,
+    draw_layout: wgpu::BindGroupLayout,
     count: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
     emit: wgpu::ComputePipeline,
     buffers: Option<CoverBuffers>,
+}
+
+/// The layout of the cover draw pipelines' group 2 (`shaders/opaque.wgsl`): the scatter's
+/// instances and state, and a draw's slot at a dynamic offset.
+pub(crate) fn draw_layout(device: &Device) -> wgpu::BindGroupLayout {
+    let read = |binding| {
+        layout_entry(
+            binding,
+            wgpu::ShaderStages::VERTEX,
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        )
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ground cover draws"),
+        entries: &[
+            read(0),
+            read(1),
+            layout_entry(
+                2,
+                wgpu::ShaderStages::VERTEX,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(SLOT_USED),
+                },
+            ),
+        ],
+    })
 }
 
 fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -64,8 +139,13 @@ fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl CoverScatter {
-    /// Creates the pipelines, whose group 2 is the terrain's bind group, of `terrain` layout.
-    pub(crate) fn new(device: &Device, terrain: &wgpu::BindGroupLayout) -> Self {
+    /// Creates the pipelines, whose group 2 is the terrain's bind group, of `terrain` layout;
+    /// `draw_layout` is the draw pipelines' group 2 (see [`draw_layout`]).
+    pub(crate) fn new(
+        device: &Device,
+        terrain: &wgpu::BindGroupLayout,
+        draw_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ground cover"),
             entries: &[
@@ -102,6 +182,7 @@ impl CoverScatter {
             resolve: pipeline("cover_resolve"),
             emit: pipeline("cover_emit"),
             layout,
+            draw_layout: draw_layout.clone(),
             buffers: None,
         }
     }
@@ -112,6 +193,10 @@ impl CoverScatter {
         if let Some(old) = self.buffers.take() {
             for b in [old.params, old.histogram, old.state, old.instances] {
                 gpu.release_buffer(b);
+            }
+            if let Some(d) = old.draws {
+                gpu.release_buffer(d.args);
+                gpu.release_buffer(d.slots);
             }
         }
         let Some(terrain) = terrain else {
@@ -185,7 +270,131 @@ impl CoverScatter {
             state,
             instances,
             group,
+            draws: None,
+            drawn: Vec::new(),
         });
+    }
+
+    /// The kinds of ground cover of the current terrain; none without ground cover.
+    pub(crate) fn kinds(&self) -> usize {
+        self.buffers.as_ref().map_or(0, |b| b.kinds.len())
+    }
+
+    /// Sets the frame's draws: writes their indirect arguments, without their instance counts,
+    /// which [`Self::copy_counts`] adds after the scatter, and their slots.
+    pub(crate) fn set_draws(&mut self, gpu: &mut Gpu, draws: &[CoverDraw]) {
+        let Some(b) = &mut self.buffers else {
+            return;
+        };
+        b.drawn.clear();
+        if draws.is_empty() {
+            return;
+        }
+        let needed = draws.len() as u64;
+        if b.draws.as_ref().is_none_or(|d| d.capacity < needed) {
+            let capacity = needed.next_power_of_two().max(FIRST_DRAWS);
+            let mut buffer = |label, size, usage| {
+                gpu.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            };
+            let args = buffer(
+                "ground cover draws",
+                capacity * ARGS_BYTES,
+                wgpu::BufferUsages::INDIRECT,
+            );
+            let slots = buffer(
+                "ground cover slots",
+                capacity * SLOT_BYTES,
+                wgpu::BufferUsages::UNIFORM,
+            );
+            let group = gpu.device().create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ground cover draws"),
+                layout: &self.draw_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: b.instances.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: b.state.buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &slots.buffer,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(SLOT_USED),
+                        }),
+                    },
+                ],
+            });
+            let new = DrawBuffers {
+                args,
+                slots,
+                group,
+                capacity,
+            };
+            if let Some(old) = b.draws.replace(new) {
+                gpu.release_buffer(old.args);
+                gpu.release_buffer(old.slots);
+            }
+        }
+        let Some(d) = &b.draws else {
+            return;
+        };
+        let mut args = Vec::with_capacity(draws.len() * ARGS_BYTES as usize);
+        let mut slots = vec![0u8; draws.len() * SLOT_BYTES as usize];
+        for (n, c) in draws.iter().enumerate() {
+            let base = u32::from_le_bytes(c.base_vertex.to_le_bytes());
+            for v in [c.indices, 0, c.first_index, base, 0] {
+                args.extend(v.to_le_bytes());
+            }
+            let at = n * SLOT_BYTES as usize;
+            slots[at..at + 4].copy_from_slice(&c.draw.to_le_bytes());
+            slots[at + 4..at + 8].copy_from_slice(&c.kind.to_le_bytes());
+        }
+        gpu.queue().write_buffer(&d.args.buffer, 0, &args);
+        gpu.queue().write_buffer(&d.slots.buffer, 0, &slots);
+        b.drawn.extend_from_slice(draws);
+    }
+
+    /// Copies each draw's instance count, its kind's in the scatter's state, into its indirect
+    /// arguments; recorded after the scatter and before the passes that draw ground cover.
+    pub(crate) fn copy_counts(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some((b, d)) = self
+            .buffers
+            .as_ref()
+            .and_then(|b| Some((b, b.draws.as_ref()?)))
+        else {
+            return;
+        };
+        for (n, c) in (0u64..).zip(&b.drawn) {
+            let count = (5 + 3 * u64::from(c.kind)) * 4;
+            encoder.copy_buffer_to_buffer(
+                &b.state.buffer,
+                count,
+                &d.args.buffer,
+                n * ARGS_BYTES + 4,
+                4,
+            );
+        }
+    }
+
+    /// Draws draw `n` of the frame's draws, in a pass with a cover draw pipeline set and its
+    /// mesh's buffers bound.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, n: usize) {
+        let Some(d) = self.buffers.as_ref().and_then(|b| b.draws.as_ref()) else {
+            return;
+        };
+        let n = n as u64;
+        let offset = u32::try_from(n * SLOT_BYTES).unwrap_or(u32::MAX);
+        pass.set_bind_group(2, &d.group, &[offset]);
+        pass.draw_indexed_indirect(&d.args.buffer, n * ARGS_BYTES);
     }
 
     /// Records the frame's scatter around the camera that the terrain uniform holds, with the

@@ -153,7 +153,7 @@ A terrain layer can name up to four kinds of **ground cover**: small meshes such
 - Placement is a function of position, the layer weights, and the cover distance, never of what happened in earlier frames: a tuft stays where it is as the camera moves and reappears in the same place when the camera returns.
 - Ground cover grows within a **cover distance** from the camera, set by the terrain source, and thins out toward its edge instead of ending in a line. The draw distance scale setting shortens it (ENG-REN, Graphics settings).
 - At most 200,000 instances are scattered per frame. Beyond that, the scatter lowers its effective cover distance for that frame until the count fits, thinning toward the new edge as usual, so ground cover near the camera stays dense and the cost has a fixed bound, as particles do (ENG-REN, Render API).
-- Ground cover meshes are vegetation (ENG-REN, Materials), so they sway in the wind.
+- Ground cover meshes are vegetation (ENG-REN, Materials), so they sway in the wind by the sway weights of their import; a ground cover mesh imported without the `vegetation` setting stands still.
 - Ground cover has no collision, isn't an entity, and can't be cut, trampled, or picked. Nothing grows in hole cells.
 
 Ground cover grows wherever its layer is painted, including under buildings, so authors paint a layer without ground cover beneath floors that sit close to the ground.

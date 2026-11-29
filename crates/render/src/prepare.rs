@@ -5,6 +5,7 @@
 
 use std::cmp::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mudwright_core::math::{Affine3A, Vec3};
 
@@ -131,6 +132,9 @@ pub struct Prepared {
     pub cascades: Vec<Cascade>,
     /// The terrain blocks the main view and the cascades draw.
     pub terrain: TerrainBlocks,
+    /// The main-thread time the terrain's quadtree walk and culling took for them, which
+    /// [`crate::RenderTimers::add_terrain_culling`] shows (ENG-TER, Budget).
+    pub terrain_time: Duration,
     /// The shadowed local lights (ENG-REN-005).
     pub shadowed_lights: Vec<ShadowedLight>,
     /// Local lights in view, at most [`MAX_LIGHTS_IN_VIEW`].
@@ -274,7 +278,9 @@ impl Scene {
         self.prepare_previews(&mut out);
         self.prepare_instances(&frustum, &mut shadows, settings, &mut out);
         out.cascades = shadows.cascades;
+        let walk = Instant::now();
         out.terrain = self.prepare_terrain(aspect, &out.cascades);
+        out.terrain_time = walk.elapsed();
         out.shadowed_lights = shadows.lights.into_iter().map(|(l, _)| l).collect();
         self.age_decals();
         self.prepare_decals(&frustum, eye, &mut out);

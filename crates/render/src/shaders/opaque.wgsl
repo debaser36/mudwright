@@ -212,6 +212,61 @@ fn vertex(
     return out;
 }
 
+// One instance of the frame's ground cover scatter (crate::terrain's cover): xyz its
+// region-space position, w its scale; then its kind, its cell along X and Z, and its rotation
+// about +Y in radians, as float bits.
+struct GroundCover {
+    place: vec4<f32>,
+    info: vec4<u32>,
+}
+
+// A ground cover draw: its draw data's index in `draws`, and its kind.
+struct CoverDraw {
+    draw: u32,
+    kind: u32,
+    _pad: vec2<u32>,
+}
+
+@group(2) @binding(0) var<storage, read> cover_instances: array<GroundCover>;
+// Per kind k, its first instance at 4 + 3k (crate::terrain's cover).
+@group(2) @binding(1) var<storage, read> cover_state: array<u32>;
+@group(2) @binding(2) var<uniform> cover_draw: CoverDraw;
+
+// Ground cover's vertex shader (ENG-TER, Ground cover): instance `instance` of the draw's kind,
+// its primitive placed by its node transform, the draw's model matrix, then scaled, turned about
+// +Y, and set on the ground where the scatter put it, swaying by its sway weights. Ground cover
+// doesn't move, so only the wind's sway changes its previous position.
+@vertex
+fn cover_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) weight: f32,
+    @builtin(instance_index) instance: u32,
+) -> Varyings {
+    let d = draws[cover_draw.draw];
+    let c = cover_instances[cover_state[4u + 3u * cover_draw.kind] + instance];
+    let yaw = bitcast<f32>(c.info.w);
+    let turn = mat3x3<f32>(
+        vec3<f32>(cos(yaw), 0.0, -sin(yaw)),
+        vec3<f32>(0.0, 1.0, 0.0),
+        vec3<f32>(sin(yaw), 0.0, cos(yaw)),
+    );
+    let local = (d.model * vec4<f32>(position, 1.0)).xyz;
+    let placed = c.place.xyz + turn * (local * c.place.w);
+    let world = vec4<f32>(sway(placed, c.place.xyz, weight, frame.wind), 1.0);
+    let previous = sway(placed, c.place.xyz, weight, frame.previous_wind);
+    var out: Varyings;
+    out.clip = frame.view_proj * world;
+    out.world = world.xyz;
+    out.normal = turn * (d.normal * vec4<f32>(normal, 0.0)).xyz;
+    out.uv = uv;
+    out.current = out.clip - vec4<f32>(frame.jitter.xy * out.clip.w, 0.0, 0.0);
+    out.previous = frame.previous_view_proj * vec4<f32>(previous, 1.0);
+    out.draw = cover_draw.draw;
+    return out;
+}
+
 // The base color: its factor times its texture.
 fn base_color(d: DrawData, uv: vec2<f32>) -> vec4<f32> {
     return d.base_color * textureSample(base_color_map, material_sampler, uv);

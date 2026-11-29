@@ -123,8 +123,8 @@ pub use ssao::SSAO_RADIUS;
 pub use stream::{GpuUploads, TextureStream, TextureUploads};
 pub use taa::{JITTER_SAMPLES, jitter_offset};
 pub use terrain::{
-    TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER, TerrainBlocks, TerrainLayerTextures,
-    TerrainTextures, TerrainView,
+    CoverMesh, TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER, TerrainBlocks,
+    TerrainLayerTextures, TerrainTextures, TerrainView,
 };
 pub use texture::{
     DEFAULT_MAX_SIZE, Image, MAX_SIZE_SETTING, PLACEHOLDER_MAGENTA, PLACEHOLDER_SQUARE,
@@ -135,6 +135,6 @@ pub use texture::{
 pub use thumbnail::{
     THUMBNAIL_FORMAT, THUMBNAIL_SIZE, THUMBNAIL_TIMEOUT, ThumbnailRequests, ThumbnailTicket,
 };
-pub use timing::{GPU_PASSES, GpuPass, GpuTimes, MainPart, RenderTimers};
+pub use timing::{GPU_PASSES, GpuPass, GpuTimes, MainPart, RenderTimers, TerrainShare};
 pub use view::{Camera, Frustum, Sphere};
 pub use wants::TextureWant;

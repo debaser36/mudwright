@@ -5,12 +5,18 @@ use std::time::{Duration, Instant};
 use mudwright_core::Timers;
 use mudwright_core::math::{Quat, Vec3, Vec4};
 
-use super::{GPU_PASSES, GpuPass, MainPart, RenderTimers};
+use std::sync::Arc;
+
+use mudwright_terrain::testkit::{fractal, shaped};
+
+use super::{GPU_PASSES, GpuPass, GpuTimes, MainPart, RenderTimers, TerrainShare};
 use crate::gpu::Gpu;
 use crate::material::Material;
+use crate::opaque::cover_tests::{scene_with_tufts, tufted};
 use crate::opaque::tests::{ASPECT, OUTPUT, instance, point, quad, settings, with_mesh};
 use crate::passes::Passes;
 use crate::scene::Scene;
+use crate::sky::TimeOfDay;
 use crate::testing::{assert_no_gpu_errors, gpu};
 
 fn dir(name: &str) -> PathBuf {
@@ -70,8 +76,146 @@ fn render_has_a_column_and_a_budget_for_every_row_of_both_budget_tables() {
         .map(|p| p.column())
         .chain(MainPart::ALL.iter().map(|p| p.column()))
         .collect();
-    assert_eq!(timers.detail_columns(), columns);
+    assert_eq!(timers.detail_columns()[..columns.len()], columns);
     assert_eq!(columns.iter().collect::<HashSet<_>>().len(), GPU_PASSES + 3);
+}
+
+// req: ENG-TER-023
+#[test]
+fn terrain_and_ground_cover_have_a_column_and_a_budget_for_every_row_of_their_budget_table() {
+    let ms = |m: f64| Duration::from_secs_f64(m / 1_000.0);
+    let table = [
+        (TerrainShare::Shadows, 0.5, Some(GpuPass::Shadows)),
+        (TerrainShare::Prepass, 0.3, Some(GpuPass::Prepass)),
+        (TerrainShare::Shading, 1.0, Some(GpuPass::OpaqueShading)),
+        (TerrainShare::Cover, 0.8, Some(GpuPass::OpaqueShading)),
+        (TerrainShare::Culling, 0.2, None),
+    ];
+    assert_eq!(TerrainShare::ALL, table.map(|r| r.0));
+    for (share, budget, pass) in table {
+        assert_eq!(share.budget(), ms(budget), "{share:?}");
+        assert_eq!(share.pass(), pass, "{share:?}");
+        let row = pass.map_or(MainPart::Submit.budget(), GpuPass::budget);
+        assert!(share.budget() < row, "{share:?} fits in its row");
+    }
+
+    // Render's columns, then one per row of the terrain's table.
+    let mut timers = Timers::new(dir("terrain-columns"));
+    assert!(RenderTimers::register(&mut timers).is_some());
+    let terrain: Vec<&str> = TerrainShare::ALL.iter().map(|s| s.column()).collect();
+    assert_eq!(timers.detail_columns()[GPU_PASSES + 3..], terrain);
+    assert_eq!(terrain.iter().collect::<HashSet<_>>().len(), 5);
+}
+
+// req: ENG-TER-023
+#[test]
+fn the_terrain_s_quadtree_walk_has_its_own_main_thread_column() {
+    let root = dir("terrain-culling");
+    let mut timers = Timers::new(&root);
+    let render = RenderTimers::register(&mut timers).unwrap();
+    let mut scene = Scene::new();
+    scene.terrain = Some(Arc::new(shaped(1601, 1.0, |c, r| {
+        fractal(c as f32, r as f32, 50.0)
+    })));
+    scene.camera.position = Vec3::new(0.0, 60.0, 0.0);
+    assert!(timers.start_capture(10));
+    let mut walked = Duration::ZERO;
+    for _ in 0..10 {
+        timers.begin_frame();
+        let prepared = scene.prepare(ASPECT, &settings());
+        assert!(
+            !prepared.terrain.main.is_empty(),
+            "the main view draws terrain"
+        );
+        assert!(prepared.terrain_time > Duration::ZERO);
+        render.add_terrain_culling(&mut timers, prepared.terrain_time);
+        walked += prepared.terrain_time;
+        timers.end_frame();
+    }
+    let (header, rows) = capture(&root);
+    let expected = walked.as_secs_f64() * 1_000.0 / 10.0;
+    let column = TerrainShare::Culling.column();
+    assert!((mean(&header, &rows, column) - expected).abs() < 0.001);
+    // The GPU's terrain columns stay zero in frames that add no GPU times.
+    assert_eq!(mean(&header, &rows, "gpu_terrain_shading"), 0.0);
+}
+
+/// Draws `frames` frames of `scene`, each in a frame of `timers` that shows the GPU times read
+/// back, and returns the newest.
+fn timed_frames(
+    gpu: &mut Gpu,
+    passes: &mut Passes,
+    scene: &mut Scene,
+    (timers, render): (&mut Timers, &RenderTimers),
+    frames: usize,
+) -> GpuTimes {
+    for _ in 0..frames {
+        timers.begin_frame();
+        draw(gpu, passes, scene, 1);
+        if let Some(times) = passes.gpu_times() {
+            render.add_gpu(timers, &times);
+        }
+        timers.end_frame();
+    }
+    passes.gpu_times().unwrap()
+}
+
+// req: ENG-TER-023
+#[test]
+#[ignore = "device: GPU"]
+fn terrain_s_and_ground_cover_s_draws_have_gpu_times_of_their_own_within_their_passes() {
+    let mut gpu = gpu();
+    assert!(
+        gpu.has_timestamps(),
+        "the reference GPU has timestamp queries"
+    );
+    let mut passes = Passes::new(&mut gpu);
+    let terrain = tufted(1.0);
+    let ground = terrain.sample_height(128, 128).unwrap();
+    let mut scene = scene_with_tufts(&mut gpu, &mut passes, terrain);
+    scene.time = TimeOfDay {
+        day: 0,
+        fraction: 0.5,
+    };
+    scene.camera.position = Vec3::new(0.3, ground + 1.7, 0.2);
+    scene.camera.rotation = Quat::from_rotation_x(-0.35);
+    let prepared = scene.prepare(ASPECT, &settings());
+    assert!(!prepared.terrain.main.is_empty());
+    assert!(prepared.terrain.cascades.iter().any(|c| !c.is_empty()));
+
+    let root = dir("terrain-gpu");
+    let mut timers = Timers::new(&root);
+    let render = RenderTimers::register(&mut timers).unwrap();
+    assert!(timers.start_capture(8));
+    let times = timed_frames(&mut gpu, &mut passes, &mut scene, (&mut timers, &render), 8);
+    assert_no_gpu_errors(&gpu);
+    for share in TerrainShare::ALL.into_iter().filter(|s| s.pass().is_some()) {
+        assert!(
+            times.share(share) > Duration::ZERO,
+            "{share:?} has a GPU time"
+        );
+    }
+    // Each share is part of its pass's time.
+    let share = |s| times.share(s);
+    assert!(share(TerrainShare::Shadows) <= times.pass(GpuPass::Shadows));
+    assert!(share(TerrainShare::Prepass) <= times.pass(GpuPass::Prepass));
+    let opaque = share(TerrainShare::Shading) + share(TerrainShare::Cover);
+    assert!(opaque <= times.pass(GpuPass::OpaqueShading));
+    let (header, rows) = capture(&root);
+    for share in TerrainShare::ALL.into_iter().filter(|s| s.pass().is_some()) {
+        assert!(mean(&header, &rows, share.column()) > 0.0, "{share:?}");
+    }
+
+    // Without the terrain, no share has a time.
+    scene.terrain = None;
+    let mut timers = Timers::new(dir("terrain-gpu-none"));
+    let render = RenderTimers::register(&mut timers).unwrap();
+    let times = timed_frames(&mut gpu, &mut passes, &mut scene, (&mut timers, &render), 6);
+    for share in TerrainShare::ALL {
+        assert_eq!(times.share(share), Duration::ZERO, "{share:?}");
+    }
+    assert!(times.pass(GpuPass::OpaqueShading) > Duration::ZERO);
+    assert_no_gpu_errors(&gpu);
 }
 
 /// A village street: a ground and two house fronts.

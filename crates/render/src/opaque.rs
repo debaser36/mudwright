@@ -12,7 +12,7 @@
 //! rules of [`crate::interior`]; until its probe is complete, a volume dims sky reflections by
 //! its ambient as a share of sky ambient's. Depth is reversed: 1 at the near plane, 0 at the
 //! far plane. The region's terrain draws in both passes after the meshes (see
-//! [`crate::terrain`]).
+//! [`crate::terrain`]), and its ground cover after the terrain (see [`cover`]).
 //!
 //! With TAA, both passes draw with the frame's sub-pixel jitter, which the motion vectors
 //! leave out. An instance teleported this frame writes no motion vectors; the reactive mask
@@ -60,6 +60,7 @@ use crate::sky::Body;
 use crate::sky::cube::SkyCube;
 use crate::terrain::{TerrainPass, TerrainStage};
 use crate::texture::{TextureData, TextureLevel};
+use crate::timing::{GpuPass, GpuTimer, TerrainShare};
 use crate::view::Camera;
 use preview::Previews;
 use probe::Probes;
@@ -166,11 +167,14 @@ pub(crate) struct Recorded {
     pub(crate) skinned: bool,
 }
 
-/// A material's pipelines for the prepass, opaque shading, and the transparent pass.
+/// A material's pipelines for the prepass, opaque shading, and the transparent pass, and its
+/// ground cover pipelines for the prepass and opaque shading.
 struct MaterialPipelines {
     prepass: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
     transparent: wgpu::RenderPipeline,
+    cover_prepass: wgpu::RenderPipeline,
+    cover_shade: wgpu::RenderPipeline,
 }
 
 /// A registered custom material shader: its current source and pipelines.
@@ -204,6 +208,8 @@ pub(crate) struct Resolved<'a> {
 pub(crate) struct OpaquePass {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
+    /// The ground cover pipelines' layout: the opaque groups, then the cover draws' group.
+    cover_layout: wgpu::PipelineLayout,
     standard: MaterialPipelines,
     custom: Vec<CustomPipelines>,
     reset: wgpu::RenderPipeline,
@@ -231,6 +237,8 @@ pub(crate) struct OpaquePass {
     skinning: Skinning,
     /// The region's terrain (see [`crate::terrain`]).
     terrain: TerrainPass,
+    /// This frame's ground cover draws, in the order of the scatter's draws (see [`cover`]).
+    cover: Vec<Recorded>,
     /// This frame's deformed primitives of skinned instances.
     skin_ranges: HashMap<(InstanceHandle, u16), SkinRange>,
 }
@@ -379,17 +387,26 @@ impl OpaquePass {
             bind_group_layouts: &[Some(&layout), Some(maps.layout())],
             immediate_size: 0,
         });
+        let cover_draws = crate::terrain::cover_draw_layout(device);
+        let cover_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ground cover"),
+            bind_group_layouts: &[Some(&layout), Some(maps.layout()), Some(&cover_draws)],
+            immediate_size: 0,
+        });
         let transparent = TransparentPass::new(gpu, &layout, maps.layout(), &module);
         let device = gpu.device();
-        let standard = MaterialPipelines {
-            prepass: prepass_pipeline(device, &pipeline_layout, &module, "prepass", "prepass"),
-            shade: shade_pipeline(device, &pipeline_layout, &module, "opaque shading", "shade"),
-            transparent: transparent.surface_pipeline(device, &module, "transparent"),
-        };
+        let layouts = (&pipeline_layout, &cover_layout);
+        let standard = main_pipelines(
+            device,
+            layouts,
+            &module,
+            ("", "prepass", "shade"),
+            transparent.surface_pipeline(device, &module, "transparent"),
+        );
         let probes = Probes::new(gpu, &pipeline_layout, &module);
         let previews = Previews::new(gpu, &pipeline_layout, &module);
         let skinning = Skinning::new(gpu);
-        let terrain = TerrainPass::new(gpu, &layout);
+        let terrain = TerrainPass::new(gpu, &layout, &cover_draws);
         let device = gpu.device();
         let reset = render_pipeline(
             device,
@@ -402,6 +419,7 @@ impl OpaquePass {
         Self {
             layout,
             pipeline_layout,
+            cover_layout,
             standard,
             custom: Vec::new(),
             reset,
@@ -424,6 +442,7 @@ impl OpaquePass {
             transparent,
             skinning,
             terrain,
+            cover: Vec::new(),
             skin_ranges: HashMap::new(),
         }
     }
@@ -482,14 +501,15 @@ impl OpaquePass {
             label: Some(&shader.file),
             source: wgpu::ShaderSource::Wgsl(custom::compose(SHADER, &shader.source).into()),
         });
-        let layout = &self.pipeline_layout;
-        Ok(MaterialPipelines {
-            prepass: prepass_pipeline(device, layout, &module, "custom prepass", "custom_prepass"),
-            shade: shade_pipeline(device, layout, &module, "custom shading", "custom_shade"),
-            transparent: self
-                .transparent
+        let layouts = (&self.pipeline_layout, &self.cover_layout);
+        Ok(main_pipelines(
+            device,
+            layouts,
+            &module,
+            ("custom ", "custom_prepass", "custom_shade"),
+            self.transparent
                 .surface_pipeline(device, &module, "custom_transparent"),
-        })
+        ))
     }
 
     /// Test hook for ENG-REN-002: shades with every light in view instead of the cluster's.
@@ -618,7 +638,7 @@ impl OpaquePass {
         shadows: &ShadowPass,
         sky: &SkyCube,
         targets: &Targets<'_>,
-        jitter: Vec2,
+        (jitter, timer): (Vec2, &mut GpuTimer),
     ) {
         let (width, height) = (targets.image.width(), targets.image.height());
         let aspect = width as f32 / height.max(1) as f32;
@@ -640,7 +660,8 @@ impl OpaquePass {
         let mut draws = self.gather_draws(scene, prepared);
         self.gather_transparent(scene, prepared, &mut draws);
         self.terrain.push_draw(gpu, &mut draws);
-        for r in &self.recorded {
+        self.gather_cover(gpu, scene, &mut draws);
+        for r in self.recorded.iter().chain(&self.cover) {
             self.maps.prepare(gpu.device(), &r.textures);
         }
         for run in &self.transparent.runs {
@@ -720,6 +741,7 @@ impl OpaquePass {
                 },
             })
         };
+        self.terrain.copy_cover_counts(encoder);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("prepass"),
             color_attachments: &[color(&normals), color(&motion)],
@@ -736,7 +758,14 @@ impl OpaquePass {
             multiview_mask: None,
         });
         self.draw_all(&mut pass, &bind_group, Stage::Prepass);
-        self.terrain.draw(&mut pass, TerrainStage::Prepass);
+        if self.terrain.draws_main() {
+            let share = Some(TerrainShare::Prepass);
+            timer.mark_share(&mut pass, GpuPass::Prepass, share);
+            self.terrain.draw(&mut pass, TerrainStage::Prepass);
+        }
+        // Ground cover's prepass draws count against opaque shading (ENG-TER, Budget).
+        self.draw_cover(&mut pass, &bind_group, Stage::Prepass, timer);
+        timer.mark_share(&mut pass, GpuPass::Prepass, None);
         drop(pass);
 
         let reactive = view(targets.reactive);
@@ -824,6 +853,7 @@ impl OpaquePass {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         targets: &Targets<'_>,
+        timer: &mut GpuTimer,
     ) {
         let Some(bind_group) = self.bind_group.as_ref() else {
             return;
@@ -854,7 +884,13 @@ impl OpaquePass {
             multiview_mask: None,
         });
         self.draw_all(&mut pass, bind_group, Stage::Shade);
-        self.terrain.draw(&mut pass, TerrainStage::Shade);
+        if self.terrain.draws_main() {
+            let share = Some(TerrainShare::Shading);
+            timer.mark_share(&mut pass, GpuPass::OpaqueShading, share);
+            self.terrain.draw(&mut pass, TerrainStage::Shade);
+        }
+        self.draw_cover(&mut pass, bind_group, Stage::Shade, timer);
+        timer.mark_share(&mut pass, GpuPass::OpaqueShading, None);
     }
 
     /// Follows the scene's terrain and writes the frame's terrain blocks, in the Uploads pass.
@@ -1231,42 +1267,60 @@ fn target(format: wgpu::TextureFormat) -> Option<wgpu::ColorTargetState> {
     })
 }
 
-/// A prepass pipeline with fragment entry point `fragment` of `module`.
-fn prepass_pipeline(
+/// A material's pipelines: its prepass and opaque shading pipelines and its ground cover ones,
+/// of fragment entry points `prepass` and `shade` of `module`, with the opaque and the ground
+/// cover pipeline layouts and labels that start with `prefix`, and its `transparent` one.
+fn main_pipelines(
     device: &crate::gpu::Device,
-    layout: &wgpu::PipelineLayout,
+    (layout, cover): (&wgpu::PipelineLayout, &wgpu::PipelineLayout),
     module: &wgpu::ShaderModule,
-    label: &str,
-    fragment: &str,
-) -> wgpu::RenderPipeline {
-    let targets = [target(NORMAL_FORMAT), target(MOTION_FORMAT)];
-    render_pipeline(
-        device,
-        layout,
-        module,
-        (label, fragment),
-        &targets,
-        (Some(true), wgpu::FrontFace::Ccw),
-    )
-}
-
-/// An opaque shading pipeline with fragment entry point `fragment` of `module`.
-fn shade_pipeline(
-    device: &crate::gpu::Device,
-    layout: &wgpu::PipelineLayout,
-    module: &wgpu::ShaderModule,
-    label: &str,
-    fragment: &str,
-) -> wgpu::RenderPipeline {
-    let targets = [target(crate::passes::IMAGE_FORMAT)];
-    render_pipeline(
-        device,
-        layout,
-        module,
-        (label, fragment),
-        &targets,
-        (Some(false), wgpu::FrontFace::Ccw),
-    )
+    (prefix, prepass, shade): (&str, &str, &str),
+    transparent: wgpu::RenderPipeline,
+) -> MaterialPipelines {
+    let prepass_targets = [target(NORMAL_FORMAT), target(MOTION_FORMAT)];
+    let shade_targets = [target(crate::passes::IMAGE_FORMAT)];
+    let pipeline = |layout, label: String, entries, prepass: bool| {
+        let targets: &[_] = if prepass {
+            &prepass_targets
+        } else {
+            &shade_targets
+        };
+        pipeline_of(
+            device,
+            layout,
+            module,
+            (&label, entries),
+            targets,
+            (Some(prepass), wgpu::FrontFace::Ccw),
+        )
+    };
+    MaterialPipelines {
+        prepass: pipeline(
+            layout,
+            format!("{prefix}prepass"),
+            ("vertex", prepass),
+            true,
+        ),
+        shade: pipeline(
+            layout,
+            format!("{prefix}opaque shading"),
+            ("vertex", shade),
+            false,
+        ),
+        transparent,
+        cover_prepass: pipeline(
+            cover,
+            format!("{prefix}ground cover prepass"),
+            ("cover_vertex", prepass),
+            true,
+        ),
+        cover_shade: pipeline(
+            cover,
+            format!("{prefix}ground cover shading"),
+            ("cover_vertex", shade),
+            false,
+        ),
+    }
 }
 
 /// A mesh's vertex buffer as the shared vertex shader reads it.
@@ -1287,6 +1341,26 @@ pub(crate) fn render_pipeline(
     module: &wgpu::ShaderModule,
     (label, fragment): (&str, &str),
     targets: &[Option<wgpu::ColorTargetState>],
+    depth: (Option<bool>, wgpu::FrontFace),
+) -> wgpu::RenderPipeline {
+    pipeline_of(
+        device,
+        layout,
+        module,
+        (label, ("vertex", fragment)),
+        targets,
+        depth,
+    )
+}
+
+/// A pipeline like [`render_pipeline`]'s, of vertex entry point `entries.0` and fragment entry
+/// point `entries.1`.
+fn pipeline_of(
+    device: &crate::gpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    (label, (vertex, fragment)): (&str, (&str, &str)),
+    targets: &[Option<wgpu::ColorTargetState>],
     (depth, front_face): (Option<bool>, wgpu::FrontFace),
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1294,7 +1368,7 @@ pub(crate) fn render_pipeline(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some("vertex"),
+            entry_point: Some(vertex),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(VERTEX_LAYOUT)],
         },
@@ -1523,6 +1597,9 @@ fn gather_volumes(scene: &Scene, prepared: &Prepared, probes: &Probes) -> Vec<u8
     bytes
 }
 
+mod cover;
+#[cfg(test)]
+pub(crate) mod cover_tests;
 mod preview;
 #[cfg(test)]
 mod preview_tests;

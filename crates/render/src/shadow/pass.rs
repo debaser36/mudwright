@@ -21,6 +21,7 @@ use crate::prepare::{Draw, Prepared};
 use crate::scene::{LightHandle, LightShape, Scene};
 use crate::settings::GraphicsSettings;
 use crate::shadow::{Cascade, MAX_SHADOWED_LIGHTS};
+use crate::timing::{GpuPass, GpuTimer, TerrainShare};
 
 /// The side of a cascade's shadow map, in texels.
 pub(crate) const CASCADE_SIZE: u32 = 2048;
@@ -411,7 +412,7 @@ impl ShadowPass {
     pub(crate) fn record(
         &mut self,
         gpu: &mut Gpu,
-        encoder: &mut wgpu::CommandEncoder,
+        (encoder, timer): (&mut wgpu::CommandEncoder, &mut GpuTimer),
         scene: &Scene,
         prepared: &Prepared,
         opaque: &OpaquePass,
@@ -557,9 +558,13 @@ impl ShadowPass {
             pass.set_bind_group(0, &bind_group, &[]);
             let range = view.draws.start as usize..view.draws.end as usize;
             opaque.draw_list(&mut pass, &self.records[range], view.draws.start);
-            // Terrain casts into the cascades only (ENG-TER, Drawing and level of detail).
-            if view.target == Target::Cascade {
+            // Terrain casts into the cascades only (ENG-TER, Drawing and level of detail),
+            // timed as its own share of the shadow pass (ENG-TER, Budget).
+            if view.target == Target::Cascade && terrain.draws_cascade(view.layer) {
+                let share = Some(TerrainShare::Shadows);
+                timer.mark_share(&mut pass, GpuPass::Shadows, share);
                 terrain.draw_shadow(&mut pass, &cascade_group, view.layer);
+                timer.mark_share(&mut pass, GpuPass::Shadows, None);
             }
         }
     }

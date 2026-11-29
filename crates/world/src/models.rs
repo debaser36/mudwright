@@ -15,10 +15,11 @@
 //! adds the detail levels its visible users want (ENG-REN, Texture residency and VRAM), so
 //! what loads, and with it Loading and Hold, never waits for detail parts (ENG-ASSET-029).
 //!
-//! It hands render the region's terrain once its asset is loaded, with its layers' textures,
-//! which are the terrain's dependencies and so loaded with it; a failed one shows the
-//! texture kind's checkerboard placeholder (ENG-TER, Failures). The terrain leaves the scene,
-//! and its textures are released, when the region's terrain is released.
+//! It hands render the region's terrain once its asset is loaded, with its layers' textures
+//! and its ground cover meshes, which are the terrain's dependencies and so loaded with it; a
+//! failed one shows its kind's placeholder, the checkerboard or the checkered cube (ENG-TER,
+//! Failures). The terrain leaves the scene, and its textures and meshes are released, when the
+//! region's terrain is released.
 //!
 //! It also hands each area's scenery to render as one scenery block (ENG-WORLD, Spawning),
 //! from the step the area's load group is ready until the area has unloaded. The meshes come
@@ -32,12 +33,13 @@ use std::sync::Arc;
 use mudwright_assets::{AssetId, AssetRef, AssetState, Assets, KindId, OwningHandle, Priority};
 use mudwright_ecs::{Entity, With, Without, World, WorldTransform};
 use mudwright_render::{
-    Gpu, GpuUploads, MATERIAL_KIND, MESH_KIND, Material, MaterialHandle, MaterialTextures,
-    MeshData, MeshHandle, Passes, Scene, SceneryBlock, SceneryHandle, SceneryObject, Sphere,
-    TEXTURE_KIND, TerrainLayerTextures, TerrainTextures, TextureData, TextureHandle, TextureSlot,
-    TextureStream, split_clusters,
+    CoverMesh, Gpu, GpuUploads, MATERIAL_KIND, MESH_KIND, Material, MaterialHandle,
+    MaterialTextures, MeshData, MeshHandle, Passes, Scene, SceneryBlock, SceneryHandle,
+    SceneryObject, Sphere, TEXTURE_KIND, TerrainLayerTextures, TerrainTextures, TextureData,
+    TextureHandle, TextureSlot, TextureStream, split_clusters,
 };
 use mudwright_terrain::Terrain;
+use mudwright_terrain::source::{MAX_COVER_KINDS, MAX_LAYERS};
 
 use crate::extract::{Model, affine};
 use crate::stream::{Persistent, SceneryItem, Streaming};
@@ -123,13 +125,15 @@ struct AreaScenery {
     next: Option<Version>,
 }
 
-/// The region's terrain in render's scene: the held terrain's generation, and the textures it
-/// holds a use of.
+/// The region's terrain in render's scene: the held terrain's generation, and the textures and
+/// ground cover meshes it holds a use of.
 struct ShownTerrain {
     generation: u64,
     /// The version the scene draws.
     terrain: Arc<Terrain>,
     textures: Vec<AssetId>,
+    /// Each kind of ground cover's mesh, the kinds numbered layer by layer.
+    meshes: Vec<Option<AssetId>>,
 }
 
 /// Whether two optional terrains are the same one.
@@ -252,6 +256,7 @@ impl Models {
         }
         self.show_scenery(world, assets);
         self.show_terrain(world, assets, streaming);
+        self.show_cover(world);
     }
 
     /// Keeps the scene's terrain the held terrain whose asset is loaded: the one shown before
@@ -312,6 +317,18 @@ impl Models {
                     textures.push(r.id());
                     self.use_texture(&mut scene, assets, &r, p)
                 });
+            // Ground cover's meshes load with the terrain, as its dependencies; a failed one
+            // is the placeholder cube, as any failed mesh (ENG-TER-020).
+            let meshes = terrain
+                .layers
+                .iter()
+                .take(MAX_LAYERS)
+                .flat_map(|l| l.cover.iter().take(MAX_COVER_KINDS))
+                .map(|c| {
+                    let r = AssetRef::parse(&c.mesh).ok()?;
+                    Some(self.use_mesh(assets, &r))
+                })
+                .collect();
             scene.terrain = Some(Arc::clone(&terrain));
             scene.next_terrain = next;
             scene.terrain_textures = TerrainTextures { layers, color_map };
@@ -319,10 +336,36 @@ impl Models {
                 generation,
                 terrain,
                 textures,
+                meshes,
             });
         }
-        for id in old.into_iter().flat_map(|o| o.textures) {
+        let (textures, meshes) = old.map(|o| (o.textures, o.meshes)).unwrap_or_default();
+        for id in textures {
             self.release_texture(&mut scene, assets, id);
+        }
+        drop(scene);
+        for id in meshes.into_iter().flatten() {
+            self.release_mesh(world, assets, id);
+        }
+    }
+
+    /// Keeps the scene's ground cover meshes those of the shown terrain's kinds whose meshes
+    /// are made, with their materials, so a reloaded mesh draws its new version.
+    fn show_cover(&self, world: &mut World) {
+        let cover: Vec<Option<CoverMesh>> = self
+            .terrain
+            .iter()
+            .flat_map(|t| &t.meshes)
+            .map(|id| {
+                let made = self.meshes.get(&(*id)?)?.made.as_ref()?;
+                Some(CoverMesh {
+                    mesh: made.mesh,
+                    materials: Arc::clone(&made.materials),
+                })
+            })
+            .collect();
+        if world.resource::<Scene>().terrain_cover != cover {
+            world.resource_mut::<Scene>().terrain_cover = cover;
         }
     }
 

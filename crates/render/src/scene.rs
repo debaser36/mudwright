@@ -385,6 +385,10 @@ pub struct Scene {
     pub terrain_textures: crate::terrain::TerrainTextures,
     /// What the terrain's opaque shading shows: its lit surface, or a debug view.
     pub terrain_view: crate::terrain::TerrainView,
+    /// The meshes the terrain's ground cover draws with: entry k is kind k's, the kinds
+    /// numbered layer by layer as `mudwright_terrain::cover::kinds` numbers them. A kind
+    /// without a mesh, or whose mesh isn't uploaded, draws nothing.
+    pub terrain_cover: Vec<Option<crate::terrain::CoverMesh>>,
     /// Whether the engine is in Edit (ENG-LOOP), where a reflection probe is captured again
     /// when anything in its volume changes (ENG-REN-058).
     pub edit_mode: bool,
@@ -442,6 +446,7 @@ impl Scene {
             rendered: false,
             terrain_textures: crate::terrain::TerrainTextures::default(),
             terrain_view: crate::terrain::TerrainView::default(),
+            terrain_cover: Vec::new(),
             edit_mode: false,
             wind_seconds: 0.0,
             frame: FrameInputs::default(),

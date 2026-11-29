@@ -64,7 +64,7 @@ use crate::ssao::{SsaoPass, SsaoTargets};
 use crate::taa::{self, TaaPass};
 use crate::texture::{TextureData, TextureLevel};
 use crate::thumbnail::{ThumbnailPass, ThumbnailRequests};
-use crate::timing::{GpuPass, GpuTimer, GpuTimes};
+use crate::timing::{GpuPass, GpuTimer, GpuTimes, TerrainShare};
 
 /// The side of a color grading table's cube, in texels: a table texture holds this many slices
 /// of this many texels square, side by side.
@@ -584,6 +584,11 @@ impl Passes {
             self.opaque.sync_terrain(gpu, scene, prepared);
             self.opaque
                 .record_skinning(gpu, &mut encoder, scene, prepared, shown);
+            // Ground cover's scatter counts against opaque shading (ENG-TER, Budget).
+            if self.opaque.terrain().has_cover() {
+                let share = Some(TerrainShare::Cover);
+                timer.mark_share(&mut encoder, GpuPass::OpaqueShading, share);
+            }
             self.opaque
                 .record_cover(gpu, &mut encoder, settings.draw_distance_scale());
             timer.mark(&mut encoder, GpuPass::Sky);
@@ -599,8 +604,14 @@ impl Passes {
             timer.mark(&mut encoder, GpuPass::Reflections);
             self.opaque.record_probes(gpu, &mut encoder, scene, &shared);
             timer.mark(&mut encoder, GpuPass::Shadows);
-            self.shadows
-                .record(gpu, &mut encoder, scene, prepared, &self.opaque, settings);
+            self.shadows.record(
+                gpu,
+                (&mut encoder, &mut *timer),
+                scene,
+                prepared,
+                &self.opaque,
+                settings,
+            );
             timer.mark(&mut encoder, GpuPass::Prepass);
             self.opaque.record_prepass(
                 gpu,
@@ -611,7 +622,7 @@ impl Passes {
                 &self.shadows,
                 self.sky.cube(),
                 &frame_targets,
-                jitter,
+                (jitter, &mut *timer),
             );
             timer.mark(&mut encoder, GpuPass::Ssao);
             self.ssao.record(
@@ -628,7 +639,8 @@ impl Passes {
             timer.mark(&mut encoder, GpuPass::OpaqueShading);
             self.opaque
                 .take_sky_ambient(&mut encoder, self.sky.ambient());
-            self.opaque.record_shading(&mut encoder, &frame_targets);
+            self.opaque
+                .record_shading(&mut encoder, &frame_targets, timer);
             timer.mark(&mut encoder, GpuPass::Sky);
             self.sky.record(
                 gpu,

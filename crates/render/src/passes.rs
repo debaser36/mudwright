@@ -281,6 +281,12 @@ impl Passes {
         self.opaque.terrain().uploaded()
     }
 
+    /// The terrain replacing the drawn one in a hot reload, once its GPU data is complete
+    /// (ENG-TER, Hot reload).
+    pub fn uploaded_next_terrain(&self) -> Weak<mudwright_terrain::Terrain> {
+        self.opaque.terrain().uploaded_next()
+    }
+
     /// The terrain bytes the last frame's upload step wrote: the per-frame upload log
     /// (ENG-TER-031).
     pub fn terrain_upload_bytes(&self) -> u64 {

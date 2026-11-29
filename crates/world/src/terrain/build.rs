@@ -135,6 +135,11 @@ impl HeightBuild {
         built
     }
 
+    /// The terrain whose field this builds.
+    pub(crate) fn terrain(&self) -> &Arc<Terrain> {
+        &self.terrain
+    }
+
     /// Cancels the jobs still queued, as a build that is no longer wanted does.
     pub(crate) fn cancel<C>(self, pool: &mut WorkerPool<C>) {
         for job in self.jobs {

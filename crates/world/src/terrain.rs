@@ -7,6 +7,12 @@
 //! as loaded only once physics holds its field, with physics, and render's upload is complete,
 //! with a renderer drawing the scene (ENG-TER, Uploads). The old region's body leaves physics
 //! before a new terrain's build starts.
+//!
+//! In development builds, a hot reload replaces a loaded terrain in place (ENG-TER, Hot
+//! reload): the version in use stays collidable and drawn while the new one's field is built
+//! by the same jobs and render uploads it as the scene's next terrain; then step 2 swaps both
+//! in one frame, and lifts each character that stood on the old ground and is below the new
+//! one onto it (ENG-PHYS, Overlap and push-out).
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -14,14 +20,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mudwright_assets::{
-    AssetId, AssetKind, AssetRef, AssetState, Assets, CookOutput, CookedPart, OwningHandle,
+    AssetId, AssetKind, AssetRef, AssetState, Assets, CookOutput, CookedPart, KindId, OwningHandle,
     Priority,
 };
 use mudwright_core::WorkerPool;
 use mudwright_ecs::World;
-use mudwright_physics::Layer;
+use mudwright_physics::{BodyId, Layer, TerrainField};
 use mudwright_render::Scene;
-use mudwright_terrain::{Inputs, Terrain};
+use mudwright_terrain::{Inputs, LayerMap, Terrain};
 
 use crate::physics::Physics;
 
@@ -113,7 +119,21 @@ struct Held {
     collided: bool,
     /// Which request this is, so a body or build of an earlier one is told apart.
     generation: u64,
+    /// The version physics and render use, once loaded.
+    terrain: Option<Arc<Terrain>>,
+    /// A hot reload's new version, while its field is built and render uploads it.
+    incoming: Option<Incoming>,
 }
+
+/// The new version of a hot-reloaded terrain, and its height field once built.
+struct Incoming {
+    terrain: Arc<Terrain>,
+    field: Option<(TerrainField, LayerMap)>,
+}
+
+/// What render draws of the held terrain: its generation, the version in use, and a hot
+/// reload's new version, which render uploads meanwhile.
+pub(crate) type ShownTerrain = (u64, Arc<Terrain>, Option<Arc<Terrain>>);
 
 /// The terrain slot of streaming: requested by the first load-set update of a region,
 /// released when the region unloads.
@@ -152,6 +172,8 @@ impl RegionTerrain {
                     stage: TerrainStage::Loading,
                     collided: false,
                     generation,
+                    terrain: None,
+                    incoming: None,
                 });
                 None
             }
@@ -162,6 +184,8 @@ impl RegionTerrain {
                     stage: TerrainStage::Failed,
                     collided: false,
                     generation,
+                    terrain: None,
+                    incoming: None,
                 });
                 Some(failure(region, path, &e.to_string()))
             }
@@ -196,6 +220,7 @@ impl RegionTerrain {
                 Some(failure(region, path.unwrap_or_default(), &e))
             }
             AssetState::Ready => {
+                h.terrain = assets.value(h.id).and_then(|v| v.downcast().ok());
                 h.stage = if collides || rendered {
                     TerrainStage::Building
                 } else {
@@ -215,7 +240,6 @@ impl RegionTerrain {
         region: &str,
         path: Option<&str>,
         world: &mut World,
-        assets: &Assets,
         pool: &mut WorkerPool<C>,
     ) -> Option<String> {
         let mut physics = world.try_resource_mut::<Physics>()?;
@@ -226,26 +250,45 @@ impl RegionTerrain {
             physics.world.remove_body(body);
             physics.terrain = None;
         }
-        if self
-            .build
-            .as_ref()
-            .is_some_and(|(g, _)| Some(*g) != current)
-            && let Some((_, build)) = self.build.take()
+        // What to build: the held terrain's field, then a hot reload's new version's.
+        let h = self.held.as_mut();
+        let target = h.and_then(|h| match h.stage {
+            TerrainStage::Building if !h.collided => h.terrain.clone(),
+            TerrainStage::Loaded => h
+                .incoming
+                .as_ref()
+                .filter(|i| i.field.is_none())
+                .map(|i| Arc::clone(&i.terrain)),
+            _ => None,
+        });
+        if self.build.as_ref().is_some_and(|(g, b)| {
+            Some(*g) != current || target.as_ref().is_none_or(|t| !Arc::ptr_eq(b.terrain(), t))
+        }) && let Some((_, build)) = self.build.take()
         {
             build.cancel(pool);
         }
-        let h = self
-            .held
-            .as_mut()
-            .filter(|h| h.stage == TerrainStage::Building && !h.collided)?;
+        let target = target?;
+        let h = self.held.as_mut()?;
         if self.build.is_none() {
-            let terrain = assets.value(h.id)?.downcast::<Terrain>().ok()?;
             self.log.clear();
-            self.build = Some((h.generation, HeightBuild::start(terrain, pool)));
+            self.build = Some((h.generation, HeightBuild::start(target, pool)));
         }
         let (_, build) = self.build.as_mut()?;
         let built = build.poll(pool, &mut self.log)?;
         self.build = None;
+        if let Some(incoming) = h.incoming.as_mut().filter(|_| h.collided) {
+            match built {
+                Ok(field) => incoming.field = Some(field),
+                Err(e) => {
+                    h.incoming = None;
+                    log::error!(
+                        "the reloaded terrain `{}` of the region `{region}` has no height field: {e}; the previous version stays",
+                        path.unwrap_or_default()
+                    );
+                }
+            }
+            return None;
+        }
         let inserted = built.and_then(|(field, layers)| {
             physics
                 .world
@@ -271,7 +314,7 @@ impl RegionTerrain {
     /// Step 2's last terrain work, after [`Self::collide`]: a terrain being built becomes
     /// loaded once physics holds its field, with physics, and render has uploaded it, with a
     /// renderer drawing the scene.
-    pub(crate) fn finish(&mut self, world: &World, assets: &Assets) {
+    pub(crate) fn finish(&mut self, world: &World) {
         let Some(h) = self
             .held
             .as_mut()
@@ -280,18 +323,77 @@ impl RegionTerrain {
             return;
         };
         let collided = h.collided || !world.contains_resource::<Physics>();
-        let uploaded = || {
-            let scene = world.try_resource::<Scene>();
-            let terrain = assets
-                .value(h.id)
-                .and_then(|v| v.downcast::<Terrain>().ok());
-            match (scene, terrain) {
-                (Some(scene), Some(t)) => !scene.rendered || scene.terrain_uploaded(&t),
-                (scene, _) => scene.is_none_or(|s| !s.rendered),
-            }
-        };
-        if collided && uploaded() {
+        if collided && uploaded(world, h.terrain.as_ref()) {
             h.stage = TerrainStage::Loaded;
+        }
+    }
+
+    /// Step 2's first terrain work in development builds: a hot reload of the held terrain
+    /// becomes its incoming version, whose field [`Self::collide`] builds once the terrain is
+    /// loaded. A newer reload replaces one in progress.
+    pub(crate) fn take_reload(&mut self, assets: &mut Assets) {
+        let reloaded = assets.take_reloaded(&[KindId::of(TERRAIN_KIND)]);
+        let Some(h) = self
+            .held
+            .as_mut()
+            .filter(|h| reloaded.contains(&h.id))
+            .filter(|h| matches!(h.stage, TerrainStage::Building | TerrainStage::Loaded))
+        else {
+            return;
+        };
+        if let Some(terrain) = assets.value(h.id).and_then(|v| v.downcast().ok()) {
+            h.incoming = Some(Incoming {
+                terrain,
+                field: None,
+            });
+        }
+    }
+
+    /// Step 2's hot-reload swap, after [`Self::collide`]: once the incoming version's field is
+    /// built, with physics, and render's upload of it is complete, with a renderer drawing the
+    /// scene, it replaces the version in use in physics and, through the models, in the scene,
+    /// in the same frame. Each character that stood on the old ground and is below the new one
+    /// is lifted onto it.
+    pub(crate) fn swap(&mut self, world: &mut World) {
+        let Some(h) = self
+            .held
+            .as_mut()
+            .filter(|h| h.stage == TerrainStage::Loaded)
+        else {
+            return;
+        };
+        let physics = world.contains_resource::<Physics>();
+        let ready = h
+            .incoming
+            .as_ref()
+            .is_some_and(|i| (i.field.is_some() || !physics) && uploaded(world, Some(&i.terrain)));
+        if !ready {
+            return;
+        }
+        let Some(incoming) = h.incoming.take() else {
+            return;
+        };
+        let old = h.terrain.replace(Arc::clone(&incoming.terrain));
+        let (Some(mut p), Some((field, layers))) =
+            (world.try_resource_mut::<Physics>(), incoming.field)
+        else {
+            return;
+        };
+        let lifts: Vec<(BodyId, f32)> = old
+            .map(|old| buried(&p, &old, &incoming.terrain))
+            .unwrap_or_default();
+        match p.world.add_terrain(field, Arc::new(layers), Layer::WORLD) {
+            Ok(body) => {
+                if let Some((_, previous)) = p.terrain.replace((h.generation, body)) {
+                    p.world.remove_body(previous);
+                }
+                for (character, height) in lifts {
+                    p.world.lift_character(character, height);
+                }
+            }
+            Err(e) => log::error!(
+                "the reloaded terrain's height field can't be inserted: {e}; the previous one stays"
+            ),
         }
     }
 
@@ -312,13 +414,14 @@ impl RegionTerrain {
         self.held.as_ref().map(|h| (h.id, h.stage))
     }
 
-    /// The held terrain, by generation and asset, once its asset is loaded: what render
-    /// draws.
-    pub(crate) fn ready(&self) -> Option<(u64, AssetId)> {
-        self.held
+    /// What render draws of the held terrain, once its asset is loaded.
+    pub(crate) fn ready(&self) -> Option<ShownTerrain> {
+        let h = self
+            .held
             .as_ref()
-            .filter(|h| matches!(h.stage, TerrainStage::Building | TerrainStage::Loaded))
-            .map(|h| (h.generation, h.id))
+            .filter(|h| matches!(h.stage, TerrainStage::Building | TerrainStage::Loaded))?;
+        let incoming = h.incoming.as_ref().map(|i| Arc::clone(&i.terrain));
+        Some((h.generation, Arc::clone(h.terrain.as_ref()?), incoming))
     }
 
     /// The jobs of the last height field build started, in the order they finished.
@@ -327,11 +430,51 @@ impl RegionTerrain {
     }
 }
 
+/// Whether render has `terrain`'s GPU data complete, with a renderer drawing the scene; true
+/// without one.
+fn uploaded(world: &World, terrain: Option<&Arc<Terrain>>) -> bool {
+    let scene = world.try_resource::<Scene>();
+    match (scene, terrain) {
+        (Some(scene), Some(t)) => !scene.rendered || scene.terrain_uploaded(t),
+        (scene, _) => scene.is_none_or(|s| !s.rendered),
+    }
+}
+
+/// How far a character may stand below the old ground and still count as standing on it.
+const ON_GROUND: f32 = 0.1;
+
+/// The characters now inside the ground, with the new ground's height beneath each: those
+/// whose feet were on or above the old ground and are below the new one. One in a cave below
+/// the ground, or over a hole, is not.
+fn buried(p: &Physics, old: &Terrain, new: &Terrain) -> Vec<(BodyId, f32)> {
+    p.capsules()
+        .filter_map(|(_, body)| {
+            let feet = p.world.pose(body)?.position;
+            let before = surface(old, feet.x, feet.z)?;
+            let after = surface(new, feet.x, feet.z)?;
+            (feet.y >= before - ON_GROUND && feet.y < after).then_some((body, after))
+        })
+        .collect()
+}
+
+/// The ground's height at a region-space position; `None` beyond the grid and over a hole.
+fn surface(t: &Terrain, x: f32, z: f32) -> Option<f32> {
+    let (gx, gz) = ((x - t.origin[0]) / t.spacing, (z - t.origin[1]) / t.spacing);
+    let (cx, cz) = (t.cells_x(), t.cells_z());
+    if !(0.0..=cx as f32).contains(&gx) || !(0.0..=cz as f32).contains(&gz) {
+        return None;
+    }
+    let cell = ((gx as u32).min(cx - 1), (gz as u32).min(cz - 1));
+    (!t.is_hole(cell.0, cell.1)).then(|| t.ground_height(gx, gz))
+}
+
 fn failure(region: &str, path: &str, error: &str) -> String {
     let message = format!("the terrain `{path}` of the region `{region}` failed to load: {error}");
     log::error!("{message}");
     message
 }
 
+#[cfg(test)]
+mod reload_tests;
 #[cfg(test)]
 mod tests;

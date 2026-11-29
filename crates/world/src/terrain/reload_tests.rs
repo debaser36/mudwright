@@ -1,0 +1,316 @@
+//! The terrain's hot reload (ENG-TER, Hot reload): an edited heightmap re-cooks the terrain,
+//! whose new version replaces the old one in physics and in the scene in the same frame.
+
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use mudwright_assets::{AssetId, Assets, step2};
+use mudwright_core::WorkerPool;
+use mudwright_core::math::Vec3;
+use mudwright_ecs::{Entity, Schedule, ScheduleBuilder, Transform, World};
+use mudwright_physics::{Layers, MovementMode, PhysicsWorld};
+use mudwright_render::Scene;
+use mudwright_terrain::testkit::{gray16, layer};
+use mudwright_terrain::{Quadtree, Terrain, WeightResolution};
+
+use super::{Held, Incoming, RegionTerrain, TerrainJobKind, TerrainStage};
+use crate::models::Models;
+use crate::physics::scenery_tests::{Cooked, tick};
+use crate::physics::{Physics, Player, register_physics};
+use crate::stream::{Persistent, Slice};
+use crate::testkit::{Dir, Fixture, cooked, physics_kinds, within_budget};
+
+const CONTENT: &str = r#"[[region]]
+id = "vale"
+terrain = "terrain/vale"
+
+[[place]]
+id = "field"
+region = "vale"
+load_distance = 150
+entities = [{ id = "post", position = [0, 0, 0] }]
+"#;
+
+/// The test terrain's grid: 1,025 samples per side at 1 m, centered on the origin.
+const SAMPLES: u32 = 1025;
+/// Its height range: a sample's value v is −20 m + v / 65,535 × 400 m.
+const RANGE: (f32, f32) = (-20.0, 380.0);
+
+/// The heightmap: flat ground at 0 m, with a mound around the origin that rises smoothly to
+/// `top` m over 10 m.
+fn heightmap(top: f32) -> Vec<u8> {
+    gray16(SAMPLES, SAMPLES, |c, r| {
+        let center = (SAMPLES / 2) as f32;
+        let d = Vec3::new(c as f32 - center, 0.0, r as f32 - center).length();
+        let h = if d < 10.0 {
+            top * 0.5 * (1.0 + (d / 10.0 * std::f32::consts::PI).cos())
+        } else {
+            0.0
+        };
+        ((h - RANGE.0) / (RANGE.1 - RANGE.0) * 65535.0).round() as u16
+    })
+}
+
+/// A development build's fixture with physics, whose terrain `terrain/vale` is cooked on
+/// demand from its source and heightmap in `src`, and whose scene a renderer draws.
+fn development(src: &Dir) -> (Fixture, Schedule) {
+    std::fs::create_dir_all(src.0.join("terrain")).unwrap();
+    std::fs::create_dir_all(src.0.join("t")).unwrap();
+    let source = format!(
+        "heightmap = \"t/height\"\nheight_range = [{:.1}, {:.1}]\n{}",
+        RANGE.0,
+        RANGE.1,
+        layer(0, "")
+    );
+    std::fs::write(src.0.join("terrain/vale.terrain"), source).unwrap();
+    std::fs::write(src.0.join("t/height.png"), heightmap(0.0)).unwrap();
+    let textures = ["t/l0_color", "t/l0_normal", "t/l0_orm"].map(|t| cooked(t, "texture"));
+    let mut b = ScheduleBuilder::new();
+    let mut f = Fixture::physical(
+        CONTENT,
+        |w| {
+            register_physics(w, &mut b, PhysicsWorld::new(Layers::new(), 1.0 / 60.0));
+            crate::extract::register_extract(w);
+        },
+        textures.into(),
+        &Cooked,
+    );
+    let schedule = b.build(&mut f.world);
+    let cache = f.dir.0.join("cache");
+    f.assets = Assets::with_sources(
+        Arc::new(physics_kinds()),
+        f.stack.clone(),
+        &src.0,
+        &cache,
+        4,
+    );
+    let mut scene = Scene::new();
+    scene.rendered = true;
+    f.world.insert_resource(scene);
+    (f, schedule)
+}
+
+/// One frame of Play: step 2's loading, streaming, terrain, and model work, one tick, then the
+/// renderer's report, as from a frame that completed the upload of every terrain it names.
+fn frame(f: &mut Fixture, schedule: &mut Schedule, models: &mut Models) {
+    step2(&mut f.pool, &mut f.assets);
+    f.streaming.step(&mut f.world, &f.assets, Slice::Unlimited);
+    f.streaming
+        .step_terrain(&mut f.world, &mut f.assets, &mut f.pool);
+    models.step(&mut f.world, &mut f.assets, &f.streaming);
+    tick(f, schedule);
+    let mut scene = f.world.resource_mut::<Scene>();
+    let weak = |t: &Option<Arc<Terrain>>| t.as_ref().map_or_else(Weak::new, Arc::downgrade);
+    scene.uploaded_terrain = weak(&scene.terrain);
+    scene.uploaded_next_terrain = weak(&scene.next_terrain);
+}
+
+fn until(
+    f: &mut Fixture,
+    schedule: &mut Schedule,
+    models: &mut Models,
+    mut done: impl FnMut(&Fixture) -> bool,
+) {
+    for _ in 0..10_000 {
+        frame(f, schedule, models);
+        if done(f) {
+            return;
+        }
+        if f.pool.pending() > 0 {
+            f.pool.wait_for_results(1);
+        }
+    }
+    panic!("never happened");
+}
+
+fn terrain_body(f: &Fixture) -> Option<mudwright_physics::BodyId> {
+    f.world.resource::<Physics>().terrain_body()
+}
+
+fn scene_terrain(f: &Fixture) -> Option<Arc<Terrain>> {
+    f.world.resource::<Scene>().terrain.clone()
+}
+
+fn player(f: &mut Fixture) -> Entity {
+    let e = f.world.spawn();
+    f.world.insert(e, Persistent(1));
+    f.world
+        .insert(e, Transform::from_translation(Vec3::new(0.0, 0.5, 0.0)));
+    f.world.insert(e, Player);
+    e
+}
+
+/// The player's feet, and whether physics has them on the ground.
+fn standing(f: &Fixture, e: Entity) -> (Vec3, bool) {
+    let p = f.world.resource::<Physics>();
+    let body = p.capsule(e).unwrap();
+    let grounded = p
+        .world
+        .character(body)
+        .is_some_and(|c| c.mode == MovementMode::Grounded);
+    (p.world.pose(body).unwrap().position, grounded)
+}
+
+// req: ENG-TER-021
+#[test]
+fn a_2_m_mound_saved_beneath_the_player_shows_within_5_s_with_the_player_standing_on_top() {
+    let src = Dir::new();
+    let (mut f, mut schedule) = development(&src);
+    let mut models = Models::new();
+    f.update(0.0);
+    until(&mut f, &mut schedule, &mut models, |f| {
+        f.streaming.terrain_stage() == Some(TerrainStage::Loaded)
+    });
+    let e = player(&mut f);
+    until(&mut f, &mut schedule, &mut models, |f| standing(f, e).1);
+    let (feet, _) = standing(&f, e);
+    assert!(feet.y.abs() < 0.03, "on the flat ground at {feet}");
+    let (old_body, old_scene) = (terrain_body(&f), scene_terrain(&f).unwrap());
+
+    // The mound is saved: 2 m beneath the player, above the top of their 1.8 m capsule.
+    std::fs::write(src.0.join("t/height.png"), heightmap(2.0)).unwrap();
+    let saved = Instant::now();
+    f.assets.check_sources();
+    let mut swapped = false;
+    until(&mut f, &mut schedule, &mut models, |f| {
+        // Play goes on: the terrain stays loaded, and the old version stays collidable and
+        // drawn until physics and the scene switch to the new one in the same frame.
+        assert_eq!(f.streaming.terrain_stage(), Some(TerrainStage::Loaded));
+        assert!(f.streaming.surroundings_loaded());
+        let body_new = terrain_body(f) != old_body;
+        let scene_new = !Arc::ptr_eq(&scene_terrain(f).unwrap(), &old_scene);
+        assert_eq!(body_new, scene_new, "physics and the scene switch apart");
+        swapped |= body_new;
+        let (feet, grounded) = standing(f, e);
+        swapped && grounded && feet.y > 1.9
+    });
+    within_budget(
+        "the mound shown, with the player standing on it",
+        saved.elapsed(),
+        Duration::from_secs(5),
+    );
+    let new = scene_terrain(&f).unwrap();
+    let top = new.ground_height((SAMPLES / 2) as f32, (SAMPLES / 2) as f32);
+    assert!((top - 2.0).abs() < 0.01, "{top}");
+    for _ in 0..30 {
+        frame(&mut f, &mut schedule, &mut models);
+    }
+    let (feet, grounded) = standing(&f, e);
+    assert!(grounded && (feet.y - top).abs() < 0.03, "{feet} on {top}");
+    assert!(
+        (feet.x.abs() + feet.z.abs()) < 0.01,
+        "pushed sideways to {feet}"
+    );
+    let p = f.world.resource::<Physics>();
+    assert!(
+        p.world.owner(old_body.unwrap()).is_none(),
+        "the old field stays"
+    );
+    assert!(f.world.resource::<Scene>().next_terrain.is_none());
+}
+
+/// A terrain of the maximum size, 8,001 × 8,001 samples at 1 m, with varied heights.
+fn maximum_terrain() -> Terrain {
+    let side = 8001u32;
+    Terrain {
+        width: side,
+        depth: side,
+        spacing: 1.0,
+        origin: [-4000.0, -4000.0],
+        height_range: (-500.0, 500.0),
+        heights: (0..side as usize * side as usize)
+            .map(|i| (i % 65_536) as u16)
+            .collect(),
+        holes: Vec::new(),
+        quadtree: Quadtree::default(),
+        weight_resolution: WeightResolution::Half,
+        weights: Vec::new(),
+        strongest: Vec::new(),
+        layers: Vec::new(),
+        far_shading_distance: 150.0,
+        cover_distance: 60.0,
+    }
+}
+
+// req: ENG-TER-034
+#[test]
+fn a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_over_5_ms() {
+    let mut world = World::new();
+    world.insert_resource(Physics::new(PhysicsWorld::new(Layers::new(), 1.0 / 60.0)));
+    let mut pool: WorkerPool<()> = WorkerPool::with_logical_cores(4);
+    let terrain = Arc::new(maximum_terrain());
+    let mut slot = RegionTerrain {
+        held: Some(Held {
+            id: AssetId::of("terrain/vale"),
+            handle: None,
+            stage: TerrainStage::Building,
+            collided: false,
+            generation: u64::MAX,
+            terrain: Some(Arc::clone(&terrain)),
+            incoming: None,
+        }),
+        ..RegionTerrain::default()
+    };
+    // Step 2's terrain work in one frame, timed on the main thread.
+    let step = |slot: &mut RegionTerrain, world: &mut World, pool: &mut WorkerPool<()>| {
+        pool.apply_results(&mut (), || true);
+        let start = Instant::now();
+        slot.collide("vale", Some("terrain/vale"), world, pool);
+        slot.swap(world);
+        slot.finish(world);
+        let time = start.elapsed();
+        if pool.pending() > 0 {
+            pool.wait_for_results(1);
+        }
+        time
+    };
+    while slot.held().map(|(_, s)| s) != Some(TerrainStage::Loaded) {
+        step(&mut slot, &mut world, &mut pool);
+    }
+    let old = world.resource::<Physics>().terrain_body().unwrap();
+
+    // The edited version, as the asset loader's swap hands it over; the jobs' lengths don't
+    // depend on its heights, so it keeps them.
+    slot.held.as_mut().unwrap().incoming = Some(Incoming {
+        terrain: Arc::clone(&terrain),
+        field: None,
+    });
+    let mut steps = Vec::new();
+    while world.resource::<Physics>().terrain_body() == Some(old) {
+        assert!(
+            steps.len() < 100_000,
+            "the swap never comes: incoming {}, build {}, jobs {}",
+            slot.held.as_ref().unwrap().incoming.is_some(),
+            slot.build.is_some(),
+            slot.log.len()
+        );
+        steps.push(step(&mut slot, &mut world, &mut pool));
+        assert_eq!(slot.held().map(|(_, s)| s), Some(TerrainStage::Loaded));
+    }
+    // The swap's frame and the ones after it.
+    for _ in 0..3 {
+        steps.push(step(&mut slot, &mut world, &mut pool));
+    }
+    let longest = steps.iter().max().copied().unwrap_or_default();
+    within_budget(
+        "the longest terrain step of the reload",
+        longest,
+        Duration::from_millis(5),
+    );
+    assert!(world.resource::<Physics>().world.owner(old).is_none());
+    // The same jobs as a first build: block jobs within the job length, then one height field
+    // job.
+    let jobs = slot.jobs();
+    let (last, blocks) = jobs.split_last().unwrap();
+    assert_eq!(last.kind, TerrainJobKind::HeightField);
+    assert!(blocks.iter().all(|j| j.kind == TerrainJobKind::Expand));
+    assert!(blocks.len() > 2000, "{} expansion jobs", blocks.len());
+    let mut times: Vec<Duration> = blocks.iter().map(|j| j.time).collect();
+    times.sort();
+    let p999 = times[(times.len() * 999).div_ceil(1000) - 1];
+    within_budget(
+        "the 99.9th percentile of the reload's expansion jobs",
+        p999,
+        Duration::from_millis(5),
+    );
+}

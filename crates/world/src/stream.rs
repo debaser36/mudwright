@@ -927,8 +927,8 @@ impl Streaming {
         self.terrain.held().map(|(id, _)| id)
     }
 
-    /// The held terrain, by generation and asset, once its asset is loaded.
-    pub(crate) fn terrain_ready(&self) -> Option<(u64, mudwright_assets::AssetId)> {
+    /// What render draws of the held terrain, once its asset is loaded.
+    pub(crate) fn terrain_ready(&self) -> Option<crate::terrain::ShownTerrain> {
         self.terrain.ready()
     }
 
@@ -942,23 +942,27 @@ impl Streaming {
     /// the region's loaded terrain with jobs on `pool` and inserts it, and takes the body of a
     /// terrain no longer held out of physics (ENG-TER, Collision). A field that can't be
     /// built is a load failure. The terrain is loaded once physics holds its field and, with
-    /// a renderer drawing the scene, render's upload of it is complete (ENG-TER, Uploads).
+    /// a renderer drawing the scene, render's upload of it is complete (ENG-TER, Uploads). In
+    /// development builds, a hot reload of the terrain builds the new version's field by the
+    /// same jobs while the old one stays in use, then swaps it in (ENG-TER, Hot reload); the
+    /// models, whose step runs after this one, swap the scene's terrain in the same frame.
     pub fn step_terrain<C: 'static>(
         &mut self,
         world: &mut World,
-        assets: &Assets,
+        assets: &mut Assets,
         pool: &mut mudwright_core::WorkerPool<C>,
     ) {
+        self.terrain.take_reload(assets);
         if let Some(failure) = self.terrain.collide(
             &self.table.region,
             self.table.terrain.as_deref(),
             world,
-            assets,
             pool,
         ) {
             self.load_failures.push(failure);
         }
-        self.terrain.finish(world, assets);
+        self.terrain.swap(world);
+        self.terrain.finish(world);
     }
 
     /// Load failures since the last call: required areas whose data or no-placeholder asset

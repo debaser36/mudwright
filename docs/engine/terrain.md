@@ -236,7 +236,7 @@ The numbers in this table are tuned with ENG-REN's once the benchmark scene runs
 
 ### Hot reload
 
-In development builds, a changed terrain source or image re-cooks the terrain, and the new version replaces the old in place (ENG-ASSET, Asset hot reload). The old version stays drawn and collidable while the new one uploads; render and physics then switch to it in the same frame, at step 2 of the frame sequence. Render frees the old GPU data after the frames in flight (ENG-REN, GPU resource lifetime and hot reload). Physics pushes out any character now inside the ground (ENG-PHYS, Overlap and push-out) and rebuilds the navmesh tiles (ENG-PHYS, Hot reload).
+In development builds, a changed terrain source or image re-cooks the terrain, and the new version replaces the old in place (ENG-ASSET, Asset hot reload). The old version stays drawn and collidable while the new one uploads; render and physics then switch to it in the same frame, at step 2 of the frame sequence. Render frees the old GPU data after the frames in flight (ENG-REN, GPU resource lifetime and hot reload). Physics pushes out any character now inside the ground, one that stood on the old ground and is below the new one (ENG-PHYS, Overlap and push-out), and rebuilds the navmesh tiles (ENG-PHYS, Hot reload).
 
 The whole terrain re-cooks on any change, with no partial re-cook of the changed blocks, so a maximum-size terrain may take several seconds to show an edit. Assets have no hot-reload budget (ENG-GOAL, Tooling goals).
 
@@ -317,6 +317,8 @@ The cooker rejects, as invalid content, a terrain that breaks a rule in the fiel
 - **ENG-TER-034** (MUST): Building the physics height field holds a worker beyond ENG-ASSET's job length only in its one constructor job.
   - Accept: A per-job log of activating a region with an 8,001 × 8,001 test terrain shows every height-expansion job at or below 5 ms, exactly one height field job above it, and that job running only in Loading or Hold. A hot reload of that terrain during Play shows the same jobs and no main-thread frame step longer than 5 ms from the swap.
   - Refs: ENG-ASSET-026, ENG-PHYS-060
+- **ENG-TER-035** (MUST): The cooker bakes the color map from the layers' textures and the blended weights, as a texture sub-asset of the terrain.
+  - Accept: A test terrain painted with layer 0 on its western half and layer 1 on its eastern half, whose layers' base color textures are solid red and solid blue and whose `orm` textures have roughness 0.25 and 0.75, cooks to a color map of one texel per 2 m that loads as a texture sub-asset of the terrain, whose texels more than 4 m inside each half match that half's color and roughness within 4/255.
 
 ## Open questions
 

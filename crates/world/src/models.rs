@@ -127,7 +127,17 @@ struct AreaScenery {
 /// holds a use of.
 struct ShownTerrain {
     generation: u64,
+    /// The version the scene draws.
+    terrain: Arc<Terrain>,
     textures: Vec<AssetId>,
+}
+
+/// Whether two optional terrains are the same one.
+fn option_ptr_eq(a: Option<&Arc<Terrain>>, b: Option<&Arc<Terrain>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
 }
 
 /// Render's texture stream, with no VRAM budget until one is set.
@@ -245,57 +255,69 @@ impl Models {
     }
 
     /// Keeps the scene's terrain the held terrain whose asset is loaded: the one shown before
-    /// leaves the scene with its textures, and a new one joins it with its layers' textures.
+    /// leaves the scene with its textures, and a new one joins it with its layers' textures. A
+    /// hot reload's new version is the scene's next terrain, which render uploads while the
+    /// old one stays drawn, until streaming swaps it in (ENG-TER, Hot reload); textures both
+    /// versions use stay loaded.
     fn show_terrain(&mut self, world: &mut World, assets: &mut Assets, streaming: &Streaming) {
         let wanted = streaming.terrain_ready();
-        if self.terrain.as_ref().map(|t| t.generation) == wanted.map(|(g, _)| g) {
-            return;
-        }
         let mut scene = world.resource_mut::<Scene>();
-        if let Some(old) = self.terrain.take() {
-            scene.terrain = None;
-            scene.terrain_textures = TerrainTextures::default();
-            for id in old.textures {
-                self.release_texture(&mut scene, assets, id);
-            }
-        }
-        let Some((generation, id)) = wanted else {
-            return;
+        let shown = |s: &ShownTerrain, (g, t, _): &crate::terrain::ShownTerrain| {
+            s.generation == *g && Arc::ptr_eq(&s.terrain, t)
         };
-        let Some(terrain) = assets.value(id).and_then(|v| v.downcast::<Terrain>().ok()) else {
-            return;
-        };
-        let p = self.placeholders(&mut scene);
-        let mut textures = Vec::new();
-        let mut layers = Vec::with_capacity(terrain.layers.len());
-        for layer in &terrain.layers {
-            let mut handles = [p.texture; 3];
-            for (h, path) in handles
-                .iter_mut()
-                .zip([&layer.base_color, &layer.normal, &layer.orm])
-            {
-                // The cooker checked the paths, so one that doesn't parse can't occur.
-                if let Ok(r) = AssetRef::parse(path) {
-                    *h = self.use_texture(&mut scene, assets, &r, p);
-                    textures.push(r.id());
+        match (&self.terrain, &wanted) {
+            (None, None) => return,
+            (Some(s), Some(w)) if shown(s, w) => {
+                if !option_ptr_eq(scene.next_terrain.as_ref(), w.2.as_ref()) {
+                    scene.next_terrain = w.2.clone();
                 }
+                return;
             }
-            let [base_color, normal, orm] = handles;
-            layers.push(TerrainLayerTextures {
-                base_color,
-                normal,
-                orm,
+            _ => {}
+        }
+        let old = self.terrain.take();
+        scene.terrain = None;
+        scene.next_terrain = None;
+        scene.terrain_textures = TerrainTextures::default();
+        if let Some((generation, terrain, next)) = wanted {
+            let p = self.placeholders(&mut scene);
+            let mut textures = Vec::new();
+            let mut layers = Vec::with_capacity(terrain.layers.len());
+            for layer in &terrain.layers {
+                let mut handles = [p.texture; 3];
+                for (h, path) in
+                    handles
+                        .iter_mut()
+                        .zip([&layer.base_color, &layer.normal, &layer.orm])
+                {
+                    // The cooker checked the paths, so one that doesn't parse can't occur.
+                    if let Ok(r) = AssetRef::parse(path) {
+                        *h = self.use_texture(&mut scene, assets, &r, p);
+                        textures.push(r.id());
+                    }
+                }
+                let [base_color, normal, orm] = handles;
+                layers.push(TerrainLayerTextures {
+                    base_color,
+                    normal,
+                    orm,
+                });
+            }
+            scene.terrain = Some(Arc::clone(&terrain));
+            scene.next_terrain = next;
+            scene.terrain_textures = TerrainTextures {
+                layers,
+                color_map: None,
+            };
+            self.terrain = Some(ShownTerrain {
+                generation,
+                terrain,
+                textures,
             });
         }
-        scene.terrain = Some(terrain);
-        scene.terrain_textures = TerrainTextures {
-            layers,
-            color_map: None,
-        };
-        self.terrain = Some(ShownTerrain {
-            generation,
-            textures,
-        });
+        for id in old.into_iter().flat_map(|o| o.textures) {
+            self.release_texture(&mut scene, assets, id);
+        }
     }
 
     /// Swaps in hot-reloaded textures, materials, and meshes under their render handles (ENG-REN,

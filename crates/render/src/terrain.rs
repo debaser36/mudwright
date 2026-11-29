@@ -598,10 +598,12 @@ impl TerrainPass {
         }
     }
 
-    /// The frame's upload step (ENG-TER, Uploads): follows the scene's terrain, releasing GPU
-    /// data the scene no longer names once the frames in flight are done with it, and writes
-    /// the next chunks of a terrain being uploaded, at most the scene's cap. Only the first
-    /// call in a frame does anything.
+    /// The frame's upload step (ENG-TER, Uploads, Hot reload): follows the scene's terrain,
+    /// releasing GPU data the scene no longer names once the frames in flight are done with it,
+    /// and writes the next chunks of the terrain being uploaded, at most the scene's cap: the
+    /// scene's terrain until its GPU data is complete, then the one replacing it in a hot
+    /// reload, while the drawn one stays. A completed replacement is drawn from the frame whose
+    /// scene names it as its terrain. Only the first call in a frame does anything.
     pub(crate) fn upload(&mut self, gpu: &mut Gpu, scene: &Scene) {
         if self.stepped == Some(gpu.frame()) {
             return;
@@ -609,6 +611,16 @@ impl TerrainPass {
         self.stepped = Some(gpu.frame());
         self.uploaded_bytes = 0;
         let wanted = scene.terrain.as_ref();
+        let names = |t: Option<&Arc<Terrain>>, u: &upload::Upload| {
+            t.is_some_and(|t| Arc::ptr_eq(&u.terrain, t))
+        };
+        if let Some(done) = self.upload.take_if(|u| u.done() && names(wanted, u)) {
+            if let Some(old) = self.terrain.take() {
+                release(gpu, old);
+            }
+            self.cover.set_terrain(gpu, Some(&done.terrain));
+            self.terrain = Some(done.gpu);
+        }
         if let Some(old) = self
             .terrain
             .take_if(|g| wanted.is_none_or(|t| !std::ptr::eq(Weak::as_ptr(&g.source), &**t)))
@@ -616,20 +628,24 @@ impl TerrainPass {
             release(gpu, old);
             self.cover.set_terrain(gpu, None);
         }
-        if let Some(old) = self
-            .upload
-            .take_if(|u| wanted.is_none_or(|t| !Arc::ptr_eq(&u.terrain, t)))
-        {
+        let target = if self.terrain.is_none() {
+            wanted
+        } else {
+            scene.next_terrain.as_ref()
+        };
+        if let Some(old) = self.upload.take_if(|u| !names(target, u)) {
             release(gpu, old.gpu);
         }
-        let Some(t) = wanted.filter(|_| self.terrain.is_none()) else {
+        let Some(t) = target else {
             return;
         };
         let upload = self
             .upload
             .get_or_insert_with(|| upload::Upload::new(gpu, t));
         self.uploaded_bytes = upload.step(gpu, scene.terrain_upload_cap);
-        if let Some(done) = self.upload.take_if(|u| u.done()) {
+        if self.terrain.is_none()
+            && let Some(done) = self.upload.take_if(|u| u.done())
+        {
             self.cover.set_terrain(gpu, Some(&done.terrain));
             self.terrain = Some(done.gpu);
         }
@@ -640,6 +656,14 @@ impl TerrainPass {
         self.terrain
             .as_ref()
             .map_or_else(Weak::new, |g| g.source.clone())
+    }
+
+    /// The terrain replacing the drawn one in a hot reload, once its GPU data is complete.
+    pub(crate) fn uploaded_next(&self) -> Weak<Terrain> {
+        self.upload
+            .as_ref()
+            .filter(|u| u.done() && self.terrain.is_some())
+            .map_or_else(Weak::new, |u| Arc::downgrade(&u.terrain))
     }
 
     /// The terrain bytes the last upload step wrote.

@@ -385,3 +385,102 @@ fn rays_down_through_100_scattered_grass_instances_all_hit_the_terrain_beneath_t
         assert!((hit.distance - 2.0).abs() < 0.01, "{g:?}: {}", hit.distance);
     }
 }
+
+/// A 64 m flat test terrain at 1 m, with a mound around the origin that rises smoothly to
+/// `top` m over 10 m.
+fn mound(top: f32) -> Terrain {
+    shaped(65, 1.0, |c, r| {
+        let d = Vec3::new(c as f32 - 32.0, 0.0, r as f32 - 32.0).length();
+        if d < 10.0 {
+            top * 0.5 * (1.0 + (d / 10.0 * std::f32::consts::PI).cos())
+        } else {
+            0.0
+        }
+    })
+}
+
+// req: ENG-PHYS-042
+#[test]
+fn a_character_buried_by_raised_terrain_rises_onto_it_at_most_2_m_per_s_and_stands_there() {
+    use crate::{CharacterDesc, CharacterSettings, MAX_PUSH_OUT_SPEED, MovementMode};
+    let flat = mound(0.0);
+    let mut w = PhysicsWorld::new(Layers::new(), TICK);
+    let ground = w
+        .add_terrain(build(&flat), Arc::new(flat.layer_map()), Layer::WORLD)
+        .unwrap();
+    w.step();
+    let start = Vec3::new(0.0, flat.ground_height(32.0, 32.0) + 0.01, 0.0);
+    let player = w.add_character(CharacterDesc {
+        position: start,
+        settings: CharacterSettings::default(),
+        owner: Owner::Entity(1),
+        persistent_id: 1,
+    });
+    let feet = |w: &PhysicsWorld| w.pose(player).unwrap().position;
+    for _ in 0..10 {
+        w.move_characters();
+        w.step();
+    }
+    assert_eq!(w.character(player).unwrap().mode, MovementMode::Grounded);
+
+    // The ground rises 2 m beneath it, above the top of its 1.8 m capsule, which touches
+    // nothing of the height field's surface: without the lift it falls.
+    let raised = mound(2.0);
+    let top = raised.ground_height(32.0, 32.0);
+    assert!(top > start.y + CharacterSettings::default().height, "{top}");
+    let swap = |w: &mut PhysicsWorld, old| {
+        w.remove_body(old);
+        let body = w
+            .add_terrain(build(&raised), Arc::new(raised.layer_map()), Layer::WORLD)
+            .unwrap();
+        w.step();
+        body
+    };
+    let mut fallen = PhysicsWorld::new(Layers::new(), TICK);
+    let old = fallen
+        .add_terrain(build(&flat), Arc::new(flat.layer_map()), Layer::WORLD)
+        .unwrap();
+    let sunk = fallen.add_character(CharacterDesc {
+        position: start,
+        settings: CharacterSettings::default(),
+        owner: Owner::Entity(1),
+        persistent_id: 1,
+    });
+    swap(&mut fallen, old);
+    for _ in 0..30 {
+        fallen.move_characters();
+        fallen.step();
+    }
+    assert!(fallen.pose(sunk).unwrap().position.y < start.y - 0.1);
+
+    // Lifted, it rises straight up, at most 2 m/s, and stands on the mound's top.
+    swap(&mut w, ground);
+    w.lift_character(player, top);
+    let mut last = feet(&w);
+    let mut ticks = 0;
+    loop {
+        assert!(ticks < 120, "never stood up, at {}", feet(&w));
+        w.move_characters();
+        w.step();
+        let now = feet(&w);
+        assert!(
+            (now - last).length() <= MAX_PUSH_OUT_SPEED * TICK + 1.0e-4,
+            "{last} {now}"
+        );
+        assert!((now.x - start.x).abs() < 1.0e-4 && (now.z - start.z).abs() < 1.0e-4);
+        last = now;
+        ticks += 1;
+        if w.character(player).unwrap().mode == MovementMode::Grounded {
+            break;
+        }
+    }
+    assert!((60..=62).contains(&ticks), "{ticks} ticks for 2 m at 2 m/s");
+    for _ in 0..30 {
+        w.move_characters();
+        w.step();
+    }
+    let state = w.character(player).unwrap();
+    assert_eq!(state.mode, MovementMode::Grounded);
+    assert_eq!(state.ground.as_ref().unwrap().owner, Owner::Terrain);
+    assert!((feet(&w).y - top).abs() < 0.03, "{} on {top}", feet(&w));
+}

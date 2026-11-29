@@ -172,6 +172,8 @@ pub(crate) struct Character {
     held: bool,
     /// The moves in a row that started in an overlap; a teleport starts the count over.
     overlapped: u32,
+    /// The height its feet rise to, out of ground that rose around it (see `lift`).
+    lift: Option<f32>,
 }
 
 impl Character {
@@ -287,6 +289,7 @@ impl PhysicsWorld {
                 },
                 held: false,
                 overlapped: 0,
+                lift: None,
             },
         );
         let ground = self.ground(handle, desc.position);
@@ -426,7 +429,12 @@ impl PhysicsWorld {
                     self.stuck.push(body_id(h));
                 }
             }
-            self.move_character(h, push.unwrap_or(Vec3::ZERO));
+            let push = push.unwrap_or(Vec3::ZERO);
+            if self.lifting(h) {
+                self.rise(h, push);
+            } else {
+                self.move_character(h, push);
+            }
         }
     }
 
@@ -434,6 +442,7 @@ impl PhysicsWorld {
     pub(crate) fn teleported(&mut self, h: rp::RigidBodyHandle) {
         if let Some(c) = self.characters.get_mut(&h) {
             c.overlapped = 0;
+            c.lift = None;
         }
     }
 
@@ -537,6 +546,9 @@ impl PhysicsWorld {
     /// geometry, half of it out of another character, at most [`MAX_PUSH_OUT_SPEED`]; `None`
     /// if it overlaps nothing.
     fn push_out(&self, h: rp::RigidBodyHandle) -> Option<Vec3> {
+        if self.lifting(h) {
+            return self.lift_push(h);
+        }
         let (Some(c), Some(body)) = (self.characters.get(&h), self.rapier.bodies.get(h)) else {
             return None;
         };
@@ -991,6 +1003,7 @@ impl PhysicsWorld {
     }
 }
 
+mod lift;
 mod rescue;
 
 #[cfg(test)]

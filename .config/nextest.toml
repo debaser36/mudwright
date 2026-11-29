@@ -26,3 +26,7 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=terrain::tests::a_maximum_size_terrains_build_logs_expansion_jobs_within_5_ms_and_one_height_field_job)"
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "binary(mudwright_world) & test(=terrain::reload_tests::a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_over_5_ms)"
+threads-required = "num-test-threads"

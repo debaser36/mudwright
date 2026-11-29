@@ -93,7 +93,7 @@ fn frame(f: &mut Fixture, r: &mut Regions, x: f32) {
     r.streaming_mut()
         .step(&mut f.world, &f.assets, Slice::Unlimited);
     r.streaming_mut()
-        .step_terrain(&mut f.world, &f.assets, &mut f.pool);
+        .step_terrain(&mut f.world, &mut f.assets, &mut f.pool);
 }
 
 /// Loading at `x`: frames until the surroundings the player needs are loaded.

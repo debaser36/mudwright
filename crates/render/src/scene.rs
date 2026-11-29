@@ -362,6 +362,11 @@ pub struct Scene {
     /// The region's terrain, which every pass draws once render has uploaded it (see
     /// [`crate::terrain`]).
     pub terrain: Option<Arc<mudwright_terrain::Terrain>>,
+    /// The terrain replacing [`Self::terrain`] in a hot reload (ENG-TER, Hot reload): render
+    /// uploads it while the scene's terrain stays drawn, and draws it from the frame whose
+    /// scene names it as its terrain, which the world layer does once
+    /// [`Scene::terrain_uploaded`] holds for it.
+    pub next_terrain: Option<Arc<mudwright_terrain::Terrain>>,
     /// The terrain uploads' cap per frame, in bytes (ENG-TER, Uploads), which the main loop sets
     /// from its state: [`crate::TERRAIN_UPLOAD_CAP_LOADING`] in Loading and Hold, where a new
     /// scene starts, and [`crate::TERRAIN_UPLOAD_CAP_OTHER`] in the other states.
@@ -369,6 +374,9 @@ pub struct Scene {
     /// The terrain whose GPU data render has completed, as the renderer reports after each
     /// frame from [`crate::Passes::uploaded_terrain`].
     pub uploaded_terrain: Weak<mudwright_terrain::Terrain>,
+    /// The replacing terrain whose GPU data render has completed, as the renderer reports after
+    /// each frame from [`crate::Passes::uploaded_next_terrain`].
+    pub uploaded_next_terrain: Weak<mudwright_terrain::Terrain>,
     /// Whether a renderer draws this scene, which the renderer sets: then the world layer
     /// counts the terrain loaded only once [`Scene::terrain_uploaded`] holds for it (ENG-TER,
     /// Uploads).
@@ -427,8 +435,10 @@ impl Scene {
             frame_seconds: 0.0,
             simulated_seconds: 0.0,
             terrain: None,
+            next_terrain: None,
             terrain_upload_cap: crate::TERRAIN_UPLOAD_CAP_LOADING,
             uploaded_terrain: Weak::new(),
+            uploaded_next_terrain: Weak::new(),
             rendered: false,
             terrain_textures: crate::terrain::TerrainTextures::default(),
             terrain_view: crate::terrain::TerrainView::default(),
@@ -443,12 +453,15 @@ impl Scene {
         }
     }
 
-    /// Whether render has completed the GPU data of `terrain`, and it is the scene's terrain.
+    /// Whether render has completed the GPU data of `terrain`, and it is the scene's terrain or
+    /// the one replacing it.
     pub fn terrain_uploaded(&self, terrain: &Arc<mudwright_terrain::Terrain>) -> bool {
-        self.terrain
-            .as_ref()
-            .is_some_and(|t| Arc::ptr_eq(t, terrain))
-            && std::ptr::eq(self.uploaded_terrain.as_ptr(), Arc::as_ptr(terrain))
+        let is = |t: &Option<Arc<mudwright_terrain::Terrain>>, done: &Weak<_>| {
+            t.as_ref().is_some_and(|t| Arc::ptr_eq(t, terrain))
+                && std::ptr::eq(done.as_ptr(), Arc::as_ptr(terrain))
+        };
+        is(&self.terrain, &self.uploaded_terrain)
+            || is(&self.next_terrain, &self.uploaded_next_terrain)
     }
 
     /// Registers a mesh.

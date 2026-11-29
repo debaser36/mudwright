@@ -606,7 +606,7 @@ impl Session {
             .step(&mut self.world, &self.assets, slice);
         regions
             .streaming_mut()
-            .step_terrain(&mut self.world, &self.assets, &mut self.pool);
+            .step_terrain(&mut self.world, &mut self.assets, &mut self.pool);
         mudwright_world::step_navigation(
             &mut self.world,
             regions.streaming(),

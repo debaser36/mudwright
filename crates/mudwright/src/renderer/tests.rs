@@ -169,7 +169,8 @@ fn maximum_terrain() -> mudwright_terrain::Terrain {
 // req: ENG-TER-031
 #[test]
 #[ignore = "device: GPU"]
-fn a_maximum_size_terrain_loading_in_hold_uploads_at_most_64_mb_per_frame() {
+fn a_maximum_size_terrain_uploads_at_most_64_mb_per_frame_in_hold_and_4_mb_in_a_hot_reload_in_play()
+{
     use mudwright_render::{TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER};
     let (mut r, _presented) = renderer();
     let settings = GraphicsSettings::default();
@@ -177,34 +178,46 @@ fn a_maximum_size_terrain_loading_in_hold_uploads_at_most_64_mb_per_frame() {
     let terrain = Arc::new(maximum_terrain());
     // As Hold's frames draw: its fade beneath the screens, and no world.
     let hold = FrameView::Screens { fade: true };
-    let upload = |r: &mut Renderer, scene: &mut Scene, cap: u64| {
-        scene.terrain_upload_cap = cap;
-        let mut log = Vec::new();
-        while !scene.terrain_uploaded(scene.terrain.as_ref().unwrap()) {
-            assert!(log.len() < 100, "the upload never ends: {log:?}");
-            assert!(r.frame(hold, scene, &settings, OUTPUT, far()));
-            log.push(r.passes.terrain_upload_bytes());
-        }
-        assert!(scene.rendered);
-        log
-    };
+    scene.terrain_upload_cap = TERRAIN_UPLOAD_CAP_LOADING;
     scene.terrain = Some(Arc::clone(&terrain));
-    let log = upload(&mut r, &mut scene, TERRAIN_UPLOAD_CAP_LOADING);
+    let mut log = Vec::new();
+    while !scene.terrain_uploaded(&terrain) {
+        assert!(log.len() < 100, "the upload never ends: {log:?}");
+        assert!(r.frame(hold, &mut scene, &settings, OUTPUT, far()));
+        log.push(r.passes.terrain_upload_bytes());
+    }
+    assert!(scene.rendered);
     // The heights, hole mask, and weights: about 4 frames at the cap.
     let total = 8001 * 8001 * 2 + 250 * 4 * 8000 + 4001 * 4001 * 5;
     assert_eq!(log.iter().sum::<u64>(), total);
     assert!(log.iter().all(|&b| b <= 64_000_000), "{log:?}");
     assert_eq!(log.len(), 4, "{log:?}");
 
-    // In the other states, as a hot reload uploads: at most 4 MB per frame, about 55 frames.
-    scene.terrain = None;
-    drop(terrain);
-    assert!(r.frame(hold, &mut scene, &settings, OUTPUT, far()));
-    scene.terrain = Some(Arc::new(maximum_terrain()));
-    let log = upload(&mut r, &mut scene, TERRAIN_UPLOAD_CAP_OTHER);
+    // A hot reload in Play, whose frames draw the world: the edited terrain uploads at most
+    // 4 MB per frame, in about 55 frames, while the old one stays the drawn one.
+    scene.terrain_upload_cap = TERRAIN_UPLOAD_CAP_OTHER;
+    let edited = Arc::new(maximum_terrain());
+    scene.next_terrain = Some(Arc::clone(&edited));
+    let mut log = Vec::new();
+    while !scene.terrain_uploaded(&edited) {
+        assert!(log.len() < 100, "the upload never ends: {log:?}");
+        assert!(r.frame(FrameView::World, &mut scene, &settings, OUTPUT, far()));
+        log.push(r.passes.terrain_upload_bytes());
+        assert!(
+            scene.terrain_uploaded(&terrain),
+            "the old terrain left first"
+        );
+    }
     assert_eq!(log.iter().sum::<u64>(), total);
     assert!(log.iter().all(|&b| b <= 4_000_000), "{log:?}");
     assert!((55..=56).contains(&log.len()), "{} frames", log.len());
+    // The swap: the next frame draws it, uploading nothing more.
+    scene.terrain = Some(Arc::clone(&edited));
+    scene.next_terrain = None;
+    assert!(r.frame(FrameView::World, &mut scene, &settings, OUTPUT, far()));
+    assert_eq!(r.passes.terrain_upload_bytes(), 0);
+    assert!(scene.terrain_uploaded(&edited));
+    assert!(!scene.terrain_uploaded(&terrain));
     assert_eq!(r.gpu.validation_errors(), 0);
     assert_eq!(r.gpu.failure(), None);
 }

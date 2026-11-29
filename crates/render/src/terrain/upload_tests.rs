@@ -172,3 +172,68 @@ fn in_play_a_terrain_uploads_4_mb_per_frame_and_draws_once_complete() {
     assert!(Arc::ptr_eq(&uploaded, &second));
     assert_no_gpu_errors(&gpu);
 }
+
+// req: ENG-TER-021, ENG-TER-031
+#[test]
+#[ignore = "device: GPU"]
+fn in_a_hot_reload_the_drawn_terrain_stays_until_the_scene_names_the_new_one() {
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    scene.terrain_upload_cap = TERRAIN_UPLOAD_CAP_OTHER;
+    let old = Arc::new(shaped(1601, 1.0, |_, _| 0.0));
+    scene.terrain = Some(Arc::clone(&old));
+    while passes.uploaded_terrain().upgrade().is_none() {
+        draw(&mut gpu, &mut passes, &mut scene);
+    }
+    let drawn = |passes: &Passes| !passes.opaque().terrain().drawn().0.is_empty();
+    let is = |w: std::sync::Weak<Terrain>, t: &Arc<Terrain>| {
+        w.upgrade().is_some_and(|w| Arc::ptr_eq(&w, t))
+    };
+
+    // The edited terrain uploads at the cap while the old one is drawn.
+    let new = Arc::new(shaped(1601, 1.0, |c, _| c as f32 * 0.01));
+    scene.next_terrain = Some(Arc::clone(&new));
+    let mut log = Vec::new();
+    while !is(passes.uploaded_next_terrain(), &new) {
+        assert!(log.len() < 10, "the upload never ends: {log:?}");
+        log.push(draw(&mut gpu, &mut passes, &mut scene));
+        assert!(drawn(&passes), "nothing drawn during the reload");
+        assert!(is(passes.uploaded_terrain(), &old));
+    }
+    assert!(
+        log.iter().all(|&b| b <= TERRAIN_UPLOAD_CAP_OTHER),
+        "{log:?}"
+    );
+    assert_eq!(log.len(), 2, "{log:?}");
+    // Complete, it waits for the scene to name it: no more bytes, the old one still drawn.
+    assert_eq!(draw(&mut gpu, &mut passes, &mut scene), 0);
+    assert!(is(passes.uploaded_terrain(), &old));
+
+    // The swap: the frame whose scene names it draws it, and the old data is released once the
+    // frames in flight are done with it.
+    let released = gpu.pending_releases();
+    scene.terrain = Some(Arc::clone(&new));
+    scene.next_terrain = None;
+    assert_eq!(draw(&mut gpu, &mut passes, &mut scene), 0);
+    assert!(drawn(&passes));
+    assert!(is(passes.uploaded_terrain(), &new));
+    assert!(passes.uploaded_next_terrain().upgrade().is_none());
+    assert!(gpu.pending_releases() > released);
+
+    // A reload replaced by a newer one before it completes starts over with the newer one.
+    let newer = Arc::new(shaped(1601, 1.0, |_, r| r as f32 * 0.01));
+    let newest = Arc::new(shaped(1601, 1.0, |c, r| (c + r) as f32 * 0.01));
+    scene.next_terrain = Some(Arc::clone(&newer));
+    draw(&mut gpu, &mut passes, &mut scene);
+    scene.next_terrain = Some(Arc::clone(&newest));
+    let mut frames = 0;
+    while !is(passes.uploaded_next_terrain(), &newest) {
+        assert!(frames < 10);
+        draw(&mut gpu, &mut passes, &mut scene);
+        frames += 1;
+    }
+    assert_eq!(frames, 2);
+    assert!(is(passes.uploaded_terrain(), &new));
+    assert_no_gpu_errors(&gpu);
+}

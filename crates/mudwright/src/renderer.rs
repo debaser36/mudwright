@@ -77,6 +77,7 @@ impl Renderer {
             self.passes.draw(&mut self.gpu, output, settings, texture);
         }
         scene.uploaded_terrain = self.passes.uploaded_terrain();
+        scene.uploaded_next_terrain = self.passes.uploaded_next_terrain();
         self.presenter.submit(&self.passes, texture, self.vsync);
         self.submitted += 1;
         true

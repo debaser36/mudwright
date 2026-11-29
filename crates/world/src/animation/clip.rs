@@ -1,0 +1,202 @@
+//! Clips and clip sets (ENG-ANIM, Skeletons and clips; Animation logic).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use mudwright_core::math::{Quat, Vec3};
+
+/// The rate cooked clips are resampled to, in samples per second.
+pub const SAMPLE_RATE: f32 = 30.0;
+
+/// The length of the clip placeholder, in seconds (ENG-ANIM, Streaming, hot reload, and
+/// failures).
+pub const CLIP_PLACEHOLDER_LENGTH: f32 = 1.0;
+
+/// The crossfade of a cue whose request and clip set give none, in seconds.
+pub const DEFAULT_CROSSFADE: f32 = 0.2;
+
+/// One bone's samples in a clip, spaced evenly over the clip's length; a constant channel
+/// holds one sample.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    /// The bone it animates, matched by name.
+    pub bone: String,
+    /// The bone's rotation relative to its parent.
+    pub rotations: Vec<Quat>,
+    /// The bone's translation relative to its parent, empty if the clip doesn't move it.
+    /// Only the root bone's is played; other bones keep the target skeleton's bone lengths.
+    pub translations: Vec<Vec3>,
+}
+
+/// An animation clip, as cooked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    /// The clip's file and sub-asset, which errors name.
+    pub name: Arc<str>,
+    /// The clip's length in seconds.
+    pub length: f32,
+    /// A track per bone it animates.
+    pub tracks: Vec<Track>,
+}
+
+impl Clip {
+    /// The clip placeholder: 1 s of the bind pose.
+    pub fn placeholder(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            length: CLIP_PLACEHOLDER_LENGTH,
+            tracks: Vec::new(),
+        }
+    }
+
+    /// The length playback times use: at least one sample interval, so a single-pose clip
+    /// still has passes.
+    pub(crate) fn play_length(&self) -> f32 {
+        self.length.max(1.0 / SAMPLE_RATE)
+    }
+
+    /// The pair of samples around `time` and the fraction between them, for a channel of
+    /// `count` samples.
+    fn frame(&self, count: usize, time: f32) -> (usize, usize, f32) {
+        if count < 2 || self.length <= 0.0 {
+            return (0, 0, 0.0);
+        }
+        let f = (time / self.length).clamp(0.0, 1.0) * (count - 1) as f32;
+        let i = (f.floor() as usize).min(count - 2);
+        (i, i + 1, (f - i as f32).clamp(0.0, 1.0))
+    }
+
+    /// A rotation channel sampled at `time`.
+    pub(crate) fn rotation(&self, samples: &[Quat], time: f32) -> Option<Quat> {
+        let (a, b, t) = self.frame(samples.len(), time);
+        let (qa, qb) = (*samples.get(a)?, *samples.get(b)?);
+        Some(mudwright_render::slerp_shortest(qa, qb, t))
+    }
+
+    /// A translation channel sampled at `time`.
+    pub(crate) fn translation(&self, samples: &[Vec3], time: f32) -> Option<Vec3> {
+        let (a, b, t) = self.frame(samples.len(), time);
+        Some(samples.get(a)?.lerp(*samples.get(b)?, t))
+    }
+}
+
+/// A named moment in a cue (ENG-ANIM, Clip events).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipEvent {
+    /// The event's name, such as `foot_left`.
+    pub name: Arc<str>,
+    /// Seconds into the clip.
+    pub time: f32,
+}
+
+/// The clip that plays a cue, with its settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CueClip {
+    /// The clip, or the placeholder if it failed to load.
+    pub clip: Arc<Clip>,
+    /// Whether it loops; one that doesn't holds its last frame when it ends.
+    pub looping: bool,
+    /// Whether it moves the character (ENG-ANIM, Root motion).
+    pub root_motion: bool,
+    /// The speed a locomotion clip was authored at, in m/s.
+    pub speed: Option<f32>,
+    /// How fast a root-motion clip may turn the character, in degrees per second.
+    pub steer_rate: f32,
+    /// The crossfade into this cue when a request gives none, in seconds.
+    pub crossfade: Option<f32>,
+    /// The clip events, by time.
+    pub events: Vec<ClipEvent>,
+}
+
+impl CueClip {
+    /// A looping clip with no events and default settings.
+    pub fn looping(clip: Arc<Clip>) -> Self {
+        Self {
+            clip,
+            looping: true,
+            root_motion: false,
+            speed: None,
+            steer_rate: 0.0,
+            crossfade: None,
+            events: Vec::new(),
+        }
+    }
+
+    /// A clip that plays once and holds its last frame.
+    pub fn once(clip: Arc<Clip>) -> Self {
+        Self {
+            looping: false,
+            ..Self::looping(clip)
+        }
+    }
+}
+
+/// A layer of an animator (ENG-ANIM, Animation logic).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Layer {
+    /// The whole body.
+    Base,
+    /// The bones of its mask, over the base layer, such as an attack while the legs run.
+    UpperBody,
+    /// Small reactions added over the layers below, such as flinches: each bone turns by its
+    /// clip's rotation relative to the clip's first sample.
+    Additive,
+}
+
+impl Layer {
+    /// The layers, bottom first.
+    pub const ALL: [Self; 3] = [Self::Base, Self::UpperBody, Self::Additive];
+
+    /// The layer's index in [`Layer::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Self::Base => 0,
+            Self::UpperBody => 1,
+            Self::Additive => 2,
+        }
+    }
+}
+
+/// A clip set: the clips that play an animator's cues on one skeleton.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipSet {
+    /// The entry's name, which warnings and errors name.
+    pub name: Arc<str>,
+    /// The mesh whose skeleton the clips are for.
+    pub mesh: Arc<str>,
+    /// The clip of each cue.
+    pub cues: BTreeMap<Arc<str>, CueClip>,
+    /// The bone mask of a layer above the base: the named bones and their descendants. A layer
+    /// without one covers every bone.
+    pub masks: BTreeMap<Layer, Vec<String>>,
+}
+
+impl ClipSet {
+    /// An empty clip set for the skeleton of `mesh`.
+    pub fn new(name: &str, mesh: &str) -> Self {
+        Self {
+            name: name.into(),
+            mesh: mesh.into(),
+            cues: BTreeMap::new(),
+            masks: BTreeMap::new(),
+        }
+    }
+
+    /// Adds the clip of a cue.
+    pub fn with(mut self, cue: &str, clip: CueClip) -> Self {
+        self.cues.insert(cue.into(), clip);
+        self
+    }
+
+    /// Adds a layer's bone mask.
+    pub fn with_mask(mut self, layer: Layer, bones: &[&str]) -> Self {
+        self.masks
+            .insert(layer, bones.iter().map(|&b| b.to_owned()).collect());
+        self
+    }
+
+    /// The clip of a cue.
+    pub fn cue(&self, cue: &str) -> Option<&CueClip> {
+        self.cues.get(cue)
+    }
+}

@@ -3,6 +3,7 @@
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod access;
+pub mod animation;
 pub mod area;
 pub mod bound;
 pub mod bounds;

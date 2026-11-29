@@ -382,6 +382,48 @@ pub fn register_entity_logic(logic: &mut LogicRegistry, fns: &mut LogicFns, defi
             });
         }),
     );
+    register_wield_logic(logic, fns);
+}
+
+/// Registers ENG-ANIM's `is_wielded(stack)`, `wield(stack)`, and `stow(stack)` (ENG-ANIM,
+/// Worn items). A `wield` that can't happen warns with the stack and the effect's entry.
+fn register_wield_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
+    logic.query("is_wielded", vec![Type::Entity], Type::Bool);
+    fns.queries.push(Rc::new(|world, args| {
+        let Some(stack) = args.first().and_then(id_of) else {
+            return RunValue::Bool(false);
+        };
+        RunValue::Bool(reading(world, false, |s| s.is_wielded(world, stack)))
+    }));
+    logic.effect("wield", vec![Type::Entity]);
+    fns.effects.push(Rc::new(|args, cx| {
+        let stack = args.first().and_then(id_of);
+        let entry = cx.entry().to_owned();
+        cx.commands.run(move |world| {
+            let done = with_streaming(world, |world, s| match stack {
+                Some(stack) if !absent(s, stack) => s.wield(world, stack),
+                Some(stack) => Err(format!("the stack {stack:#x} is absent")),
+                None => Err("no stack".to_owned()),
+            });
+            match done {
+                Some(Ok(())) => {}
+                Some(Err(e)) => log::warn!("`wield` in `{entry}` did nothing: {e}"),
+                None => log::warn!("`wield` in `{entry}` did nothing: no world is loaded"),
+            }
+        });
+    }));
+    logic.effect("stow", vec![Type::Entity]);
+    fns.effects.push(Rc::new(|args, cx| {
+        let stack = args.first().and_then(id_of);
+        deferred(cx, "stow", move |world, s, _| {
+            let stack = stack.ok_or_else(|| "no stack".to_owned())?;
+            if absent(s, stack) {
+                return Err(format!("the stack {stack:#x} is absent"));
+            }
+            s.stow(world, stack);
+            Ok(())
+        });
+    }));
 }
 
 #[cfg(test)]

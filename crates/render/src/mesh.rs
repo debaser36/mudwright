@@ -24,7 +24,7 @@ pub use simplify::{LEVEL_SHARES, MAX_LEVEL_STEP, MIN_LEVEL_TRIANGLES, MIN_SOURCE
 /// The asset kind's name.
 pub const MESH_KIND: &str = "mesh";
 /// The cook function's version: bumped when the cooked form or the import changes.
-pub const MESH_COOK_VERSION: u32 = 4;
+pub const MESH_COOK_VERSION: u32 = 5;
 /// The most bones a skeleton has (ENG-REN-056).
 pub const MAX_BONES: usize = 256;
 /// The most bones that influence a vertex (ENG-REN-048).
@@ -144,6 +144,20 @@ pub struct Bone {
     pub inverse_bind: Mat4,
 }
 
+/// A socket of a skinned mesh (ENG-ANIM, Worn items): a named point on a bone, from a glTF
+/// node named `socket_<name>` below it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Socket {
+    /// The name, without the `socket_` prefix.
+    pub name: String,
+    /// The bone it sits on.
+    pub bone: String,
+    /// Its translation relative to the bone.
+    pub translation: Vec3,
+    /// Its rotation relative to the bone.
+    pub rotation: Quat,
+}
+
 /// A cooked mesh.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshData {
@@ -155,6 +169,8 @@ pub struct MeshData {
     pub lights: Vec<MeshLight>,
     /// The bones of a skinned mesh, parents first; empty for a static mesh.
     pub bones: Vec<Bone>,
+    /// The sockets on its bones.
+    pub sockets: Vec<Socket>,
     /// The material assets its primitives use, which are its dependencies (ENG-ASSET,
     /// Background loading).
     pub materials: Vec<AssetRef>,
@@ -334,6 +350,13 @@ impl MeshData {
                 w.f32(x);
             }
         }
+        w.len(self.sockets.len());
+        for s in &self.sockets {
+            w.str(&s.name);
+            w.str(&s.bone);
+            w.vec3(s.translation);
+            w.quat(s.rotation);
+        }
         w.len(self.materials.len());
         for m in &self.materials {
             w.str(&m.to_string());
@@ -389,6 +412,7 @@ impl MeshData {
             }],
             lights: Vec::new(),
             bones: Vec::new(),
+            sockets: Vec::new(),
             materials: Vec::new(),
             bounds_min: Vec3::splat(-h),
             bounds_max: Vec3::splat(h),
@@ -491,6 +515,14 @@ impl MeshData {
                 rotation,
                 scale,
                 inverse_bind: Mat4::from_cols_array(&cols),
+            });
+        }
+        for _ in 0..r.len()? {
+            mesh.sockets.push(Socket {
+                name: r.str()?,
+                bone: r.str()?,
+                translation: r.vec3()?,
+                rotation: r.quat()?,
             });
         }
         for _ in 0..r.len()? {

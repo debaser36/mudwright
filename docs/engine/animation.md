@@ -133,7 +133,7 @@ This spec adds fields to ENG-ENT's kinds (ENG-ENT, Equipment):
 
 An equipped item sits at its stowed socket until code marks it **wielded**, for example when the character draws a weapon, and returns there when the mark is cleared. The **wield mark** is a persistent component on the item entity, so a drawn sword is still drawn after a load. Equipping and unequipping clear it. Wielding an item into a wielded socket that another item of the carrier occupies stows that other item. A rigid item in a slot without the socket it needs isn't shown; skinned items need no socket.
 
-The engine registers the query function `is_wielded(stack)` and the effect types `wield(stack)` and `stow(stack)`, following ENG-ENT's parameter naming (ENG-ENT, Content interface). `wield` on a stack that isn't equipped, or whose slot has no wielded socket, changes nothing and logs a warning naming the stack and the effect's content location.
+The engine registers the query function `is_wielded(stack)` and the effect types `wield(stack)` and `stow(stack)`, following ENG-ENT's parameter naming (ENG-ENT, Content interface). `wield` on a stack that isn't equipped, or whose slot has no wielded socket, changes nothing and logs a warning naming the stack and the entry its effect comes from, such as a dialogue, since a running effect carries its entry but no position in a file.
 
 The cooker checks that every socket a slot names exists on the skeleton of every character entry whose starting items put an item in that slot, and that every `hides` name is a part of the carrier's mesh. A socket that is still missing at run time, for example on a skeleton a game spawns from code, draws the item at the skeleton's root, with one warning per skeleton and socket.
 
@@ -336,8 +336,8 @@ Foot placement's ray casts count here, not against physics.
   - Accept: A test character entry names a humanoid clip set while its mesh has a quadruped skeleton with no shared root bone; the cook fails with an error naming the character entry, the clip set, and the clip.
 - **ENG-ANIM-034** (MUST): The cooker rejects a slot socket missing from the skeleton of a character whose starting items fill that slot, and a `hides` name missing from the carrier's mesh.
   - Accept: A test character starts with a sword in a slot whose `wielded_socket` its skeleton lacks, and with gauntlets that hide `forearms_x`, which its mesh lacks; the cook fails with two errors, naming the slot and socket, and the item and part.
-- **ENG-ANIM-035** (MUST): `wield` on a stack that isn't equipped, or whose slot has no wielded socket, changes nothing and logs a warning with the effect's content location.
-  - Accept: A test dialogue effect runs `wield` on a carried, unequipped sword; the sword has no wield mark afterward, and one warning names the sword and the dialogue line.
+- **ENG-ANIM-035** (MUST): `wield` on a stack that isn't equipped, or whose slot has no wielded socket, changes nothing and logs a warning naming the stack and the entry its effect comes from.
+  - Accept: A test dialogue effect runs `wield` on a carried, unequipped sword; the sword has no wield mark afterward, and one warning names the sword and the dialogue entry.
 - **ENG-ANIM-036** (MUST): Wielding an item into a wielded socket that another item of the carrier occupies stows that other item.
   - Accept: A test character wielding a torch in the right hand wields a sword whose slot uses the same socket; the torch loses its wield mark and is at its stowed socket in the same tick.
 - **ENG-ANIM-037** (MUST): An activity's props are attached while the NPC's phase is `enter`, `loop`, or `exit`, and at no other time.

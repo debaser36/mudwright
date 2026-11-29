@@ -8,7 +8,8 @@
 //! root motion moving the character through its controller, and evaluate poses after it, at
 //! a rate that falls with distance from the camera ([`UpdateRate`]), with foot placement and
 //! look-at ([`LookAt`]) applied to those evaluated every tick; render-extract hands the tick
-//! poses to render.
+//! poses to render. Equipped items sit at their carriers' sockets, stowed or wielded
+//! ([`Wielded`]), from the tick pose ([`WORN`]).
 
 mod adjust;
 mod bind;
@@ -18,6 +19,7 @@ mod pose;
 mod procedural;
 mod rate;
 mod systems;
+mod worn;
 
 pub use adjust::{FOOT_FADE, FOOT_REACH, LOOK_EASE, LOOK_LIMITS, LOOK_SPEED};
 pub use bind::{BindError, Bound, root_scale};
@@ -31,8 +33,10 @@ pub use rate::{HALF_RATE_DISTANCE, NEAR_DISTANCE, UpdateRate};
 pub(crate) use systems::register_animation_components;
 pub use systems::{
     AnimatedSkeleton, Animation, ClipEventSent, CueFinished, LOCOMOTION, PLAYBACK, POSE,
-    RATE_SCALING, START_SPEED, TickPose, register_animation,
+    RATE_SCALING, START_SPEED, TickPose, WORN, register_animation,
 };
+pub(crate) use worn::WIELDED;
+pub use worn::{Attached, SlotSockets, Wielded};
 
 #[cfg(test)]
 mod adjust_tests;
@@ -42,3 +46,5 @@ mod rate_tests;
 mod system_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod worn_tests;

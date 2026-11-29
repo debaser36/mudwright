@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use mudwright_core::math::{Mat4, Quat, Vec3, Vec4};
 
-use crate::mesh::{Bone, Vertex};
+use crate::mesh::{Bone, Socket, Vertex};
 
 mod pass;
 
@@ -112,6 +112,8 @@ pub struct Skeleton {
     pub mesh: Arc<str>,
     /// The bones, parents first.
     pub bones: Arc<[Bone]>,
+    /// The sockets on its bones (ENG-ANIM, Worn items).
+    pub sockets: Arc<[Socket]>,
 }
 
 /// A worn mesh's bone that its wearer's skeleton lacks (ENG-REN-047).

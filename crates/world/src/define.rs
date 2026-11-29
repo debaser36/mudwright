@@ -13,6 +13,7 @@ use mudwright_core::math::{Quat, Vec2, Vec3, Vec4};
 use mudwright_core::serial::{AssetPath, EntryRef, FieldType, Value};
 use mudwright_ecs::World;
 
+use crate::animation::SlotSockets;
 use crate::place::PLACE_KIND;
 
 /// The character kind's name.
@@ -334,7 +335,11 @@ fn check_item(entry: &Entry) -> Vec<(usize, String)> {
 pub fn slot_kind() -> ContentKind {
     ContentKind {
         name: SLOT_KIND.to_owned(),
-        schema: Schema::new(vec![Field::required("name", ContentType::PlayerText)]),
+        schema: Schema::new(vec![
+            Field::required("name", ContentType::PlayerText),
+            Field::optional("stowed_socket", ContentType::Text),
+            Field::optional("wielded_socket", ContentType::Text),
+        ]),
         cook_version: 1,
         check: None,
     }
@@ -485,7 +490,14 @@ impl EntityKinds {
                 places.push(e);
             }
             if e.kind == SLOT_KIND {
-                out.slots.insert(e.id.clone());
+                let socket = |f: &str| e.fields.get(f).and_then(Content::as_str).map(str::to_owned);
+                out.slots.insert(
+                    e.id.clone(),
+                    SlotSockets {
+                        stowed: socket("stowed_socket"),
+                        wielded: socket("wielded_socket"),
+                    },
+                );
             }
             if e.kind == CHARACTER_KIND
                 && let Some(routine) = crate::routine::Routine::of(c, self.day_hours)
@@ -616,8 +628,8 @@ pub struct Definitions {
     items: crate::items::ItemIndex,
     /// The component types, for a placed entity's inline components.
     types: Arc<ComponentTypes>,
-    /// The slot entries.
-    slots: BTreeSet<String>,
+    /// The slot entries, with their sockets.
+    slots: BTreeMap<String, SlotSockets>,
     /// Each item entry's use block.
     uses: BTreeMap<String, Arc<ItemUse>>,
     /// Each defining entry's own asset paths.
@@ -674,11 +686,16 @@ impl Definitions {
     /// Whether an item entry lists a slot that exists: an equipped mark there is valid
     /// (ENG-ENT-057).
     pub fn fits(&self, item: &str, slot: &str) -> bool {
-        self.slots.contains(slot)
+        self.slots.contains_key(slot)
             && self
                 .items
                 .item(item)
                 .is_some_and(|i| i.slots.iter().any(|s| s == slot))
+    }
+
+    /// A slot entry's sockets (ENG-ANIM, Worn items).
+    pub fn slot_sockets(&self, slot: &str) -> Option<&SlotSockets> {
+        self.slots.get(slot)
     }
 
     /// A defining entry's own asset paths, such as a mesh or a body.

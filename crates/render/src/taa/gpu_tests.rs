@@ -413,6 +413,7 @@ fn mover_scene(kind: Mover) -> (Scene, Meshes, InstanceHandle) {
                 Skeleton {
                     mesh: "tile.glb".into(),
                     bones: std::sync::Arc::from([bone]),
+                    sockets: std::sync::Arc::from([]),
                 },
             );
             scene.update_instance(

@@ -1065,6 +1065,18 @@ pub fn install(
         }
         let carrier = extra.carrier;
         streaming.extras.insert(r.id, extra);
+        // A wield mark without an equipped mark goes too (ENG-ANIM, Worn items).
+        let wielded = crate::animation::WIELDED;
+        if streaming.stored_component(r.id, wielded).is_some()
+            && streaming.stored_component(r.id, "equipped").is_none()
+        {
+            streaming.remove_stored_component(r.id, wielded);
+            let item = streaming.item_entry(r.id).unwrap_or_default();
+            warnings.push(format!(
+                "the item `{item}` ({:#x}) is no longer wielded: it isn't equipped",
+                r.id
+            ));
+        }
         if carrier.is_some() {
             streaming.index_carrier(r.id, carrier);
         }

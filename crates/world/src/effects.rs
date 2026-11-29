@@ -84,6 +84,11 @@ struct Deferral {
 }
 
 impl EffectCx<'_, '_> {
+    /// The entry the effect comes from, such as `dialogue:<id>`.
+    pub fn entry(&self) -> &str {
+        &self.entry
+    }
+
     /// Queues an effect from this one: it is deferred to the pre-tick phase of the next
     /// tick that runs, or dropped if the deferred queue is full (ENG-ARCH-038).
     pub fn queue(&mut self, effect: Effect) {

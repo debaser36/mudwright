@@ -41,6 +41,7 @@ pub(super) fn humanoid(mesh: &str, h: f32) -> Skeleton {
     Skeleton {
         mesh: mesh.into(),
         bones: bones.into(),
+        sockets: Arc::from([]),
     }
 }
 

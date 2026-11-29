@@ -19,7 +19,8 @@ use mudwright_gltf::{
 };
 
 use super::{
-    Bone, Level, MAX_BONES, MAX_INFLUENCES, MeshData, MeshLight, MeshNode, Primitive, Vertex,
+    Bone, Level, MAX_BONES, MAX_INFLUENCES, MeshData, MeshLight, MeshNode, Primitive, Socket,
+    Vertex,
 };
 use crate::scene::LightShape;
 
@@ -262,7 +263,7 @@ impl<'a, 'w> Importer<'a, 'w> {
         Ok(())
     }
 
-    fn bones(&self, mesh: &mut MeshData) -> Result<(), String> {
+    fn bones(&mut self, mesh: &mut MeshData) -> Result<(), String> {
         let Some((s, map)) = &self.skin else {
             return Ok(());
         };
@@ -300,7 +301,37 @@ impl<'a, 'w> Importer<'a, 'w> {
             });
         }
         mesh.bones = bones.into_iter().flatten().collect();
+        self.sockets(mesh, &joints);
         Ok(())
+    }
+
+    /// The sockets: each node named `socket_<name>` with a joint above it, placed relative to
+    /// the nearest one (ENG-ANIM, Worn items).
+    fn sockets(&mut self, mesh: &mut MeshData, joints: &[usize]) {
+        for (i, node) in array(self.g.doc, "nodes").iter().enumerate() {
+            let Some(socket) = name(node).strip_prefix("socket_") else {
+                continue;
+            };
+            let mut at = self.parents[i];
+            while let Some(p) = at.filter(|p| !joints.contains(p)) {
+                at = self.parents[p];
+            }
+            let Some(joint) = at else {
+                self.warnings.push(format!(
+                    "socket node `{}` isn't below a bone of the skeleton; it is ignored",
+                    name(node)
+                ));
+                continue;
+            };
+            let offset = self.world[joint].inverse() * self.world[i];
+            let (_, rotation, translation) = offset.to_scale_rotation_translation();
+            mesh.sockets.push(Socket {
+                name: socket.to_owned(),
+                bone: name(&array(self.g.doc, "nodes")[joint]).to_owned(),
+                translation,
+                rotation,
+            });
+        }
     }
 
     /// The primitives of a node's mesh, with the coarser levels' primitives as their levels.

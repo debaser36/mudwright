@@ -293,6 +293,52 @@ fn bones_come_parents_first_with_their_parents() {
     assert_eq!(mesh.primitives[0].levels[0].vertices[0].joints[0], 1);
 }
 
+#[test]
+fn socket_nodes_become_sockets_on_their_nearest_bone_and_survive_the_cooked_form() {
+    let mut b = Builder::new();
+    let (positions, indices) = strip(1);
+    let mut prim = b.primitive(&positions, &indices);
+    prim["attributes"]["JOINTS_0"] = json!(b.u16s(&[0; 16], "VEC4", 4));
+    prim["attributes"]["WEIGHTS_0"] = json!(b.floats(&[1.0, 0.0, 0.0, 0.0].repeat(4), "VEC4", 4));
+    let mesh = b.mesh("Body", vec![prim]);
+    // The grip hangs 10 cm along the hand, below a helper node that isn't a joint and is
+    // turned a quarter turn about y.
+    let grip = b.node(
+        json!({"name": "socket_grip", "translation": [0.0, 0.0, 0.1]}),
+        false,
+    );
+    let helper = b.node(
+        json!({"name": "helper", "rotation": [0.0, 0.70710677, 0.0, 0.70710677], "children": [grip]}),
+        false,
+    );
+    let hand = b.node(
+        json!({"name": "hand", "translation": [0.0, 0.0, 0.5], "children": [helper]}),
+        false,
+    );
+    let arm = b.node(json!({"name": "arm", "children": [hand]}), true);
+    b.node(json!({"name": "socket_stray"}), true);
+    let skin = b.push("skins", json!({"joints": [hand, arm]}));
+    b.node(json!({"name": "Body", "mesh": mesh, "skin": skin}), true);
+    let out = b.import().unwrap();
+    assert_eq!(out.mesh.sockets.len(), 1, "the stray socket has no bone");
+    let s = &out.mesh.sockets[0];
+    assert_eq!((s.name.as_str(), s.bone.as_str()), ("grip", "hand"));
+    assert!((s.translation - Vec3::new(0.1, 0.0, 0.0)).length() < 1e-5);
+    let quarter = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    assert!(
+        s.rotation.dot(quarter).abs() > 1.0 - 1e-6,
+        "{:?}",
+        s.rotation
+    );
+    assert!(
+        out.warnings.iter().any(|w| w.contains("socket_stray")),
+        "{:?}",
+        out.warnings
+    );
+    let back = MeshData::decode(&out.mesh.encode()).unwrap();
+    assert_eq!(back.sockets, out.mesh.sockets);
+}
+
 // req: ENG-REN-056
 #[test]
 fn a_skeleton_of_257_bones_fails_the_cook_naming_the_asset() {

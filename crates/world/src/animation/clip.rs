@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mudwright_core::math::{Quat, Vec3};
+use mudwright_render::Socket;
 
 /// The rate cooked clips are resampled to, in samples per second.
 pub const SAMPLE_RATE: f32 = 30.0;
@@ -194,6 +195,8 @@ pub struct ClipSet {
     pub look_at: Option<LookAtBones>,
     /// The bones foot placement uses; without them, it doesn't run.
     pub feet: Option<FootBones>,
+    /// Sockets it adds to the skeleton, or overrides by name (ENG-ANIM, Worn items).
+    pub sockets: Vec<Socket>,
 }
 
 impl ClipSet {
@@ -206,7 +209,15 @@ impl ClipSet {
             masks: BTreeMap::new(),
             look_at: None,
             feet: None,
+            sockets: Vec::new(),
         }
+    }
+
+    /// Adds a socket, or overrides the skeleton's socket of its name.
+    pub fn with_socket(mut self, socket: Socket) -> Self {
+        self.sockets.retain(|s| s.name != socket.name);
+        self.sockets.push(socket);
+        self
     }
 
     /// Adds the clip of a cue.

@@ -275,6 +275,7 @@ fn strider() -> Skeleton {
     Skeleton {
         mesh: "strider.glb".into(),
         bones: bones.into(),
+        sockets: Arc::from([]),
     }
 }
 
@@ -450,6 +451,7 @@ fn wolf() -> Skeleton {
     Skeleton {
         mesh: "wolf.glb".into(),
         bones: bones.into(),
+        sockets: Arc::from([]),
     }
 }
 

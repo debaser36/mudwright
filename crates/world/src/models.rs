@@ -1096,8 +1096,8 @@ impl Models {
     }
 }
 
-/// Whether an entity still draws a mesh: alive, in the world, not carried, and with that
-/// mesh.
+/// Whether an entity still draws a mesh: alive, in the world, not carried unless attached,
+/// and with that mesh.
 fn uses(world: &World, streaming: &Streaming, e: Entity, id: AssetId) -> bool {
     world.is_alive(e)
         && world.has::<WorldTransform>(e)
@@ -1105,11 +1105,13 @@ fn uses(world: &World, streaming: &Streaming, e: Entity, id: AssetId) -> bool {
         && !carried(world, streaming, e)
 }
 
-/// Whether a persistent entity is carried.
+/// Whether a persistent entity is carried, and not attached to its carrier in worn form
+/// (ENG-ANIM, Worn items).
 fn carried(world: &World, streaming: &Streaming, e: Entity) -> bool {
-    world
-        .get::<Persistent>(e)
-        .is_some_and(|p| streaming.carrier_of(p.0).is_some())
+    !world.has::<crate::animation::Attached>(e)
+        && world
+            .get::<Persistent>(e)
+            .is_some_and(|p| streaming.carrier_of(p.0).is_some())
 }
 
 #[cfg(test)]

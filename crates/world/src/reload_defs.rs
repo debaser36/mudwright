@@ -163,6 +163,7 @@ impl Streaming {
                 warnings.push(format!(
                     "the item `{item}` ({id:#x}) is no longer equipped: the slot `{slot}` is gone or no longer fits it"
                 ));
+                warnings.extend(self.unwield_unequipped(world, *id));
             }
         }
         let stored: Vec<u64> = self
@@ -186,6 +187,7 @@ impl Streaming {
                 warnings.push(format!(
                     "the item `{item}` ({id:#x}) is no longer equipped: the slot `{slot}` is gone or no longer fits it"
                 ));
+                warnings.extend(self.unwield_unequipped(world, id));
             }
         }
         for w in &warnings {

@@ -4,7 +4,7 @@
 //! and the pose system evaluates the poses that are due after physics (see `rate`). NPCs on
 //! the reduced update play back with that update, which moves them by root motion directly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mudwright_core::BudgetRow;
@@ -34,6 +34,8 @@ pub const PLAYBACK: &str = "animation_playback";
 /// The pose system, after physics P6: evaluates the poses that are due and sends each
 /// animator's [`TickPose`].
 pub const POSE: &str = "animation_pose";
+/// The worn system, after [`POSE`]: places attached items at their carriers' sockets.
+pub const WORN: &str = "animation_worn";
 
 /// Below this horizontal speed, in m/s, locomotion plays `idle`.
 pub const START_SPEED: f32 = 0.1;
@@ -90,6 +92,8 @@ pub struct Animation {
     /// Each character's position when locomotion last measured its speed, that tick, and the
     /// speed.
     positions: BTreeMap<Entity, (Vec3, u64, f32)>,
+    /// The skeletons and sockets warned about as missing (ENG-ANIM, Worn items).
+    pub(super) socket_warnings: BTreeSet<(Arc<str>, String)>,
 }
 
 impl Animation {
@@ -161,11 +165,13 @@ pub(crate) fn register_animation_components(world: &mut World) {
     world.register_transient::<Adjusted>("pose_adjusted");
     world.register_event::<ClipEventSent>("clip_event");
     world.register_event::<CueFinished>("cue_finished");
+    world.register_serial::<super::worn::Wielded>(super::worn::WIELDED);
+    world.register_transient::<super::worn::Attached>("attached");
 }
 
 /// Puts the [`Animation`] resource in the world and registers [`LOCOMOTION`] and
-/// [`PLAYBACK`] before physics P1, [`POSE`] after P6, and [`CONVERSATION_LOOK_AT`] before
-/// it. Register it after [`crate::register_physics`].
+/// [`PLAYBACK`] before physics P1, [`POSE`] after P6, [`CONVERSATION_LOOK_AT`] before it, and
+/// [`WORN`] after it. Register it after [`crate::register_physics`].
 pub fn register_animation(world: &mut World, schedule: &mut ScheduleBuilder) {
     world.insert_resource(Animation::default());
     schedule
@@ -185,6 +191,10 @@ pub fn register_animation(world: &mut World, schedule: &mut ScheduleBuilder) {
     schedule
         .add(Phase::Tick, POSE, |world, _| pose(world))
         .after(SYNC_OUT)
+        .counts_toward(BudgetRow::Animation);
+    schedule
+        .add(Phase::Tick, WORN, |world, _| super::worn::worn(world))
+        .after(POSE)
         .counts_toward(BudgetRow::Animation);
 }
 

@@ -730,6 +730,7 @@ fn the_preview_views_posed_instances_count_first_against_the_skinned_limit() {
     let skeleton = crate::skin::Skeleton {
         mesh: "figure.glb".into(),
         bones: Arc::from([root]),
+        sockets: Arc::from([]),
     };
     assert!(scene.set_skeleton(mesh, skeleton));
     let mut far = Vec::new();

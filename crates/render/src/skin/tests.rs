@@ -54,6 +54,7 @@ pub(super) fn skeleton(name: &str, bones: Vec<Bone>) -> Skeleton {
     Skeleton {
         mesh: name.into(),
         bones: bones.into(),
+        sockets: Arc::from([]),
     }
 }
 

@@ -107,11 +107,13 @@ impl Streaming {
         }
     }
 
-    /// Takes an item's equipped mark off, sending one event; nothing if it has none.
+    /// Takes an item's equipped mark off, and its wield mark with it, sending one event;
+    /// nothing if it has none.
     pub(crate) fn clear_mark(&mut self, world: &mut World, id: u64) {
         if let Some(slot) = self.equipped_slot(world, id) {
             let carrier = self.carrier_of(id);
             self.set_mark(world, id, None);
+            self.set_wield_mark(world, id, false);
             world.send_event(EquipChanged {
                 item: id,
                 carrier,

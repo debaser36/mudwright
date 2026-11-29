@@ -166,12 +166,24 @@ struct LayerState {
     pending: Option<Request>,
 }
 
+/// A requested root-motion cue of the base layer, and the spans of clip time it moved in the
+/// last tick: two if it wrapped.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RootCue {
+    pub(crate) cue: Arc<str>,
+    /// Its weight in the request.
+    pub(crate) weight: f32,
+    pub(crate) spans: Vec<(f32, f32)>,
+}
+
 /// The playback state of a skinned entity that animates (ENG-ANIM, Animation logic).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Animator {
     /// The clip set.
     pub clip_set: Arc<str>,
     layers: [LayerState; 3],
+    /// The base layer's root-motion cues in the last tick.
+    root: Vec<RootCue>,
 }
 
 impl Animator {
@@ -180,6 +192,7 @@ impl Animator {
         Self {
             clip_set: clip_set.into(),
             layers: Default::default(),
+            root: Vec::new(),
         }
     }
 
@@ -217,16 +230,53 @@ impl Animator {
         missing: &mut MissingCues,
         events: &mut Vec<PlaybackEvent>,
     ) {
+        self.root.clear();
         for (layer, state) in Layer::ALL.into_iter().zip(&mut self.layers) {
             if let Some(request) = state.pending.take() {
                 state.resolve(request, set, missing);
             }
+            let before: Vec<(u32, f32)> = state.cues.iter().map(|c| (c.id, c.time)).collect();
             state.advance(layer, set, dt, events);
+            if layer == Layer::Base {
+                self.root = state.root_cues(set, &before);
+            }
         }
+    }
+
+    /// The base layer's requested root-motion cues in the last tick, which move the character
+    /// (ENG-ANIM, Root motion).
+    pub(crate) fn root_cues(&self) -> &[RootCue] {
+        &self.root
     }
 }
 
 impl LayerState {
+    /// The requested root-motion cues and the clip time each moved through since `before`, its
+    /// cues' times before the tick's advance.
+    fn root_cues(&self, set: &ClipSet, before: &[(u32, f32)]) -> Vec<RootCue> {
+        let mut out = Vec::new();
+        for c in self.cues.iter().filter(|c| c.requested) {
+            let Some(s) = set.cue(&c.cue).filter(|s| s.root_motion) else {
+                continue;
+            };
+            let from = before
+                .iter()
+                .find(|(id, _)| *id == c.id)
+                .map_or(0.0, |(_, t)| *t);
+            let spans = if c.time >= from {
+                vec![(from, c.time)]
+            } else {
+                vec![(from, s.clip.play_length()), (0.0, c.time)]
+            };
+            out.push(RootCue {
+                cue: Arc::clone(&c.cue),
+                weight: c.to,
+                spans,
+            });
+        }
+        out
+    }
+
     /// Applies the tick's winning request.
     fn resolve(&mut self, request: Request, set: &ClipSet, missing: &mut MissingCues) {
         let asked = !request.cues.is_empty();

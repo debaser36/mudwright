@@ -668,3 +668,28 @@ fn a_player_teleported_beside_an_npc_at_its_height_and_the_npc_separate_within_1
     // Each covered half the way.
     assert!((n.x + p.x - 0.3).abs() < 0.01, "{n} and {p}");
 }
+
+#[test]
+fn a_displacement_replaces_the_velocity_beyond_the_running_speed_and_a_turn_turns_the_facing() {
+    let mut w = world();
+    floor(&mut w);
+    let c = character(&mut w, Vec3::new(0.0, SKIN, 0.0), 1);
+    // 0.2 m per tick is 12 m/s, beyond the running speed; the velocity would walk along +x.
+    w.set_intent(
+        c,
+        MovementIntent {
+            displacement: Some(Vec3::new(0.0, 0.5, -0.2)),
+            turn: 0.1,
+            ..walk(Vec3::new(1.4, 0.0, 0.0))
+        },
+    );
+    for _ in 0..10 {
+        tick(&mut w);
+    }
+    let p = feet(&w, c);
+    assert!(p.x.abs() < 1.0e-3 && (p.z + 2.0).abs() < 1.0e-3, "{p}");
+    assert_eq!(mode(&w, c), MovementMode::Grounded);
+    let facing = w.pose(c).unwrap().rotation;
+    let turned = facing.angle_between(Quat::from_rotation_y(1.0));
+    assert!(turned < 1.0e-3, "{facing:?}");
+}

@@ -648,6 +648,7 @@ fn player_intent(
         vertical: f32::from(u8::from(jump.down)) - f32::from(u8::from(crouch.down)),
         jump: jump.presses > 0,
         crouch: crouch.down,
+        ..MovementIntent::default()
     })
 }
 

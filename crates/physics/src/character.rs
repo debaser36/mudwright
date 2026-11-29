@@ -99,6 +99,13 @@ pub struct MovementIntent {
     pub jump: bool,
     /// Crouch, or stay crouched. False stands up once there is room, and so does swimming.
     pub crouch: bool,
+    /// Root motion: the horizontal movement of this tick in meters, which replaces the
+    /// velocity's and isn't limited by the speeds or slowed by wading; Y is ignored. The
+    /// controller still collides and slides it (ENG-ANIM, Root motion).
+    pub displacement: Option<Vec3>,
+    /// How far the character turns about the vertical axis this tick, in radians,
+    /// counterclockwise seen from above.
+    pub turn: f32,
 }
 
 /// How a character is moving.
@@ -675,6 +682,9 @@ impl PhysicsWorld {
         }
         // Wading: the speed falls linearly with depth, to half at the swim depth.
         velocity *= 1.0 - 0.5 * (self.depth(feet) / swim_depth).clamp(0.0, 1.0);
+        if let Some(d) = intent.displacement {
+            velocity = Vec3::new(d.x, 0.0, d.z) / dt;
+        }
 
         let grounded = state.mode == MovementMode::Grounded;
         let jumped = grounded && intent.jump;
@@ -784,13 +794,20 @@ impl PhysicsWorld {
         }
     }
 
-    /// Puts the character's capsule at `feet` with its new state, and clears its jump.
+    /// Puts the character's capsule at `feet` with its new state, turned by its intent's
+    /// turn, and clears its jump.
     fn place(&mut self, h: rp::RigidBodyHandle, feet: Vec3, state: CharacterState) {
+        let turn = self.characters.get(&h).map_or(0.0, |c| c.intent.turn);
         let facing = self
             .rapier
             .bodies
             .get(h)
             .map_or(rp::Rotation::IDENTITY, |b| *b.rotation());
+        let facing = if turn == 0.0 {
+            facing
+        } else {
+            (rp::Rotation::from_rotation_y(turn) * facing).normalize()
+        };
         self.set_feet(h, feet, facing);
         if let Some(c) = self.characters.get_mut(&h) {
             c.state = state;
@@ -814,6 +831,9 @@ impl PhysicsWorld {
         let mut velocity = Vec3::new(intent.velocity.x, 0.0, intent.velocity.z);
         if velocity.length() > s.swimming_speed {
             velocity *= s.swimming_speed / velocity.length();
+        }
+        if let Some(d) = intent.displacement {
+            velocity = Vec3::new(d.x, 0.0, d.z) / dt;
         }
         let walked = self.slide(h, feet, velocity * dt, s, true, None);
         let feet = feet + walked;

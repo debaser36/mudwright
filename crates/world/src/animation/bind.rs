@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use mudwright_core::math::{Quat, Vec3};
 use mudwright_render::{Bone, BonePose, Skeleton, bone_globals};
 
 use super::clip::{Clip, ClipSet, Layer};
@@ -60,6 +61,20 @@ struct BoundClip {
     clip: Arc<Clip>,
     /// The bone index and track index of each track the skeleton has the bone of.
     tracks: Vec<(usize, usize)>,
+    /// Whether it is a root-motion clip, whose root movement moves the character instead of
+    /// showing in the pose.
+    root_motion: bool,
+}
+
+/// The angle of a rotation's twist about the vertical axis, in radians, −π to π.
+pub(crate) fn heading(q: Quat) -> f32 {
+    wrap_angle(2.0 * f32::atan2(q.y, q.w))
+}
+
+/// An angle wrapped to −π to π.
+pub(crate) fn wrap_angle(a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (a + PI).rem_euclid(TAU) - PI
 }
 
 /// A clip set bound to a skeleton: its clips' tracks matched to the bones by name, and its
@@ -107,7 +122,13 @@ impl Bound {
                 )));
             }
             let clip = Arc::clone(clip);
-            cues.insert(Arc::clone(cue), BoundClip { clip, tracks });
+            let root_motion = settings.root_motion;
+            let bound = BoundClip {
+                clip,
+                tracks,
+                root_motion,
+            };
+            cues.insert(Arc::clone(cue), bound);
         }
         let mut bound = Self::bind_pose(target);
         bound.root = root;
@@ -156,9 +177,38 @@ impl Bound {
         }
     }
 
+    /// The root movement of a root-motion cue's clip from clip time `from` to `to`: the
+    /// horizontal translation, in the frame its root's heading had at `from` and scaled to the
+    /// skeleton, and the turn about the vertical axis. None for a cue without a root track.
+    pub(crate) fn root_delta(&self, cue: &str, from: f32, to: f32) -> Option<(Vec3, f32)> {
+        let bound = self.cues.get(cue)?;
+        let clip = &bound.clip;
+        let track = bound
+            .tracks
+            .iter()
+            .find(|(b, _)| *b == self.root)
+            .and_then(|&(_, t)| clip.tracks.get(t))?;
+        let first = clip.rotation(&track.rotations, 0.0);
+        let heading_at = |time: f32| match (clip.rotation(&track.rotations, time), first) {
+            (Some(r), Some(r0)) => heading(r * r0.inverse()),
+            _ => 0.0,
+        };
+        let (a, b) = (heading_at(from), heading_at(to));
+        let moved = match (
+            clip.translation(&track.translations, from),
+            clip.translation(&track.translations, to),
+        ) {
+            (Some(p), Some(q)) => Quat::from_rotation_y(-a) * ((q - p) * self.root_scale),
+            _ => Vec3::ZERO,
+        };
+        Some((Vec3::new(moved.x, 0.0, moved.z), wrap_angle(b - a)))
+    }
+
     /// Writes the pose of `cue` at `time` over `out`, which starts as the bind pose; bones the
     /// clip doesn't animate keep what `out` holds. With `first`, samples the clip's first
-    /// sample instead, the reference of an additive layer. False if the set has no such cue.
+    /// sample instead, the reference of an additive layer. False if the set has no such cue. A
+    /// root-motion clip's root keeps its first sample's horizontal position and heading, since
+    /// that movement moves the character instead (ENG-ANIM, Root motion).
     pub(crate) fn sample(&self, cue: &str, time: f32, first: bool, out: &mut [BonePose]) -> bool {
         let Some(bound) = self.cues.get(cue) else {
             return false;
@@ -169,12 +219,22 @@ impl Bound {
             let (Some(track), Some(pose)) = (clip.tracks.get(t), out.get_mut(bone)) else {
                 continue;
             };
+            let stripped = bound.root_motion && bone == self.root;
             if let Some(r) = clip.rotation(&track.rotations, time) {
-                pose.rotation = r;
+                pose.rotation = match clip.rotation(&track.rotations, 0.0) {
+                    Some(r0) if stripped => {
+                        (Quat::from_rotation_y(-heading(r * r0.inverse())) * r).normalize()
+                    }
+                    _ => r,
+                };
             }
             if bone == self.root
                 && let Some(p) = clip.translation(&track.translations, time)
             {
+                let p = match clip.translation(&track.translations, 0.0) {
+                    Some(p0) if stripped => Vec3::new(p0.x, p.y, p0.z),
+                    _ => p,
+                };
                 pose.translation = p * self.root_scale;
             }
         }

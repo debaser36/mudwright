@@ -133,7 +133,7 @@ Unloading happens in step 2 of the frame sequence (ENG-ARCH, Frame sequence). A 
 
 An owning handle counts on clone and drop, and counts only on the main thread, so jobs hold no owning handles and the count needs no atomics. A component may contain one: it stays plain data in that it has no behavior of its own, and despawning drops it. Render, audio, physics, and the UI toolkit don't depend on the ECS, so the world layer holds the owning handles and passes plain handles through their APIs. Saves store logical paths, never handles.
 
-The assets crate tracks memory per asset kind for the diagnostics view. The rendering spec keeps a GPU resource alive until the frames in flight that use it have finished.
+The assets crate tracks memory per asset kind for the diagnostics view: for each kind, the RAM its data holds now and the most it held at once. A part counts from the reads of its blocks, through its load function, whose value takes the place of its bytes, until it is unloaded; a loaded value counts as its part's bytes. A subsystem whose value hands data over to others sets what the value keeps, and whatever holds data built from an asset, such as the terrain's physics height field (ENG-TER, Cooked form and memory), counts it against the asset's kind. Workers count too, so the peak includes what a job holds while it runs. The rendering spec keeps a GPU resource alive until the frames in flight that use it have finished.
 
 ### Asset parts
 
@@ -159,7 +159,7 @@ A wish list has at most 8 reads submitted and not yet finished.
 Loading an asset runs through these stages. Only applying results touches the main thread.
 
 1. **Read, verify, and decompress**: one job per stored block reads it, checks its checksum, and decompresses it.
-2. **Load function**: when the last block of an asset's base part, or of a detail part, is applied in step 2, its apply function submits the load-function job, or the several jobs a long load function is split into.
+2. **Load function**: when the last block of an asset's base part, or of a detail part, is applied in step 2, its apply function submits the load-function job, or the several jobs a long load function is split into. The job gets the part as its decompressed blocks, not joined, so a load function can read them in order and drop each once read instead of holding the part twice.
 3. **Apply**: step 2 of the frame sequence makes the result available, and the asset becomes ready.
 
 A job can't submit another (ENG-CORE, Worker pool), so every hop from one stage to the next goes through one step 2: an asset needs at least two frames from its first read to being ready, and a load function split into several sequential jobs adds one frame per job.

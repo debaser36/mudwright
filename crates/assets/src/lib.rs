@@ -7,6 +7,7 @@ pub mod cooker;
 pub mod identity;
 pub mod kinds;
 pub mod loader;
+pub mod memory;
 pub mod package;
 pub mod rules;
 
@@ -16,12 +17,14 @@ pub use identity::{
     check_sources, normalize_name, sub_asset_names,
 };
 pub use kinds::{
-    AddsTo, AssetKind, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, LoadFn, Setting,
+    AddsTo, AssetKind, Blocks, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, LoadFn,
+    Setting,
 };
 pub use loader::{
     AssetState, Assets, LIST_READS, LoadGroup, OwningHandle, Priority, Value, WishListId, step2,
     step2_sliced,
 };
+pub use memory::{Charge, KindMemory};
 pub use package::{
     Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError, PackageStack, Part,
     RequiredPackageError, ShippedPackage, open_shipped, write_package,

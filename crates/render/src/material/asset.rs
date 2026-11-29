@@ -191,6 +191,7 @@ impl MaterialAsset {
 pub fn material_kind() -> AssetKind {
     let cook: CookFn = Box::new(|_, _| Err("materials cook only inside glTF files".into()));
     let load: LoadFn = Arc::new(|_, bytes| {
+        let bytes = bytes.into_vec();
         let value: Arc<dyn std::any::Any + Send + Sync> = Arc::new(MaterialAsset::decode(&bytes)?);
         Ok(value)
     });

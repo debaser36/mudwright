@@ -196,12 +196,16 @@ impl Assets {
         slot.cooked = Some(cooked.clone());
         let generation = slot.generation;
         let priority = slot.priority;
+        let memory = self.kind_memory(Some(cooked.kind));
         self.outbox.push(Next {
             id,
             generation,
             stage: Stage::Load {
                 part: 0,
-                bytes: PartBytes::new(cooked.parts.first().cloned().unwrap_or_default()),
+                bytes: PartBytes::counted(
+                    cooked.parts.first().cloned().unwrap_or_default(),
+                    &memory,
+                ),
                 list: None,
                 reload: false,
             },
@@ -323,18 +327,20 @@ impl Assets {
             let Some(slot) = self.slots.get_mut(&id) else {
                 continue;
             };
-            let loaded = matches!(slot.base, Part::Loaded(_));
+            let loaded = matches!(slot.base, Part::Loaded(..));
             if reload && loaded {
                 let cooked = self.dev.as_ref().and_then(|d| d.results.get(&id)).cloned();
                 if let Some(cooked) = cooked {
                     slot.cooked = Some(cooked.clone());
+                    let memory = self.memory.get(&cooked.kind).cloned().unwrap_or_default();
                     self.outbox.push(Next {
                         id,
                         generation: slot.generation,
                         stage: Stage::Load {
                             part: 0,
-                            bytes: PartBytes::new(
+                            bytes: PartBytes::counted(
                                 cooked.parts.first().cloned().unwrap_or_default(),
+                                &memory,
                             ),
                             list: None,
                             reload: true,

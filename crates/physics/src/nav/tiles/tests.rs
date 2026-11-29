@@ -396,7 +396,9 @@ fn slow_kinds() -> mudwright_assets::KindRegistry {
                 warnings: Vec::new(),
             })
         }),
-        load: Some(Arc::new(|_, bytes: Vec<u8>| Ok(Arc::new(bytes) as Value))),
+        load: Some(Arc::new(|_, bytes: mudwright_assets::Blocks| {
+            Ok(Arc::new(bytes.into_vec()) as Value)
+        })),
         placeholder: true,
         adds_to: None,
     });

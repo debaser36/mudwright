@@ -508,7 +508,18 @@ impl Terrain {
 
     /// Reads cooked bytes. Fails, without panicking, on bytes that aren't a cooked terrain.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let mut r = Reader { bytes, at: 0 };
+        Self::from_blocks([bytes.to_vec()])
+    }
+
+    /// Reads cooked bytes from the blocks they were stored in, in order, dropping each block
+    /// once read, so the terrain's buffers fill without a whole copy of the bytes (ENG-TER,
+    /// Cooked form and memory). Fails as [`Self::from_bytes`] does.
+    pub fn from_blocks(blocks: impl IntoIterator<Item = Vec<u8>>) -> Result<Self, String> {
+        let mut r = Reader {
+            blocks: blocks.into_iter(),
+            block: Vec::new(),
+            at: 0,
+        };
         if r.take(4)? != MAGIC {
             return Err("not a cooked terrain".into());
         }
@@ -569,22 +580,16 @@ impl Terrain {
         let has_color_map = r.flag()?;
         let color_map = r.text()?;
         let (w, d) = (width as usize, depth as usize);
-        let heights = r
-            .take(w * d * 2)?
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
+        let heights = r.elements(w * d, u16::from_le_bytes)?;
         let holes = if has_holes {
-            r.take(((w - 1) * (d - 1)).div_ceil(8))?.to_vec()
+            r.take(((w - 1) * (d - 1)).div_ceil(8))?
         } else {
             Vec::new()
         };
         let quadtree = Quadtree::read(
             width - 1,
             depth - 1,
-            r.take(Quadtree::byte_len(width - 1, depth - 1))?,
+            &r.take(Quadtree::byte_len(width - 1, depth - 1))?,
         )?;
         let mut grid = Grid {
             heights,
@@ -609,13 +614,7 @@ impl Terrain {
         if has_weights {
             let (nx, nz) = terrain.weight_points();
             let n = nx as usize * nz as usize;
-            grid.weights = r
-                .take(n * 5)?
-                .as_chunks::<5>()
-                .0
-                .iter()
-                .map(|c| WeightPoint(*c))
-                .collect();
+            grid.weights = r.elements(n, WeightPoint)?;
             terrain.strongest = r.take(n)?.into();
             let layers = layer_count as u8;
             if terrain.strongest.iter().any(|&l| l >= layers)
@@ -628,10 +627,19 @@ impl Terrain {
             }
         }
         terrain.grid = grid.into();
-        if r.at != bytes.len() {
+        if !r.at_end() {
             return Err("bytes left after the terrain".into());
         }
         Ok(terrain)
+    }
+
+    /// The RAM the terrain holds: its grid until it is released, the quadtree's bounds, and
+    /// the strongest-layer map (ENG-TER, Cooked form and memory).
+    pub fn memory(&self) -> usize {
+        let grid = self.grid().map_or(0, |g| {
+            g.heights.len() * 2 + g.holes.len() + g.weights.len() * size_of::<WeightPoint>()
+        });
+        grid + Quadtree::byte_len(self.cells_x(), self.cells_z()) + self.strongest.len()
     }
 }
 
@@ -640,17 +648,75 @@ fn put_text(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(&text.as_bytes()[..text.len().min(usize::from(u16::MAX))]);
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
+/// Reads cooked bytes from blocks in order; a block is dropped once it is read.
+struct Reader<I> {
+    blocks: I,
+    block: Vec<u8>,
     at: usize,
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
-        let end = self.at.checked_add(n).filter(|&e| e <= self.bytes.len());
-        let end = end.ok_or("the cooked terrain is cut short")?;
-        let out = &self.bytes[self.at..end];
-        self.at = end;
+const CUT_SHORT: &str = "the cooked terrain is cut short";
+
+impl<I: Iterator<Item = Vec<u8>>> Reader<I> {
+    /// Moves on to the next block that has bytes left once the current one is read; false
+    /// once every block is.
+    fn advance(&mut self) -> bool {
+        while self.at == self.block.len() {
+            match self.blocks.next() {
+                Some(block) => (self.block, self.at) = (block, 0),
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// Whether every byte is read.
+    fn at_end(&mut self) -> bool {
+        !self.advance()
+    }
+
+    /// Fills `out` with the next bytes, across blocks.
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), String> {
+        let mut done = 0;
+        while done < out.len() {
+            if !self.advance() {
+                return Err(CUT_SHORT.into());
+            }
+            let n = (out.len() - done).min(self.block.len() - self.at);
+            out[done..done + n].copy_from_slice(&self.block[self.at..self.at + n]);
+            (self.at, done) = (self.at + n, done + n);
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, n: usize) -> Result<Vec<u8>, String> {
+        let mut out = vec![0; n];
+        self.fill(&mut out)?;
+        Ok(out)
+    }
+
+    /// The next `count` elements of `N` bytes each, as `f` makes them: whole runs of a block
+    /// at a time, and an element split between two blocks on its own.
+    fn elements<const N: usize, T>(
+        &mut self,
+        count: usize,
+        f: impl Fn([u8; N]) -> T,
+    ) -> Result<Vec<T>, String> {
+        let mut out = Vec::with_capacity(count);
+        while out.len() < count {
+            if !self.advance() {
+                return Err(CUT_SHORT.into());
+            }
+            let run = ((self.block.len() - self.at) / N).min(count - out.len());
+            let bytes = &self.block[self.at..self.at + run * N];
+            out.extend(bytes.as_chunks::<N>().0.iter().map(|c| f(*c)));
+            self.at += run * N;
+            if out.len() < count && self.block.len() - self.at < N {
+                let mut element = [0; N];
+                self.fill(&mut element)?;
+                out.push(f(element));
+            }
+        }
         Ok(out)
     }
 
@@ -678,6 +744,6 @@ impl<'a> Reader<'a> {
     fn text(&mut self) -> Result<String, String> {
         let b = self.take(2)?;
         let len = usize::from(u16::from_le_bytes([b[0], b[1]]));
-        String::from_utf8(self.take(len)?.to_vec()).map_err(|_| "text isn't UTF-8".to_owned())
+        String::from_utf8(self.take(len)?).map_err(|_| "text isn't UTF-8".to_owned())
     }
 }

@@ -174,7 +174,7 @@ fn the_terrain_kind_cooks_a_source_and_loads_the_terrain() {
         Some(mudwright_render::TEXTURE_KIND)
     );
     let load = kind.load.unwrap();
-    let value = load(0, part.parts[0].clone()).unwrap();
+    let value = load(0, part.parts[0].clone().into()).unwrap();
     let terrain = value.downcast::<Terrain>().unwrap();
     assert_eq!(terrain.cells_x(), 64);
     assert_eq!(terrain.color_map.as_deref(), Some("terrain/vale#color_map"));
@@ -186,7 +186,7 @@ fn the_terrain_kind_cooks_a_source_and_loads_the_terrain() {
     };
     let error = (kind.cook)(&broken, &read).unwrap_err();
     assert!(error.contains("terrain/vale.terrain"), "{error}");
-    assert!(load(0, vec![1, 2, 3]).is_err());
+    assert!(load(0, vec![1, 2, 3].into()).is_err());
 }
 
 // req: ENG-WORLD-013
@@ -458,7 +458,8 @@ fn at_a_crossing_the_old_terrain_leaves_physics_before_the_new_ones_build_and_th
 fn a_maximum_size_terrains_build_logs_expansion_jobs_within_5_ms_and_one_height_field_job() {
     let terrain = Arc::new(mudwright_terrain::testkit::maximum(false));
     let mut pool: WorkerPool<()> = WorkerPool::with_logical_cores(4);
-    let mut build = HeightBuild::start(Arc::clone(&terrain), &mut pool);
+    let memory = KindMemory::default();
+    let mut build = HeightBuild::start(Arc::clone(&terrain), &memory, &mut pool);
     let mut log = Vec::new();
     let built = loop {
         pool.apply_results(&mut (), || true);
@@ -468,8 +469,11 @@ fn a_maximum_size_terrains_build_logs_expansion_jobs_within_5_ms_and_one_height_
         assert!(pool.pending() > 0, "the build waits for nothing");
         pool.wait_for_results(1);
     };
-    let (field, _) = built.unwrap();
+    let (field, _, charge) = built.unwrap();
     assert_eq!(field.origin(), [-4000.0, -4000.0]);
+    // The meter counts the field the matrix became.
+    assert_eq!(charge.bytes(), field.bytes() as u64);
+    assert_eq!(memory.current(), charge.bytes());
     let (last, blocks) = log.split_last().unwrap();
     assert_eq!(last.kind, TerrainJobKind::HeightField);
     assert!(blocks.iter().all(|j| j.kind == TerrainJobKind::Expand));
@@ -541,4 +545,85 @@ fn an_active_maximum_size_terrain_adds_at_most_355_mb_of_ram_once_physics_and_re
         "the active terrain adds {} MB of RAM",
         added / 1_000_000
     );
+}
+
+const MB: u64 = 1_000_000;
+
+/// Asserts that the terrain kind's count is within 2 % of the RAM the process gained, which
+/// the counting allocator measures.
+fn counts_what_is_allocated(counted: u64, before: usize, what: &str) {
+    let added = mudwright_platform::allocated().saturating_sub(before) as u64;
+    assert!(
+        counted.abs_diff(added) <= counted / 50,
+        "{what}: the terrain kind counts {} MB, the process gained {} MB",
+        counted / MB,
+        added / MB
+    );
+}
+
+// req: ENG-TER-033
+#[test]
+fn maximum_size_terrains_peak_at_600_mb_while_loading_and_640_mb_through_a_prefetch_and_crossing() {
+    // Both regions' terrains are the memory table's grid, 8,001 × 8,001 samples with weights
+    // at half resolution, read from the fixture's package as a game reads them.
+    let bytes = mudwright_terrain::testkit::maximum(true).to_bytes();
+    let terrain = |name: &str| CookedAsset {
+        parts: vec![bytes.clone()],
+        ..cooked(name, TERRAIN_KIND)
+    };
+    let assets = vec![terrain("terrain/vale"), terrain("terrain/cave")];
+    drop(bytes);
+    let mut f = Fixture::with_assets(CONTENT, assets);
+    f.world
+        .insert_resource(Physics::new(PhysicsWorld::new(Layers::new(), 1.0 / 60.0)));
+    // Memory tracking per asset kind (ENG-ASSET, Lifetime and memory). The counting allocator
+    // counts the process's RAM, and nextest runs each test in a process of its own.
+    let memory = f.assets.memory(KindId::of(TERRAIN_KIND)).unwrap().clone();
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    let before = mudwright_platform::allocated();
+
+    // Loading in the vale, until physics holds the height field and the asset its grid no more.
+    hold(&mut f, &mut r, 300.0);
+    assert_eq!(r.streaming().terrain_stage(), Some(TerrainStage::Loaded));
+    let loading = memory.peak();
+    assert!(loading <= 600 * MB, "loading peaks at {} MB", loading / MB);
+    // The peak is the build's: the grid, which waits for physics' height field, next to the
+    // matrix that becomes it.
+    assert!(loading >= 500 * MB, "the build isn't counted: {loading} B");
+    counts_what_is_allocated(memory.current(), before, "the active terrain");
+
+    // From the start of the cave's prefetch through the end of the Hold after crossing to it,
+    // sampled every frame; the peak covers what happens between the samples.
+    memory.reset_peak();
+    let mut samples = Vec::new();
+    for _ in 0..3 {
+        frame(&mut f, &mut r, 460.0);
+        samples.push(memory.current());
+    }
+    assert!(f.assets.is_loaded(AssetId::of("terrain/cave")));
+    // The prefetched terrain holds only its cooked data.
+    counts_what_is_allocated(
+        memory.current(),
+        before,
+        "the active and the prefetched terrain",
+    );
+    let arrival = cross(&mut f, &mut r);
+    samples.push(memory.current());
+    while !r.streaming().surroundings_loaded() {
+        assert!(samples.len() < 100, "the Hold never ends");
+        frame(&mut f, &mut r, arrival.x);
+        r.streaming_mut().raise_required(&mut f.assets);
+        samples.push(memory.current());
+    }
+    let most = samples.iter().max().copied().unwrap_or_default();
+    assert!(most <= 640 * MB, "a frame holds {} MB", most / MB);
+    assert!(
+        memory.peak() <= 640 * MB,
+        "the prefetch and crossing peak at {} MB",
+        memory.peak() / MB
+    );
+    // The vale's terrain went with the crossing.
+    frame(&mut f, &mut r, arrival.x);
+    assert!(!f.assets.is_loaded(AssetId::of("terrain/vale")));
+    counts_what_is_allocated(memory.current(), before, "the cave's active terrain");
 }

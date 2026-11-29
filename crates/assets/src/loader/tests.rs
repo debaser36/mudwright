@@ -41,7 +41,7 @@ fn kinds(loads: Arc<AtomicUsize>) -> KindRegistry {
             cook: Box::new(|_, _| Ok(CookOutput::default())),
             load: Some(Arc::new(move |_, bytes| {
                 loads.fetch_add(1, Ordering::Relaxed);
-                Ok(Arc::new(bytes) as Value)
+                Ok(Arc::new(bytes.into_vec()) as Value)
             })),
             placeholder,
             adds_to: None,
@@ -169,6 +169,34 @@ fn a_part_of_several_blocks_reaches_its_load_function_in_one_exact_buffer_and_no
             );
         }
     }
+}
+
+#[test]
+fn each_kinds_meter_counts_its_parts_from_their_reads_until_they_unload() {
+    let bytes = vec![9; 2 * crate::package::BLOCK_SIZE + 5];
+    let mut w = world(&[
+        asset("textures/big", "texture", &bytes, &[]),
+        asset("shapes/box", "collision", &[1; 100], &[]),
+    ]);
+    let texture = w.assets.memory(KindId::of("texture")).unwrap().clone();
+    let collision = w.assets.memory(KindId::of("collision")).unwrap().clone();
+    assert!(w.assets.memory(KindId::of("sound")).is_none());
+    let big = w
+        .assets
+        .request(&World::r("textures/big"), Priority::Urgent);
+    let _box = w.assets.request(&World::r("shapes/box"), Priority::Urgent);
+    w.settle();
+    assert_eq!(texture.current(), bytes.len() as u64);
+    assert_eq!(collision.current(), 100);
+    // The test kind's load function copies the three blocks into one buffer, which holds the
+    // part twice until the blocks are gone.
+    assert_eq!(texture.peak(), 2 * bytes.len() as u64);
+    // A value that handed its data over counts what it keeps.
+    w.assets.set_value_memory(AssetId::of("textures/big"), 10);
+    assert_eq!(texture.current(), 10);
+    drop(big);
+    step2(&mut w.pool, &mut w.assets);
+    assert_eq!((texture.current(), collision.current()), (0, 100));
 }
 
 // req: ENG-ASSET-015

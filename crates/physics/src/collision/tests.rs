@@ -175,7 +175,7 @@ fn cook_collision(file: &File) -> CollisionAsset {
         .unwrap();
     assert_eq!(asset.kind, collision_kind().id());
     assert!(result.assets[0].sub_assets.contains(&asset.id));
-    let value = (collision_kind().load.unwrap())(0, asset.parts[0].clone()).unwrap();
+    let value = (collision_kind().load.unwrap())(0, asset.parts[0].clone().into()).unwrap();
     value.downcast_ref::<CollisionAsset>().unwrap().clone()
 }
 
@@ -610,16 +610,19 @@ fn the_collision_kind_has_no_placeholder_and_a_corrupted_asset_fails_to_load() {
     assert_eq!(CollisionAsset::decode(&bytes), Ok(asset));
     // Every cut fails, and no flipped byte panics.
     for len in 0..bytes.len() {
-        assert!(load(0, bytes[..len].to_vec()).is_err(), "cut at {len}");
+        assert!(
+            load(0, bytes[..len].to_vec().into()).is_err(),
+            "cut at {len}"
+        );
     }
     for at in 0..bytes.len() {
         let mut bad = bytes.clone();
         bad[at] ^= 0xA5;
-        let _ = load(0, bad);
+        let _ = load(0, bad.into());
     }
     let mut huge = bytes.clone();
     huge[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
-    assert!(load(0, huge).is_err());
+    assert!(load(0, huge.into()).is_err());
 }
 
 #[test]

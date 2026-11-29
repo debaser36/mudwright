@@ -104,6 +104,8 @@ pub struct Physics {
     times: PhysicsTimes,
     /// The region terrain's body, with the generation of the terrain it was built from.
     pub(crate) terrain: Option<(u64, BodyId)>,
+    /// The terrain kind's count of the body's height field, which goes with the body.
+    pub(crate) terrain_memory: Option<mudwright_assets::Charge>,
 }
 
 /// An entity's body, and the transform the last sync left on the entity.
@@ -131,6 +133,7 @@ impl Physics {
             links: crate::nav_link::Links::default(),
             times: PhysicsTimes::default(),
             terrain: None,
+            terrain_memory: None,
         }
     }
 

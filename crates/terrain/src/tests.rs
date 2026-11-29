@@ -478,6 +478,31 @@ fn the_cooked_bytes_round_trip_and_bad_bytes_fail_without_panicking() {
     assert!(Terrain::from_bytes(&bad).is_err());
 }
 
+#[test]
+fn the_cooked_bytes_read_from_blocks_of_any_size_and_the_terrain_counts_what_it_holds() {
+    let t = painted(|x, z| ((x + 3 * z) % 16) as usize);
+    let bytes = t.to_bytes();
+    // Odd sizes split heights and weight points between blocks; empty blocks are skipped.
+    for size in [1, 3, 997, 4096, bytes.len()] {
+        let blocks = bytes.chunks(size).flat_map(|c| [c.to_vec(), Vec::new()]);
+        assert_eq!(Terrain::from_blocks(blocks).unwrap(), t, "blocks of {size}");
+    }
+    let cut = bytes[..bytes.len() - 1].chunks(997).map(<[u8]>::to_vec);
+    assert!(Terrain::from_blocks(cut).is_err());
+    let extra = bytes.chunks(997).map(<[u8]>::to_vec).chain([vec![0]]);
+    assert!(Terrain::from_blocks(extra).is_err());
+    // The RAM it holds: its grid, then, once released, the quadtree's bounds and the
+    // strongest-layer map.
+    let grid = t.grid().unwrap();
+    let (nx, nz) = t.weight_points();
+    let kept = t.memory() - grid.heights.len() * 2 - grid.holes.len() - grid.weights.len() * 5;
+    assert_eq!(t.strongest.len(), (nx * nz) as usize);
+    assert!(kept > t.strongest.len(), "the quadtree's bounds");
+    drop(grid);
+    t.release_grid();
+    assert_eq!(t.memory(), kept);
+}
+
 // req: ENG-TER-022
 #[test]
 fn a_released_grid_reads_as_empty_while_a_clones_stays_and_the_strongest_layers_stay_shared() {

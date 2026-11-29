@@ -136,7 +136,7 @@ fn a_mesh_that_fails_to_load_is_drawn_as_the_placeholder_cube() {
     let kind = mesh_kind();
     assert!(kind.placeholder);
     let load = kind.load.unwrap();
-    assert!(load(0, vec![0xde, 0xad, 0xbe, 0xef]).is_err());
+    assert!(load(0, vec![0xde, 0xad, 0xbe, 0xef].into()).is_err());
 
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);

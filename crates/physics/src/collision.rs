@@ -137,7 +137,8 @@ pub fn collision_kind() -> AssetKind {
                 warnings: Vec::new(),
             })
         }),
-        load: Some(Arc::new(|_, bytes| {
+        load: Some(Arc::new(|_, bytes: mudwright_assets::Blocks| {
+            let bytes = bytes.into_vec();
             CollisionAsset::decode(&bytes).map(|a| Arc::new(a) as Arc<dyn Any + Send + Sync>)
         })),
         placeholder: false,

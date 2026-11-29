@@ -500,3 +500,19 @@ fn a_character_buried_by_raised_terrain_rises_onto_it_at_most_2_m_per_s_and_stan
     assert_eq!(state.ground.as_ref().unwrap().owner, Owner::Terrain);
     assert!((feet(&w).y - top).abs() < 0.03, "{} on {top}", feet(&w));
 }
+
+#[test]
+fn the_matrix_and_the_field_report_the_ram_they_hold() {
+    let mut files = Files::default();
+    files.png("t/height", gray16(97, 65, |c, r| (c + r) as u16));
+    let t = cook(&files, "", 1);
+    let matrix = HeightMatrix::new(&t);
+    assert_eq!(matrix.bytes(), 97 * 65 * 4);
+    // A status byte per cell joins the heights.
+    let expected = matrix.field_bytes();
+    assert_eq!(expected, 97 * 65 * 4 + 96 * 64);
+    for block in matrix.blocks() {
+        block.expand(&t, &matrix);
+    }
+    assert_eq!(matrix.finish(&t).unwrap().bytes(), expected);
+}

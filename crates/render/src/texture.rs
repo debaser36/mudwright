@@ -480,6 +480,7 @@ pub fn texture_kind() -> AssetKind {
         })
     });
     let load: LoadFn = Arc::new(|part, bytes| {
+        let bytes = bytes.into_vec();
         let value: Arc<dyn std::any::Any + Send + Sync> = if part == 0 {
             Arc::new(TextureData::decode(&bytes)?)
         } else {

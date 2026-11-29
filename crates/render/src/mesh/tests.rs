@@ -211,7 +211,7 @@ fn cooked(report: &CookReport, name: &str) -> MeshData {
         .find(|r| r.file == Path::new("models").join(name))
         .unwrap();
     let kind = mesh_kind();
-    let value = (kind.load.unwrap())(0, result.assets[0].parts[0].clone()).unwrap();
+    let value = (kind.load.unwrap())(0, result.assets[0].parts[0].clone().into()).unwrap();
     value.downcast_ref::<MeshData>().unwrap().clone()
 }
 

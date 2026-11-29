@@ -8,7 +8,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -16,7 +16,8 @@ use std::time::Instant;
 use mudwright_core::{JobClass, JobHandle, WorkerPool};
 
 use crate::identity::{AssetId, AssetRef};
-use crate::kinds::KindRegistry;
+use crate::kinds::{Blocks, KindRegistry};
+use crate::memory::{Charge, KindMemory};
 use crate::package::{Entry, KindId, PackageStack};
 
 /// A loaded asset's runtime value, as its kind's load function made it.
@@ -81,15 +82,31 @@ pub enum AssetState {
     Failed(String),
 }
 
+/// A part's state; the charges count its bytes against its kind's meter (ENG-ASSET, Lifetime
+/// and memory).
 #[derive(Debug)]
 enum Part {
     Reading {
         blocks: Vec<Option<Vec<u8>>>,
         left: usize,
+        /// The blocks read so far.
+        charge: Option<Charge>,
     },
     Loading,
-    Loaded(Value),
+    /// The value, counted as the part's bytes unless its subsystem set what it keeps.
+    Loaded(Value, Charge),
     Failed(String),
+}
+
+impl Part {
+    /// Blocks to read, none read yet.
+    fn reading(blocks: usize) -> Self {
+        Self::Reading {
+            blocks: vec![None; blocks],
+            left: blocks,
+            charge: None,
+        }
+    }
 }
 
 struct Slot {
@@ -125,22 +142,32 @@ enum Stage {
     Cancel(JobHandle, Box<Stage>),
 }
 
-/// A part's bytes on their way to its load job, which takes them out without copying them.
-/// The stage kept for a resubmission shares the cell, so a load cancelled before it ran still
-/// has its bytes, and one that ran holds none (ENG-ASSET, Lifetime and memory).
+/// A part's blocks on their way to its load job, which takes them out without copying them,
+/// with the charge that counts them. The stage kept for a resubmission shares the cell, so a
+/// load cancelled before it ran still has its bytes, and one that ran holds none (ENG-ASSET,
+/// Lifetime and memory).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct PartBytes(Arc<Mutex<Option<Vec<u8>>>>);
+pub(crate) struct PartBytes(Arc<Mutex<Option<(Blocks, Charge)>>>);
 
 impl PartBytes {
-    pub(crate) fn new(bytes: Vec<u8>) -> Self {
-        Self(Arc::new(Mutex::new(Some(bytes))))
+    pub(crate) fn new(blocks: Blocks, charge: Charge) -> Self {
+        Self(Arc::new(Mutex::new(Some((blocks, charge)))))
     }
 
-    /// The bytes, once; afterwards empty.
-    fn take(&self) -> Vec<u8> {
+    /// One block of `memory`'s kind, counted against it.
+    pub(crate) fn counted(bytes: Vec<u8>, memory: &KindMemory) -> Self {
+        let charge = memory.charge(bytes.len());
+        Self::new(Blocks::counted(vec![bytes], memory.clone()), charge)
+    }
+
+    /// The blocks and their charge, once; afterwards empty.
+    fn take(&self) -> (Blocks, Option<Charge>) {
         // Taking can't leave the cell half changed, so a poisoned lock holds a valid one.
         let mut cell = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        cell.take().unwrap_or_default()
+        match cell.take() {
+            Some((blocks, charge)) => (blocks, Some(charge)),
+            None => (Blocks::default(), None),
+        }
     }
 }
 
@@ -164,7 +191,7 @@ struct BlockRead {
     part: usize,
     index: usize,
     list: Option<usize>,
-    result: Result<Vec<u8>, String>,
+    result: Result<(Vec<u8>, Charge), String>,
     /// Under the detail-delay hook, the time before which a detail block isn't applied.
     due: Option<Instant>,
 }
@@ -180,6 +207,8 @@ struct Next {
 pub struct Assets {
     kinds: Arc<KindRegistry>,
     stack: Arc<PackageStack>,
+    /// The meter of each registered kind.
+    memory: BTreeMap<KindId, KindMemory>,
     slots: crate::identity::IdMap<Slot>,
     dropped: Rc<RefCell<Vec<AssetId>>>,
     outbox: Vec<Next>,
@@ -206,9 +235,14 @@ pub struct Assets {
 impl Assets {
     /// A runtime reading from a package stack.
     pub fn new(kinds: Arc<KindRegistry>, stack: Arc<PackageStack>) -> Self {
+        let memory = kinds
+            .all()
+            .map(|k| (k.id(), KindMemory::default()))
+            .collect();
         Self {
             kinds,
             stack,
+            memory,
             slots: crate::identity::IdMap::default(),
             dropped: Rc::default(),
             outbox: Vec::new(),
@@ -350,10 +384,7 @@ impl Assets {
                 },
             });
         }
-        Part::Reading {
-            blocks: vec![None; p.blocks.len()],
-            left: p.blocks.len(),
-        }
+        Part::reading(p.blocks.len())
     }
 
     /// Raises a load to a higher priority: its queued jobs are cancelled and submitted
@@ -406,7 +437,7 @@ impl Assets {
             return AssetState::Failed(format!("the asset {id} isn't requested"));
         };
         let own = match &slot.base {
-            Part::Loaded(_) => AssetState::Ready,
+            Part::Loaded(..) => AssetState::Ready,
             Part::Failed(_) if slot.placeholder => AssetState::Ready,
             Part::Failed(e) => AssetState::Failed(e.clone()),
             _ => AssetState::Loading,
@@ -442,9 +473,31 @@ impl Assets {
     /// owning subsystem uses the placeholder.
     pub fn value(&self, id: AssetId) -> Option<Value> {
         match &self.slots.get(&id)?.base {
-            Part::Loaded(v) => Some(v.clone()),
+            Part::Loaded(v, _) => Some(v.clone()),
             _ => None,
         }
+    }
+
+    /// The meter of a registered kind: the RAM its blocks being read, parts being loaded, and
+    /// loaded values hold, and what its subsystems count against it (ENG-ASSET, Lifetime and
+    /// memory).
+    pub fn memory(&self, kind: KindId) -> Option<&KindMemory> {
+        self.memory.get(&kind)
+    }
+
+    /// Sets the RAM an asset's loaded base value counts, which is its base part's bytes until
+    /// then: for a value that handed data over to the subsystems that count it themselves.
+    pub fn set_value_memory(&mut self, id: AssetId, bytes: usize) {
+        if let Some(Part::Loaded(_, charge)) = self.slots.get_mut(&id).map(|s| &mut s.base) {
+            charge.set(bytes);
+        }
+    }
+
+    /// The meter of `kind`, or a meter of its own for a kind that isn't registered.
+    pub(crate) fn kind_memory(&self, kind: Option<KindId>) -> KindMemory {
+        kind.and_then(|k| self.memory.get(&k))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Whether an asset is in memory: requested and not unloaded.
@@ -531,7 +584,7 @@ impl Assets {
                 None => return,
             }
         };
-        let bytes = match result {
+        let (bytes, read) = match result {
             Ok(b) => b,
             Err(e) => {
                 if !matches!(state, Part::Failed(_)) {
@@ -540,24 +593,34 @@ impl Assets {
                 return;
             }
         };
-        let Part::Reading { blocks, left } = state else {
+        let Part::Reading {
+            blocks,
+            left,
+            charge,
+        } = state
+        else {
             return;
         };
         blocks[index] = Some(bytes);
+        match charge {
+            Some(c) => c.absorb(read),
+            None => *charge = Some(read),
+        }
         *left -= 1;
         if *left == 0 {
-            let total = blocks.iter().flatten().map(Vec::len).sum();
-            let mut whole = Vec::with_capacity(total);
-            for block in blocks.iter_mut() {
-                whole.extend(block.take().unwrap_or_default());
-            }
+            // The blocks go to the load job as they are: concatenating them here would copy the
+            // part on the main thread and hold it twice.
+            let blocks: Vec<Vec<u8>> = blocks.iter_mut().filter_map(Option::take).collect();
+            let charge = charge.take();
             *state = Part::Loading;
+            let memory = self.kind_memory(self.kind_of(id));
+            let charge = charge.unwrap_or_else(|| memory.charge(0));
             self.outbox.push(Next {
                 id,
                 generation,
                 stage: Stage::Load {
                     part,
-                    bytes: PartBytes::new(whole),
+                    bytes: PartBytes::new(Blocks::counted(blocks, memory), charge),
                     list,
                     reload: false,
                 },
@@ -570,7 +633,7 @@ impl Assets {
         id: AssetId,
         generation: u64,
         part: usize,
-        result: Result<Value, String>,
+        result: Result<(Value, Charge), String>,
     ) {
         if !self
             .slots
@@ -587,15 +650,15 @@ impl Assets {
         let retried = false;
         match result {
             Err(e) => self.fail(id, part, e),
-            Ok(value) => {
+            Ok((value, charge)) => {
                 if let Some(slot) = self.slots.get_mut(&id) {
                     if part == 0 {
-                        slot.base = Part::Loaded(value);
+                        slot.base = Part::Loaded(value, charge);
                         if retried {
                             self.note_reloaded(id);
                         }
                     } else {
-                        slot.details.insert(part, Part::Loaded(value));
+                        slot.details.insert(part, Part::Loaded(value, charge));
                     }
                 }
             }
@@ -604,7 +667,12 @@ impl Assets {
 
     /// A reloaded version finished loading: swap it in, dropping the detail parts, or keep
     /// the previous version and report the error (ENG-ASSET-038).
-    fn reload_done(&mut self, id: AssetId, generation: u64, result: Result<Value, String>) {
+    fn reload_done(
+        &mut self,
+        id: AssetId,
+        generation: u64,
+        result: Result<(Value, Charge), String>,
+    ) {
         let Some(slot) = self
             .slots
             .get_mut(&id)
@@ -613,8 +681,8 @@ impl Assets {
             return;
         };
         match result {
-            Ok(value) => {
-                slot.base = Part::Loaded(value);
+            Ok((value, charge)) => {
+                slot.base = Part::Loaded(value, charge);
                 slot.details.clear();
                 log::info!("reloaded `{}`", slot.name);
                 self.note_reloaded(id);
@@ -721,12 +789,13 @@ impl Assets {
                     };
                     let generation = slot.generation;
                     slot.details.insert(part, Part::Loading);
+                    let memory = self.kind_memory(Some(cooked.kind));
                     self.outbox.push(Next {
                         id,
                         generation,
                         stage: Stage::Load {
                             part,
-                            bytes: PartBytes::new(bytes.clone()),
+                            bytes: PartBytes::counted(bytes.clone(), &memory),
                             list: Some(l),
                             reload: false,
                         },
@@ -740,13 +809,7 @@ impl Assets {
                     continue;
                 };
                 let generation = slot.generation;
-                slot.details.insert(
-                    part,
-                    Part::Reading {
-                        blocks: vec![None; p.blocks.len()],
-                        left: p.blocks.len(),
-                    },
-                );
+                slot.details.insert(part, Part::reading(p.blocks.len()));
                 for index in 0..p.blocks.len() {
                     self.lists[l].in_flight += 1;
                     self.outbox.push(Next {
@@ -784,7 +847,7 @@ impl Assets {
     /// A loaded detail part's value.
     pub fn detail(&self, id: AssetId, part: usize) -> Option<Value> {
         match self.slots.get(&id)?.details.get(&part)? {
-            Part::Loaded(v) => Some(v.clone()),
+            Part::Loaded(v, _) => Some(v.clone()),
             _ => None,
         }
     }
@@ -839,6 +902,7 @@ impl Assets {
                         continue;
                     };
                     let stack = self.stack.clone();
+                    let memory = self.kind_memory(Some(entry.kind));
                     let delay = self.read_delay;
                     let due = (part > 0 && !self.detail_delay.is_zero())
                         .then(|| Instant::now() + self.detail_delay);
@@ -857,9 +921,11 @@ impl Assets {
                                 .and_then(|p| p.blocks.get(index))
                                 .copied()
                                 .ok_or("no such block")?;
-                            p.read_block(&entry, &block).map_err(|e| e.to_string())
+                            let bytes = p.read_block(&entry, &block).map_err(|e| e.to_string())?;
+                            let charge = memory.charge(bytes.len());
+                            Ok((bytes, charge))
                         },
-                        move |result: Result<Vec<u8>, String>, assets: &mut Assets| {
+                        move |result: Result<(Vec<u8>, Charge), String>, assets: &mut Assets| {
                             assets.block_read(BlockRead {
                                 id,
                                 generation,
@@ -878,27 +944,34 @@ impl Assets {
                     reload,
                     ..
                 } => {
-                    let kind = slot
+                    let kind_id = slot
                         .entry
                         .as_ref()
                         .map(|(_, e)| e.kind)
-                        .or(slot.cooked.as_ref().map(|c| c.kind))
+                        .or(slot.cooked.as_ref().map(|c| c.kind));
+                    let kind = kind_id
                         .and_then(|k| self.kinds.by_id(k))
                         .and_then(|k| k.load.clone());
+                    let memory = self.kind_memory(kind_id);
                     let name = slot.name.clone();
                     #[cfg(test)]
                     self.job_log.push((id, "load", class));
                     pool.submit(
                         class,
                         move || {
-                            let bytes = bytes.take();
-                            match kind {
-                                Some(load) => load(part, bytes)
+                            // The value takes the place of the part's bytes, so the charge that
+                            // counted them counts it: a load function that reads the blocks in
+                            // order drops each once its contents are in the value.
+                            let (blocks, charge) = bytes.take();
+                            let charge = charge.unwrap_or_else(|| memory.charge(0));
+                            let value = match kind {
+                                Some(load) => load(part, blocks)
                                     .map_err(|e| format!("the asset `{name}` failed to load: {e}")),
-                                None => Ok(Arc::new(bytes) as Value),
-                            }
+                                None => Ok(Arc::new(blocks.into_vec()) as Value),
+                            };
+                            value.map(|v| (v, charge))
                         },
-                        move |result: Result<Value, String>, assets: &mut Assets| {
+                        move |result: Result<(Value, Charge), String>, assets: &mut Assets| {
                             if reload {
                                 assets.reload_done(id, generation, result);
                             } else {

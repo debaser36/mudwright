@@ -269,7 +269,7 @@ fn draw(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> Vec<[u8; 4]> {
 fn a_failed_texture_or_material_draws_the_checkerboard() {
     let kind = texture_kind();
     assert!(kind.placeholder);
-    assert!((kind.load.unwrap())(0, vec![0xde, 0xad, 0xbe, 0xef]).is_err());
+    assert!((kind.load.unwrap())(0, vec![0xde, 0xad, 0xbe, 0xef].into()).is_err());
 
     let mut gpu = gpu();
     let mut passes = Passes::new(&mut gpu);

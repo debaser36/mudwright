@@ -89,7 +89,7 @@ fn asset<'a>(result: &'a CookResult, name: &str) -> &'a mudwright_assets::Cooked
 fn material(result: &CookResult, name: &str) -> MaterialAsset {
     let a = asset(result, name);
     assert_eq!(a.kind, material_kind().id(), "{name}");
-    let value = (material_kind().load.unwrap())(0, a.parts[0].clone()).unwrap();
+    let value = (material_kind().load.unwrap())(0, a.parts[0].clone().into()).unwrap();
     value.downcast_ref::<MaterialAsset>().unwrap().clone()
 }
 
@@ -187,7 +187,7 @@ fn gltf_materials_cook_to_material_sub_assets_with_their_factors_alpha_modes_and
     // The embedded image is a texture sub-asset, cooked as its first slot's usage, a normal map.
     let image = asset(result, "models/test#gold_normal");
     assert_eq!(image.kind, texture_kind().id());
-    let value = (texture_kind().load.unwrap())(0, image.parts[0].clone()).unwrap();
+    let value = (texture_kind().load.unwrap())(0, image.parts[0].clone().into()).unwrap();
     assert_eq!(
         value.downcast_ref::<TextureData>().unwrap().format,
         TextureFormat::Bc5
@@ -245,7 +245,7 @@ fn a_corrupt_material_fails_to_load_and_its_kind_has_a_placeholder() {
     };
     asset.textures[TextureSlot::Normal as usize] = Some(r("textures/bricks_n"));
     let bytes = asset.encode();
-    let value = load(0, bytes.clone()).unwrap();
+    let value = load(0, bytes.clone().into()).unwrap();
     assert_eq!(value.downcast_ref::<MaterialAsset>(), Some(&asset));
     // Truncated, with garbage after it, with a bad alpha mode, and not a material at all.
     let mut bad_alpha = bytes.clone();
@@ -256,6 +256,6 @@ fn a_corrupt_material_fails_to_load_and_its_kind_has_a_placeholder() {
         bad_alpha,
         vec![0xde, 0xad, 0xbe, 0xef],
     ] {
-        assert!(load(0, corrupt).is_err());
+        assert!(load(0, corrupt.into()).is_err());
     }
 }

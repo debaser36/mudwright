@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mudwright_assets::{AssetRef, Assets, LoadGroup, Priority};
+use mudwright_assets::{AssetRef, Assets, KindId, LoadGroup, Priority};
 use mudwright_content::{Checked, Value, ValueKind};
 use mudwright_core::math::{EulerRot, Quat, Vec3};
 use mudwright_core::serial::EntryRef;
@@ -953,16 +953,21 @@ impl Streaming {
         pool: &mut mudwright_core::WorkerPool<C>,
     ) {
         self.terrain.take_reload(assets);
+        let memory = assets
+            .memory(KindId::of(crate::terrain::TERRAIN_KIND))
+            .cloned()
+            .unwrap_or_default();
         if let Some(failure) = self.terrain.collide(
             &self.table.region,
             self.table.terrain.as_deref(),
             world,
+            &memory,
             pool,
         ) {
             self.load_failures.push(failure);
         }
-        self.terrain.swap(world);
-        self.terrain.finish(world);
+        self.terrain.swap(world, assets);
+        self.terrain.finish(world, assets);
     }
 
     /// Load failures since the last call: required areas whose data or no-placeholder asset

@@ -548,6 +548,7 @@ pub fn mesh_kind() -> AssetKind {
         })
     });
     let load: LoadFn = Arc::new(|_, bytes| {
+        let bytes = bytes.into_vec();
         let mesh: Arc<dyn std::any::Any + Send + Sync> = Arc::new(MeshData::decode(&bytes)?);
         Ok(mesh)
     });

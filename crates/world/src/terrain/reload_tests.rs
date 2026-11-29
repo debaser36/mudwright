@@ -262,12 +262,14 @@ fn a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_ove
         ..RegionTerrain::default()
     };
     // Step 2's terrain work in one frame, timed on the main thread.
-    let step = |slot: &mut RegionTerrain, world: &mut World, pool: &mut WorkerPool<()>| {
+    let mut assets = Assets::new(Arc::default(), Arc::default());
+    let memory = mudwright_assets::KindMemory::default();
+    let mut step = |slot: &mut RegionTerrain, world: &mut World, pool: &mut WorkerPool<()>| {
         pool.apply_results(&mut (), || true);
         let start = Instant::now();
-        slot.collide("vale", Some("terrain/vale"), world, pool);
-        slot.swap(world);
-        slot.finish(world);
+        slot.collide("vale", Some("terrain/vale"), world, &memory, pool);
+        slot.swap(world, &mut assets);
+        slot.finish(world, &mut assets);
         let time = start.elapsed();
         if pool.pending() > 0 {
             pool.wait_for_results(1);

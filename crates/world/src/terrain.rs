@@ -13,6 +13,10 @@
 //! by the same jobs and render uploads it as the scene's next terrain; then step 2 swaps both
 //! in one frame, and lifts each character that stood on the old ground and is below the new
 //! one onto it (ENG-PHYS, Overlap and push-out).
+//!
+//! The terrain kind's meter counts the asset, then what it keeps once physics and render hold
+//! their copies of its grid, and the height field from its matrix's allocation until physics
+//! lets go of its body (ENG-TER, Cooked form and memory).
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -20,8 +24,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mudwright_assets::{
-    AssetId, AssetKind, AssetRef, AssetState, Assets, CookOutput, CookedPart, KindId, LogicalPath,
-    OwningHandle, Priority,
+    AssetId, AssetKind, AssetRef, AssetState, Assets, Charge, CookOutput, CookedPart, KindId,
+    KindMemory, LogicalPath, OwningHandle, Priority,
 };
 use mudwright_core::WorkerPool;
 use mudwright_ecs::World;
@@ -121,7 +125,7 @@ pub fn terrain_kind() -> AssetKind {
             })
         }),
         load: Some(Arc::new(|_, bytes| {
-            Terrain::from_bytes(&bytes).map(|t| Arc::new(t) as Arc<dyn Any + Send + Sync>)
+            Terrain::from_blocks(bytes).map(|t| Arc::new(t) as Arc<dyn Any + Send + Sync>)
         })),
         placeholder: false,
         adds_to: None,
@@ -165,7 +169,7 @@ struct Held {
 /// The new version of a hot-reloaded terrain, and its height field once built.
 struct Incoming {
     terrain: Arc<Terrain>,
-    field: Option<(TerrainField, LayerMap)>,
+    field: Option<(TerrainField, LayerMap, Charge)>,
 }
 
 /// What render draws of the held terrain: its generation, the version in use, and a hot
@@ -276,14 +280,15 @@ impl RegionTerrain {
     }
 
     /// Step 2's physics work, after [`Self::step`]: takes a body of a terrain no longer held
-    /// out of physics, then builds the held terrain's height field on `pool` and inserts it as
-    /// the terrain's body in the world collision layer. Returns the load failure of a field
-    /// that can't be built.
+    /// out of physics, then builds the held terrain's height field on `pool`, counted against
+    /// `memory`, the terrain kind's meter, and inserts it as the terrain's body in the world
+    /// collision layer. Returns the load failure of a field that can't be built.
     pub(crate) fn collide<C: 'static>(
         &mut self,
         region: &str,
         path: Option<&str>,
         world: &mut World,
+        memory: &KindMemory,
         pool: &mut WorkerPool<C>,
     ) -> Option<String> {
         let mut physics = world.try_resource_mut::<Physics>()?;
@@ -293,6 +298,7 @@ impl RegionTerrain {
         {
             physics.world.remove_body(body);
             physics.terrain = None;
+            physics.terrain_memory = None;
         }
         // What to build: the held terrain's field, then a hot reload's new version's.
         let h = self.held.as_mut();
@@ -315,7 +321,7 @@ impl RegionTerrain {
         let h = self.held.as_mut()?;
         if self.build.is_none() {
             self.log.clear();
-            self.build = Some((h.generation, HeightBuild::start(target, pool)));
+            self.build = Some((h.generation, HeightBuild::start(target, memory, pool)));
         }
         let (_, build) = self.build.as_mut()?;
         let built = build.poll(pool, &mut self.log)?;
@@ -333,15 +339,16 @@ impl RegionTerrain {
             }
             return None;
         }
-        let inserted = built.and_then(|(field, layers)| {
+        let inserted = built.and_then(|(field, layers, charge)| {
             physics
                 .world
                 .add_terrain(field.clone(), Arc::new(layers), Layer::WORLD)
-                .map(|body| (body, field))
+                .map(|body| (body, field, charge))
         });
         match inserted {
-            Ok((body, field)) => {
+            Ok((body, field, charge)) => {
                 physics.terrain = Some((h.generation, body));
+                physics.terrain_memory = Some(charge);
                 h.field = Some(field);
                 None
             }
@@ -359,8 +366,8 @@ impl RegionTerrain {
     /// Step 2's last terrain work, after [`Self::collide`]: a terrain being built becomes
     /// loaded once physics holds its field, with physics, and render has uploaded it, with a
     /// renderer drawing the scene. Then both hold their copies of its grid, which the asset
-    /// releases (ENG-TER, Cooked form and memory).
-    pub(crate) fn finish(&mut self, world: &World) {
+    /// releases (ENG-TER, Cooked form and memory), and the asset counts what it keeps.
+    pub(crate) fn finish(&mut self, world: &World, assets: &mut Assets) {
         let Some(h) = self
             .held
             .as_mut()
@@ -373,6 +380,7 @@ impl RegionTerrain {
             h.stage = TerrainStage::Loaded;
             if let Some(t) = &h.terrain {
                 t.release_grid();
+                assets.set_value_memory(h.id, t.memory());
             }
         }
     }
@@ -403,7 +411,7 @@ impl RegionTerrain {
     /// scene, it replaces the version in use in physics and, through the models, in the scene,
     /// in the same frame, and its grid is released as the first version's was. Each character
     /// that stood on the old ground and is below the new one is lifted onto it.
-    pub(crate) fn swap(&mut self, world: &mut World) {
+    pub(crate) fn swap(&mut self, world: &mut World, assets: &mut Assets) {
         let Some(h) = self
             .held
             .as_mut()
@@ -424,7 +432,8 @@ impl RegionTerrain {
         };
         h.terrain = Some(Arc::clone(&incoming.terrain));
         incoming.terrain.release_grid();
-        let (Some(mut p), Some((field, layers))) =
+        assets.set_value_memory(h.id, incoming.terrain.memory());
+        let (Some(mut p), Some((field, layers, charge))) =
             (world.try_resource_mut::<Physics>(), incoming.field)
         else {
             return;
@@ -442,6 +451,7 @@ impl RegionTerrain {
                 if let Some((_, previous)) = p.terrain.replace((h.generation, body)) {
                     p.world.remove_body(previous);
                 }
+                p.terrain_memory = Some(charge);
                 h.field = Some(field);
                 for (character, height) in lifts {
                     p.world.lift_character(character, height);

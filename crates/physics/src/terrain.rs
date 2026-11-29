@@ -49,6 +49,18 @@ impl HeightMatrix {
         }
     }
 
+    /// The RAM the matrix holds.
+    pub fn bytes(&self) -> usize {
+        self.rows * self.columns * size_of::<f32>()
+    }
+
+    /// The RAM the field holds once [`Self::finish`] makes it from the matrix: the matrix and
+    /// a status per cell.
+    pub fn field_bytes(&self) -> usize {
+        let cells = self.rows.saturating_sub(1) * self.columns.saturating_sub(1);
+        self.bytes() + cells * size_of::<HeightFieldCellStatus>()
+    }
+
     /// The expansion jobs, which together cover the matrix once; run them in any order, on any
     /// threads, with the same `terrain`.
     pub fn blocks(&self) -> Vec<HeightBlock> {
@@ -160,6 +172,13 @@ pub struct TerrainField {
 }
 
 impl TerrainField {
+    /// The RAM the field holds: its heights and its cells' statuses.
+    pub fn bytes(&self) -> usize {
+        self.shape.as_heightfield().map_or(0, |f| {
+            size_of_val(f.heights().data()) + size_of_val(f.cells_statuses().data())
+        })
+    }
+
     /// The region-space X and Z of the field's sample (0, 0).
     pub fn origin(&self) -> [f32; 2] {
         self.origin

@@ -139,7 +139,7 @@ fn load(
     bytes: &[u8],
 ) -> Result<std::sync::Arc<dyn std::any::Any + Send + Sync>, String> {
     let kind = texture_kind();
-    (kind.load.unwrap())(part, bytes.to_vec())
+    (kind.load.unwrap())(part, bytes.to_vec().into())
 }
 
 #[test]

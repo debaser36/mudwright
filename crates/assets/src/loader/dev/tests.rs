@@ -70,7 +70,8 @@ fn kinds() -> Arc<KindRegistry> {
                 warnings: Vec::new(),
             })
         }),
-        load: Some(Arc::new(|_, bytes: Vec<u8>| {
+        load: Some(Arc::new(|_, bytes: crate::Blocks| {
+            let bytes = bytes.into_vec();
             if bytes.starts_with(b"BAD") {
                 Err("the texture is truncated".to_owned())
             } else {

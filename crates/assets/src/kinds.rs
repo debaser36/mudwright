@@ -1,10 +1,11 @@
 //! Asset kinds: what each registers for the cooker (ENG-ASSET, Asset kinds). The load,
 //! placeholder, and swap functions join with background loading.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 use crate::identity::AssetRef;
+use crate::memory::KindMemory;
 use crate::package::KindId;
 
 /// An import setting's value: the TOML value the rules file gives.
@@ -59,10 +60,73 @@ pub type CookFn = Box<
 /// A load function: turns a part's cooked bytes into the kind's runtime value. Part 0 is
 /// the base part; detail parts follow.
 pub type LoadFn = std::sync::Arc<
-    dyn Fn(usize, Vec<u8>) -> Result<std::sync::Arc<dyn std::any::Any + Send + Sync>, String>
+    dyn Fn(usize, Blocks) -> Result<std::sync::Arc<dyn std::any::Any + Send + Sync>, String>
         + Send
         + Sync,
 >;
+
+/// A part's cooked bytes as the blocks they were stored in, each decompressed on its own
+/// (ENG-ASSET, Background loading). Iterating takes the blocks in order, so a load function
+/// that builds large buffers drops each block once read and adds no full-size copy; one that
+/// wants the bytes whole calls [`Blocks::into_vec`].
+#[derive(Debug, Default)]
+pub struct Blocks {
+    blocks: VecDeque<Vec<u8>>,
+    /// The meter of the kind that loads them, which counts a whole copy while it is made.
+    memory: Option<KindMemory>,
+}
+
+impl Blocks {
+    /// Blocks counted against `memory` while [`Self::into_vec`] copies them.
+    pub(crate) fn counted(blocks: Vec<Vec<u8>>, memory: KindMemory) -> Self {
+        Self {
+            blocks: blocks.into(),
+            memory: Some(memory),
+        }
+    }
+
+    /// The bytes of the blocks left.
+    pub fn len(&self) -> usize {
+        self.blocks.iter().map(Vec::len).sum()
+    }
+
+    /// Whether no bytes are left.
+    pub fn is_empty(&self) -> bool {
+        self.blocks.iter().all(Vec::is_empty)
+    }
+
+    /// The bytes whole: one block as it is, several copied into one buffer, which the kind's
+    /// meter counts until the blocks are gone.
+    pub fn into_vec(mut self) -> Vec<u8> {
+        if self.blocks.len() <= 1 {
+            return self.blocks.pop_front().unwrap_or_default();
+        }
+        let total = self.len();
+        let _copy = self.memory.as_ref().map(|m| m.charge(total));
+        let mut whole = Vec::with_capacity(total);
+        for block in self.blocks.drain(..) {
+            whole.extend_from_slice(&block);
+        }
+        whole
+    }
+}
+
+impl From<Vec<u8>> for Blocks {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            blocks: VecDeque::from([bytes]),
+            memory: None,
+        }
+    }
+}
+
+impl Iterator for Blocks {
+    type Item = Vec<u8>;
+
+    fn next(&mut self) -> Option<Vec<u8>> {
+        self.blocks.pop_front()
+    }
+}
 
 /// A registered asset kind.
 pub struct AssetKind {
@@ -152,6 +216,11 @@ impl KindRegistry {
             }
         }
         self.kinds.push(kind);
+    }
+
+    /// Every registered kind, in registration order.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &AssetKind> {
+        self.kinds.iter()
     }
 
     /// The kinds that add a sub-asset to files with this extension, in registration order.

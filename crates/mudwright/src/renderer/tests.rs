@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use mudwright_render::{GpuOptions, OutputFrame, Presented};
@@ -135,4 +135,76 @@ fn a_world_frame_estimates_the_wanted_levels_of_what_it_draws() {
     assert_eq!(wants.len(), 1, "the instance estimates once in four frames");
     assert_eq!(wants[0].texture, texture);
     assert_eq!(r.gpu.validation_errors(), 0);
+}
+
+/// A terrain of the maximum size, 8,001 × 8,001 samples, with a hole mask and weights at half
+/// resolution: 216 MB of GPU data.
+fn maximum_terrain() -> mudwright_terrain::Terrain {
+    use mudwright_terrain::{WeightPoint, WeightResolution};
+    let mut t = mudwright_terrain::Terrain {
+        width: 8001,
+        depth: 8001,
+        spacing: 1.0,
+        origin: [-4000.0, -4000.0],
+        height_range: (-500.0, 500.0),
+        heights: (0..8001usize * 8001).map(|i| (i % 65_536) as u16).collect(),
+        holes: Vec::new(),
+        quadtree: mudwright_terrain::Quadtree::default(),
+        weight_resolution: WeightResolution::Half,
+        weights: Vec::new(),
+        strongest: Vec::new(),
+        layers: Vec::new(),
+        far_shading_distance: 150.0,
+        cover_distance: 60.0,
+    };
+    let cells = (t.cells_x() * t.cells_z()) as usize;
+    t.holes = (0..cells.div_ceil(8))
+        .map(|i| (i % 251 == 0) as u8)
+        .collect();
+    let (px, pz) = t.weight_points();
+    t.weights = vec![WeightPoint::new([0, 1, 2, 3], [100, 80, 50]); (px * pz) as usize];
+    t
+}
+
+// req: ENG-TER-031
+#[test]
+#[ignore = "device: GPU"]
+fn a_maximum_size_terrain_loading_in_hold_uploads_at_most_64_mb_per_frame() {
+    use mudwright_render::{TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER};
+    let (mut r, _presented) = renderer();
+    let settings = GraphicsSettings::default();
+    let mut scene = Scene::new();
+    let terrain = Arc::new(maximum_terrain());
+    // As Hold's frames draw: its fade beneath the screens, and no world.
+    let hold = FrameView::Screens { fade: true };
+    let upload = |r: &mut Renderer, scene: &mut Scene, cap: u64| {
+        scene.terrain_upload_cap = cap;
+        let mut log = Vec::new();
+        while !scene.terrain_uploaded(scene.terrain.as_ref().unwrap()) {
+            assert!(log.len() < 100, "the upload never ends: {log:?}");
+            assert!(r.frame(hold, scene, &settings, OUTPUT, far()));
+            log.push(r.passes.terrain_upload_bytes());
+        }
+        assert!(scene.rendered);
+        log
+    };
+    scene.terrain = Some(Arc::clone(&terrain));
+    let log = upload(&mut r, &mut scene, TERRAIN_UPLOAD_CAP_LOADING);
+    // The heights, hole mask, and weights: about 4 frames at the cap.
+    let total = 8001 * 8001 * 2 + 250 * 4 * 8000 + 4001 * 4001 * 5;
+    assert_eq!(log.iter().sum::<u64>(), total);
+    assert!(log.iter().all(|&b| b <= 64_000_000), "{log:?}");
+    assert_eq!(log.len(), 4, "{log:?}");
+
+    // In the other states, as a hot reload uploads: at most 4 MB per frame, about 55 frames.
+    scene.terrain = None;
+    drop(terrain);
+    assert!(r.frame(hold, &mut scene, &settings, OUTPUT, far()));
+    scene.terrain = Some(Arc::new(maximum_terrain()));
+    let log = upload(&mut r, &mut scene, TERRAIN_UPLOAD_CAP_OTHER);
+    assert_eq!(log.iter().sum::<u64>(), total);
+    assert!(log.iter().all(|&b| b <= 4_000_000), "{log:?}");
+    assert!((55..=56).contains(&log.len()), "{} frames", log.len());
+    assert_eq!(r.gpu.validation_errors(), 0);
+    assert_eq!(r.gpu.failure(), None);
 }

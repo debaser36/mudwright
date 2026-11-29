@@ -1082,6 +1082,42 @@ fn hold_after_a_crossing_lasts_until_the_terrain_is_loaded() {
     );
 }
 
+// req: ENG-TER-031
+#[test]
+fn terrain_uploads_are_capped_at_64_mb_per_frame_in_loading_and_hold_and_4_mb_in_play() {
+    use mudwright_render::{Scene, TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER};
+    let cap = |h: &Harness| {
+        h.session
+            .borrow()
+            .world
+            .resource::<Scene>()
+            .terrain_upload_cap
+    };
+    let mut h = Harness::new(&terrain_crossing(), 0.0, &[], &[]);
+    h.session.borrow_mut().world.insert_resource(Scene::new());
+    h.session
+        .borrow_mut()
+        .assets
+        .set_read_delay(Duration::from_millis(300));
+    h.runner.request(
+        Request::to(StateId::LOADING, "test")
+            .0
+            .with_payload(crate::states::LoadTarget::NewGame),
+    );
+    h.frame();
+    assert_eq!(h.state(), StateId::LOADING);
+    assert_eq!(cap(&h), TERRAIN_UPLOAD_CAP_LOADING);
+    h.until(StateId::PLAY, 500);
+    assert_eq!(cap(&h), TERRAIN_UPLOAD_CAP_OTHER);
+    let hold = h.session.borrow_mut().cross("home#gate").expect("Hold");
+    h.runner.request(hold);
+    h.frame();
+    assert_eq!(h.state(), StateId::HOLD);
+    assert_eq!(cap(&h), TERRAIN_UPLOAD_CAP_LOADING);
+    h.until(StateId::PLAY, 1000);
+    assert_eq!(cap(&h), TERRAIN_UPLOAD_CAP_OTHER);
+}
+
 // req: ENG-TER-020, ENG-TER-034
 #[test]
 fn a_region_whose_terrain_layer_texture_is_corrupt_enters_play_standing_on_the_terrain() {

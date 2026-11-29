@@ -2,9 +2,12 @@
 //! GPU, the blocks each pass draws, and its draws in the shadow cascades, the prepass, and
 //! opaque shading.
 //!
-//! Render uploads the height grid whole, as a 16-bit integer texture, in the first frame that
-//! draws a terrain, and the hole mask as packed bits in an integer texture, 32 cells along X
-//! per texel, since the GPU has no one-bit format. Each frame, [`Scene::prepare`] walks the
+//! Render uploads the height grid whole, as a 16-bit integer texture, and the hole mask as
+//! packed bits in an integer texture, 32 cells along X per texel, since the GPU has no one-bit
+//! format. The upload runs in chunks, at most the scene's cap per frame, in every frame drawn,
+//! with the world or without it (see `upload`), and the passes draw the terrain once its GPU
+//! data is complete; the scene's report of it tells the world layer when the terrain counts as
+//! loaded (ENG-TER, Uploads). Each frame, [`Scene::prepare`] walks the
 //! quadtree for the main view and for each shadow cascade, which draws terrain one level
 //! coarser (see [`mudwright_terrain::Lod`]), and each pass draws its blocks with one instanced
 //! draw of the shared block mesh. The vertex shader raises and blends each vertex as
@@ -36,7 +39,7 @@ use std::sync::{Arc, Weak};
 
 use mudwright_core::math::{Mat4, Vec4};
 use mudwright_terrain::source::MAX_LAYERS;
-use mudwright_terrain::{Block, Lod, LodView, Terrain, WeightPoint, mesh_indices};
+use mudwright_terrain::{Block, Lod, LodView, Terrain, mesh_indices};
 
 use crate::gpu::{Device, Gpu, GpuBuffer, GpuTexture};
 use crate::maps::MaterialMaps;
@@ -59,6 +62,11 @@ mod gpu_tests;
 mod layer_tests;
 #[cfg(test)]
 mod tests;
+mod upload;
+#[cfg(test)]
+mod upload_tests;
+
+pub use upload::{TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER};
 
 const COMMON: &str = include_str!("shaders/terrain.wgsl");
 const DRAW_SHADER: &str = include_str!("shaders/terrain_draw.wgsl");
@@ -212,7 +220,13 @@ pub(crate) struct TerrainPass {
     indices: GpuBuffer,
     uniform: GpuBuffer,
     blocks: GpuBuffer,
+    /// The scene's terrain, once its GPU data is complete.
     terrain: Option<GpuTerrain>,
+    /// The scene's terrain while its GPU data is being uploaded.
+    upload: Option<upload::Upload>,
+    /// The frame of the last upload step, and the terrain bytes it wrote.
+    stepped: Option<u64>,
+    uploaded_bytes: u64,
     bind_group: Option<wgpu::BindGroup>,
     /// This frame's layer textures and color map.
     layer_group: Option<wgpu::BindGroup>,
@@ -350,8 +364,7 @@ fn single(
 ) -> (GpuTexture, wgpu::TextureView) {
     let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
     let texture = create_2d(gpu, label, (1, 1), format, usage);
-    let row = u32::try_from(texel.len()).unwrap_or(u32::MAX);
-    write(gpu, &texture, texel, row);
+    upload::write_rows(gpu, &texture, texel, 0, 1);
     let view = texture
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
@@ -575,6 +588,9 @@ impl TerrainPass {
             uniform,
             blocks,
             terrain: None,
+            upload: None,
+            stepped: None,
+            uploaded_bytes: 0,
             bind_group: None,
             layer_group: None,
             main: 0..0,
@@ -582,9 +598,57 @@ impl TerrainPass {
         }
     }
 
-    /// Follows the scene's terrain, uploading a new one whole and releasing the one it
-    /// replaces once the frames in flight are done with it, and writes the frame's blocks and
-    /// binds its layers' textures from `maps`; called in the Uploads pass.
+    /// The frame's upload step (ENG-TER, Uploads): follows the scene's terrain, releasing GPU
+    /// data the scene no longer names once the frames in flight are done with it, and writes
+    /// the next chunks of a terrain being uploaded, at most the scene's cap. Only the first
+    /// call in a frame does anything.
+    pub(crate) fn upload(&mut self, gpu: &mut Gpu, scene: &Scene) {
+        if self.stepped == Some(gpu.frame()) {
+            return;
+        }
+        self.stepped = Some(gpu.frame());
+        self.uploaded_bytes = 0;
+        let wanted = scene.terrain.as_ref();
+        if let Some(old) = self
+            .terrain
+            .take_if(|g| wanted.is_none_or(|t| !std::ptr::eq(Weak::as_ptr(&g.source), &**t)))
+        {
+            release(gpu, old);
+            self.cover.set_terrain(gpu, None);
+        }
+        if let Some(old) = self
+            .upload
+            .take_if(|u| wanted.is_none_or(|t| !Arc::ptr_eq(&u.terrain, t)))
+        {
+            release(gpu, old.gpu);
+        }
+        let Some(t) = wanted.filter(|_| self.terrain.is_none()) else {
+            return;
+        };
+        let upload = self
+            .upload
+            .get_or_insert_with(|| upload::Upload::new(gpu, t));
+        self.uploaded_bytes = upload.step(gpu, scene.terrain_upload_cap);
+        if let Some(done) = self.upload.take_if(|u| u.done()) {
+            self.cover.set_terrain(gpu, Some(&done.terrain));
+            self.terrain = Some(done.gpu);
+        }
+    }
+
+    /// The terrain whose GPU data is complete: what the passes draw.
+    pub(crate) fn uploaded(&self) -> Weak<Terrain> {
+        self.terrain
+            .as_ref()
+            .map_or_else(Weak::new, |g| g.source.clone())
+    }
+
+    /// The terrain bytes the last upload step wrote.
+    pub(crate) fn uploaded_bytes(&self) -> u64 {
+        self.uploaded_bytes
+    }
+
+    /// The frame's upload step, then writes the frame's blocks and binds the terrain's layers'
+    /// textures from `maps`, once its GPU data is complete; called in the Uploads pass.
     pub(crate) fn sync(
         &mut self,
         gpu: &mut Gpu,
@@ -596,20 +660,7 @@ impl TerrainPass {
         self.cascades.clear();
         self.bind_group = None;
         self.layer_group = None;
-        let current = match (&scene.terrain, &self.terrain) {
-            (Some(t), Some(g)) if std::ptr::eq(Weak::as_ptr(&g.source), Arc::as_ptr(t)) => None,
-            (t, _) => Some(t),
-        };
-        if let Some(next) = current {
-            if let Some(old) = self.terrain.take() {
-                gpu.release_texture(old.heights);
-                gpu.release_texture(old.holes);
-                gpu.release_texture(old.weights);
-                gpu.release_texture(old.third);
-            }
-            self.terrain = next.as_ref().map(|t| upload(gpu, t));
-            self.cover.set_terrain(gpu, next.as_deref());
-        }
+        self.upload(gpu, scene);
         let Some(terrain) = &self.terrain else {
             return;
         };
@@ -846,75 +897,35 @@ impl TerrainPass {
     }
 }
 
-/// Uploads a terrain's weight points: the 32-bit texels of their indices and first two
-/// weights, and the 8-bit texels of their third weights; without weight images, one point of
-/// layer 0 alone.
-fn upload_weights(gpu: &mut Gpu, t: &Terrain) -> (GpuTexture, GpuTexture) {
-    let alone = [WeightPoint::new([0; 4], [255, 0, 0])];
-    let (points, size) = if t.weights.is_empty() {
-        (&alone[..], (1, 1))
-    } else {
-        (&t.weights[..], t.weight_points())
-    };
-    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-    let weights = create_2d(
-        gpu,
-        "terrain weights",
-        size,
-        wgpu::TextureFormat::R32Uint,
-        usage,
-    );
-    let third = create_2d(
-        gpu,
-        "terrain third weights",
-        size,
-        wgpu::TextureFormat::R8Uint,
-        usage,
-    );
-    let bytes: Vec<u8> = points.iter().flat_map(|p| &p.0[..4]).copied().collect();
-    write(gpu, &weights, &bytes, size.0 * 4);
-    let bytes: Vec<u8> = points.iter().map(|p| p.0[4]).collect();
-    write(gpu, &third, &bytes, size.0);
-    (weights, third)
-}
-
-/// Uploads a terrain's heights, hole mask, and weights whole, and builds the uniform that
-/// describes it.
-fn upload(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
-    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-    let heights = create_2d(
-        gpu,
+/// Creates a terrain's textures, which its upload fills (see `upload`), and builds the uniform
+/// that describes it.
+fn create(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
+    let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    // Tests read the uploaded data back.
+    if cfg!(test) {
+        usage |= wgpu::TextureUsages::COPY_SRC;
+    }
+    let mut texture = |label, size, format| create_2d(gpu, label, size, format, usage);
+    let heights = texture(
         "terrain heights",
         (t.width, t.depth),
         wgpu::TextureFormat::R16Uint,
-        usage,
     );
-    let bytes: Vec<u8> = t.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
-    write(gpu, &heights, &bytes, t.width * 2);
-
     let (cx, cz) = (t.cells_x(), t.cells_z());
     let has_holes = !t.holes.is_empty();
-    let words = cx.div_ceil(32);
-    let size = if has_holes { (words, cz) } else { (1, 1) };
-    let holes = create_2d(
-        gpu,
-        "terrain holes",
-        size,
-        wgpu::TextureFormat::R32Uint,
-        usage,
-    );
-    let mut packed = vec![0u32; (size.0 * size.1) as usize];
-    if has_holes {
-        for z in 0..cz {
-            for x in 0..cx {
-                if t.is_hole(x, z) {
-                    packed[(z * words + x / 32) as usize] |= 1 << (x % 32);
-                }
-            }
-        }
-    }
-    let bytes: Vec<u8> = packed.iter().flat_map(|w| w.to_le_bytes()).collect();
-    write(gpu, &holes, &bytes, size.0 * 4);
+    let size = if has_holes {
+        (cx.div_ceil(32), cz)
+    } else {
+        (1, 1)
+    };
+    let holes = texture("terrain holes", size, wgpu::TextureFormat::R32Uint);
+    let points = if t.weights.is_empty() {
+        (1, 1)
+    } else {
+        t.weight_points()
+    };
+    let weights = texture("terrain weights", points, wgpu::TextureFormat::R32Uint);
+    let third = texture("terrain third weights", points, wgpu::TextureFormat::R8Uint);
 
     let (lo, hi) = t.height_range;
     let mut uniform = Vec::with_capacity(UNIFORM_BYTES as usize);
@@ -925,11 +936,6 @@ fn upload(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
     );
     let main = Lod::new(t, 0);
     push_u32(&mut uniform, &[main.root(), 0, cx, cz]);
-    let points = if t.weights.is_empty() {
-        (1, 1)
-    } else {
-        t.weight_points()
-    };
     push_u32(&mut uniform, &[u32::from(has_holes), 0, points.0, points.1]);
     for lod in [main, Lod::new(t, 1)] {
         let ranges: Vec<f32> = (0..RANGES).map(|l| lod.range(l)).collect();
@@ -944,7 +950,6 @@ fn upload(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
         .map(|n| t.layers.get(n).map_or(1.0, |l| l.tiling))
         .collect();
     push(&mut uniform, &tiling);
-    let (weights, third) = upload_weights(gpu, t);
     GpuTerrain {
         source: Arc::downgrade(t),
         heights,
@@ -955,17 +960,14 @@ fn upload(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
     }
 }
 
-/// Writes a whole texture's rows of `row` bytes each.
-fn write(gpu: &Gpu, texture: &GpuTexture, bytes: &[u8], row: u32) {
-    let t = &texture.texture;
-    gpu.queue().write_texture(
-        t.as_image_copy(),
-        bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(row),
-            rows_per_image: Some(t.height()),
-        },
-        t.size(),
-    );
+/// Releases a terrain's textures once the frames in flight are done with them.
+fn release(gpu: &mut Gpu, terrain: GpuTerrain) {
+    for t in [
+        terrain.heights,
+        terrain.holes,
+        terrain.weights,
+        terrain.third,
+    ] {
+        gpu.release_texture(t);
+    }
 }

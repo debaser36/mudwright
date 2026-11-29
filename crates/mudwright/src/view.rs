@@ -1,6 +1,8 @@
 //! What a frame draws, decided at the start of render-extract (ENG-ARCH, Frame sequence,
 //! step 5; ENG-LOOP, Hold), and ENG-GOAL's unloaded-area check over the frames submitted.
 
+use mudwright_render::{Scene, TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER};
+
 use crate::session::Session;
 use crate::states::{StateId, States};
 
@@ -28,10 +30,18 @@ impl FrameView {
 
 impl Session {
     /// The start of render-extract: in every state with a world present except Edit, the Hold
-    /// check runs again and gives the surroundings reading its value (ENG-LOOP, Hold). Returns
-    /// what the frame draws; the state doesn't change (ENG-LOOP-053).
+    /// check runs again and gives the surroundings reading its value (ENG-LOOP, Hold), and the
+    /// scene's terrain uploads get the state's cap (ENG-TER, Uploads). Returns what the frame
+    /// draws; the state doesn't change (ENG-LOOP-053).
     pub fn begin_extract(&mut self, states: &mut States, hidden: bool) -> FrameView {
         let state = states.current();
+        if let Some(mut scene) = self.world.try_resource_mut::<Scene>() {
+            scene.terrain_upload_cap = if [StateId::LOADING, StateId::HOLD].contains(&state) {
+                TERRAIN_UPLOAD_CAP_LOADING
+            } else {
+                TERRAIN_UPLOAD_CAP_OTHER
+            };
+        }
         let present = self.regions().is_some();
         let mut missing = false;
         if present && state != StateId::EDIT {

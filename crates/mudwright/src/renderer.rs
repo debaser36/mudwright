@@ -36,8 +36,10 @@ impl Renderer {
     /// Draws a frame of `view` from `scene` at `output`, the window's size in physical pixels,
     /// and hands it to the present thread. A frame that draws the world also estimates the
     /// wanted mip levels of what it shows, which the scene keeps for the texture stream
-    /// ([`Scene::estimate_wants`]). A hidden window, a failed GPU, and a frame past the present
-    /// deadline draw and submit nothing. Returns whether the frame was submitted.
+    /// ([`Scene::estimate_wants`]). Every frame drawn, with the world or without it, uploads
+    /// the next chunks of the scene's terrain, and the scene gets render's report of the
+    /// terrain uploaded (ENG-TER, Uploads). A hidden window, a failed GPU, and a frame past the
+    /// present deadline draw and submit nothing. Returns whether the frame was submitted.
     pub fn frame(
         &mut self,
         view: FrameView,
@@ -46,6 +48,7 @@ impl Renderer {
         output: (u32, u32),
         frame_start: Instant,
     ) -> bool {
+        scene.rendered = true;
         let texture = if view == FrameView::Hidden || self.gpu.failure().is_some() {
             None
         } else {
@@ -70,8 +73,10 @@ impl Renderer {
             for warning in scene.skip_frame() {
                 log::warn!("{warning}");
             }
+            self.passes.upload_terrain(&mut self.gpu, scene);
             self.passes.draw(&mut self.gpu, output, settings, texture);
         }
+        scene.uploaded_terrain = self.passes.uploaded_terrain();
         self.presenter.submit(&self.passes, texture, self.vsync);
         self.submitted += 1;
         true

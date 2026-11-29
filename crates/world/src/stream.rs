@@ -941,7 +941,8 @@ impl Streaming {
     /// Frame step 2's terrain work, after [`Self::step`]: builds the physics height field of
     /// the region's loaded terrain with jobs on `pool` and inserts it, and takes the body of a
     /// terrain no longer held out of physics (ENG-TER, Collision). A field that can't be
-    /// built is a load failure. Without physics there is nothing to do.
+    /// built is a load failure. The terrain is loaded once physics holds its field and, with
+    /// a renderer drawing the scene, render's upload of it is complete (ENG-TER, Uploads).
     pub fn step_terrain<C: 'static>(
         &mut self,
         world: &mut World,
@@ -957,6 +958,7 @@ impl Streaming {
         ) {
             self.load_failures.push(failure);
         }
+        self.terrain.finish(world, assets);
     }
 
     /// Load failures since the last call: required areas whose data or no-placeholder asset
@@ -969,11 +971,14 @@ impl Streaming {
     /// the slice. One entity with its descendants is the smallest unit.
     pub fn step(&mut self, world: &mut World, assets: &Assets, slice: Slice) {
         let collides = world.contains_resource::<crate::physics::Physics>();
+        let rendered = world
+            .try_resource::<mudwright_render::Scene>()
+            .is_some_and(|s| s.rendered);
         if let Some(failure) = self.terrain.step(
             &self.table.region,
             self.table.terrain.as_deref(),
             assets,
-            collides,
+            (collides, rendered),
         ) {
             self.load_failures.push(failure);
         }

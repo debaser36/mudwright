@@ -205,7 +205,9 @@ Heights are stored as 16-bit values in the cooked asset and expanded to 32-bit f
 
 ### Uploads
 
-Render uploads the terrain's GPU data in chunks, with a cap per frame, through its Uploads pass (ENG-REN, Frame and passes):
+Render uploads the terrain's GPU data in chunks, with a cap per frame, in every frame it draws: through its Uploads pass (ENG-REN, Frame and passes) in frames that draw the world, and before the 2D pass in frames that don't, such as those of Loading and Hold, which draw no world geometry (ENG-LOOP, Hold). It draws the terrain once the upload is complete.
+
+The cap per frame:
 
 | State | Cap per frame | A maximum-size terrain takes |
 | --- | --- | --- |

@@ -862,6 +862,11 @@ impl OpaquePass {
         self.terrain.sync(gpu, scene, prepared, &self.maps);
     }
 
+    /// The frame's terrain upload step, in a frame drawn without the world.
+    pub(crate) fn upload_terrain(&mut self, gpu: &mut Gpu, scene: &Scene) {
+        self.terrain.upload(gpu, scene);
+    }
+
     /// Records ground cover's scatter, with the draw distance scale `scale` (ENG-TER, Ground
     /// cover).
     pub(crate) fn record_cover(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, scale: f32) {

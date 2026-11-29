@@ -1,0 +1,174 @@
+//! The terrain's chunked upload (ENG-TER, Uploads): the hole mask's packing, the textures a
+//! capped upload fills, and nothing drawn before they are complete.
+
+use std::sync::Arc;
+
+use mudwright_core::math::Vec3;
+use mudwright_terrain::testkit::shaped;
+use mudwright_terrain::{Terrain, WeightPoint, WeightResolution};
+
+use super::upload::hole_word;
+use super::{GpuTerrain, TERRAIN_UPLOAD_CAP_OTHER};
+use crate::gpu::Gpu;
+use crate::opaque::tests::settings;
+use crate::passes::Passes;
+use crate::scene::Scene;
+use crate::testing::{assert_no_gpu_errors, gpu, read_texels};
+
+const OUTPUT: (u32, u32) = (64, 36);
+
+/// A flat terrain of `samples` × `samples` at 1 m, with a scattered hole mask and varied
+/// weight points at half resolution.
+fn painted(samples: u32) -> Terrain {
+    let mut t = shaped(samples, 1.0, |c, r| (c % 7) as f32 - (r % 5) as f32);
+    let cells = t.cells_x() * t.cells_z();
+    let hole = |i: u32| mudwright_terrain::cover::hash(i).is_multiple_of(5);
+    let mut bits = vec![0u8; cells.div_ceil(8) as usize];
+    for i in (0..cells).filter(|&i| hole(i)) {
+        bits[(i / 8) as usize] |= 1 << (i % 8);
+    }
+    t.holes = bits;
+    t.weight_resolution = WeightResolution::Half;
+    let (px, pz) = t.weight_points();
+    t.weights = (0..px * pz)
+        .map(|i| {
+            let n = (i % 16) as u8;
+            WeightPoint::new([n, 15 - n, 1, 2], [(i % 200) as u8, 30, 25])
+        })
+        .collect();
+    t
+}
+
+/// The bytes the four textures should hold: heights, hole words, weights, third weights.
+fn expected(t: &Terrain) -> [Vec<u8>; 4] {
+    let heights = t.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
+    let words = t.cells_x().div_ceil(32);
+    let mut packed = vec![0u32; (words * t.cells_z()) as usize];
+    for z in 0..t.cells_z() {
+        for x in 0..t.cells_x() {
+            if t.is_hole(x, z) {
+                packed[(z * words + x / 32) as usize] |= 1 << (x % 32);
+            }
+        }
+    }
+    let holes = packed.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let weights = t.weights.iter().flat_map(|p| &p.0[..4]).copied().collect();
+    let third = t.weights.iter().map(|p| p.0[4]).collect();
+    [heights, holes, weights, third]
+}
+
+fn read_back(gpu: &mut Gpu, g: &GpuTerrain) -> [Vec<u8>; 4] {
+    [
+        read_texels(gpu, &g.heights.texture, 2),
+        read_texels(gpu, &g.holes.texture, 4),
+        read_texels(gpu, &g.weights.texture, 4),
+        read_texels(gpu, &g.third.texture, 1),
+    ]
+}
+
+// req: ENG-TER-031
+#[test]
+fn hole_words_pack_32_cells_along_x_from_the_cooked_bits() {
+    // Two words per row of 64 cells.
+    let t = painted(65);
+    let words = t.cells_x().div_ceil(32);
+    for z in 0..t.cells_z() {
+        for k in 0..words {
+            let mut word = 0u32;
+            for x in (32 * k..(32 * k + 32).min(t.cells_x())).filter(|&x| t.is_hole(x, z)) {
+                word |= 1 << (x - 32 * k);
+            }
+            assert_eq!(hole_word(&t, z, k), word, "row {z}, word {k}");
+        }
+    }
+}
+
+// req: ENG-TER-031
+#[test]
+#[ignore = "device: GPU"]
+fn a_capped_upload_fills_the_terrains_textures_in_whole_rows_within_its_cap_per_frame() {
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let terrain = Arc::new(painted(129));
+    let mut scene = Scene::new();
+    scene.terrain = Some(Arc::clone(&terrain));
+    scene.terrain_upload_cap = 3_000;
+    let want = expected(&terrain);
+    let total: usize = want.iter().map(Vec::len).sum();
+    let mut log = Vec::new();
+    while passes.uploaded_terrain().upgrade().is_none() {
+        assert!(log.len() < 100, "the upload never ends");
+        gpu.begin_frame();
+        passes.upload_terrain(&mut gpu, &scene);
+        // A frame's second upload step writes nothing more.
+        let written = passes.terrain_upload_bytes();
+        passes.upload_terrain(&mut gpu, &scene);
+        assert_eq!(passes.terrain_upload_bytes(), written);
+        log.push(written);
+        passes.draw(&mut gpu, OUTPUT, &settings(), 0);
+    }
+    assert!(log.iter().all(|&b| b <= 3_000), "{log:?}");
+    assert_eq!(log.iter().sum::<u64>(), total as u64);
+    let got = read_back(
+        &mut gpu,
+        passes.opaque().terrain().terrain.as_ref().unwrap(),
+    );
+    for (n, (got, want)) in got.iter().zip(&want).enumerate() {
+        assert!(got == want, "texture {n} differs from the cooked data");
+    }
+    // Every frame but the last fills its cap to within a row.
+    let row = u64::from((terrain.width * 2).max(terrain.weight_points().0 * 4));
+    let (_, full) = log.split_last().unwrap();
+    assert!(full.iter().all(|&b| b > 3_000 - row), "{log:?}");
+    assert_no_gpu_errors(&gpu);
+}
+
+/// Draws a frame of the world from 10 m above the origin, looking ahead and down.
+fn draw(gpu: &mut Gpu, passes: &mut Passes, scene: &mut Scene) -> u64 {
+    scene.camera.position = Vec3::new(0.0, 10.0, 0.0);
+    scene.camera.rotation = mudwright_core::math::Quat::from_rotation_x(-0.4);
+    let prepared = scene.prepare(OUTPUT.0 as f32 / OUTPUT.1 as f32, &settings());
+    gpu.begin_frame();
+    passes.draw_world(gpu, scene, &prepared, OUTPUT, &settings(), 0);
+    passes.terrain_upload_bytes()
+}
+
+// req: ENG-TER-031
+#[test]
+#[ignore = "device: GPU"]
+fn in_play_a_terrain_uploads_4_mb_per_frame_and_draws_once_complete() {
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    scene.terrain_upload_cap = TERRAIN_UPLOAD_CAP_OTHER;
+    // 1,601 × 1,601 samples: 5.1 MB of heights, which take two frames.
+    let first = Arc::new(shaped(1601, 1.0, |_, _| 0.0));
+    scene.terrain = Some(Arc::clone(&first));
+    let mut log = Vec::new();
+    let mut drawn = Vec::new();
+    for _ in 0..3 {
+        log.push(draw(&mut gpu, &mut passes, &mut scene));
+        drawn.push(!passes.opaque().terrain().drawn().0.is_empty());
+    }
+    assert!(
+        log.iter().all(|&b| b <= TERRAIN_UPLOAD_CAP_OTHER),
+        "{log:?}"
+    );
+    assert_eq!(drawn, [false, true, true], "{log:?}");
+    assert!(log[0] > 3_990_000 && log[1] > 0 && log[2] == 0, "{log:?}");
+
+    // Another terrain replaces it: the first one's GPU data is released once the frames in
+    // flight are done with it, and nothing is drawn until the new one is complete.
+    let released = gpu.pending_releases();
+    let second = Arc::new(shaped(1601, 1.0, |c, _| c as f32 * 0.01));
+    scene.terrain = Some(Arc::clone(&second));
+    assert!(draw(&mut gpu, &mut passes, &mut scene) <= TERRAIN_UPLOAD_CAP_OTHER);
+    assert!(gpu.pending_releases() > released);
+    assert!(passes.opaque().terrain().drawn().0.is_empty());
+    assert!(passes.uploaded_terrain().upgrade().is_none());
+    draw(&mut gpu, &mut passes, &mut scene);
+    assert!(!passes.opaque().terrain().drawn().0.is_empty());
+    let uploaded = passes.uploaded_terrain().upgrade().unwrap();
+    assert!(Arc::ptr_eq(&uploaded, &second));
+    assert_no_gpu_errors(&gpu);
+}

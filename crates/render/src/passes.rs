@@ -35,6 +35,7 @@
 //! draws none.
 
 use std::collections::HashSet;
+use std::sync::Weak;
 
 use crate::bloom::{BLOOM_STRENGTH, BloomPass, BloomTargets};
 use crate::cluster::{ClusterInputs, ClusterPass};
@@ -266,6 +267,24 @@ impl Passes {
         self.taa.discard();
         self.draw2d.clear();
         self.thumbnail.requests().drop_pending();
+    }
+
+    /// Writes the next chunks of the scene's terrain, at most its cap (ENG-TER, Uploads), in a
+    /// frame drawn without the world: [`Passes::draw_world`] does the same in its Uploads pass,
+    /// and only a frame's first upload step writes anything.
+    pub fn upload_terrain(&mut self, gpu: &mut Gpu, scene: &Scene) {
+        self.opaque.upload_terrain(gpu, scene);
+    }
+
+    /// The terrain whose GPU data is complete, which the passes draw.
+    pub fn uploaded_terrain(&self) -> Weak<mudwright_terrain::Terrain> {
+        self.opaque.terrain().uploaded()
+    }
+
+    /// The terrain bytes the last frame's upload step wrote: the per-frame upload log
+    /// (ENG-TER-031).
+    pub fn terrain_upload_bytes(&self) -> u64 {
+        self.opaque.terrain().uploaded_bytes()
     }
 
     /// The queue that save thumbnails are requested through (ENG-REN, Presentation); the next

@@ -345,6 +345,47 @@ fn the_terrain_counts_as_loaded_once_physics_holds_its_height_field() {
     assert!(blocks.iter().all(|j| j.kind == TerrainJobKind::Expand));
 }
 
+// req: ENG-TER-031
+#[test]
+fn with_a_renderer_the_terrain_counts_as_loaded_once_its_upload_is_complete_too() {
+    let mut f = physical(33);
+    let mut scene = Scene::new();
+    scene.rendered = true;
+    f.world.insert_resource(scene);
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    for _ in 0..100 {
+        frame(&mut f, &mut r, 0.0);
+        if terrain_body(&f).is_some() {
+            break;
+        }
+    }
+    let body = terrain_body(&f).expect("physics never got the field");
+    let id = r.streaming().terrain_asset().unwrap();
+    let terrain = f.assets.value(id).unwrap().downcast::<Terrain>().unwrap();
+    // The scene draws the terrain, whose upload isn't complete; another terrain's report, as
+    // one left from the region before, doesn't count.
+    let other = Arc::new((*terrain).clone());
+    {
+        let mut scene = f.world.resource_mut::<Scene>();
+        scene.terrain = Some(Arc::clone(&terrain));
+        scene.uploaded_terrain = Arc::downgrade(&other);
+    }
+    for _ in 0..3 {
+        frame(&mut f, &mut r, 0.0);
+        assert_eq!(r.streaming().terrain_stage(), Some(TerrainStage::Building));
+        assert!(
+            !r.streaming().surroundings_loaded(),
+            "loaded before render's upload is complete"
+        );
+    }
+    // The renderer reports the upload complete after a frame.
+    f.world.resource_mut::<Scene>().uploaded_terrain = Arc::downgrade(&terrain);
+    frame(&mut f, &mut r, 0.0);
+    assert_eq!(r.streaming().terrain_stage(), Some(TerrainStage::Loaded));
+    assert!(r.streaming().surroundings_loaded());
+    assert_eq!(terrain_body(&f), Some(body), "the field was built once");
+}
+
 // req: ENG-TER-034
 #[test]
 fn at_a_crossing_the_old_terrain_leaves_physics_before_the_new_ones_build_and_the_new_one_enters() {

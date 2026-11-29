@@ -2,7 +2,7 @@
 //! (ENG-REN, Render API), and the per-frame inputs collected until the frame is prepared.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use mudwright_core::math::{Affine3A, Quat, Vec3, Vec4};
 use mudwright_core::{Handle, HandleAllocator};
@@ -359,9 +359,20 @@ pub struct Scene {
     /// The simulated time in seconds since the previous frame, which run-time decals fade
     /// over: zero in frames of states that run no ticks.
     pub simulated_seconds: f32,
-    /// The region's terrain, which every pass draws (see [`crate::terrain`]); render uploads it
-    /// whole in the first frame that draws it, and again when another replaces it.
+    /// The region's terrain, which every pass draws once render has uploaded it (see
+    /// [`crate::terrain`]).
     pub terrain: Option<Arc<mudwright_terrain::Terrain>>,
+    /// The terrain uploads' cap per frame, in bytes (ENG-TER, Uploads), which the main loop sets
+    /// from its state: [`crate::TERRAIN_UPLOAD_CAP_LOADING`] in Loading and Hold, where a new
+    /// scene starts, and [`crate::TERRAIN_UPLOAD_CAP_OTHER`] in the other states.
+    pub terrain_upload_cap: u64,
+    /// The terrain whose GPU data render has completed, as the renderer reports after each
+    /// frame from [`crate::Passes::uploaded_terrain`].
+    pub uploaded_terrain: Weak<mudwright_terrain::Terrain>,
+    /// Whether a renderer draws this scene, which the renderer sets: then the world layer
+    /// counts the terrain loaded only once [`Scene::terrain_uploaded`] holds for it (ENG-TER,
+    /// Uploads).
+    pub rendered: bool,
     /// The textures the terrain's layers and its color map shade with.
     pub terrain_textures: crate::terrain::TerrainTextures,
     /// What the terrain's opaque shading shows: its lit surface, or a debug view.
@@ -416,6 +427,9 @@ impl Scene {
             frame_seconds: 0.0,
             simulated_seconds: 0.0,
             terrain: None,
+            terrain_upload_cap: crate::TERRAIN_UPLOAD_CAP_LOADING,
+            uploaded_terrain: Weak::new(),
+            rendered: false,
             terrain_textures: crate::terrain::TerrainTextures::default(),
             terrain_view: crate::terrain::TerrainView::default(),
             edit_mode: false,
@@ -427,6 +441,14 @@ impl Scene {
             want_turn: 0,
             wants: BTreeMap::new(),
         }
+    }
+
+    /// Whether render has completed the GPU data of `terrain`, and it is the scene's terrain.
+    pub fn terrain_uploaded(&self, terrain: &Arc<mudwright_terrain::Terrain>) -> bool {
+        self.terrain
+            .as_ref()
+            .is_some_and(|t| Arc::ptr_eq(t, terrain))
+            && std::ptr::eq(self.uploaded_terrain.as_ptr(), Arc::as_ptr(terrain))
     }
 
     /// Registers a mesh.

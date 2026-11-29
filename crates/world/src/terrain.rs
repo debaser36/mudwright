@@ -3,8 +3,10 @@
 //! stays until it unloads (ENG-WORLD, Terrain; ENG-TER, Cooked form and memory; ADR-0010).
 //!
 //! Once the terrain is loaded, its physics height field is built on workers (see `build`) and
-//! inserted as the terrain's body; with physics, the terrain counts as loaded only once physics
-//! holds it. The old region's body leaves physics before a new terrain's build starts.
+//! inserted as the terrain's body, while render uploads it from the scene; the terrain counts
+//! as loaded only once physics holds its field, with physics, and render's upload is complete,
+//! with a renderer drawing the scene (ENG-TER, Uploads). The old region's body leaves physics
+//! before a new terrain's build starts.
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -18,6 +20,7 @@ use mudwright_assets::{
 use mudwright_core::WorkerPool;
 use mudwright_ecs::World;
 use mudwright_physics::Layer;
+use mudwright_render::Scene;
 use mudwright_terrain::{Inputs, Terrain};
 
 use crate::physics::Physics;
@@ -92,10 +95,10 @@ static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 pub enum TerrainStage {
     /// Requested, not loaded yet.
     Loading,
-    /// Loaded, while physics' height field is built from it.
+    /// Loaded, while physics' height field is built from it and render uploads it.
     Building,
-    /// Loaded, and with physics, its height field in physics; it stays until the region
-    /// unloads (ENG-WORLD-013).
+    /// Loaded, with physics its height field in physics, and with a renderer its GPU data
+    /// complete; it stays until the region unloads (ENG-WORLD-013).
     Loaded,
     /// Failed to load, which is a load failure (ENG-WORLD-033).
     Failed,
@@ -106,6 +109,8 @@ struct Held {
     id: AssetId,
     handle: Option<OwningHandle>,
     stage: TerrainStage,
+    /// Whether physics holds its height field.
+    collided: bool,
     /// Which request this is, so a body or build of an earlier one is told apart.
     generation: u64,
 }
@@ -145,6 +150,7 @@ impl RegionTerrain {
                     id: r.id(),
                     handle: Some(handle),
                     stage: TerrainStage::Loading,
+                    collided: false,
                     generation,
                 });
                 None
@@ -154,6 +160,7 @@ impl RegionTerrain {
                     id: AssetId::of(path),
                     handle: None,
                     stage: TerrainStage::Failed,
+                    collided: false,
                     generation,
                 });
                 Some(failure(region, path, &e.to_string()))
@@ -169,13 +176,14 @@ impl RegionTerrain {
     }
 
     /// Step 2's check: a terrain whose load finished is loaded or failed; with physics
-    /// (`collides`), a loaded one waits for its height field. Returns the load failure, once.
+    /// (`collides`) or a renderer (`rendered`), a loaded one waits for its height field and its
+    /// upload. Returns the load failure, once.
     pub(crate) fn step(
         &mut self,
         region: &str,
         path: Option<&str>,
         assets: &Assets,
-        collides: bool,
+        (collides, rendered): (bool, bool),
     ) -> Option<String> {
         let h = self
             .held
@@ -188,7 +196,7 @@ impl RegionTerrain {
                 Some(failure(region, path.unwrap_or_default(), &e))
             }
             AssetState::Ready => {
-                h.stage = if collides {
+                h.stage = if collides || rendered {
                     TerrainStage::Building
                 } else {
                     TerrainStage::Loaded
@@ -200,8 +208,8 @@ impl RegionTerrain {
 
     /// Step 2's physics work, after [`Self::step`]: takes a body of a terrain no longer held
     /// out of physics, then builds the held terrain's height field on `pool` and inserts it as
-    /// the terrain's body in the world collision layer, which makes the terrain loaded.
-    /// Returns the load failure of a field that can't be built.
+    /// the terrain's body in the world collision layer. Returns the load failure of a field
+    /// that can't be built.
     pub(crate) fn collide<C: 'static>(
         &mut self,
         region: &str,
@@ -229,7 +237,7 @@ impl RegionTerrain {
         let h = self
             .held
             .as_mut()
-            .filter(|h| h.stage == TerrainStage::Building)?;
+            .filter(|h| h.stage == TerrainStage::Building && !h.collided)?;
         if self.build.is_none() {
             let terrain = assets.value(h.id)?.downcast::<Terrain>().ok()?;
             self.log.clear();
@@ -246,7 +254,7 @@ impl RegionTerrain {
         match inserted {
             Ok(body) => {
                 physics.terrain = Some((h.generation, body));
-                h.stage = TerrainStage::Loaded;
+                h.collided = true;
                 None
             }
             Err(e) => {
@@ -257,6 +265,33 @@ impl RegionTerrain {
                     &format!("its height field can't be built: {e}"),
                 ))
             }
+        }
+    }
+
+    /// Step 2's last terrain work, after [`Self::collide`]: a terrain being built becomes
+    /// loaded once physics holds its field, with physics, and render has uploaded it, with a
+    /// renderer drawing the scene.
+    pub(crate) fn finish(&mut self, world: &World, assets: &Assets) {
+        let Some(h) = self
+            .held
+            .as_mut()
+            .filter(|h| h.stage == TerrainStage::Building)
+        else {
+            return;
+        };
+        let collided = h.collided || !world.contains_resource::<Physics>();
+        let uploaded = || {
+            let scene = world.try_resource::<Scene>();
+            let terrain = assets
+                .value(h.id)
+                .and_then(|v| v.downcast::<Terrain>().ok());
+            match (scene, terrain) {
+                (Some(scene), Some(t)) => !scene.rendered || scene.terrain_uploaded(&t),
+                (scene, _) => scene.is_none_or(|s| !s.rendered),
+            }
+        };
+        if collided && uploaded() {
+            h.stage = TerrainStage::Loaded;
         }
     }
 

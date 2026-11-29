@@ -966,7 +966,7 @@ impl Streaming {
         ) {
             self.load_failures.push(failure);
         }
-        self.terrain.swap(world, assets);
+        self.terrain.swap(world, assets, pool);
         self.terrain.finish(world, assets);
     }
 

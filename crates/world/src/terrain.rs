@@ -12,7 +12,8 @@
 //! reload): the version in use stays collidable and drawn while the new one's field is built
 //! by the same jobs and render uploads it as the scene's next terrain; then step 2 swaps both
 //! in one frame, and lifts each character that stood on the old ground and is below the new
-//! one onto it (ENG-PHYS, Overlap and push-out).
+//! one onto it (ENG-PHYS, Overlap and push-out). A release job frees the old field and the new
+//! version's grid on a worker.
 //!
 //! The terrain kind's meter counts the asset, then what it keeps once physics and render hold
 //! their copies of its grid, and the height field from its matrix's allocation until physics
@@ -20,18 +21,19 @@
 
 use std::any::Any;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use mudwright_assets::{
     AssetId, AssetKind, AssetRef, AssetState, Assets, Charge, CookOutput, CookedPart, KindId,
     KindMemory, LogicalPath, OwningHandle, Priority,
 };
-use mudwright_core::WorkerPool;
+use mudwright_core::{JobClass, WorkerPool};
 use mudwright_ecs::World;
 use mudwright_physics::{BodyId, Layer, TerrainField};
 use mudwright_render::{DEFAULT_MAX_SIZE, Image, Scene, TEXTURE_KIND, TextureUsage};
-use mudwright_terrain::{Inputs, LayerMap, Terrain};
+use mudwright_terrain::{Grid, Inputs, LayerMap, Terrain};
 
 use crate::physics::Physics;
 
@@ -186,8 +188,36 @@ pub(crate) struct RegionTerrain {
     released: bool,
     /// The height field build of the held terrain, with its generation.
     build: Option<(u64, HeightBuild)>,
-    /// The jobs of the last build started.
+    /// The jobs of the last build started, then the release job of its swap.
     log: Vec<TerrainJob>,
+    /// Release jobs applied since the last step, for the log.
+    freed: Arc<Mutex<Vec<TerrainJob>>>,
+}
+
+/// What a hot reload's swap replaced, freed on a worker by a release job: given back to the OS,
+/// a maximum-size terrain's few hundred megabytes take tens of milliseconds where pages are
+/// small, which no frame step can spare (ENG-TER-034). The meter's count goes last, so the
+/// count never falls below what is still allocated.
+struct Replaced {
+    field: Option<TerrainField>,
+    grid: Option<Arc<Grid>>,
+    terrain: Option<Arc<Terrain>>,
+    charge: Option<Charge>,
+}
+
+impl Replaced {
+    fn free(self) {
+        let Self {
+            field,
+            grid,
+            terrain,
+            charge,
+        } = self;
+        drop(field);
+        drop(grid);
+        drop(terrain);
+        drop(charge);
+    }
 }
 
 impl RegionTerrain {
@@ -410,8 +440,21 @@ impl RegionTerrain {
     /// built, with physics, and render's upload of it is complete, with a renderer drawing the
     /// scene, it replaces the version in use in physics and, through the models, in the scene,
     /// in the same frame, and its grid is released as the first version's was. Each character
-    /// that stood on the old ground and is below the new one is lifted onto it.
-    pub(crate) fn swap(&mut self, world: &mut World, assets: &mut Assets) {
+    /// that stood on the old ground and is below the new one is lifted onto it. What the swap
+    /// replaced is freed by a release job on `pool`, a long one at the lowest level, since no
+    /// load waits for it.
+    pub(crate) fn swap<C: 'static>(
+        &mut self,
+        world: &mut World,
+        assets: &mut Assets,
+        pool: &mut WorkerPool<C>,
+    ) {
+        self.log.extend(
+            self.freed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .drain(..),
+        );
         let Some(h) = self
             .held
             .as_mut()
@@ -430,37 +473,64 @@ impl RegionTerrain {
         let Some(incoming) = h.incoming.take() else {
             return;
         };
-        h.terrain = Some(Arc::clone(&incoming.terrain));
-        incoming.terrain.release_grid();
-        assets.set_value_memory(h.id, incoming.terrain.memory());
-        let (Some(mut p), Some((field, layers, charge))) =
-            (world.try_resource_mut::<Physics>(), incoming.field)
-        else {
-            return;
+        let mut replaced = Replaced {
+            field: None,
+            grid: incoming.terrain.take_grid(),
+            terrain: h.terrain.replace(Arc::clone(&incoming.terrain)),
+            charge: None,
         };
-        let lifts: Vec<(BodyId, f32)> = h
-            .field
-            .as_ref()
-            .map(|old| buried(&p, old, &field))
-            .unwrap_or_default();
-        match p
-            .world
-            .add_terrain(field.clone(), Arc::new(layers), Layer::WORLD)
+        assets.set_value_memory(h.id, incoming.terrain.memory());
+        if let (Some(mut p), Some((field, layers, charge))) =
+            (world.try_resource_mut::<Physics>(), incoming.field)
         {
-            Ok(body) => {
-                if let Some((_, previous)) = p.terrain.replace((h.generation, body)) {
-                    p.world.remove_body(previous);
+            let lifts: Vec<(BodyId, f32)> = h
+                .field
+                .as_ref()
+                .map(|old| buried(&p, old, &field))
+                .unwrap_or_default();
+            match p
+                .world
+                .add_terrain(field.clone(), Arc::new(layers), Layer::WORLD)
+            {
+                Ok(body) => {
+                    if let Some((_, previous)) = p.terrain.replace((h.generation, body)) {
+                        p.world.remove_body(previous);
+                    }
+                    // The old body's collider is gone with it, so the slot holds the last
+                    // share of the old field.
+                    replaced.charge = p.terrain_memory.replace(charge);
+                    replaced.field = h.field.replace(field);
+                    for (character, height) in lifts {
+                        p.world.lift_character(character, height);
+                    }
                 }
-                p.terrain_memory = Some(charge);
-                h.field = Some(field);
-                for (character, height) in lifts {
-                    p.world.lift_character(character, height);
+                Err(e) => {
+                    log::error!(
+                        "the reloaded terrain's height field can't be inserted: {e}; the previous one stays"
+                    );
+                    replaced.field = Some(field);
+                    replaced.charge = Some(charge);
                 }
             }
-            Err(e) => log::error!(
-                "the reloaded terrain's height field can't be inserted: {e}; the previous one stays"
-            ),
         }
+        let freed = Arc::clone(&self.freed);
+        pool.submit_long(
+            JobClass::Lowest,
+            move || {
+                let start = Instant::now();
+                replaced.free();
+                start.elapsed()
+            },
+            move |time, _: &mut C| {
+                freed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(TerrainJob {
+                        kind: TerrainJobKind::Release,
+                        time,
+                    });
+            },
+        );
     }
 
     /// Releases the terrain, as the region's unloading does.

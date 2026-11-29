@@ -239,7 +239,17 @@ impl Terrain {
     /// Releases the grid, once physics and render hold their copies of it; the memory goes
     /// with the last of the [`Self::grid`]s still held.
     pub fn release_grid(&self) {
-        *self.grid.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+        drop(self.take_grid());
+    }
+
+    /// Releases the grid as [`Self::release_grid`] does, and hands over this terrain's share of
+    /// it, so the caller chooses the thread that frees it.
+    pub fn take_grid(&self) -> Option<Arc<Grid>> {
+        self.grid
+            .0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// Whether the grid has a hole mask; a released one has none.

@@ -19,9 +19,13 @@ use mudwright_terrain::{LayerMap, Terrain};
 pub enum TerrainJobKind {
     /// Expanded a run of columns of the heights (stage 1).
     Expand,
-    /// Built the height field from the matrix (stage 2), the one job exempt from the job
-    /// length (ENG-TER-034).
+    /// Built the height field from the matrix (stage 2), the one job of the build exempt from
+    /// the job length (ENG-TER-034).
     HeightField,
+    /// Freed what a hot reload's swap replaced: the old version's height field and the new
+    /// version's released grid, hundreds of megabytes for a maximum-size terrain (ENG-TER, Hot
+    /// reload). Exempt from the job length like the height field job.
+    Release,
 }
 
 /// One job of the terrain's height field build, as its per-job log records it.

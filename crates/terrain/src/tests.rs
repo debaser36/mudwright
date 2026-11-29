@@ -445,15 +445,24 @@ fn the_cooked_bytes_round_trip_and_bad_bytes_fail_without_panicking() {
         layer(2, &format!("surface = \"rock\"\n{cover}")),
         ""
     );
-    let cooked = files.cook(&text).unwrap();
+    let mut cooked = files.cook(&text).unwrap();
     assert_eq!(cooked.references.len(), 10, "{:?}", cooked.references);
-    assert_eq!(cooked.images, ["t/height.png", "t/holes.png", "t/w0.png"]);
+    // The layers' base color and orm textures are files the color map depends on, also where
+    // they don't exist yet.
+    let mut images: Vec<String> = ["t/height.png", "t/holes.png", "t/w0.png"]
+        .map(String::from)
+        .into();
+    for n in 0..3 {
+        images.extend([format!("t/l{n}_color.png"), format!("t/l{n}_orm.png")]);
+    }
+    assert_eq!(cooked.images, images);
+    cooked.terrain.color_map = Some("t#color_map".to_owned());
     let bytes = cooked.terrain.to_bytes();
-    assert_eq!(
-        bytes,
-        files.cook(&text).unwrap().terrain.to_bytes(),
-        "deterministic"
-    );
+    let again = Terrain {
+        color_map: cooked.terrain.color_map.clone(),
+        ..files.cook(&text).unwrap().terrain
+    };
+    assert_eq!(bytes, again.to_bytes(), "deterministic");
     assert_eq!(Terrain::from_bytes(&bytes).unwrap(), cooked.terrain);
     for len in (0..bytes.len()).step_by(997) {
         assert!(Terrain::from_bytes(&bytes[..len]).is_err(), "{len} bytes");

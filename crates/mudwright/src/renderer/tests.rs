@@ -156,6 +156,7 @@ fn maximum_terrain() -> mudwright_terrain::Terrain {
         layers: Vec::new(),
         far_shading_distance: 150.0,
         cover_distance: 60.0,
+        color_map: None,
     };
     let cells = (t.cells_x() * t.cells_z()) as usize;
     t.holes = (0..cells.div_ceil(8))

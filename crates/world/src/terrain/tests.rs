@@ -157,13 +157,28 @@ fn the_terrain_kind_cooks_a_source_and_loads_the_terrain() {
         settings: &settings,
     };
     let out = (kind.cook)(&input, &read).unwrap();
-    assert_eq!(out.other_files, [Path::new("t/height.png")]);
-    let part = &out.assets[0];
-    assert!(!part.references.is_empty(), "the layer's textures");
+    // The layer's base color and orm textures, which the color map bakes from, re-cook the
+    // terrain when they change, and when they appear.
+    assert_eq!(
+        out.other_files,
+        ["t/height.png", "t/l0_color.png", "t/l0_orm.png"].map(Path::new)
+    );
+    let [part, color_map] = out.assets.as_slice() else {
+        panic!("{} assets", out.assets.len());
+    };
+    let map_ref = AssetRef::parse("terrain/vale#color_map").unwrap();
+    assert!(part.references.contains(&map_ref), "{:?}", part.references);
+    assert!(part.references.len() > 1, "the layer's textures");
+    assert_eq!(color_map.sub_asset.as_deref(), Some(COLOR_MAP_NAME));
+    assert_eq!(
+        color_map.kind.as_deref(),
+        Some(mudwright_render::TEXTURE_KIND)
+    );
     let load = kind.load.unwrap();
     let value = load(0, part.parts[0].clone()).unwrap();
     let terrain = value.downcast::<Terrain>().unwrap();
     assert_eq!(terrain.cells_x(), 64);
+    assert_eq!(terrain.color_map.as_deref(), Some("terrain/vale#color_map"));
     assert!(!kind.placeholder);
     // A broken source fails the cook, naming it; broken bytes fail the load.
     let broken = CookInput {
@@ -433,6 +448,7 @@ fn maximum_terrain() -> Terrain {
         layers: Vec::new(),
         far_shading_distance: 150.0,
         cover_distance: 60.0,
+        color_map: None,
     }
 }
 

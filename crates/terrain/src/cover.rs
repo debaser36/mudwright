@@ -105,77 +105,12 @@ fn unit(h: u32) -> f32 {
 /// the four weight points around it weighted by their bilinear shares, the four strongest
 /// layers kept and renormalized, and 0 for a layer that isn't among them.
 pub fn layer_weight(terrain: &Terrain, gx: f32, gz: f32, layer: u8) -> f32 {
-    let (nx, nz) = if terrain.weights.is_empty() {
-        (1, 1)
-    } else {
-        terrain.weight_points()
-    };
-    let last = [nx.saturating_sub(1), nz.saturating_sub(1)];
-    let divisor = terrain.weight_resolution.divisor() as f32;
-    let p = [
-        (gx / divisor).clamp(0.0, last[0] as f32),
-        (gz / divisor).clamp(0.0, last[1] as f32),
-    ];
-    let p0 = [(p[0] as u32).min(last[0]), (p[1] as u32).min(last[1])];
-    let p1 = [(p0[0] + 1).min(last[0]), (p0[1] + 1).min(last[1])];
-    let f = [p[0] - p0[0] as f32, p[1] - p0[1] as f32];
-    // Four points of four layers each: at most 16 distinct layers.
-    let mut sums = [(0u8, 0.0f32); 16];
-    let mut count = 0;
-    for corner in 0..4u32 {
-        let (dx, dz) = (corner & 1 == 1, corner >> 1 == 1);
-        let share = if dx { f[0] } else { 1.0 - f[0] } * if dz { f[1] } else { 1.0 - f[1] };
-        if share <= 0.0 {
-            continue;
-        }
-        let at = [
-            if dx { p1[0] } else { p0[0] },
-            if dz { p1[1] } else { p0[1] },
-        ];
-        let Some(point) = terrain.weight_point(at[0], at[1]) else {
-            continue;
-        };
-        for (l, w) in point.layers().into_iter().zip(point.weights()) {
-            let w = share * w;
-            if w <= 0.0 {
-                continue;
-            }
-            match sums[..count].iter_mut().find(|(id, _)| *id == l) {
-                Some((_, sum)) => *sum += w,
-                None => {
-                    sums[count] = (l, w);
-                    count += 1;
-                }
-            }
-        }
-    }
-    let (mut total, mut mine) = (0.0, 0.0);
-    for _ in 0..4 {
-        let mut best: Option<usize> = None;
-        for (n, &(id, w)) in sums[..count].iter().enumerate() {
-            if w <= 0.0 {
-                continue;
-            }
-            let better = best.is_none_or(|b| {
-                let (bid, bw) = sums[b];
-                w > bw || (w == bw && id < bid)
-            });
-            if better {
-                best = Some(n);
-            }
-        }
-        let Some(b) = best else { break };
-        total += sums[b].1;
-        if sums[b].0 == layer {
-            mine = sums[b].1;
-        }
-        sums[b].1 = 0.0;
-    }
-    if total > 0.0 {
-        mine / total
-    } else {
-        f32::from(layer == 0)
-    }
+    terrain
+        .layer_blend(gx, gz)
+        .iter()
+        .filter(|(l, _)| *l == layer)
+        .map(|(_, w)| w)
+        .sum()
 }
 
 /// A candidate that grows, before the cover distance and the cap.

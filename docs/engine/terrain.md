@@ -144,7 +144,7 @@ Terrain is drawn out to the region's view distance and no farther, like everythi
 
 Near ground blends its terrain layers. Beyond the **far shading distance**, set by the terrain source, terrain shades from a **color map** alone: a low-resolution color and roughness texture of the blended layers, which the cooker bakes: each texel is the mean base color and roughness of each layer's textures, weighted by the layers' blended weights there. Distant ground then costs one texture sample per pixel instead of about twelve, and the layers' tiling doesn't repeat visibly across hillsides. The two blend over the last 30 m before the far shading distance, so the change isn't visible as a line.
 
-The cooker stores each quadtree node's minimum and maximum height for culling. Normals are computed in the shader from neighboring heights, so no normal texture is stored. Shadow cascades draw terrain one level coarser than the main view; local lights' shadow maps don't draw it. The color map has one texel per 2 m, is block-compressed, and is a texture sub-asset of the terrain, so it streams its mip levels like any texture (ADR-0007).
+The cooker stores each quadtree node's minimum and maximum height for culling. Normals are computed in the shader from neighboring heights, so no normal texture is stored. Shadow cascades draw terrain one level coarser than the main view; local lights' shadow maps don't draw it. The color map has one texel per 2 m, is block-compressed, and is a texture sub-asset of the terrain, so it streams its mip levels like any texture (ADR-0007). Along a side whose extent isn't a multiple of 8 m, its texels are a little smaller, so the side holds whole blocks of 4 texels, as block compression needs.
 
 ### Ground cover
 
@@ -244,7 +244,7 @@ The whole terrain re-cooks on any change, with no partial re-cook of the changed
 
 The terrain asset has no placeholder, since ground without collision would drop the player through the world (ENG-ASSET, Failure handling). A terrain that fails to cook or load is a load failure (ENG-WORLD-033); surface and collision come from one cook and one asset, so there is no case in which one of them works without the other. A failed GPU allocation for the terrain's data follows ENG-REN (Failures), like any other failed GPU allocation that isn't a texture detail part.
 
-A failed layer texture, color map, or ground cover mesh is an ordinary failed asset: it shows its kind's placeholder, and play goes on (ENG-ASSET, Failure handling).
+A failed layer texture, color map, or ground cover mesh is an ordinary failed asset: it shows its kind's placeholder, and play goes on (ENG-ASSET, Failure handling). The cooker bakes a layer whose base color or `orm` texture doesn't decode into the color map as a neutral gray surface, and warns.
 
 The cooker rejects, as invalid content, a terrain that breaks a rule in the field table or in Grid and precision: a heightmap that isn't a 16-bit grayscale PNG, a spacing or grid size outside its rules, a grid or height range outside the region's bound, an inverted height range, a hole mask or weight image of the wrong size, more than four weight images, a nonzero weight for a layer that doesn't exist, no layers or more than 16, a layer or ground cover field outside its rule, more than four ground cover entries in a layer, a far shading or cover distance outside its range, a path that resolves to no asset, and a source file that doesn't parse. Each error names the terrain source and, where one is at fault, the image (ENG-GOAL, Tooling goals).
 

@@ -1,10 +1,11 @@
-//! Terrain (ENG-TER): the source format, its cook, the cooked height grid, the levels of detail
-//! it is drawn with, and ground cover's scatter. The crate holds the plain-data types and
-//! functions over bytes; the world layer registers the asset kind with them, and render and
-//! physics build their own data from the cooked terrain (ADR-0010).
+//! Terrain (ENG-TER): the source format, its cook, the cooked height grid and color map, the
+//! levels of detail it is drawn with, and ground cover's scatter. The crate holds the
+//! plain-data types and functions over bytes; the world layer registers the asset kind with
+//! them, and render and physics build their own data from the cooked terrain (ADR-0010).
 
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod color_map;
 pub mod cook;
 pub mod cooked;
 pub mod cover;
@@ -17,6 +18,7 @@ pub mod testkit;
 #[cfg(test)]
 mod tests;
 
+pub use color_map::{COLOR_MAP_TEXEL, ColorMap, LayerLook, bake, color_map_side};
 pub use cook::{Cooked, Inputs, cook, image_file};
 pub use cooked::{FORMAT_VERSION, LayerMap, Terrain, WeightPoint, valid_side};
 pub use cover::{CoverInstance, CoverKind, MAX_INSTANCES, Scatter, scatter};

@@ -7,7 +7,7 @@ use crate::source::{
 };
 
 /// The cooked format's version; the kind's cook version moves with it.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 const MAGIC: [u8; 4] = *b"MWTR";
 
 /// One weight point in 5 bytes: four 4-bit layer indices and three 8-bit weights, the fourth
@@ -80,6 +80,9 @@ pub struct Terrain {
     pub far_shading_distance: f32,
     /// The distance in meters within which ground cover grows.
     pub cover_distance: f32,
+    /// The logical path of the color map, the texture sub-asset that the asset kind cooks with
+    /// the terrain (ENG-TER-035); `None` for a terrain cooked without one.
+    pub color_map: Option<String>,
 }
 
 /// Where the weight points lie: the region-space X and Z of point (0, 0), the distance between
@@ -225,6 +228,87 @@ impl Terrain {
             .copied()
     }
 
+    /// The layers blended at grid position (`gx`, `gz`), in cells, as shading blends them: the
+    /// four weight points around it weighted by their bilinear shares, the four strongest layers
+    /// kept and renormalized, the lower layer index first between equal weights (ENG-TER,
+    /// Material layers). Each entry is a layer and its weight; the weights sum to 1, and an
+    /// unused entry has weight 0.
+    pub fn layer_blend(&self, gx: f32, gz: f32) -> [(u8, f32); 4] {
+        let (nx, nz) = if self.weights.is_empty() {
+            (1, 1)
+        } else {
+            self.weight_points()
+        };
+        let last = [nx.saturating_sub(1), nz.saturating_sub(1)];
+        let divisor = self.weight_resolution.divisor() as f32;
+        let p = [
+            (gx / divisor).clamp(0.0, last[0] as f32),
+            (gz / divisor).clamp(0.0, last[1] as f32),
+        ];
+        let p0 = [(p[0] as u32).min(last[0]), (p[1] as u32).min(last[1])];
+        let p1 = [(p0[0] + 1).min(last[0]), (p0[1] + 1).min(last[1])];
+        let f = [p[0] - p0[0] as f32, p[1] - p0[1] as f32];
+        // Four points of four layers each: at most 16 distinct layers.
+        let mut sums = [(0u8, 0.0f32); 16];
+        let mut count = 0;
+        for corner in 0..4u32 {
+            let (dx, dz) = (corner & 1 == 1, corner >> 1 == 1);
+            let share = if dx { f[0] } else { 1.0 - f[0] } * if dz { f[1] } else { 1.0 - f[1] };
+            if share <= 0.0 {
+                continue;
+            }
+            let at = [
+                if dx { p1[0] } else { p0[0] },
+                if dz { p1[1] } else { p0[1] },
+            ];
+            let Some(point) = self.weight_point(at[0], at[1]) else {
+                continue;
+            };
+            for (l, w) in point.layers().into_iter().zip(point.weights()) {
+                let w = share * w;
+                if w <= 0.0 {
+                    continue;
+                }
+                match sums[..count].iter_mut().find(|(id, _)| *id == l) {
+                    Some((_, sum)) => *sum += w,
+                    None => {
+                        sums[count] = (l, w);
+                        count += 1;
+                    }
+                }
+            }
+        }
+        let mut blend = [(0u8, 0.0f32); 4];
+        let mut total = 0.0;
+        for slot in &mut blend {
+            let mut best: Option<usize> = None;
+            for (n, &(id, w)) in sums[..count].iter().enumerate() {
+                if w <= 0.0 {
+                    continue;
+                }
+                let better = best.is_none_or(|b| {
+                    let (bid, bw) = sums[b];
+                    w > bw || (w == bw && id < bid)
+                });
+                if better {
+                    best = Some(n);
+                }
+            }
+            let Some(b) = best else { break };
+            *slot = sums[b];
+            total += sums[b].1;
+            sums[b].1 = 0.0;
+        }
+        if total > 0.0 {
+            for slot in &mut blend {
+                slot.1 /= total;
+            }
+        } else {
+            blend[0] = (0, 1.0);
+        }
+        blend
+    }
+
     /// The strongest layer at the weight point nearest a region-space position, which is what a
     /// query hit names (ENG-TER-017); `None` beyond the grid's extent.
     pub fn strongest_layer_at(&self, x: f32, z: f32) -> Option<u8> {
@@ -290,6 +374,8 @@ impl Terrain {
                 }
             }
         }
+        out.push(u8::from(self.color_map.is_some()));
+        put_text(&mut out, self.color_map.as_deref().unwrap_or(""));
         for h in &self.heights {
             out.extend_from_slice(&h.to_le_bytes());
         }
@@ -362,6 +448,8 @@ impl Terrain {
                 surface: has_surface.then_some(surface),
             });
         }
+        let has_color_map = r.flag()?;
+        let color_map = r.text()?;
         let (w, d) = (width as usize, depth as usize);
         let heights = r
             .take(w * d * 2)?
@@ -395,6 +483,7 @@ impl Terrain {
             layers,
             far_shading_distance,
             cover_distance,
+            color_map: has_color_map.then_some(color_map),
         };
         if has_weights {
             let (nx, nz) = terrain.weight_points();

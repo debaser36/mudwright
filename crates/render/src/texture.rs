@@ -361,13 +361,21 @@ pub fn cook_texture(
     usage: TextureUsage,
     max_size: u32,
 ) -> Result<(TextureData, Vec<TextureLevel>, Vec<String>), String> {
-    let mut top = Image::decode_png(png)?;
+    Ok(cook_image(Image::decode_png(png)?, usage, max_size))
+}
+
+/// Cooks a decoded image as [`cook_texture`] cooks a PNG source.
+fn cook_image(
+    mut top: Image,
+    usage: TextureUsage,
+    max_size: u32,
+) -> (TextureData, Vec<TextureLevel>, Vec<String>) {
     let mut warnings = Vec::new();
     while top.width.max(top.height) > max_size.max(1) {
         top = top.half(usage);
     }
     let format = usage.format();
-    if format.compressed() && (top.width % 4 != 0 || top.height % 4 != 0) {
+    if format.compressed() && (!top.width.is_multiple_of(4) || !top.height.is_multiple_of(4)) {
         let (w, h) = (
             top.width.next_multiple_of(4),
             top.height.next_multiple_of(4),
@@ -408,7 +416,14 @@ pub fn cook_texture(
         base,
         levels,
     };
-    Ok((data, details, warnings))
+    (data, details, warnings)
+}
+
+/// A texture's cooked parts, base part first.
+fn encode_parts(data: &TextureData, details: &[TextureLevel]) -> Vec<Vec<u8>> {
+    let mut parts = vec![data.encode()];
+    parts.extend(details.iter().map(TextureLevel::encode));
+    parts
 }
 
 /// A PNG source cooked to a texture asset's parts, base part first, and warnings.
@@ -418,9 +433,18 @@ pub(crate) fn texture_parts(
     max_size: u32,
 ) -> Result<(Vec<Vec<u8>>, Vec<String>), String> {
     let (data, details, warnings) = cook_texture(png, usage, max_size)?;
-    let mut parts = vec![data.encode()];
-    parts.extend(details.iter().map(TextureLevel::encode));
-    Ok((parts, warnings))
+    Ok((encode_parts(&data, &details), warnings))
+}
+
+/// An image made by another kind's cook, such as a terrain's color map, cooked to the parts of
+/// a texture sub-asset, base part first, and warnings: the same cooked form as a PNG source's.
+pub fn image_texture_parts(
+    image: Image,
+    usage: TextureUsage,
+    max_size: u32,
+) -> (Vec<Vec<u8>>, Vec<String>) {
+    let (data, details, warnings) = cook_image(image, usage, max_size);
+    (encode_parts(&data, &details), warnings)
 }
 
 /// The texture asset kind, cooking `.png` files, for registering with the assets crate. A

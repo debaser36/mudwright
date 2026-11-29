@@ -18,7 +18,7 @@ use crate::models::Models;
 use crate::physics::scenery_tests::{Cooked, tick};
 use crate::physics::{Physics, Player, register_physics};
 use crate::stream::{Persistent, Slice};
-use crate::testkit::{Dir, Fixture, cooked, physics_kinds, within_budget};
+use crate::testkit::{Dir, Fixture, cooked, physics_kinds, render_kinds, within_budget};
 
 const CONTENT: &str = r#"[[region]]
 id = "vale"
@@ -64,7 +64,20 @@ fn development(src: &Dir) -> (Fixture, Schedule) {
     );
     std::fs::write(src.0.join("terrain/vale.terrain"), source).unwrap();
     std::fs::write(src.0.join("t/height.png"), heightmap(0.0)).unwrap();
-    let textures = ["t/l0_color", "t/l0_normal", "t/l0_orm"].map(|t| cooked(t, "texture"));
+    developing(src, false)
+}
+
+/// The fixture of [`development`] for the files a test wrote to `src`, whose region `vale`
+/// has the terrain `terrain/vale`. With `rendered`, render's texture kind cooks the layers'
+/// textures from `src` as well; without, they are packaged test textures.
+pub(super) fn developing(src: &Dir, rendered: bool) -> (Fixture, Schedule) {
+    let textures = if rendered {
+        Vec::new()
+    } else {
+        ["t/l0_color", "t/l0_normal", "t/l0_orm"]
+            .map(|t| cooked(t, "texture"))
+            .into()
+    };
     let mut b = ScheduleBuilder::new();
     let mut f = Fixture::physical(
         CONTENT,
@@ -72,18 +85,17 @@ fn development(src: &Dir) -> (Fixture, Schedule) {
             register_physics(w, &mut b, PhysicsWorld::new(Layers::new(), 1.0 / 60.0));
             crate::extract::register_extract(w);
         },
-        textures.into(),
+        textures,
         &Cooked,
     );
     let schedule = b.build(&mut f.world);
     let cache = f.dir.0.join("cache");
-    f.assets = Assets::with_sources(
-        Arc::new(physics_kinds()),
-        f.stack.clone(),
-        &src.0,
-        &cache,
-        4,
-    );
+    let kinds = if rendered {
+        render_kinds()
+    } else {
+        physics_kinds()
+    };
+    f.assets = Assets::with_sources(Arc::new(kinds), f.stack.clone(), &src.0, &cache, 4);
     let mut scene = Scene::new();
     scene.rendered = true;
     f.world.insert_resource(scene);
@@ -92,7 +104,7 @@ fn development(src: &Dir) -> (Fixture, Schedule) {
 
 /// One frame of Play: step 2's loading, streaming, terrain, and model work, one tick, then the
 /// renderer's report, as from a frame that completed the upload of every terrain it names.
-fn frame(f: &mut Fixture, schedule: &mut Schedule, models: &mut Models) {
+pub(super) fn frame(f: &mut Fixture, schedule: &mut Schedule, models: &mut Models) {
     step2(&mut f.pool, &mut f.assets);
     f.streaming.step(&mut f.world, &f.assets, Slice::Unlimited);
     f.streaming
@@ -105,7 +117,7 @@ fn frame(f: &mut Fixture, schedule: &mut Schedule, models: &mut Models) {
     scene.uploaded_next_terrain = weak(&scene.next_terrain);
 }
 
-fn until(
+pub(super) fn until(
     f: &mut Fixture,
     schedule: &mut Schedule,
     models: &mut Models,
@@ -229,6 +241,7 @@ fn maximum_terrain() -> Terrain {
         layers: Vec::new(),
         far_shading_distance: 150.0,
         cover_distance: 60.0,
+        color_map: None,
     }
 }
 

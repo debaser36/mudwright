@@ -334,6 +334,7 @@ fn a_maximum_size_terrain_expands_in_jobs_of_at_most_5_ms_and_one_constructor_ca
         layers: Vec::new(),
         far_shading_distance: 150.0,
         cover_distance: 60.0,
+        color_map: None,
     };
     let matrix = HeightMatrix::new(&t);
     let blocks = matrix.blocks();

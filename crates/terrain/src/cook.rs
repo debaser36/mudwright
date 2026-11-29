@@ -1,12 +1,13 @@
-//! The terrain cook: a terrain source and its images become the cooked terrain (ENG-TER,
-//! Source files, Material layers, Failures). It is a function over bytes; the world layer
-//! registers it as the terrain asset kind.
+//! The terrain cook: a terrain source and its images become the cooked terrain and its color
+//! map (ENG-TER, Source files, Material layers, Failures). It is a function over bytes; the
+//! world layer registers it as the terrain asset kind.
 
 use std::collections::BTreeSet;
 use std::io::Cursor;
 
 use png::{BitDepth, ColorType};
 
+use crate::color_map::{ColorMap, LayerLook, bake};
 use crate::cooked::{Terrain, WeightPoint, valid_side};
 use crate::quadtree::Quadtree;
 use crate::source::{
@@ -27,10 +28,16 @@ pub struct Inputs<'a> {
 pub struct Cooked {
     /// The terrain.
     pub terrain: Terrain,
-    /// The image files read, as paths under the content root.
+    /// Its color map, baked from the layers' textures (ENG-TER-035).
+    pub color_map: ColorMap,
+    /// The image files the cook depends on, as paths under the content root: the terrain's
+    /// images, and the layers' base color and `orm` textures that the color map bakes from,
+    /// also those that don't exist yet, so that creating one cooks the terrain again.
     pub images: Vec<String>,
     /// The logical paths of the textures and meshes the terrain depends on.
     pub references: Vec<String>,
+    /// Problems that don't fail the cook, such as a layer texture that doesn't decode.
+    pub warnings: Vec<String>,
 }
 
 /// The file of an image named by a logical path: the logical path has no extension.
@@ -301,6 +308,42 @@ fn pack_holes(mask: &[u8], width: u32, depth: u32) -> Vec<u8> {
     if any { bits } else { Vec::new() }
 }
 
+/// Each layer's look from afar, from its base color and `orm` textures, which join `images`.
+/// A texture that doesn't exist shades as the neutral surface without a warning, since the
+/// asset framework reports a reference that resolves to no asset; one that doesn't decode
+/// shades as the neutral surface with a warning, as it shows its kind's placeholder (ENG-TER,
+/// Failures).
+fn layer_looks(
+    src: &TerrainSource,
+    inputs: &Inputs<'_>,
+    images: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Vec<LayerLook> {
+    src.layers
+        .iter()
+        .map(|layer| {
+            let mut read = |logical: &str| {
+                let file = image_file(logical);
+                let bytes = (inputs.read)(&file);
+                if !images.contains(&file) {
+                    images.push(file);
+                }
+                bytes
+            };
+            let (color, orm) = (read(&layer.base_color), read(&layer.orm));
+            let (look, problems) = LayerLook::of(color.as_deref(), orm.as_deref());
+            for (logical, problem) in [&layer.base_color, &layer.orm].into_iter().zip(problems) {
+                if let Some(problem) = problem {
+                    warnings.push(format!(
+                        "the layer texture `{logical}` {problem}: the color map shades it as a neutral surface"
+                    ));
+                }
+            }
+            look
+        })
+        .collect()
+}
+
 /// Cooks the terrain source `file` (ENG-TER-028: every error names it and, where one is at
 /// fault, the image).
 pub fn cook(file: &str, source: &[u8], inputs: &Inputs<'_>) -> Result<Cooked, Vec<TerrainError>> {
@@ -395,6 +438,9 @@ pub fn cook(file: &str, source: &[u8], inputs: &Inputs<'_>) -> Result<Cooked, Ve
         })
         .cloned()
         .collect();
+    let mut images = c.images;
+    let mut warnings = Vec::new();
+    let looks = layer_looks(&src, inputs, &mut images, &mut warnings);
     let terrain = Terrain {
         width,
         depth,
@@ -410,10 +456,14 @@ pub fn cook(file: &str, source: &[u8], inputs: &Inputs<'_>) -> Result<Cooked, Ve
         layers: src.layers,
         far_shading_distance: src.far_shading_distance,
         cover_distance: src.cover_distance,
+        color_map: None,
     };
+    let color_map = bake(&terrain, &looks);
     Ok(Cooked {
         terrain,
-        images: c.images,
+        color_map,
+        images,
         references: references.into_iter().collect(),
+        warnings,
     })
 }

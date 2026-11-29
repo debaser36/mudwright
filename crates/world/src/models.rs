@@ -255,10 +255,10 @@ impl Models {
     }
 
     /// Keeps the scene's terrain the held terrain whose asset is loaded: the one shown before
-    /// leaves the scene with its textures, and a new one joins it with its layers' textures. A
-    /// hot reload's new version is the scene's next terrain, which render uploads while the
-    /// old one stays drawn, until streaming swaps it in (ENG-TER, Hot reload); textures both
-    /// versions use stay loaded.
+    /// leaves the scene with its textures, and a new one joins it with its layers' textures and
+    /// its color map. A hot reload's new version is the scene's next terrain, which render
+    /// uploads while the old one stays drawn, until streaming swaps it in (ENG-TER, Hot
+    /// reload); textures both versions use stay loaded.
     fn show_terrain(&mut self, world: &mut World, assets: &mut Assets, streaming: &Streaming) {
         let wanted = streaming.terrain_ready();
         let mut scene = world.resource_mut::<Scene>();
@@ -303,12 +303,18 @@ impl Models {
                     orm,
                 });
             }
+            // The color map loads with the terrain, as its dependency (ENG-TER-035).
+            let color_map = terrain
+                .color_map
+                .as_deref()
+                .and_then(|path| AssetRef::parse(path).ok())
+                .map(|r| {
+                    textures.push(r.id());
+                    self.use_texture(&mut scene, assets, &r, p)
+                });
             scene.terrain = Some(Arc::clone(&terrain));
             scene.next_terrain = next;
-            scene.terrain_textures = TerrainTextures {
-                layers,
-                color_map: None,
-            };
+            scene.terrain_textures = TerrainTextures { layers, color_map };
             self.terrain = Some(ShownTerrain {
                 generation,
                 terrain,
@@ -1018,6 +1024,16 @@ impl Models {
         for t in ms.uses {
             self.release_texture(scene, assets, t);
         }
+    }
+
+    /// The newest version of a texture queued for the GPU under `h`, which the next upload
+    /// sends.
+    #[cfg(test)]
+    pub(crate) fn queued_texture(&self, h: TextureHandle) -> Option<Arc<TextureData>> {
+        self.gpu.iter().rev().find_map(|w| match w {
+            GpuWork::Texture(t, data) if *t == h => Some(Arc::clone(data)),
+            _ => None,
+        })
     }
 
     /// Drops one use of a texture; the last frees its render texture and its detail levels.

@@ -20,13 +20,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mudwright_assets::{
-    AssetId, AssetKind, AssetRef, AssetState, Assets, CookOutput, CookedPart, KindId, OwningHandle,
-    Priority,
+    AssetId, AssetKind, AssetRef, AssetState, Assets, CookOutput, CookedPart, KindId, LogicalPath,
+    OwningHandle, Priority,
 };
 use mudwright_core::WorkerPool;
 use mudwright_ecs::World;
 use mudwright_physics::{BodyId, Layer, TerrainField};
-use mudwright_render::Scene;
+use mudwright_render::{DEFAULT_MAX_SIZE, Image, Scene, TEXTURE_KIND, TextureUsage};
 use mudwright_terrain::{Inputs, LayerMap, Terrain};
 
 use crate::physics::Physics;
@@ -42,14 +42,20 @@ pub const TERRAIN_KIND: &str = "terrain";
 /// The terrain source's file extension.
 pub const TERRAIN_EXTENSION: &str = "terrain";
 
+/// The name of the color map, the terrain's texture sub-asset (ENG-TER-035).
+pub const COLOR_MAP_NAME: &str = "color_map";
+
 /// The terrain asset kind, to register with the assets crate: a terrain source and its images
-/// cook to one terrain asset with a base part only, and it has no placeholder, since ground
-/// without collision would drop the player through the world (ENG-TER, Failures).
+/// cook to one terrain asset with a base part only, which depends on its color map, a
+/// sub-asset of render's texture kind, so the color map loads with it (ENG-TER, Cooked form
+/// and memory). It has no placeholder, since ground without collision would drop the player
+/// through the world (ENG-TER, Failures).
 pub fn terrain_kind() -> AssetKind {
     AssetKind {
         name: TERRAIN_KIND.to_owned(),
         extensions: vec![TERRAIN_EXTENSION.to_owned()],
-        cook_version: 1,
+        // Covers the color map too: bumped with render's texture cook version.
+        cook_version: 2,
         settings: Default::default(),
         cook: Box::new(|input, read| {
             let file = input.file.to_string_lossy().replace('\\', "/");
@@ -60,7 +66,7 @@ pub fn terrain_kind() -> AssetKind {
                 read: &read_file,
                 triangles: &|_| None,
             };
-            let cooked =
+            let mut cooked =
                 mudwright_terrain::cook(&file, input.bytes, &inputs).map_err(|errors| {
                     errors
                         .iter()
@@ -68,20 +74,50 @@ pub fn terrain_kind() -> AssetKind {
                         .collect::<Vec<_>>()
                         .join("; ")
                 })?;
-            let references = cooked
+            let logical = LogicalPath::of_source(input.file)
+                .map_err(|e| format!("{file}: the file has no valid logical path: {e}"))?;
+            let color_map = format!("{logical}#{COLOR_MAP_NAME}");
+            let mut references = cooked
                 .references
                 .iter()
+                .chain([&color_map])
                 .map(|r| AssetRef::parse(r).map_err(|e| format!("{file}: `{r}`: {e}")))
                 .collect::<Result<Vec<_>, _>>()?;
+            references.sort();
+            cooked.terrain.color_map = Some(color_map);
+            let map = cooked.color_map;
+            let image = Image {
+                width: map.width,
+                height: map.height,
+                texels: map.texels,
+            };
+            // Color with its roughness in alpha, in sRGB BC7 (ENG-TER, Drawing and level of
+            // detail): alpha stays linear in an sRGB format.
+            let (parts, texture_warnings) =
+                mudwright_render::image_texture_parts(image, TextureUsage::Color, DEFAULT_MAX_SIZE);
+            let mut warnings = cooked.warnings;
+            warnings.extend(
+                texture_warnings
+                    .into_iter()
+                    .map(|w| format!("the color map: {w}")),
+            );
             Ok(CookOutput {
-                assets: vec![CookedPart {
-                    sub_asset: None,
-                    parts: vec![cooked.terrain.to_bytes()],
-                    references,
-                    kind: None,
-                }],
+                assets: vec![
+                    CookedPart {
+                        sub_asset: None,
+                        parts: vec![cooked.terrain.to_bytes()],
+                        references,
+                        kind: None,
+                    },
+                    CookedPart {
+                        sub_asset: Some(COLOR_MAP_NAME.to_owned()),
+                        parts,
+                        references: Vec::new(),
+                        kind: Some(TEXTURE_KIND.to_owned()),
+                    },
+                ],
                 other_files: cooked.images.iter().map(PathBuf::from).collect(),
-                warnings: Vec::new(),
+                warnings,
             })
         }),
         load: Some(Arc::new(|_, bytes| {
@@ -474,6 +510,8 @@ fn failure(region: &str, path: &str, error: &str) -> String {
     message
 }
 
+#[cfg(test)]
+mod color_map_tests;
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]

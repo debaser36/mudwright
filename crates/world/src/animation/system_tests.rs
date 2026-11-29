@@ -23,12 +23,12 @@ use crate::physics::{
 use crate::stream::{Persistent, register_components};
 use crate::testkit::logs;
 
-const TICK: f32 = 1.0 / 60.0;
+pub(super) const TICK: f32 = 1.0 / 60.0;
 /// The gap a resting capsule keeps above the ground.
-const SKIN: f32 = 0.01;
+pub(super) const SKIN: f32 = 0.01;
 
 /// A static box of scenery from `min` to `max`.
-fn block(w: &mut PhysicsWorld, min: Vec3, max: Vec3) {
+pub(super) fn block(w: &mut PhysicsWorld, min: Vec3, max: Vec3) {
     let owner = Owner::Scenery {
         area: Arc::from("test"),
         item: 0,
@@ -49,7 +49,7 @@ fn floor(w: &mut PhysicsWorld) {
 
 /// A world with the world layer's components, the scenery `scene` builds, the systems `setup`
 /// registers, physics, and animation with the clip set `set`.
-fn sim(
+pub(super) fn sim(
     scene: impl FnOnce(&mut PhysicsWorld),
     set: ClipSet,
     setup: impl FnOnce(&mut World, &mut ScheduleBuilder),
@@ -85,15 +85,15 @@ fn character(world: &mut World, set: &str, skeleton: Skeleton, at: Vec3) -> Enti
     e
 }
 
-fn at(world: &World, e: Entity) -> Vec3 {
+pub(super) fn at(world: &World, e: Entity) -> Vec3 {
     world.get::<Transform>(e).unwrap().translation
 }
 
-fn flat(v: Vec3) -> f32 {
+pub(super) fn flat(v: Vec3) -> f32 {
     Vec2::new(v.x, v.z).length()
 }
 
-fn request(world: &World, e: Entity, request: Request) {
+pub(super) fn request(world: &World, e: Entity, request: Request) {
     world
         .get_mut::<Animator>(e)
         .unwrap()
@@ -103,7 +103,7 @@ fn request(world: &World, e: Entity, request: Request) {
 /// A clip of `length` seconds with one track per bone `bones` names: each sample's rotation and
 /// translation at normalized time `u` from `sample`, which gives no translation for a bone
 /// whose translation the clip doesn't play.
-fn clip(
+pub(super) fn clip(
     name: &str,
     length: f32,
     bones: &[&str],
@@ -132,7 +132,7 @@ fn smooth(u: f32) -> f32 {
 
 /// The humanoid set: `idle`, and `lunge` and `dodge`, root-motion clips whose pelvis moves 2.0
 /// and 1.5 m forward; the dodge steers at `steer` degrees per second.
-fn humanoid_set(steer: f32) -> ClipSet {
+pub(super) fn humanoid_set(steer: f32) -> ClipSet {
     let idle = clip("idle", 1.0, &["pelvis"], |_, _| (Quat::IDENTITY, None));
     let forward = |metres: f32, ease: fn(f32) -> f32| {
         move |_: &str, u: f32| {
@@ -180,7 +180,7 @@ fn a_root_motion_lunge_covers_its_2_m_whatever_its_crossfade_and_stops_at_a_wall
             request(&world, p, lunge);
             tick(&mut world, &mut schedule);
             // The pose doesn't show the movement that moves the character.
-            let pose = world.get::<TickPose>(p).unwrap().0.clone();
+            let pose = world.get::<TickPose>(p).unwrap().0.current.clone();
             assert!(flat(pose[0].translation) < 1.0e-4, "tick {t}: {pose:?}");
         }
         let covered = flat(at(&world, p) - start);
@@ -310,7 +310,7 @@ fn strider_set(run: bool) -> ClipSet {
 /// The foot's position in the world.
 fn foot(world: &World, e: Entity) -> Vec3 {
     let t = *world.get::<Transform>(e).unwrap();
-    let pose = world.get::<TickPose>(e).unwrap().0.clone();
+    let pose = world.get::<TickPose>(e).unwrap().0.current.clone();
     let globals = bone_globals(&strider().bones, &pose);
     t.translation + t.rotation * globals[2].w_axis.truncate()
 }
@@ -483,7 +483,7 @@ fn a_spawned_mesh_sharing_no_bones_with_its_clip_set_holds_its_bind_pose_with_on
     }
     let (wolf_entity, pose) = world
         .query::<(Entity, &TickPose)>()
-        .map(|(e, p)| (e, p.0.clone()))
+        .map(|(e, p)| (e, p.0.current.clone()))
         .next()
         .unwrap();
     let bind: Vec<BonePose> = wolf().bones.iter().map(BonePose::bind).collect();
@@ -522,7 +522,7 @@ fn a_root_motion_turn_turns_the_character_and_not_its_pose() {
     for _ in 0..80 {
         request(&world, p, Request::cue("turn", Priority::HIGH));
         tick(&mut world, &mut schedule);
-        let pose = world.get::<TickPose>(p).unwrap().0.clone();
+        let pose = world.get::<TickPose>(p).unwrap().0.current.clone();
         assert!(pose[0].rotation.angle_between(Quat::IDENTITY) < 1.0e-3);
     }
     let yaw = heading(world.get::<Transform>(p).unwrap().rotation).to_degrees();

@@ -63,6 +63,7 @@ A system requests cues on a layer every tick it wants them, and playback resolve
 - Each request carries a **priority**. The highest priority wins the layer for that tick; on a tie, the system later in the tick order wins. Engine defaults are low for locomotion, medium for activities, and high for game and combat systems, so an attack overrides walking without coordinating with locomotion.
 - Requesting the cue that is already playing, with the same weights, changes nothing: it doesn't restart the cue or its crossfade. A system restarts a cue only by asking for a restart.
 - A layer with no request in a tick keeps playing what it played.
+- An NPC on the reduced update resolves, at its update, the requests made since its previous one, by the same rule.
 - A cue that doesn't loop holds its last frame when it ends and sends a **cue-finished** event with the entity, layer, and cue (ENG-CORE, Events). The requesting system decides what comes next, which is how activities move from `enter` to `loop`.
 - A new cue requested during a crossfade starts a fresh crossfade from the weighted set of cues still playing, which keep advancing while they fade out. A layer holds at most 4 cues with a weight above zero; a request that would make a fifth drops the one with the lowest weight.
 - A priority is an integer, and the engine names its defaults as constants: low, medium, and high. A system that wants a cue to keep a layer requests it in every tick, since a layer with a higher-priority request on the next tick changes to that cue.
@@ -86,7 +87,7 @@ Lip sync stays possible (ENG-ARCH, Kept-possible checklist): a layer can take it
 
 ### Root motion
 
-Locomotion clips play **in place**: the character controller moves the character from its movement intent (ENG-PHYS, Character movement), and the locomotion system scales each walk or run clip's playback rate to the character's actual horizontal speed in the previous tick, so feet don't slide. The clip set gives each locomotion clip the speed it was authored at.
+Locomotion clips play **in place**: the character controller moves the character from its movement intent (ENG-PHYS, Character movement), and the locomotion system scales each walk or run clip's playback rate to the character's actual horizontal speed in the previous tick, or for an NPC on the reduced update since its previous update, so feet don't slide. The clip set gives each locomotion clip the speed it was authored at.
 
 A clip flagged as **root motion** in the clip set, such as an attack lunge, a dodge, or sitting down on a bench, moves the character instead. While it plays on the base layer, animation extracts the root bone's movement in each tick and writes it into the movement intent as a displacement and a turn, which ENG-PHYS keeps possible for this. The displacement is applied in full from the cue's first tick, whatever its weight in a crossfade, so a lunge covers its authored distance; once another cue replaces it, its remaining displacement is dropped. The controller still collides, so a lunge stops at a wall.
 
@@ -178,7 +179,7 @@ An animator that comes into view, or moves to a faster rate, is evaluated in its
 
 The **adjustment distance**, inside which look-at and foot placement run, is the near distance.
 
-An animator is **in view** if render's report for the previous frame lists its instance as drawn in any view: the main view, a shadow cascade, or a preview view (ENG-REN, Render API). So a character outside the frustum whose shadow falls into it still animates, and so does a character shown on an inventory screen. Near animators are evaluated in view or not, so a stale pose can show only beyond the near distance, for at most one tick and one frame after the animator enters view.
+An animator is **in view** if render's report for the previous frame lists its instance as drawn in any view: the main view, a shadow map, or a preview view (ENG-REN, Render API). So a character outside the frustum whose shadow falls into it still animates, and so does a character shown on an inventory screen. Near animators are evaluated in view or not, so a stale pose can show only beyond the near distance, for at most one tick and one frame after the animator enters view.
 
 The near distance is 20 m, every 2nd tick to 40 m, and every 4th tick beyond. Assumption: interpolating a pose costs about a fifth of evaluating one; the ENG-ANIM-021 capture confirms it, with the split of the Budget table.
 
@@ -326,7 +327,7 @@ Foot placement's ray casts count here, not against physics.
 - **ENG-ANIM-029** (MUST): A cue that doesn't loop holds its last frame when it ends and sends one cue-finished event.
   - Accept: A test 1.0 s `wave` cue played at 60 ticks per second sends one cue-finished event in tick 60, and the pose in ticks 61–120 equals its last frame within 1 mm per bone.
 - **ENG-ANIM-030** (MUST): An animator whose pose is evaluated every 2nd or 4th tick, or on the reduced update, sends an interpolated tick pose on every tick between evaluations.
-  - Accept: A test NPC walking 30 m from the camera at every 4th tick, and one on the reduced update, each send a tick pose in every tick, and their hand bones move by equal steps within 10 % between consecutive ticks of one interval.
+  - Accept: A test NPC walking 50 m from the camera at every 4th tick, and one on the reduced update, each send a tick pose in every tick, and their hand bones move by equal steps within 10 % between consecutive ticks of one interval.
 - **ENG-ANIM-031** (MUST): An animator that comes into view sends its next pose as a teleported pose.
   - Accept: A test NPC 30 m away that walks for 10 s out of view and then enters it shows its old pose for at most one tick and one frame, then its current pose as a teleported pose, with no frame blending from the pose it had when it left view. A test NPC 10 m away shows its current pose in the first frame it is in view.
 - **ENG-ANIM-032** (MUST): An NPC whose activity's `enter` is a root-motion cue moves by that cue, and navigation doesn't move it while the cue plays.

@@ -1,21 +1,24 @@
 //! The animation systems (ENG-ANIM, Poses and the tick update; Root motion; Engine cues):
 //! locomotion requests its cues by the character's speed, playback advances every animator by
 //! one tick, sends its events, and writes root motion into the movement intent before physics,
-//! and the pose system evaluates each animator's pose after physics.
+//! and the pose system evaluates the poses that are due after physics (see `rate`). NPCs on
+//! the reduced update play back with that update, which moves them by root motion directly.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mudwright_core::BudgetRow;
 use mudwright_core::math::{Quat, Vec3};
-use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Transform, World};
+use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Teleported, Transform, World};
 use mudwright_physics::{MovementIntent, MovementMode};
-use mudwright_render::{BonePose, Skeleton};
+use mudwright_render::{BonePose, Scene, Skeleton, TickPoses};
 
 use super::bind::{Bound, wrap_angle};
 use super::clip::{ClipSet, Layer};
 use super::playback::{Animator, MissingCues, PlaybackEvent, Priority, Request};
-use crate::npc::Npc;
+use super::rate::{self, PoseState, UpdateRate, View};
+use crate::extract::Extracted;
+use crate::npc::{Npc, reduced_update};
 use crate::physics::{CharacterMotion, Physics, Player, SYNC_IN, SYNC_OUT};
 
 /// The locomotion system, which requests the engine's locomotion cues on each character's base
@@ -24,7 +27,8 @@ pub const LOCOMOTION: &str = "animation_locomotion";
 /// Playback, before physics P1: resolves the tick's requests, advances every animator by one
 /// tick, sends clip and cue-finished events, and writes root motion into the movement intent.
 pub const PLAYBACK: &str = "animation_playback";
-/// The pose system, after physics P6: evaluates each animator's pose into its [`TickPose`].
+/// The pose system, after physics P6: evaluates the poses that are due and sends each
+/// animator's [`TickPose`].
 pub const POSE: &str = "animation_pose";
 
 /// Below this horizontal speed, in m/s, locomotion plays `idle`.
@@ -36,9 +40,11 @@ pub const RATE_SCALING: (f32, f32) = (0.5, 1.5);
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimatedSkeleton(pub Skeleton);
 
-/// The pose an animator's entity shows after the last tick, one per bone of its skeleton.
+/// The poses of an animator's entity that render blends (ENG-REN-059): the pose it sent in
+/// the last tick it sent one, the one before, and whether the last was teleported.
+/// Render-extract hands them to its mesh instance when they change.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TickPose(pub Arc<[BonePose]>);
+pub struct TickPose(pub TickPoses);
 
 /// Playback passed a clip event's time (ENG-ANIM, Clip events).
 #[derive(Clone, Debug, PartialEq)]
@@ -77,8 +83,8 @@ pub struct Animation {
     /// bone check.
     bound: BTreeMap<(Arc<str>, Arc<str>), Binding>,
     missing: MissingCues,
-    /// Each character's position at the start of the last tick.
-    positions: BTreeMap<Entity, Vec3>,
+    /// Each character's position when locomotion last measured its speed, and that tick.
+    positions: BTreeMap<Entity, (Vec3, u64)>,
 }
 
 impl Animation {
@@ -128,6 +134,7 @@ pub(crate) fn register_animation_components(world: &mut World) {
     world.register_transient::<Animator>("animator");
     world.register_transient::<AnimatedSkeleton>("animated_skeleton");
     world.register_transient::<TickPose>("tick_pose");
+    world.register_transient::<PoseState>("pose_state");
     world.register_event::<ClipEventSent>("clip_event");
     world.register_event::<CueFinished>("cue_finished");
 }
@@ -158,14 +165,17 @@ fn tick_length(world: &World) -> Option<f32> {
 }
 
 /// Requests each character's locomotion cues by its movement mode, its intent's crouch, and
-/// its horizontal speed in the previous tick.
+/// its horizontal speed since it was last measured: the previous tick, or for an NPC on the
+/// reduced update, its previous update.
 fn locomotion(world: &mut World) {
     let Some(dt) = tick_length(world) else {
         return;
     };
+    let now = world.tick();
     let characters: Vec<(Entity, Vec3)> = world
         .query::<(Entity, &Transform, &Animator)>()
         .filter(|(e, ..)| world.has::<Player>(*e) || world.has::<Npc>(*e))
+        .filter(|(e, ..)| reduced_update(world, *e).is_none_or(|r| r.due))
         .map(|(e, t, _)| (e, t.translation))
         .collect();
     let mut requests = Vec::new();
@@ -173,13 +183,14 @@ fn locomotion(world: &mut World) {
         let Some(mut anim) = world.try_resource_mut::<Animation>() else {
             return;
         };
-        let last = std::mem::take(&mut anim.positions);
+        let mut last = std::mem::take(&mut anim.positions);
         for (e, at) in characters {
-            anim.positions.insert(e, at);
-            let speed = last.get(&e).map_or(0.0, |p| {
-                let d = at - *p;
-                (d.x * d.x + d.z * d.z).sqrt() / dt
+            let speed = last.remove(&e).map_or(0.0, |(p, then)| {
+                let d = at - p;
+                let ticks = now.saturating_sub(then).max(1) as f32;
+                (d.x * d.x + d.z * d.z).sqrt() / (dt * ticks)
             });
+            anim.positions.insert(e, (at, now));
             let mode = world
                 .get::<CharacterMotion>(e)
                 .map_or(MovementMode::Grounded, |m| m.mode());
@@ -192,6 +203,10 @@ fn locomotion(world: &mut World) {
             };
             requests.push((e, locomotion_request(&set, mode, crouch, speed)));
         }
+        // Characters not measured in this tick, such as NPCs between reduced updates, keep
+        // their last measurement; despawned ones drop it.
+        last.retain(|e, _| world.has::<Animator>(*e));
+        anim.positions.append(&mut last);
     }
     for (e, request) in requests {
         if let Some(mut a) = world.get_mut::<Animator>(e) {
@@ -245,7 +260,9 @@ pub(super) fn locomotion_request(
     }
 }
 
-/// One tick of every animator's playback, its events, and its root motion.
+/// One tick of every animator's playback, its events, and its root motion. An NPC on the
+/// reduced update plays back only in its update's ticks, by the update's interval, sends no
+/// clip events, and moves by its root motion directly (ENG-ANIM, Root motion).
 fn playback(world: &mut World) {
     let Some(dt) = tick_length(world) else {
         return;
@@ -262,21 +279,31 @@ fn playback(world: &mut World) {
         };
         let anim = &mut *anim;
         for e in entities {
+            let reduced = reduced_update(world, e);
+            if reduced.is_some_and(|r| !r.due) {
+                continue;
+            }
             let Some(mut animator) = world.get_mut::<Animator>(e) else {
                 continue;
             };
             let Some(set) = anim.sets.get(&animator.clip_set).cloned() else {
                 continue;
             };
+            let step = reduced.map_or(dt, |r| dt * r.interval as f32);
             let mut events = Vec::new();
-            animator.playback(&set, dt, &mut anim.missing, &mut events);
+            animator.playback(&set, step, &mut anim.missing, &mut events);
+            if reduced.is_some() {
+                events.retain(|ev| !matches!(ev, PlaybackEvent::Clip { .. }));
+            }
             sent.extend(events.into_iter().map(|ev| (e, ev)));
             let bound = world
                 .get::<AnimatedSkeleton>(e)
                 .and_then(|s| anim.bound(&set, &s.0));
             let root = root_motion(&animator, &set, bound.as_deref());
             drop(animator);
-            if let Some(intent) = write_root_motion(world, e, root, dt) {
+            if reduced.is_some() {
+                move_by_root_motion(world, e, root);
+            } else if let Some(intent) = write_root_motion(world, e, root, dt) {
                 new_intents.push((e, intent));
             }
         }
@@ -384,41 +411,84 @@ fn write_root_motion(
     }
 }
 
-/// Evaluates every animator's pose on its entity's skeleton: the bind pose while its clip set
-/// can't bind.
+/// Moves an NPC on the reduced update, which has no character controller, by its root motion
+/// directly: the displacement in its facing, horizontally, and the turn.
+fn move_by_root_motion(world: &World, e: Entity, root: Option<RootMotion>) {
+    let (Some(m), Some(mut t)) = (root, world.get_mut::<Transform>(e)) else {
+        return;
+    };
+    let d = t.rotation * m.translation;
+    t.translation += Vec3::new(d.x, 0.0, d.z);
+    t.rotation = (Quat::from_rotation_y(m.yaw) * t.rotation).normalize();
+}
+
+/// Sends every animator's tick pose by its update rate: evaluated on its entity's skeleton
+/// when due, the bind pose while its clip set can't bind, and interpolated between its last
+/// two evaluations otherwise. An animator out of view sends nothing.
 fn pose(world: &mut World) {
     let entities: Vec<Entity> = world
         .query::<(Entity, &Animator, &AnimatedSkeleton)>()
         .map(|(e, ..)| e)
         .collect();
-    let mut poses = Vec::with_capacity(entities.len());
+    let dues: Vec<(Entity, rate::Due)> = {
+        let scene = world.try_resource::<Scene>().filter(|s| s.rendered);
+        let extracted = world.try_resource::<Extracted>();
+        let view = scene.as_deref().map(|scene| View {
+            scene,
+            extracted: extracted.as_deref(),
+        });
+        entities
+            .into_iter()
+            .map(|e| (e, rate::due(world, e, view)))
+            .collect()
+    };
+    let mut sent = Vec::with_capacity(dues.len());
     {
         let Some(mut anim) = world.try_resource_mut::<Animation>() else {
             return;
         };
-        for e in entities {
+        for (e, due) in dues {
+            if due.rate == UpdateRate::Off {
+                if let Some(mut s) = world.get_mut::<PoseState>(e) {
+                    s.hide();
+                }
+                continue;
+            }
             let (Some(animator), Some(skeleton)) =
                 (world.get::<Animator>(e), world.get::<AnimatedSkeleton>(e))
             else {
                 continue;
             };
-            let bound = anim
-                .sets
-                .get(&animator.clip_set)
-                .cloned()
-                .and_then(|set| anim.bound(&set, &skeleton.0));
-            let pose: Arc<[BonePose]> = match bound {
-                Some(b) => animator.pose(&b).into(),
-                None => skeleton.0.bones.iter().map(BonePose::bind).collect(),
+            let old = world.get::<PoseState>(e).map(|s| s.clone());
+            let evaluate = || -> Arc<[BonePose]> {
+                let bound = anim
+                    .sets
+                    .get(&animator.clip_set)
+                    .cloned()
+                    .and_then(|set| anim.bound(&set, &skeleton.0));
+                match bound {
+                    Some(b) if due.rate == UpdateRate::Reduced => animator.base_pose(&b).into(),
+                    Some(b) => animator.pose(&b).into(),
+                    None => skeleton.0.bones.iter().map(BonePose::bind).collect(),
+                }
             };
-            poses.push((e, pose));
+            let teleported = world.has::<Teleported>(e);
+            if let Some(s) = rate::step(old.as_ref(), due, teleported, evaluate) {
+                sent.push((e, s));
+            }
         }
     }
-    for (e, pose) in poses {
-        if !world.has::<TickPose>(e) {
-            world.insert(e, TickPose(pose));
-        } else if let Some(mut p) = world.get_mut::<TickPose>(e) {
-            p.0 = pose;
-        }
+    for (e, s) in sent {
+        let previous = world
+            .get::<TickPose>(e)
+            .filter(|_| !s.teleported)
+            .map_or_else(|| Arc::clone(&s.pose), |p| Arc::clone(&p.0.current));
+        let poses = TickPose(TickPoses {
+            previous,
+            current: s.pose,
+            teleported: s.teleported,
+        });
+        world.insert(e, poses);
+        world.insert(e, s.state);
     }
 }

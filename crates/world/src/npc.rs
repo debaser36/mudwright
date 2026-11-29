@@ -114,8 +114,11 @@ impl Default for SimSettings {
 /// What the simulation systems keep between ticks.
 #[derive(Debug, Clone, Default)]
 pub struct SimState {
-    /// Ticks run.
+    /// Ticks begun.
     pub tick: u64,
+    /// The count of ticks begun before the running one, which staggers the reduced updates:
+    /// an NPC gets its update in a tick where its ID plus this is a multiple of the interval.
+    pub update_tick: u64,
     /// Whether an NPC got its first engagement reason since the last tick.
     pub engaged_trigger: bool,
     /// Reduced updates and plan rechecks run, for tests and timers.
@@ -273,6 +276,8 @@ fn selection_system(world: &mut World) {
         };
         let out = (settings, state.tick, state.engaged_trigger);
         state.engaged_trigger = false;
+        state.update_tick = state.tick;
+        state.tick += 1;
         out
     };
     let periodic = tick.is_multiple_of(settings.interval);
@@ -402,7 +407,9 @@ fn routine_system(world: &mut World) {
     ) else {
         return;
     };
-    let tick = world.try_resource::<SimState>().map_or(0, |s| s.tick);
+    let tick = world
+        .try_resource::<SimState>()
+        .map_or(0, |s| s.update_tick);
     let fns = world.try_resource::<SharedLogic>().map(|l| l.0.clone());
     let sim = s.table().sim.clone();
     let defs = s.definitions().clone();
@@ -557,10 +564,33 @@ fn routine_system(world: &mut World) {
         }
     }
     if let Some(mut state) = world.try_resource_mut::<SimState>() {
-        state.tick += 1;
         state.reduced_updates += updates;
         state.rechecks += rechecks;
     }
+}
+
+/// A live NPC on the reduced update (ENG-SIM, Reduced simulation), in the running tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReducedUpdate {
+    /// Whether it gets its update in this tick.
+    pub(crate) due: bool,
+    /// The ticks between its updates.
+    pub(crate) interval: u64,
+}
+
+/// The reduced update of an NPC that isn't fully simulated, for a tick system; `None` for an
+/// entity that isn't an NPC, one at full simulation, and in a world without the simulation.
+pub(crate) fn reduced_update(world: &World, e: Entity) -> Option<ReducedUpdate> {
+    if !world.has::<Npc>(e) || world.has::<FullySimulated>(e) {
+        return None;
+    }
+    let interval = world.try_resource::<SimSettings>()?.interval.max(1);
+    let tick = world.try_resource::<SimState>()?.update_tick;
+    let id = world.get::<Persistent>(e).map_or(0, |p| p.0);
+    Some(ReducedUpdate {
+        due: tick.wrapping_add(id).is_multiple_of(interval),
+        interval,
+    })
 }
 
 /// Registers the simulation of live NPCs: its settings, and the systems for selection and

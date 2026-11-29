@@ -2,7 +2,8 @@
 //! mesh instances in render's retained scene, driven by change and removal detection, so an
 //! entity that doesn't change costs no extraction work (ENG-REN-027). Moving entities are
 //! drawn between their previous and current world transforms by the frame's interpolation
-//! factor; a teleported entity is drawn at its current transform (ENG-ARCH-021).
+//! factor; a teleported entity is drawn at its current transform (ENG-ARCH-021). An
+//! animator's tick poses go to its instance whenever a tick changes them (ENG-REN-059).
 //!
 //! Render's [`Scene`] is a world resource here; the main loop sets its interpolation factor
 //! before the render-extract phase and takes the scene for preparation after it.
@@ -16,6 +17,8 @@ use mudwright_ecs::{
     TRANSFORM_PROPAGATION_LATE, Teleported, Transform, With, World, WorldTransform,
 };
 use mudwright_render::{InstanceHandle, MaterialHandle, MeshHandle, MeshInstance, Scene};
+
+use crate::animation::TickPose;
 
 /// The render-extract system that keeps mesh instances in step with their entities.
 pub const EXTRACT_MODELS: &str = "extract_models";
@@ -179,6 +182,18 @@ fn extract_models(world: &mut World, cx: &mut Context<'_>) {
     dirty.dedup();
     extracted.visited = dirty.len();
 
+    // The tick poses changed since the last frame, and those of instances added in this one,
+    // in a world with animation.
+    let animated = world.registry().id_of::<TickPose>().is_some();
+    let mut posed: Vec<Entity> = if animated {
+        world
+            .query::<(Entity, &TickPose, Changed<TickPose>, With<Model>)>()
+            .map(|(e, ..)| e)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     for e in dirty {
         let (Some(model), Some(current)) = (world.get::<Model>(e), world.get::<WorldTransform>(e))
         else {
@@ -206,6 +221,9 @@ fn extract_models(world: &mut World, cx: &mut Context<'_>) {
             None => {
                 let h = scene.add_instance(desc);
                 extracted.instances.insert(e, h);
+                if animated {
+                    posed.push(e);
+                }
                 h
             }
         };
@@ -214,6 +232,11 @@ fn extract_models(world: &mut World, cx: &mut Context<'_>) {
         }
         if moving {
             extracted.moving.push(e);
+        }
+    }
+    for e in posed {
+        if let (Some(&h), Some(poses)) = (extracted.instances.get(&e), world.get::<TickPose>(e)) {
+            scene.set_poses(h, poses.0.clone());
         }
     }
     drop(scene);

@@ -372,6 +372,20 @@ impl Scene {
         }
         self.limit_skinned(&mut candidates, out);
 
+        // What animation reads as in view: every candidate is drawn in the main view or a
+        // shadow map, a worn mesh with its wearer, and what the preview views show.
+        let mut drawn = std::mem::take(&mut self.drawn);
+        drawn.clear();
+        drawn.extend(candidates.iter().flat_map(|c| [c.instance, c.skeleton]));
+        drawn.extend(
+            out.previews
+                .iter()
+                .flat_map(|v| v.instances.iter().filter_map(|i| i.shows)),
+        );
+        drawn.sort_unstable();
+        drawn.dedup();
+        self.drawn = drawn;
+
         for c in &candidates {
             if c.skinned && !c.bind_pose {
                 out.skinned.push(SkinnedInstance {

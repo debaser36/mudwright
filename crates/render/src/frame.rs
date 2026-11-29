@@ -100,6 +100,9 @@ pub struct PreviewInstance {
     /// skeleton and poses it uses, as [`crate::MeshInstance::wears`]. It isn't drawn while
     /// that index names no other instance with a skeleton.
     pub wears: Option<usize>,
+    /// The scene instance it shows, such as the player's character on an equipment screen,
+    /// which [`Scene::was_drawn`] then reports as drawn.
+    pub shows: Option<InstanceHandle>,
 }
 
 impl PreviewInstance {
@@ -112,6 +115,7 @@ impl PreviewInstance {
             hidden: Arc::from([]),
             poses: None,
             wears: None,
+            shows: None,
         }
     }
 }

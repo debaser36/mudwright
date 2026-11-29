@@ -55,7 +55,7 @@ Each frame, render-extract sends the interpolated world transforms of the instan
 
 Animation runs per tick (ENG-ARCH, Frame sequence), so a skinned instance's pose is known only at ticks. Render takes its previous and current **tick poses**, each a translation, rotation, and scale per bone, sent whenever a tick changes them. The skinning pass blends the two with the frame's interpolation factor (ENG-LOOP, Accumulator), interpolating rotations along the shortest arc, and then builds the bone matrices. Characters therefore move as smoothly as transforms do (ENG-ARCH-021), at any frame rate, with no animation work per frame on the CPU. A teleported instance uses its current pose only.
 
-After each frame, render reports which mesh instances it drew in any view, the main view, a shadow cascade, or a preview view, so animation can skip poses nobody sees (ENG-ANIM, Update rate).
+After each frame, render reports which mesh instances it drew in any view, the main view, a shadow map, or a preview view, so animation can skip poses nobody sees (ENG-ANIM, Update rate). A preview view's instance may name the mesh instance it shows, such as the player's character on an equipment screen, which then counts as drawn, and a worn mesh drawn counts its wearer as drawn. A frame that doesn't draw the world leaves the report of the last one that did.
 
 The worn meshes of a character (ENG-ENT, Equipment) are mesh instances bound to the character's skeleton: they use the character's poses instead of their own, so a coat or armor deforms with the body. A worn mesh's bones are matched to the skeleton's by name. A worn mesh with a bone the skeleton lacks is reported as an error naming the mesh and the bone, and isn't drawn, so it never shows torn geometry.
 

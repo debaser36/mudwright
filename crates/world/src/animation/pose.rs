@@ -13,10 +13,7 @@ impl Animator {
     /// blended by weight, then the upper-body layer over the bones of its mask, then the
     /// additive layer.
     pub fn pose(&self, bound: &Bound) -> Vec<BonePose> {
-        let mut pose = match blend(self, Layer::Base, bound) {
-            Some((base, _)) => base,
-            None => bound.bind().to_vec(),
-        };
+        let mut pose = self.base_pose(bound);
         if let Some((upper, opacity)) = blend(self, Layer::UpperBody, bound) {
             for (b, (p, u)) in pose.iter_mut().zip(&upper).enumerate() {
                 if bound.masked(Layer::UpperBody, b) {
@@ -51,6 +48,15 @@ impl Animator {
             }
         }
         pose
+    }
+
+    /// The base layer's pose alone, which NPCs on the reduced update show (ENG-ANIM, Update
+    /// rate).
+    pub fn base_pose(&self, bound: &Bound) -> Vec<BonePose> {
+        match blend(self, Layer::Base, bound) {
+            Some((base, _)) => base,
+            None => bound.bind().to_vec(),
+        }
     }
 }
 

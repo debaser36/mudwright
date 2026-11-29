@@ -400,6 +400,8 @@ pub struct Scene {
     pub(crate) light_areas_warned: Vec<Arc<str>>,
     /// The local lights that cast shadows last frame (ENG-REN-005).
     pub(crate) shadowed: Vec<LightHandle>,
+    /// The instances the last prepared frame drew in any view, sorted.
+    pub(crate) drawn: Vec<InstanceHandle>,
     /// The share of the visible objects that estimated wanted levels last.
     pub(crate) want_turn: usize,
     /// The wanted levels estimated and not taken yet: the finest level and nearest distance
@@ -453,6 +455,7 @@ impl Scene {
             latches: Latches::default(),
             light_areas_warned: Vec::new(),
             shadowed: Vec::new(),
+            drawn: Vec::new(),
             want_turn: 0,
             wants: BTreeMap::new(),
         }
@@ -568,6 +571,18 @@ impl Scene {
             .get_mut(h)
             .map(|s| s.poses = Some(poses))
             .is_some()
+    }
+
+    /// A skinned instance's tick poses, as last set.
+    pub fn poses(&self, h: InstanceHandle) -> Option<&TickPoses> {
+        self.instances.get(h)?.poses.as_ref()
+    }
+
+    /// Whether the last frame prepared drew the instance in any view: the main view, a shadow
+    /// map, or a preview view, through a preview instance that shows it, or as the wearer of
+    /// a worn mesh drawn (ENG-REN, Render API). Animation reads it (ENG-ANIM, Update rate).
+    pub fn was_drawn(&self, h: InstanceHandle) -> bool {
+        self.drawn.binary_search(&h).is_ok()
     }
 
     /// Removes a mesh instance. False for a stale handle and for an instance of a scenery

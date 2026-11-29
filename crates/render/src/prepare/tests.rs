@@ -766,3 +766,33 @@ fn the_preview_views_posed_instances_count_first_against_the_skinned_limit() {
     assert_eq!(p.stats.bind_pose, 2);
     assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
 }
+
+// req: ENG-ANIM-051
+#[test]
+fn the_drawn_report_counts_shadow_maps_and_what_preview_views_show() {
+    let mut scene = noon();
+    let mesh = cube(&mut scene, 1.0, 1);
+    let ahead_of = scene.add_instance(instance(mesh, ahead(10.0)));
+    // Behind the camera: one casting into a cascade, one that casts nothing.
+    let caster = scene.add_instance(instance(mesh, ahead(-10.0)));
+    let unseen = scene.add_instance(MeshInstance {
+        casts_shadows: false,
+        ..instance(mesh, ahead(-10.0) + Vec3::X * 3.0)
+    });
+    let shown = scene.add_instance(MeshInstance {
+        casts_shadows: false,
+        ..instance(mesh, ahead(-10.0) + Vec3::X * 6.0)
+    });
+    let mut view = preview(mesh, 1, 128);
+    view.instances[0].shows = Some(shown);
+    scene.request_preview(view).unwrap();
+    prepare(&mut scene);
+    assert!(scene.was_drawn(ahead_of));
+    assert!(scene.was_drawn(caster), "its shadow falls into view");
+    assert!(!scene.was_drawn(unseen));
+    assert!(scene.was_drawn(shown), "a preview view shows it");
+    // The next frame shows no preview: only the views it draws count.
+    prepare(&mut scene);
+    assert!(!scene.was_drawn(shown));
+    assert!(scene.was_drawn(caster));
+}

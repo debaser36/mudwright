@@ -132,7 +132,7 @@ fn a_cell_is_split_along_the_diagonal_from_its_low_z_high_x_corner_to_its_high_z
     assert!(corner.point.y > flat + 1.0, "{corner:?}");
 }
 
-// req: ENG-TER-021
+// Supports ENG-TER-021: the world layer's hot reload reads the old ground through it.
 #[test]
 fn the_fields_height_lookup_is_the_cooked_ground_and_finds_none_in_a_hole_or_beyond_the_grid() {
     // The world layer reads an old field's ground with it once the grid is released.

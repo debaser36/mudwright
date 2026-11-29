@@ -1258,3 +1258,53 @@ fn a_ground_cover_mesh_that_fails_draws_the_checkered_cube_and_play_goes_on() {
         assert!(!k.models.meshes.contains_key(&id), "{name} is released");
     }
 }
+
+// req: ENG-TER-020
+#[test]
+fn a_terrain_whose_color_map_fails_shows_the_checkerboard_for_it_and_play_goes_on() {
+    logs::start();
+    let mut list: Vec<CookedAsset> = LAYER_TEXTURES[..3].iter().map(|t| texture(t)).collect();
+    // The color map is the terrain's texture sub-asset, as the cooker makes it.
+    let map = "terrain/vale#color_map";
+    let mut t = mudwright_terrain::testkit::shaped(33, 1.0, |_, _| 0.0);
+    t.color_map = Some(map.to_owned());
+    let deps: Vec<&str> = LAYER_TEXTURES[..3].iter().copied().chain([map]).collect();
+    let mut terrain = asset(
+        "terrain/vale",
+        crate::terrain::TERRAIN_KIND,
+        t.to_bytes(),
+        &deps,
+    );
+    terrain.sub_assets = vec![AssetRef::parse(map).unwrap().id()];
+    list.extend([corrupt(map, "texture"), terrain]);
+    let content = format!(
+        "[[region]]\nid = \"vale\"\nterrain = \"terrain/vale\"\n\n{}",
+        place("yard", 0.0, "load_distance = 50\n", "", "tex/other")
+    );
+    let mut k = Kit::new(&content, list);
+    k.f.update(0.0);
+    k.settle();
+    assert_eq!(
+        k.f.streaming.terrain_stage(),
+        Some(crate::terrain::TerrainStage::Loaded)
+    );
+    assert!(k.f.streaming.take_load_failures().is_empty());
+    assert!(k.f.streaming.surroundings_loaded());
+    let p = k.placeholders();
+    let scene = k.f.world.resource::<Scene>();
+    assert!(scene.terrain.is_some(), "render draws the region's terrain");
+    let textures = scene.terrain_textures.clone();
+    // The failed color map is the checkerboard; the layer's textures are their own.
+    assert_eq!(textures.color_map, Some(p.texture));
+    let layer = &textures.layers[0];
+    for h in [layer.base_color, layer.normal, layer.orm] {
+        assert_ne!(h, p.texture);
+        assert!(scene.texture(h).is_some());
+    }
+    drop(scene);
+    let errors = logs::at(Level::Error);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains(map), "{}", errors[0]);
+    // The game keeps running.
+    k.frame();
+}

@@ -140,7 +140,7 @@ fn an_asset_unloads_when_its_last_owning_handle_drops() {
     assert_eq!(w.assets.loaded_count(), 0);
 }
 
-// req: ENG-TER-022
+// Supports ENG-TER-022's RAM figure: the loader keeps no copy of a loaded part's bytes.
 #[test]
 fn a_part_of_several_blocks_reaches_its_load_function_in_one_exact_buffer_and_none_stays() {
     // What is in memory is what is in use: once the value is loaded, the loader holds none of

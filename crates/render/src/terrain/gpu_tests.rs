@@ -267,8 +267,9 @@ fn every_pixel_inside_a_hole_shows_the_mesh_beneath_it_from_10_m_and_200_m() {
 #[test]
 #[ignore = "device: GPU"]
 fn no_pixel_along_a_60_s_path_at_12_m_s_lacks_terrain() {
-    // The CPU model of the draw is checked at every frame at 60 fps (mudwright_terrain::lod);
-    // the GPU draws the same path at 30 fps, every 40 cm.
+    // The Accept leaves the frame rate and the resolution open. The CPU model of the draw is
+    // checked at every frame at 60 fps (mudwright_terrain::lod); the GPU draws the same path
+    // at 30 fps, every 40 cm, at 160 × 90, which lavapipe runs in reasonable time.
     const FPS: f32 = 30.0;
     const SPEED: f32 = 12.0;
     let mut gpu = gpu();

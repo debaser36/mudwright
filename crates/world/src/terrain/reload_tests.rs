@@ -261,7 +261,11 @@ fn a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_ove
         }),
         ..RegionTerrain::default()
     };
-    // Step 2's terrain work in one frame, timed on the main thread.
+    // Step 2's terrain work in one frame, timed on the main thread. It holds all of the swap's
+    // work that grows with the terrain: `swap` replaces the body and lifts the characters
+    // buried by the new ground, one height lookup each. The scene's switch is a handle per
+    // layer texture, and the navmesh tiles the new body changes are built by tile jobs within
+    // the navigation slice, neither of which depends on the terrain's size.
     let mut assets = Assets::new(Arc::default(), Arc::default());
     let memory = mudwright_assets::KindMemory::default();
     let mut step = |slot: &mut RegionTerrain, world: &mut World, pool: &mut WorkerPool<()>| {

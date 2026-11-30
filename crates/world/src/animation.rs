@@ -12,12 +12,14 @@
 //! ([`Wielded`]), from the tick pose ([`WORN`]). A routine NPC at its marker does its
 //! period's [`Activity`] ([`Doing`]), which its routine walk updates. Visual effects
 //! ([`VisualEffect`]) play as instances of [`VisualEffects`], simulated once per frame in
-//! render-extract ([`register_visual_effects`]).
+//! render-extract ([`register_visual_effects`]). Clip sets are content ([`ClipSetDef`]), which
+//! the cooker checks against the cues characters need of them ([`check_clip_sets`]).
 
 mod activity;
 mod adjust;
 mod bind;
 mod clip;
+mod clip_def;
 mod playback;
 mod pose;
 mod procedural;
@@ -37,6 +39,10 @@ pub use bind::{BindError, Bound, root_scale};
 pub use clip::{
     CLIP_PLACEHOLDER_LENGTH, Clip, ClipEvent, ClipSet, CueClip, DEFAULT_CROSSFADE, FootBones,
     Layer, LookAtBones, SAMPLE_RATE, Track,
+};
+pub use clip_def::{
+    CLIP_SET_FIELD, CLIP_SET_KIND, ClipSetDef, CueDef, EffectBinding, LOCOMOTION_CUES,
+    check_clip_set, check_clip_sets, clip_set_kind, clip_set_warnings,
 };
 pub use playback::{Animator, MAX_CUES, MissingCues, PlaybackEvent, PlayingCue, Priority, Request};
 pub use procedural::{CONVERSATION_LOOK_AT, LookAt, LookTarget};
@@ -61,6 +67,8 @@ pub use worn::{Attached, SlotSockets, Wielded};
 mod activity_tests;
 #[cfg(test)]
 mod adjust_tests;
+#[cfg(test)]
+mod clip_def_tests;
 #[cfg(test)]
 mod rate_tests;
 #[cfg(test)]

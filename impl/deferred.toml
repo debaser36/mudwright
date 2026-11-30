@@ -15,6 +15,7 @@
 #
 # One entry per line, sorted by ID:
 # ENG-CORE-001 = { reason = "later:M22", note = "Accept runs in the test game" }
+ENG-ANIM-048 = { reason = "after:ENG-ANIM-020", note = "tested: an orc set extending a humanoid set and overriding `walk` gives the orc `walk` and the humanoid `idle`, and a changed humanoid `idle` reaches the orc's set with the reloaded content; missing: a spawned orc playing them, and the change reaching its animator on hot reload, which need clip sets reaching animators from content (ENG-ANIM-020)" }
 ENG-ARCH-022 = { reason = "later:M17", note = "world state in Paused and Hold changing only through worker results and UI commands needs the world (M6), streaming, and UI commands (M17)" }
 ENG-ARCH-027 = { reason = "later:M22", note = "tested: a failed window and a missing required package each exit non-zero naming the problem without a crash report, failed adapter selection gives an error naming it, and a lost device in Play and in the main menu shows the problem, exits non-zero, and writes no crash report; missing: the adapter hook and the device-loss hook in the test game process: the app creates no renderer yet, so no loop polls the GPU's failure and calls the session's GPU-failure handler, which needs render joined to the test game (M22)" }
 ENG-ARCH-028 = { reason = "later:M17", note = "games register states declaring ticks, and a ticking state without action sets gets no player input, a held key included; NPCs moving (M12) and the cutscene screen (M17) remain" }

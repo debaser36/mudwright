@@ -403,7 +403,9 @@ impl EntityKinds {
         kinds.register(slot_kind());
         kinds.register(crate::routine::activity_kind());
         kinds.register(crate::animation::visual_effect_kind());
+        kinds.register(crate::animation::clip_set_kind());
         kinds.register_check_kinds(Arc::new(crate::routine::check_roles));
+        kinds.register_check_kinds(Arc::new(crate::animation::check_clip_sets));
         kinds.leave_uncooked(CHARACTER_KIND, "notes");
         // A use block names its user and its item (ENG-ENT, Item use).
         let entity = || mudwright_content::Type::Entity;
@@ -416,6 +418,10 @@ impl EntityKinds {
             kind.schema
                 .fields
                 .push(Field::optional("components", ContentType::Components));
+            kind.schema.fields.push(Field::optional(
+                crate::animation::CLIP_SET_FIELD,
+                ContentType::EntryRef(crate::animation::CLIP_SET_KIND.to_owned()),
+            ));
             let own = kind.check.take();
             let types = self.types.clone();
             let day_hours = self.day_hours;
@@ -484,6 +490,7 @@ impl EntityKinds {
             types: self.types.clone(),
             ..Definitions::default()
         };
+        out.clip_sets = crate::animation::ClipSetDef::of_entries(entries.iter().map(|c| &c.entry));
         let mut places = Vec::new();
         for c in entries {
             let e = &c.entry;
@@ -577,6 +584,14 @@ impl EntityKinds {
                 })
                 .unwrap_or_default();
             out.assets.insert((e.kind.clone(), e.id.clone()), paths);
+            if let Some(set) = e
+                .fields
+                .get(crate::animation::CLIP_SET_FIELD)
+                .and_then(Content::as_str)
+            {
+                out.clip_set_of
+                    .insert((e.kind.clone(), e.id.clone()), set.to_owned());
+            }
             // The mesh its entities draw (ENG-WORLD, Run-time spawns).
             if let Some(mesh) = MESH_FIELDS
                 .iter()
@@ -654,6 +669,10 @@ pub struct Definitions {
     movements: BTreeMap<String, crate::physics::Movement>,
     /// The visual effect entries.
     visual_effects: BTreeMap<String, Arc<crate::animation::VisualEffect>>,
+    /// The clip set entries, each with the sets it extends filled in.
+    clip_sets: BTreeMap<String, Arc<crate::animation::ClipSetDef>>,
+    /// Each defining entry's clip set, by kind and ID, for those that name one.
+    clip_set_of: BTreeMap<(String, String), String>,
 }
 
 /// An item's use block, compiled (ENG-ENT, Item use).
@@ -739,6 +758,18 @@ impl Definitions {
     /// A visual effect entry.
     pub fn visual_effect(&self, id: &str) -> Option<&Arc<crate::animation::VisualEffect>> {
         self.visual_effects.get(id)
+    }
+
+    /// A clip set entry, with the sets it extends filled in.
+    pub fn clip_set(&self, id: &str) -> Option<&Arc<crate::animation::ClipSetDef>> {
+        self.clip_sets.get(id)
+    }
+
+    /// The clip set a defining entry names.
+    pub fn clip_set_of(&self, entry: &EntryRef) -> Option<&str> {
+        self.clip_set_of
+            .get(&(entry.kind.clone(), entry.id.clone()))
+            .map(String::as_str)
     }
 
     /// A character entry's routine.

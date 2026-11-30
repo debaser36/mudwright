@@ -209,7 +209,7 @@ fn cook_mode(game: &Game, args: &[OsString]) -> i32 {
     ) {
         Ok(count) => {
             println!("cooked {count} entries");
-            print_region_reports(game, std::path::Path::new(root));
+            print_reports(game, std::path::Path::new(root));
             0
         }
         Err(e) => {
@@ -275,14 +275,18 @@ fn tag_mode(args: &[OsString]) -> i32 {
 /// Budgets).
 pub const RAM_BUDGET: u64 = 6 << 30;
 
-/// Lists each region's areas with their sizes and the worst-case loaded set
-/// (ENG-WORLD-012). Asset sizes are their source files' sizes until cooked sizes reach the
-/// content cook.
-fn print_region_reports(game: &Game, root: &std::path::Path) {
+/// Prints the cook's warnings, which don't fail it: character entries whose clip sets lack
+/// locomotion cues (ENG-ANIM-041), and each region's areas with their sizes and the
+/// worst-case loaded set (ENG-WORLD-012). Asset sizes are their source files' sizes until
+/// cooked sizes reach the content cook.
+fn print_reports(game: &Game, root: &std::path::Path) {
     let Ok(files) = mudwright_content::read_root(root) else {
         return;
     };
     let validated = mudwright_content::validate(&files, &game.content_kinds, &game.logic);
+    for warning in mudwright_world::animation::clip_set_warnings(validated.entries.values()) {
+        println!("warning: {warning}");
+    }
     let tables =
         mudwright_world::area_tables(validated.entries.values(), &mudwright_world::NoBounds);
     let size = |path: &str| std::fs::metadata(root.join(path)).map_or(0, |m| m.len());

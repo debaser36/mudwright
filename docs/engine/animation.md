@@ -56,6 +56,23 @@ Code decides what plays, and content decides which clips play it (ADR-0021). A s
 
 A clip set may extend another, overriding some cues, so an orc's set changes a few cues of a shared humanoid set. Three layers per animator at most: base, upper body, and an additive layer for small reactions such as flinches. Bone masks are named in the clip set, each as bones that it covers with their descendants. The additive layer adds each bone's rotation relative to its clip's first frame.
 
+A clip set's fields:
+
+| Field | Holds |
+| --- | --- |
+| `mesh` | The mesh asset whose skeleton is the set's reference (see Skeletons and clips). Required unless the set extends another, whose mesh it then uses. |
+| `extends` | The clip set it extends. Optional. |
+| `cues` | Its cues: a table from each cue's name to a table with the fields below. Optional. |
+| `masks` | The bone masks of the layers above the base: a table with `upper_body` and `additive`, each a list of bone names. Optional; a layer without a mask covers every bone. |
+| `sockets` | Sockets it adds or overrides (see Worn items): a list of `{ name, bone, offset }`, with `offset` as `[x, y, z]` in meters, `[0, 0, 0]` by default. Optional. |
+| `look_at` | Look-at's chain (see Procedural adjustments): a list of `{ bone, share }`, lowest first, with `share` 1 by default. Optional; without it, look-at doesn't run. |
+| `feet` | Foot placement's bones (see Procedural adjustments): a table `{ pelvis, feet }`, with `feet` a list of bone names. Optional; without it, foot placement doesn't run. |
+| `effects` | Clip events bound to visual effects (see Clip events): a list of `{ event, effect, socket }`, with `socket` optional. Optional. |
+
+A cue's fields are `clip`, the clip's asset path with its sub-asset; `loop`, whether it loops (on by default); `root_motion`, whether it moves the character (off by default; see Root motion); `speed`, the speed a locomotion clip was authored at, in meters per second (optional); `steer_rate`, in degrees per second (0 by default); `crossfade`, the crossfade into the cue when its request gives none, in seconds (0.2 by default); and `events`, its clip events, a list of `{ name, time }` with `time` in seconds into the clip (optional).
+
+A set that extends another has the base set's cues, layer masks, sockets, effect bindings, look-at chain, and foot bones, except those it gives itself: a cue by its name, a layer's mask, a socket by its name, the bindings of an event by the event's name, the chain, or the foot bones. The base set may extend another in turn, and the cooker rejects a set that extends itself through any chain of sets.
+
 #### Requests
 
 A system requests cues on a layer every tick it wants them, and playback resolves each layer's requests once per tick:

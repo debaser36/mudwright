@@ -422,6 +422,7 @@ impl EntityKinds {
                 crate::animation::CLIP_SET_FIELD,
                 ContentType::EntryRef(crate::animation::CLIP_SET_KIND.to_owned()),
             ));
+            kind.schema.fields.push(crate::animation::effects_field());
             let own = kind.check.take();
             let types = self.types.clone();
             let day_hours = self.day_hours;
@@ -592,6 +593,11 @@ impl EntityKinds {
                 out.clip_set_of
                     .insert((e.kind.clone(), e.id.clone()), set.to_owned());
             }
+            let effects = crate::animation::entity_effects(e);
+            if !effects.is_empty() {
+                out.entity_effects
+                    .insert((e.kind.clone(), e.id.clone()), effects.into());
+            }
             // The mesh its entities draw (ENG-WORLD, Run-time spawns).
             if let Some(mesh) = MESH_FIELDS
                 .iter()
@@ -673,6 +679,8 @@ pub struct Definitions {
     clip_sets: BTreeMap<String, Arc<crate::animation::ClipSetDef>>,
     /// Each defining entry's clip set, by kind and ID, for those that name one.
     clip_set_of: BTreeMap<(String, String), String>,
+    /// Each defining entry's looping visual effects, by kind and ID, for those that list some.
+    entity_effects: BTreeMap<(String, String), Arc<[crate::animation::EntityEffect]>>,
 }
 
 /// An item's use block, compiled (ENG-ENT, Item use).
@@ -758,6 +766,20 @@ impl Definitions {
     /// A visual effect entry.
     pub fn visual_effect(&self, id: &str) -> Option<&Arc<crate::animation::VisualEffect>> {
         self.visual_effects.get(id)
+    }
+
+    /// The visual effect entries, by ID.
+    pub fn visual_effects(
+        &self,
+    ) -> impl Iterator<Item = (&str, &Arc<crate::animation::VisualEffect>)> {
+        self.visual_effects.iter().map(|(id, e)| (id.as_str(), e))
+    }
+
+    /// The looping visual effects a defining entry lists (ENG-ANIM, Worn items).
+    pub fn effects_of(&self, entry: &EntryRef) -> &[crate::animation::EntityEffect] {
+        self.entity_effects
+            .get(&(entry.kind.clone(), entry.id.clone()))
+            .map_or(&[], |e| e)
     }
 
     /// A clip set entry, with the sets it extends filled in.

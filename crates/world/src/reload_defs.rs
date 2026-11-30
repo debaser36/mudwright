@@ -54,7 +54,21 @@ impl Streaming {
                 Some((*e, character, was))
             })
             .collect();
+        let effects: BTreeMap<String, Arc<crate::animation::VisualEffect>> = self
+            .definitions()
+            .visual_effects()
+            .map(|(id, e)| (id.to_owned(), Arc::clone(e)))
+            .collect();
         self.set_definitions(new);
+        // A changed visual effect restarts its running instances (ENG-ANIM, Streaming, hot
+        // reload, and failures).
+        if let Some(mut fx) = world.try_resource_mut::<crate::animation::VisualEffects>() {
+            for (id, def) in self.definitions().visual_effects() {
+                if effects.get(id).is_some_and(|was| was != def) {
+                    fx.restart(id, def);
+                }
+            }
+        }
         for (e, character, was) in routines {
             if self.definitions().routine(&character) != was.as_ref()
                 && let Some(mut state) = world.get_mut::<RoutineState>(e)

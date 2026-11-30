@@ -197,6 +197,19 @@ pub struct ClipSet {
     pub feet: Option<FootBones>,
     /// Sockets it adds to the skeleton, or overrides by name (ENG-ANIM, Worn items).
     pub sockets: Vec<Socket>,
+    /// Its clip events bound to visual effects.
+    pub effects: Vec<EffectBinding>,
+}
+
+/// A clip event bound to a visual effect (ENG-ANIM, Clip events).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectBinding {
+    /// The clip event's name.
+    pub event: Arc<str>,
+    /// The visual effect entry.
+    pub effect: Arc<str>,
+    /// The socket it plays at; without one, at the entity.
+    pub socket: Option<Arc<str>>,
 }
 
 impl ClipSet {
@@ -210,6 +223,7 @@ impl ClipSet {
             look_at: None,
             feet: None,
             sockets: Vec::new(),
+            effects: Vec::new(),
         }
     }
 
@@ -217,6 +231,16 @@ impl ClipSet {
     pub fn with_socket(mut self, socket: Socket) -> Self {
         self.sockets.retain(|s| s.name != socket.name);
         self.sockets.push(socket);
+        self
+    }
+
+    /// Binds a clip event to a visual effect, at a socket or the entity's origin.
+    pub fn with_effect(mut self, event: &str, effect: &str, socket: Option<&str>) -> Self {
+        self.effects.push(EffectBinding {
+            event: event.into(),
+            effect: effect.into(),
+            socket: socket.map(Arc::from),
+        });
         self
     }
 

@@ -14,16 +14,18 @@ use mudwright_physics::{MovementIntent, MovementMode};
 use mudwright_render::{BonePose, Scene, Skeleton, TickPoses};
 
 use super::bind::{Bound, wrap_angle};
-use super::clip::{ClipSet, Layer};
+use super::clip::{ClipSet, EffectBinding, Layer};
 use super::playback::{Animator, MissingCues, PlaybackEvent, Priority, Request};
 use super::procedural::{
     Adjusted, CONVERSATION_LOOK_AT, Inputs, LookAt, LookTarget, adjust, conversation_look_at,
     eye_of, foot_weight, mode_of,
 };
 use super::rate::{self, PoseState, UpdateRate, View};
+use super::vfx::{EffectPlace, VisualEffects};
 use crate::extract::Extracted;
 use crate::npc::{Npc, reduced_update};
 use crate::physics::{CharacterMotion, Physics, Player, SYNC_IN, SYNC_OUT};
+use crate::stream::Streaming;
 
 /// The locomotion system, which requests the engine's locomotion cues on each character's base
 /// layer at low priority. Systems that set movement intent or request cues go before it.
@@ -94,6 +96,8 @@ pub struct Animation {
     positions: BTreeMap<Entity, (Vec3, u64, f32)>,
     /// The skeletons and sockets warned about as missing (ENG-ANIM, Worn items).
     pub(super) socket_warnings: BTreeSet<(Arc<str>, String)>,
+    /// The visual effects clip sets bind that were warned about as missing.
+    effect_warnings: BTreeSet<Arc<str>>,
 }
 
 impl Animation {
@@ -313,6 +317,7 @@ fn playback(world: &mut World) {
         .collect();
     let mut sent = Vec::new();
     let mut new_intents = Vec::new();
+    let mut bound_effects = Vec::new();
     {
         let Some(mut anim) = world.try_resource_mut::<Animation>() else {
             return;
@@ -336,6 +341,12 @@ fn playback(world: &mut World) {
             if reduced.is_some() {
                 events.retain(|ev| !matches!(ev, PlaybackEvent::Clip { .. }));
             }
+            for ev in &events {
+                if let PlaybackEvent::Clip { event, .. } = ev {
+                    let bindings = set.effects.iter().filter(|b| b.event == *event);
+                    bound_effects.extend(bindings.map(|b| (e, b.clone())));
+                }
+            }
             sent.extend(events.into_iter().map(|ev| (e, ev)));
             let bound = world
                 .get::<AnimatedSkeleton>(e)
@@ -352,6 +363,7 @@ fn playback(world: &mut World) {
     for (e, intent) in new_intents {
         world.insert(e, intent);
     }
+    play_bound_effects(world, bound_effects);
     for (entity, event) in sent {
         match event {
             PlaybackEvent::Clip { layer, cue, event } => world.send_event(ClipEventSent {
@@ -362,6 +374,42 @@ fn playback(world: &mut World) {
             }),
             PlaybackEvent::CueFinished { layer, cue } => {
                 world.send_event(CueFinished { entity, layer, cue });
+            }
+        }
+    }
+}
+
+/// Starts the visual effects that clip sets bind to the clip events of this tick, each at its
+/// socket or the entity's origin (ENG-ANIM, Clip events). An effect content doesn't define is
+/// warned about once.
+fn play_bound_effects(world: &World, plays: Vec<(Entity, EffectBinding)>) {
+    if plays.is_empty() {
+        return;
+    }
+    let Some(mut fx) = world.try_resource_mut::<VisualEffects>() else {
+        return;
+    };
+    let streaming = world.try_resource::<Streaming>();
+    let mut missing = Vec::new();
+    for (entity, b) in plays {
+        let def = streaming
+            .as_deref()
+            .and_then(|s| s.definitions().visual_effect(&b.effect).cloned());
+        match def {
+            Some(def) => {
+                let place = EffectPlace::Entity {
+                    entity,
+                    socket: b.socket,
+                };
+                fx.play(&b.effect, def, place);
+            }
+            None => missing.push(b.effect),
+        }
+    }
+    if let Some(mut anim) = world.try_resource_mut::<Animation>() {
+        for effect in missing {
+            if anim.effect_warnings.insert(Arc::clone(&effect)) {
+                log::warn!("a clip event plays the visual effect `{effect}`, which isn't defined");
             }
         }
     }

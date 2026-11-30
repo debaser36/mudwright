@@ -530,6 +530,13 @@ impl Streaming {
         {
             world.insert(e, crate::models::ModelAsset(mesh));
         }
+        // The looping visual effects its entry lists start with it (ENG-ANIM, Visual effects).
+        if let Some(entry) = &entry {
+            let effects = self.definitions.effects_of(entry);
+            crate::animation::start_entity_effects(world, e, effects, |id| {
+                self.definitions.visual_effect(id).cloned()
+            });
+        }
         // An item is a loose object while it has world presence (ENG-PHYS, Loose objects).
         if entry
             .as_ref()

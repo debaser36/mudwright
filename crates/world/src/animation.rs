@@ -37,12 +37,12 @@ pub(crate) use activity::{Update as ActivityUpdate, Wanted, update as update_act
 pub use adjust::{FOOT_FADE, FOOT_REACH, LOOK_EASE, LOOK_LIMITS, LOOK_SPEED};
 pub use bind::{BindError, Bound, root_scale};
 pub use clip::{
-    CLIP_PLACEHOLDER_LENGTH, Clip, ClipEvent, ClipSet, CueClip, DEFAULT_CROSSFADE, FootBones,
-    Layer, LookAtBones, SAMPLE_RATE, Track,
+    CLIP_PLACEHOLDER_LENGTH, Clip, ClipEvent, ClipSet, CueClip, DEFAULT_CROSSFADE, EffectBinding,
+    FootBones, Layer, LookAtBones, SAMPLE_RATE, Track,
 };
 pub use clip_def::{
-    CLIP_SET_FIELD, CLIP_SET_KIND, ClipSetDef, CueDef, EffectBinding, LOCOMOTION_CUES,
-    check_clip_set, check_clip_sets, clip_set_kind, clip_set_warnings,
+    CLIP_SET_FIELD, CLIP_SET_KIND, ClipSetDef, CueDef, LOCOMOTION_CUES, check_clip_set,
+    check_clip_sets, clip_set_kind, clip_set_warnings,
 };
 pub use playback::{Animator, MAX_CUES, MissingCues, PlaybackEvent, PlayingCue, Priority, Request};
 pub use procedural::{CONVERSATION_LOOK_AT, LookAt, LookTarget};
@@ -52,13 +52,14 @@ pub use systems::{
     AnimatedSkeleton, Animation, ClipEventSent, CueFinished, LOCOMOTION, PLAYBACK, POSE,
     RATE_SCALING, START_SPEED, TickPose, WORN, register_animation,
 };
+pub(crate) use vfx::start_entity_effects;
 pub use vfx::{
-    EffectId, EffectPlace, FRAME_PARTICLES, INSTANCE_PARTICLES, MAX_STEP, SPAWN_HALF_DISTANCE,
-    VISUAL_EFFECTS, VisualEffects, register_visual_effects,
+    EffectId, EffectPlace, EntityEffects, FRAME_PARTICLES, INSTANCE_PARTICLES, MAX_STEP,
+    SPAWN_HALF_DISTANCE, VISUAL_EFFECTS, VisualEffects, register_visual_effects,
 };
 pub use vfx_def::{
-    DEFAULT_DRAW_DISTANCE, Emitter, Trail, VISUAL_EFFECT_KIND, VisualEffect, check_visual_effect,
-    visual_effect_kind,
+    DEFAULT_DRAW_DISTANCE, EFFECTS_FIELD, Emitter, EntityEffect, Trail, VISUAL_EFFECT_KIND,
+    VisualEffect, check_visual_effect, effects_field, entity_effects, visual_effect_kind,
 };
 pub(crate) use worn::WIELDED;
 pub use worn::{Attached, SlotSockets, Wielded};
@@ -75,6 +76,8 @@ mod rate_tests;
 mod system_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vfx_content_tests;
 #[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]

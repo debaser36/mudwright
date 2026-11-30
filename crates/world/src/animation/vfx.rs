@@ -19,7 +19,7 @@ use mudwright_render::{InteriorVolume, Particle, ParticleBatch, RibbonBatch, Rib
 use mudwright_terrain::Terrain;
 
 use super::systems::Animation;
-use super::vfx_def::{Emitter, VisualEffect, over};
+use super::vfx_def::{Emitter, EntityEffect, VisualEffect, over};
 use super::worn::socket_transform;
 use crate::extract::drawn;
 use crate::random::SimRandom;
@@ -54,6 +54,12 @@ pub enum EffectPlace {
     /// Around the camera, as rain is.
     Camera,
 }
+
+/// The looping visual effects an entity's entry lists, which it plays while it is spawned
+/// (ENG-ANIM, Visual effects). An entity gets it, and its effects start, when content gives it
+/// its components at spawn, including the spawns of a load.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntityEffects(pub Arc<[EntityEffect]>);
 
 /// An effect instance, from the time it is requested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -102,6 +108,15 @@ impl Instance {
             EffectPlace::Entity { entity, .. } => Some(entity),
             _ => None,
         }
+    }
+
+    /// Starts it again with `def`, from no particles and no trail.
+    fn restart(&mut self, def: Arc<VisualEffect>) {
+        self.emitters = vec![Emitting::default(); def.emitters.len()];
+        self.def = def;
+        self.age = 0.0;
+        self.started = false;
+        self.trail.clear();
     }
 
     fn finished(&self) -> bool {
@@ -168,6 +183,20 @@ impl VisualEffects {
         self.ops.push(Op::Stop(Arc::from(effect), entity));
     }
 
+    /// Restarts every instance of the effect entry `effect`, playing or requested, with a new
+    /// definition, as hot reload does (ENG-ANIM, Streaming, hot reload, and failures).
+    pub fn restart(&mut self, effect: &str, def: &Arc<VisualEffect>) {
+        let pending = self.ops.iter_mut().filter_map(|op| match op {
+            Op::Play(i) => Some(&mut **i),
+            Op::Stop(..) => None,
+        });
+        for i in self.instances.iter_mut().chain(pending) {
+            if &*i.effect == effect {
+                i.restart(Arc::clone(def));
+            }
+        }
+    }
+
     /// Switches an instance's trail on or off; while it is off, the trail records no points.
     pub fn set_trail(&mut self, id: EffectId, on: bool) {
         let pending = self.ops.iter_mut().filter_map(|op| match op {
@@ -214,8 +243,10 @@ impl VisualEffects {
 }
 
 /// Puts the [`VisualEffects`] resource in the world, and an empty [`Scene`] if it has none,
-/// and adds [`VISUAL_EFFECTS`] to render-extract, after the late transform propagation.
+/// registers [`EntityEffects`], and adds [`VISUAL_EFFECTS`] to render-extract, after the late
+/// transform propagation.
 pub fn register_visual_effects(world: &mut World, schedule: &mut ScheduleBuilder) {
+    world.register_transient::<EntityEffects>("entity_effects");
     world.insert_resource(VisualEffects::default());
     if !world.contains_resource::<Scene>() {
         world.insert_resource(Scene::new());
@@ -226,6 +257,38 @@ pub fn register_visual_effects(world: &mut World, schedule: &mut ScheduleBuilder
         })
         .after(TRANSFORM_PROPAGATION_LATE)
         .counts_toward(BudgetRow::Vfx);
+}
+
+/// Starts the looping effects a newly spawned entity's entry lists, with the definitions
+/// `def` gives, unless it has started them already. Does nothing in a world without visual
+/// effects.
+pub(crate) fn start_entity_effects(
+    world: &mut World,
+    e: Entity,
+    effects: &[EntityEffect],
+    def: impl Fn(&str) -> Option<Arc<VisualEffect>>,
+) {
+    if effects.is_empty()
+        || !world.contains_resource::<VisualEffects>()
+        || world.has::<EntityEffects>(e)
+    {
+        return;
+    }
+    let mut fx = world.resource_mut::<VisualEffects>();
+    for x in effects {
+        match def(&x.effect) {
+            Some(d) => {
+                let place = EffectPlace::Entity {
+                    entity: e,
+                    socket: x.socket.clone(),
+                };
+                fx.play(&x.effect, d, place);
+            }
+            None => log::warn!("no visual effect `{}` to play on {e:?}", x.effect),
+        }
+    }
+    drop(fx);
+    world.insert(e, EntityEffects(effects.into()));
 }
 
 /// The ground particles are removed below: the scene's terrain while it still has its grid,
@@ -392,11 +455,19 @@ pub(super) fn simulate(world: &mut World) {
             || i.seen.distance(camera) <= i.def.draw_distance
     });
 
-    // The instances in reach, nearest first, those around the camera last.
+    // The instances in reach, nearest first, those around the camera last. One on an entity
+    // that is carried without a worn form has no world presence, so it waits like one out of
+    // reach (ENG-ANIM, Visual effects).
+    let carried = |i: &Instance| {
+        i.entity()
+            .zip(streaming.as_deref())
+            .is_some_and(|(e, s)| crate::models::carried(world, s, e))
+    };
     let mut order: Vec<(bool, f32, usize)> = fx
         .instances
         .iter()
         .enumerate()
+        .filter(|(_, i)| !carried(i))
         .map(|(k, i)| (i.place == EffectPlace::Camera, i.seen.distance(camera), k))
         .filter(|&(cam, d, k)| cam || d <= fx.instances[k].def.draw_distance)
         .collect();

@@ -12,6 +12,41 @@ use mudwright_core::math::{Vec3, Vec4};
 pub const VISUAL_EFFECT_KIND: &str = "visual_effect";
 /// An effect's draw distance if its entry sets none, in meters.
 pub const DEFAULT_DRAW_DISTANCE: f32 = 60.0;
+/// The field of every entity entry that lists its looping visual effects (ENG-ANIM, Worn
+/// items).
+pub const EFFECTS_FIELD: &str = "visual_effects";
+
+/// The `visual_effects` field that every defining kind gets: a list of tables, each with
+/// `effect`, a visual effect entry, and an optional `socket`.
+pub fn effects_field() -> Field {
+    let effect = Schema::new(vec![
+        Field::required("effect", T::EntryRef(VISUAL_EFFECT_KIND.to_owned())),
+        Field::optional("socket", T::Text),
+    ]);
+    Field::optional(EFFECTS_FIELD, T::List(Box::new(T::Table(effect))))
+}
+
+/// A looping visual effect an entity's entry lists, at one of its sockets or at its origin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntityEffect {
+    /// The visual effect entry.
+    pub effect: Arc<str>,
+    /// The socket it plays at; without one, at the entity.
+    pub socket: Option<Arc<str>>,
+}
+
+/// The looping visual effects a validated entity entry lists in its `visual_effects` field.
+pub fn entity_effects(entry: &Entry) -> Vec<EntityEffect> {
+    list(entry.fields.get(EFFECTS_FIELD))
+        .iter()
+        .filter_map(|v| {
+            Some(EntityEffect {
+                effect: Arc::from(v.get("effect")?.as_str()?),
+                socket: v.get("socket").and_then(Content::as_str).map(Arc::from),
+            })
+        })
+        .collect()
+}
 
 /// The `visual_effect` kind.
 pub fn visual_effect_kind() -> ContentKind {

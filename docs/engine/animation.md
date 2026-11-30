@@ -146,7 +146,7 @@ This spec adds fields to ENG-ENT's kinds (ENG-ENT, Equipment):
 | Item | `worn_mesh` | The mesh shown while the item is equipped. Optional; an item without one shows its own mesh. Whether it is skinned comes from the mesh asset. |
 | Item | `hides` | The carrier's mesh parts the item covers, such as the forearms under gauntlets, which become the carrier's hidden parts while the item is equipped (ENG-REN, Render API). Optional. |
 | Any entity entry | `clip_set` | The clip set of an entity with a skinned mesh, which gives it an animator. Optional. |
-| Any entity entry | `visual_effects` | Looping visual effects the entity plays while it is spawned, each with an optional socket (see Visual effects). Optional. |
+| Any entity entry | `visual_effects` | Looping visual effects the entity plays while it is spawned, a list of tables, each with `effect`, a visual effect entry, and an optional `socket` (see Visual effects). Optional. |
 
 An equipped item sits at its stowed socket until code marks it **wielded**, for example when the character draws a weapon, and returns there when the mark is cleared. The **wield mark** is a persistent component on the item entity, so a drawn sword is still drawn after a load. Equipping and unequipping clear it. Wielding an item into a wielded socket that another item of the carrier occupies stows that other item. A rigid item in a slot without the socket it needs isn't shown; skinned items need no socket.
 
@@ -244,7 +244,7 @@ An emitter's fields are `burst`, the particles spawned when the instance starts 
 
 An **effect instance** is one playing effect, at a point or attached to an entity, optionally at one of its sockets, which it follows. A one-shot effect ends when all its parts have finished; if its entity despawns first, it detaches and finishes where it is. A looping effect, such as a campfire, plays until it is stopped or its entity despawns. Instances start from code, from clip events bound in a clip set (see Clip events), and from content through the effect type `play_visual_effect(visual_effect, entity)`; `stop_visual_effect(visual_effect, entity)` stops an entity's looping instances of it.
 
-Effects are visual only. They never change world state and aren't saved, and their randomness uses the visual generator outside world state (ENG-ARCH, Reproducibility). A looping effect that belongs to an entity, such as the fire of a torch, is named by its entity entry, so it starts again when the entity spawns or a save loads.
+Effects are visual only. They never change world state and aren't saved, and their randomness uses the visual generator outside world state (ENG-ARCH, Reproducibility). A looping effect that belongs to an entity, such as the fire of a torch, is named by its entity entry, so it starts again when the entity spawns or a save loads. An instance on an item that is carried without a worn form (ENG-ENT, Inventories and carrying) doesn't simulate or draw until the item is dropped or worn, so a torch in a pack doesn't burn.
 
 Rain and snow are looping effects attached to the camera, emitting in a box around it. A weather system, which belongs to the game (ENG-REN, Sky and weather), sets their rate.
 

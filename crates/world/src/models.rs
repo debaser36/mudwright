@@ -1107,7 +1107,7 @@ fn uses(world: &World, streaming: &Streaming, e: Entity, id: AssetId) -> bool {
 
 /// Whether a persistent entity is carried, and not attached to its carrier in worn form
 /// (ENG-ANIM, Worn items).
-fn carried(world: &World, streaming: &Streaming, e: Entity) -> bool {
+pub(crate) fn carried(world: &World, streaming: &Streaming, e: Entity) -> bool {
     !world.has::<crate::animation::Attached>(e)
         && world
             .get::<Persistent>(e)

@@ -13,8 +13,8 @@ use mudwright_core::math::{Quat, Vec3};
 use mudwright_render::Socket;
 
 use super::{
-    Activity, Clip, ClipEvent, ClipSet, CueClip, DEFAULT_CROSSFADE, FootBones, Layer, LookAtBones,
-    VISUAL_EFFECT_KIND,
+    Activity, Clip, ClipEvent, ClipSet, CueClip, DEFAULT_CROSSFADE, EffectBinding, FootBones,
+    Layer, LookAtBones, VISUAL_EFFECT_KIND,
 };
 use crate::define::CHARACTER_KIND;
 use crate::routine::ACTIVITY_KIND;
@@ -229,17 +229,6 @@ impl CueDef {
             events,
         })
     }
-}
-
-/// A clip event bound to a visual effect (ENG-ANIM, Clip events).
-#[derive(Clone, Debug, PartialEq)]
-pub struct EffectBinding {
-    /// The clip event's name.
-    pub event: Arc<str>,
-    /// The visual effect entry.
-    pub effect: Arc<str>,
-    /// The socket it plays at; without one, at the entity.
-    pub socket: Option<Arc<str>>,
 }
 
 /// A clip set entry, compiled, with what the set it extends gives where it gives nothing of
@@ -458,6 +447,7 @@ impl ClipSetDef {
             look_at: self.look_at.clone(),
             feet: self.feet.clone(),
             sockets: self.sockets.clone(),
+            effects: self.effects.clone(),
         }
     }
 }

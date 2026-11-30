@@ -247,6 +247,17 @@ impl Sim {
         });
     }
 
+    /// One frame's render-extract phase of `seconds`, with the streaming state lent.
+    pub(crate) fn frame(&mut self, seconds: f32) {
+        if let Some(mut scene) = self.f.world.try_resource_mut::<mudwright_render::Scene>() {
+            scene.frame_seconds = seconds;
+        }
+        let schedule = &mut self.schedule;
+        lend(&mut self.f.world, &mut self.f.streaming, |world| {
+            schedule.run_phase(world, Phase::RenderExtract);
+        });
+    }
+
     pub(crate) fn ticks(&mut self, n: usize) {
         for _ in 0..n {
             self.tick();

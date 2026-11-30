@@ -119,6 +119,11 @@ struct Sent(Vec<(Entity, Arc<str>)>);
 /// the player stands 10 m off, so the NPCs near it are fully simulated, and without one every
 /// NPC is reduced. `time` runs before the first tick.
 fn inn(sit: &str, player: bool, time: (u64, u64)) -> Sim {
+    inn_with(sit, player, time, set())
+}
+
+/// As [`inn`], with the patron's clip set `set`.
+fn inn_with(sit: &str, player: bool, time: (u64, u64), set: ClipSet) -> Sim {
     let mut s = Sim::with(&content(sit), |w, b| {
         let mut p = PhysicsWorld::new(Layers::new(), TICK);
         floor(&mut p);
@@ -138,7 +143,7 @@ fn inn(sit: &str, player: bool, time: (u64, u64)) -> Sim {
             world.resource_mut::<Sent>().0.extend(sent);
         });
     });
-    s.f.world.resource_mut::<Animation>().insert_clip_set(set());
+    s.f.world.resource_mut::<Animation>().insert_clip_set(set);
     s.set_time(time.0, time.1);
     s.f.update(0.0);
     s.f.settle();
@@ -430,4 +435,36 @@ fn sweep_start(seed: u64) -> Vec<(usize, String)> {
     }
     out.truncate(8);
     out
+}
+
+// req: ENG-ANIM-019
+#[test]
+fn an_npc_whose_sit_down_clip_is_corrupt_reaches_its_loop_within_1_s_and_a_tick() {
+    // `sit_down`'s clip is an invalid glTF animation, which loads as the placeholder.
+    let (_assets, _handles, corrupt) = super::clip_asset_tests::failed_walk();
+    let mut sit_down = CueClip::once(corrupt);
+    sit_down.root_motion = true;
+    let mut s = inn_with(SIT, true, (12, 0), set().with("sit_down", sit_down));
+    let a = npc(&s, "a");
+    let (mut started, mut seated) = (None, None);
+    for t in 0..12 * 60 {
+        s.tick();
+        match playing(&s, a).as_deref() {
+            Some("sit_down") if started.is_none() => started = Some(t),
+            Some("sit_loop") => {
+                seated = Some(t);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let started = started.expect("it never sat down");
+    let seated = seated.expect("it never reached the loop");
+    // The placeholder is 1 s long: it plays it out, then the loop starts.
+    assert!(
+        (59..=61).contains(&(seated - started)),
+        "the loop started {} ticks after sit_down",
+        seated - started
+    );
+    assert_eq!(phase(&s, a), Some(ActivityPhase::Loop));
 }

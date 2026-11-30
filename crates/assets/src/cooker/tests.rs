@@ -527,7 +527,7 @@ fn outline_kind(version: u32) -> AssetKind {
         placeholder: false,
         adds_to: Some(AddsTo {
             extensions: vec!["tex".to_owned()],
-            sub_asset: "outline".to_owned(),
+            sub_asset: Some("outline".to_owned()),
         }),
     }
 }
@@ -580,4 +580,83 @@ fn a_kind_adds_its_sub_asset_to_another_kinds_files_and_joins_their_cache_key() 
     bumped.register(outline_kind(2));
     let rerun = Cooker::new(&bumped, &src.0).with_cache(&cache.0).cook_all();
     assert_eq!(rerun.cooked, 1);
+}
+
+/// A kind that adds a sub-asset to `tex` files for each `frame <name>` line, holding the
+/// name in upper case; a `frame` line without a name gives a part without one.
+fn frames_kind() -> AssetKind {
+    AssetKind {
+        name: "test_frames".to_owned(),
+        extensions: Vec::new(),
+        cook_version: 1,
+        settings: BTreeMap::new(),
+        cook: Box::new(|input, _| {
+            let text = String::from_utf8_lossy(input.bytes);
+            let assets = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("frame"))
+                .map(|name| CookedPart {
+                    sub_asset: (!name.trim().is_empty()).then(|| name.trim().to_owned()),
+                    parts: vec![name.trim().to_uppercase().into_bytes()],
+                    references: Vec::new(),
+                    kind: None,
+                })
+                .collect();
+            Ok(CookOutput {
+                assets,
+                ..CookOutput::default()
+            })
+        }),
+        load: None,
+        placeholder: true,
+        adds_to: Some(AddsTo {
+            extensions: vec!["tex".to_owned()],
+            sub_asset: None,
+        }),
+    }
+}
+
+#[test]
+fn a_kind_that_names_its_sub_assets_adds_each_of_them_to_another_kinds_files() {
+    let src = Dir::new();
+    src.write("models/orc.tex", "orc\nframe Idle\nframe Armature|Walk\n");
+    src.write("models/plain.tex", "plain\n");
+    src.write("models/clash.tex", "clash\nsub idle\nframe Idle\n");
+    src.write("models/unnamed.tex", "unnamed\nframe\n");
+    let mut kinds = kinds();
+    kinds.register(frames_kind());
+    // Before the cook, a named sub-asset's kind isn't known: the file's kind stands for it.
+    assert_eq!(
+        kinds.of_asset("tex", Some("idle")).unwrap().name,
+        "test_texture"
+    );
+    let report = Cooker::new(&kinds, &src.0).cook_all();
+    let frames = kinds.by_name("test_frames").unwrap().id();
+    let orc = &report.results[&LogicalPath::new("models/orc").unwrap()];
+    for (name, bytes) in [
+        ("models/orc#idle", "IDLE"),
+        ("models/orc#armature_walk", "ARMATURE|WALK"),
+    ] {
+        let a = orc.assets.iter().find(|a| a.name == name).unwrap();
+        assert_eq!(a.kind, frames, "{name}");
+        assert_eq!(a.parts, vec![bytes.as_bytes().to_vec()]);
+        assert!(orc.assets[0].sub_assets.contains(&a.id), "{name}");
+    }
+    // A file it names none in cooks as before.
+    let plain = &report.results[&LogicalPath::new("models/plain").unwrap()];
+    assert_eq!(plain.assets.len(), 1);
+    // A name the file's own kind uses too is a clash, and a part without a name fails.
+    for (file, says) in [
+        ("models/clash.tex", "idle"),
+        ("models/unnamed.tex", "without a sub-asset name"),
+    ] {
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains(file) && e.contains(says)),
+            "{file}: {:?}",
+            report.errors
+        );
+    }
 }

@@ -11,6 +11,7 @@ layer = 3
 
 [dev-dependencies]
 png.workspace = true
+serde_json.workspace = true
 trybuild.workspace = true
 mudwright-terrain = { workspace = true, features = ["testkit"] }
 
@@ -19,6 +20,7 @@ mudwright-assets.workspace = true
 mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-ecs.workspace = true
+mudwright-gltf.workspace = true
 log.workspace = true
 twox-hash.workspace = true
 ruzstd.workspace = true

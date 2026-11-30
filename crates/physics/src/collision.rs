@@ -144,7 +144,7 @@ pub fn collision_kind() -> AssetKind {
         placeholder: false,
         adds_to: Some(AddsTo {
             extensions: vec!["gltf".to_owned(), "glb".to_owned()],
-            sub_asset: COLLISION_SUB_ASSET.to_owned(),
+            sub_asset: Some(COLLISION_SUB_ASSET.to_owned()),
         }),
     }
 }

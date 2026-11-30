@@ -145,20 +145,21 @@ pub struct AssetKind {
     /// Whether the kind has a placeholder, which its owning subsystem uses for a failed
     /// asset (ENG-ASSET, Failure handling).
     pub placeholder: bool,
-    /// For a kind that also cooks from files of other kinds: which, and the sub-asset it adds
+    /// For a kind that also cooks from files of other kinds: which, and the sub-assets it adds
     /// to each. Its cook function gets those files and returns that sub-asset as its one
-    /// file-level asset.
+    /// file-level asset, or the sub-assets it names.
     pub adds_to: Option<AddsTo>,
 }
 
-/// The files a kind adds a sub-asset to, such as a glTF file's collision (ENG-PHYS,
-/// Collision shapes), and the sub-asset's name.
+/// The files a kind adds sub-assets to, such as a glTF file's collision (ENG-PHYS, Collision
+/// shapes) or its animation clips (ENG-ANIM, Skeletons and clips), and the sub-asset's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddsTo {
     /// The files' extensions, without the dot; other kinds cook them.
     pub extensions: Vec<String>,
-    /// The sub-asset's name, normalized (ENG-ASSET, Asset identity).
-    pub sub_asset: String,
+    /// The one sub-asset's name, normalized (ENG-ASSET, Asset identity); `None` for a kind
+    /// whose cook names the sub-assets it adds, any number of them, such as one per animation.
+    pub sub_asset: Option<String>,
 }
 
 impl std::fmt::Debug for AssetKind {
@@ -206,11 +207,12 @@ impl KindRegistry {
         if let Some(adds) = &kind.adds_to {
             for ext in &adds.extensions {
                 assert!(
-                    self.adding_to(ext).all(|k| k
-                        .adds_to
-                        .as_ref()
-                        .is_none_or(|a| a.sub_asset != adds.sub_asset)),
-                    "two asset kinds add `{}` to `{ext}` files",
+                    adds.sub_asset.is_none()
+                        || self.adding_to(ext).all(|k| k
+                            .adds_to
+                            .as_ref()
+                            .is_none_or(|a| a.sub_asset != adds.sub_asset)),
+                    "two asset kinds add `{:?}` to `{ext}` files",
                     adds.sub_asset
                 );
             }
@@ -236,12 +238,16 @@ impl KindRegistry {
     }
 
     /// The kind of an asset from its file's extension and its sub-asset name, before any
-    /// cook: a kind that adds that sub-asset, else the file's kind.
+    /// cook: a kind that adds that sub-asset, else the file's kind. A sub-asset that a kind
+    /// names in its cook is known only after it.
     pub fn of_asset(&self, ext: &str, sub_asset: Option<&str>) -> Option<&AssetKind> {
         sub_asset
             .and_then(|name| {
-                self.adding_to(ext)
-                    .find(|k| k.adds_to.as_ref().is_some_and(|a| a.sub_asset == name))
+                self.adding_to(ext).find(|k| {
+                    k.adds_to
+                        .as_ref()
+                        .is_some_and(|a| a.sub_asset.as_deref() == Some(name))
+                })
             })
             .or_else(|| self.for_extension(ext))
     }

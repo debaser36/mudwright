@@ -27,7 +27,7 @@ Clips match skeletons **by bone name**. A clip plays on any skeleton that has th
 
 A clip set names the skeleton it is for by naming a mesh asset, whose skeleton is the reference. The cooker checks every clip in the set against that skeleton, and the set against the skeleton of every character entry that names it, by the same rule. Bones a clip animates that the skeleton lacks are skipped; a clip that shares no bones with the skeleton fails the check, and so does a skeleton that lacks the reference skeleton's root bone. At run time, a clip set applied to a skeleton the cooker never saw, such as one a game spawns from code, gets the same check when its clips bind; if it fails, the animator holds the bind pose and one error names the clip set and the mesh.
 
-A clip's tracks bind to the skeleton's bones once per clip and skeleton pair, when both are loaded. The cooked clip is resampled to 30 Hz, with quantized rotations and with constant tracks stored once.
+Each named animation of a glTF file cooks to a clip sub-asset of the file, with the rotations and translations of the nodes it animates; scale and morph-weight channels aren't played, and a node's unanimated rotation is its rest rotation. A clip's tracks bind to the skeleton's bones once per clip and skeleton pair, when both are loaded. The cooked clip is resampled to 30 Hz, with quantized rotations and with constant tracks stored once.
 
 ### Poses and the tick update
 
@@ -266,7 +266,7 @@ Clip sets, activities, and visual effects are data content and hot-reload (ENG-D
 | An activity changes | NPCs doing it keep their phase (`enter`, `loop`, or `exit`) and continue with the new cues. |
 | A visual effect changes | Running instances of it restart with the new definition. |
 
-A clip that fails to load, or is invalid, is replaced by the clip placeholder, which holds the skeleton's bind pose, and the error names the clip's file and sub-asset (ENG-ASSET, Failure handling). A character whose clips all failed therefore stands in its bind pose instead of vanishing. An invalid clip set, activity, or visual effect follows ENG-DATA's rule for invalid entries.
+A clip that fails to load, or is invalid, is replaced by the clip placeholder, which holds the skeleton's bind pose, and the error names the clip's file and sub-asset (ENG-ASSET, Failure handling). An invalid animation doesn't fail its file's cook: the cooker warns, naming the file and the sub-asset, and the clip fails when it loads, so the file's mesh and other clips are unaffected. A character whose clips all failed therefore stands in its bind pose instead of vanishing. An invalid clip set, activity, or visual effect follows ENG-DATA's rule for invalid entries.
 
 The clip placeholder holds the bind pose and is 1 s long. The cue's settings still come from the clip set: a looping cue loops it, and a non-looping one sends cue-finished after 1 s, with no root displacement and no clip events, so an activity's `enter` backed by a failed clip still reaches `loop`.
 

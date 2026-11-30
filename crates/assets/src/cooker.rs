@@ -279,19 +279,38 @@ impl<'a> Cooker<'a> {
             (kind.cook)(&input, &reader).map_err(|e| format!("{}: {e}", shown(file)))?;
         for k in adding {
             let added = (k.cook)(&input, &reader).map_err(|e| format!("{}: {e}", shown(file)))?;
-            let (Some(adds), [part]) = (&k.adds_to, added.assets.as_slice()) else {
-                return Err(format!(
-                    "{}: the `{}` kind's cook gave {} assets in place of one",
-                    shown(file),
-                    k.name,
-                    added.assets.len()
-                ));
-            };
-            output.assets.push(CookedPart {
-                sub_asset: Some(adds.sub_asset.clone()),
-                kind: Some(k.name.clone()),
-                ..part.clone()
-            });
+            let fixed = k.adds_to.as_ref().and_then(|a| a.sub_asset.as_ref());
+            match (fixed, added.assets.as_slice()) {
+                (Some(name), [part]) => output.assets.push(CookedPart {
+                    sub_asset: Some(name.clone()),
+                    kind: Some(k.name.clone()),
+                    ..part.clone()
+                }),
+                (Some(_), parts) => {
+                    return Err(format!(
+                        "{}: the `{}` kind's cook gave {} assets in place of one",
+                        shown(file),
+                        k.name,
+                        parts.len()
+                    ));
+                }
+                // A kind that names its sub-assets gives no file-level asset.
+                (None, parts) => {
+                    for part in parts {
+                        if part.sub_asset.is_none() {
+                            return Err(format!(
+                                "{}: the `{}` kind's cook gave an asset without a sub-asset name",
+                                shown(file),
+                                k.name
+                            ));
+                        }
+                        output.assets.push(CookedPart {
+                            kind: Some(k.name.clone()),
+                            ..part.clone()
+                        });
+                    }
+                }
+            }
             for other in added.other_files {
                 if !output.other_files.contains(&other) {
                     output.other_files.push(other);

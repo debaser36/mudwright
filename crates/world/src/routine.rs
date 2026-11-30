@@ -18,13 +18,14 @@ pub const ACTIVITY_KIND: &str = "activity";
 /// An NPC's walking speed if its entry sets no `pace`, in meters per second.
 pub const DEFAULT_PACE: f32 = 1.4;
 
-/// The `activity` kind, whose fields the animation and effects spec defines.
+/// The `activity` kind, whose fields the animation and effects spec defines (ENG-ANIM,
+/// Activities).
 pub fn activity_kind() -> ContentKind {
     ContentKind {
         name: ACTIVITY_KIND.to_owned(),
-        schema: Schema::default(),
-        cook_version: 1,
-        check: None,
+        schema: crate::animation::activity_schema(),
+        cook_version: 2,
+        check: Some(std::sync::Arc::new(crate::animation::check_activity)),
     }
 }
 

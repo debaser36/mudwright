@@ -499,6 +499,11 @@ impl EntityKinds {
                     },
                 );
             }
+            if e.kind == crate::routine::ACTIVITY_KIND
+                && let Some(activity) = crate::animation::Activity::of(e)
+            {
+                out.activities.insert(e.id.clone(), Arc::new(activity));
+            }
             if e.kind == CHARACTER_KIND
                 && let Some(routine) = crate::routine::Routine::of(c, self.day_hours)
             {
@@ -638,6 +643,8 @@ pub struct Definitions {
     meshes: BTreeMap<(String, String), String>,
     /// Each character entry's routine.
     routines: BTreeMap<String, Arc<crate::routine::Routine>>,
+    /// The activity entries.
+    activities: BTreeMap<String, Arc<crate::animation::Activity>>,
     /// What each character entry's `movement` table sets, for those that have one.
     movements: BTreeMap<String, crate::physics::Movement>,
 }
@@ -715,6 +722,11 @@ impl Definitions {
     /// What a character entry's `movement` table sets, if it has one.
     pub fn movement(&self, character: &str) -> Option<&crate::physics::Movement> {
         self.movements.get(character)
+    }
+
+    /// An activity entry.
+    pub fn activity(&self, id: &str) -> Option<&Arc<crate::animation::Activity>> {
+        self.activities.get(id)
     }
 
     /// A character entry's routine.

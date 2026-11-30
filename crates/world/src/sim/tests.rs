@@ -8,9 +8,11 @@ use crate::testkit::*;
 
 pub(crate) const GUARD: &str = r#"[[activity]]
 id = "stand"
+loop = "idle"
 
 [[activity]]
 id = "sleep"
+loop = "sleep"
 
 [[character]]
 id = "guard"

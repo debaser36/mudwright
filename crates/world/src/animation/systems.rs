@@ -331,6 +331,7 @@ fn playback(world: &mut World) {
             };
             let step = reduced.map_or(dt, |r| dt * r.interval as f32);
             let mut events = Vec::new();
+            let had_root = !animator.root_cues().is_empty();
             animator.playback(&set, step, &mut anim.missing, &mut events);
             if reduced.is_some() {
                 events.retain(|ev| !matches!(ev, PlaybackEvent::Clip { .. }));
@@ -343,7 +344,7 @@ fn playback(world: &mut World) {
             drop(animator);
             if reduced.is_some() {
                 move_by_root_motion(world, e, root);
-            } else if let Some(intent) = write_root_motion(world, e, root, dt) {
+            } else if let Some(intent) = write_root_motion(world, e, root, had_root, dt) {
                 new_intents.push((e, intent));
             }
         }
@@ -404,17 +405,20 @@ fn root_motion(animator: &Animator, set: &ClipSet, bound: Option<&Bound>) -> Opt
 
 /// Writes root motion into the entity's movement intent: its displacement, in place of the
 /// velocity, and its turn, the root's plus steering toward the velocity's direction at the
-/// steer rate. Without root motion, clears both. Returns the intent to give an entity that has
-/// none.
+/// steer rate. Without root motion, clears both if root motion wrote them in the tick before
+/// (`had_root`), and leaves a turn that something else set, such as an activity's alignment.
+/// Returns the intent to give an entity that has none.
 fn write_root_motion(
     world: &World,
     e: Entity,
     root: Option<RootMotion>,
+    had_root: bool,
     dt: f32,
 ) -> Option<MovementIntent> {
     let intent = world.get_mut::<MovementIntent>(e);
     let Some(m) = root else {
         if let Some(mut i) = intent
+            && had_root
             && (i.displacement.is_some() || i.turn != 0.0)
         {
             i.displacement = None;

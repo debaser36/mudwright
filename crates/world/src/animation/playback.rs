@@ -221,6 +221,16 @@ impl Animator {
         self.layers.get(layer.index()).map_or(&[], |s| &s.target)
     }
 
+    /// Whether a layer's request plays `cue` and it has finished: it doesn't loop and reached
+    /// its end, where it holds its last frame.
+    pub fn finished(&self, layer: Layer, cue: &str) -> bool {
+        self.cues(layer)
+            .iter()
+            .rev()
+            .find(|c| c.requested && &*c.cue == cue)
+            .is_some_and(|c| c.finished)
+    }
+
     /// One tick of playback: resolves each layer's request, advances its cues by `dt` seconds
     /// times their rates, and appends the clip and cue-finished events it sends.
     pub fn playback(

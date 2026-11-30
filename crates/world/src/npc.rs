@@ -12,10 +12,12 @@ use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Transform, World};
 
 use crate::access::{id_of, read, write};
+use crate::animation::{ACTIVITY_REACH, ActivityUpdate, Doing, Wanted, update_activity};
 use crate::clock::{Clock, ClockSettings};
 use crate::define::CHARACTER_KIND;
 use crate::effects::{LogicFns, SharedLogic, WorldEnv};
 use crate::physics::{NavTarget, Physics};
+use crate::random::SimRandom;
 use crate::sim::{Derived, derive, derive_on_plan};
 use crate::stream::{Persistent, Resolved, Streaming};
 
@@ -62,10 +64,16 @@ pub struct RoutineState {
     pub period: usize,
     /// Whether its plan is rechecked at its next update.
     pub recheck: bool,
-    /// Whether it is at its marker.
+    /// Whether it is at its marker: it came within [`ACTIVITY_REACH`] of it in its current
+    /// period.
     pub at_rest: bool,
     /// The activity it does at its marker; `None` while it walks.
     pub activity: Option<String>,
+    /// Where it is in an activity it does, or still ends after its period.
+    pub doing: Option<Doing>,
+    /// Whether it was placed since its last update, by a spawn, a load, or a time skip, so
+    /// at its marker its activity starts in the loop.
+    pub placed: bool,
     /// Whether the warning about its region, or about a long suspension, was logged.
     pub warned: bool,
     /// Whether its navigation target is the routine's: its marker, which the crowd walks it
@@ -81,6 +89,8 @@ impl Default for RoutineState {
             recheck: true,
             at_rest: false,
             activity: None,
+            doing: None,
+            placed: true,
             warned: false,
             steering: false,
         }
@@ -393,9 +403,11 @@ pub(crate) fn facing(heading: Vec3) -> Option<Quat> {
 /// updates every tick, and a reduced one on a coarse, staggered update. Where physics runs, a
 /// fully simulated NPC gets its current period's marker as its navigation target, so it walks
 /// there with the crowd's pathfinding and avoidance (ENG-SIM, Routes). Otherwise it walks at
-/// its pace along the cooked route to the marker, with no AI, avoidance, or reactions. At the
-/// marker it does the period's activity. An NPC's plan is rechecked at period changes and on
-/// request, and at no other time (ENG-SIM-010).
+/// its pace along the cooked route to the marker, with no AI, avoidance, or reactions. Within
+/// [`ACTIVITY_REACH`] of the marker it leaves the walk and does the period's activity, which
+/// holds it until its exit is done (ENG-ANIM, Activities); a detained or suspended NPC keeps
+/// the activity it does. An NPC's plan is rechecked at period changes and on request, and at
+/// no other time (ENG-SIM-010).
 fn routine_system(world: &mut World) {
     let Some(s) = world.try_resource::<Streaming>() else {
         return;
@@ -413,14 +425,17 @@ fn routine_system(world: &mut World) {
     let fns = world.try_resource::<SharedLogic>().map(|l| l.0.clone());
     let sim = s.table().sim.clone();
     let defs = s.definitions().clone();
+    let activities = |id: &str| defs.activity(id).cloned();
     let minutes = u32::try_from(clock.minutes_of_day()).unwrap_or(0);
     let npcs: Vec<(Entity, u64)> = world
         .query::<(Entity, &Persistent, &RoutineState)>()
         .map(|(e, p, _)| (e, p.0))
         .collect();
     let crowd = world.try_resource::<Physics>().is_some();
+    let tick_length = 1.0 / clock_settings.tick_rate as f32;
     // The navigation targets the routine sets, `None` to take its own away.
     let mut targets: Vec<(Entity, Option<Vec3>)> = Vec::new();
+    let mut intents = Vec::new();
     let (mut updates, mut rechecks) = (0, 0);
     for (e, id) in npcs {
         if world.has::<Inert>(e) {
@@ -429,7 +444,30 @@ fn routine_system(world: &mut World) {
         let Some(mut state) = world.get_mut::<RoutineState>(e) else {
             continue;
         };
-        if let Some(since) = world.get::<Suspended>(e) {
+        let full = world.has::<FullySimulated>(e);
+        let due = state.plan == usize::MAX || full || (tick + id).is_multiple_of(settings.interval);
+        let dt = if state.plan == usize::MAX {
+            0.0
+        } else if full {
+            tick_length
+        } else {
+            settings.interval as f32 * tick_length
+        };
+        let pace = sim
+            .npcs
+            .get(&id)
+            .and_then(|n| defs.routine(&n.character))
+            .map_or(crate::routine::DEFAULT_PACE, |r| r.pace);
+        let mut activity = ActivityUpdate {
+            world,
+            activities: &activities,
+            dt,
+            controlled: full && crowd,
+            pace,
+            intents: &mut intents,
+        };
+        let suspended = world.get::<Suspended>(e).map(|s| *s);
+        if let Some(since) = suspended {
             // A forgotten release leaves an NPC stuck: warn after one in-game day.
             let waited =
                 (clock.day - since.day.min(clock.day)) * clock_settings.day_ms() + clock.ms;
@@ -442,17 +480,17 @@ fn routine_system(world: &mut World) {
                     "the routine of the NPC {id:#x} has been suspended for longer than one in-game day"
                 );
             }
+        }
+        // A detained NPC stays; when detention ends, it walks on as on release. It keeps the
+        // activity it does until something asks it to end, and a suspended one ends it.
+        if suspended.is_some() || world.has::<Detained>(e) {
             state.recheck = true;
             if std::mem::take(&mut state.steering) {
                 targets.push((e, None));
             }
-            continue;
-        }
-        // A detained NPC stays; when detention ends, it walks on as on release.
-        if world.has::<Detained>(e) {
-            state.recheck = true;
-            if std::mem::take(&mut state.steering) {
-                targets.push((e, None));
+            if due {
+                let keep = suspended.is_none();
+                keep_doing(&mut activity, e, &mut state.doing, &sim, id, keep);
             }
             continue;
         }
@@ -475,8 +513,6 @@ fn routine_system(world: &mut World) {
             continue;
         };
         let fresh = state.plan == usize::MAX;
-        let full = world.has::<FullySimulated>(e);
-        let due = fresh || full || (tick + id).is_multiple_of(settings.interval);
         // The plan: rechecked at a period change and on request.
         let period_now = routine.plans.get(state.plan).map(|p| p.period_at(minutes));
         if fresh || state.recheck || period_now != Some(state.period) {
@@ -499,12 +535,30 @@ fn routine_system(world: &mut World) {
         let Some(goal) = entry.roles.get(&period.role) else {
             continue;
         };
+        // At rest within reach of the marker, or while doing the period's activity there.
+        let near = world.get::<Transform>(e).is_some_and(|t| {
+            (goal.position - t.translation).with_y(0.0).length() <= ACTIVITY_REACH
+        });
+        let doing_here = state
+            .doing
+            .as_ref()
+            .is_some_and(|d| !d.ending && d.marker == goal.id && d.activity == period.activity);
+        state.at_rest = near || doing_here;
+        state.activity = state.at_rest.then(|| period.activity.clone());
+        let placed = std::mem::take(&mut state.placed);
+        let wanted = state.at_rest.then(|| Wanted {
+            activity: &period.activity,
+            marker: goal,
+            placed,
+        });
+        let held = update_activity(&mut activity, e, &mut state.doing, wanted);
+        if held || state.at_rest {
+            if std::mem::take(&mut state.steering) {
+                targets.push((e, None));
+            }
+            continue;
+        }
         if full && crowd {
-            let arrived = world
-                .try_resource::<Physics>()
-                .is_some_and(|p| p.arrived_at(e, goal.position));
-            state.at_rest = arrived;
-            state.activity = arrived.then(|| period.activity.clone());
             state.steering = true;
             targets.push((e, Some(goal.position)));
             continue;
@@ -515,23 +569,7 @@ fn routine_system(world: &mut World) {
         let Some(mut t) = world.get_mut::<Transform>(e) else {
             continue;
         };
-        let dt = if fresh {
-            0.0
-        } else if full {
-            1.0 / clock_settings.tick_rate as f32
-        } else {
-            settings.interval as f32 / clock_settings.tick_rate as f32
-        };
         let step = routine.pace * dt;
-        let to_goal = goal.position.distance(t.translation);
-        if to_goal <= step.max(0.05) {
-            t.translation = goal.position;
-            state.at_rest = true;
-            state.activity = Some(period.activity.clone());
-            continue;
-        }
-        state.at_rest = false;
-        state.activity = None;
         let n = plan.periods.len();
         let prev = &plan.periods[(state.period + n - 1) % n];
         let route = entry
@@ -563,10 +601,44 @@ fn routine_system(world: &mut World) {
             _ => {}
         }
     }
+    for (e, intent) in intents {
+        world.insert(e, intent);
+    }
     if let Some(mut state) = world.try_resource_mut::<SimState>() {
         state.reduced_updates += updates;
         state.rechecks += rechecks;
     }
+}
+
+/// Updates the activity of a detained or suspended NPC: one it `keep`s goes on at its marker
+/// unless something asked it to end, and any other ends.
+fn keep_doing(
+    activity: &mut ActivityUpdate<'_>,
+    e: Entity,
+    doing: &mut Option<Doing>,
+    sim: &crate::sim::SimTable,
+    id: u64,
+    keep: bool,
+) {
+    let Some(d) = doing.as_ref() else {
+        return;
+    };
+    if !keep {
+        update_activity(activity, e, doing, None);
+        return;
+    }
+    let marker = sim
+        .npcs
+        .get(&id)
+        .and_then(|n| n.roles.values().find(|m| m.id == d.marker))
+        .cloned();
+    let name = d.activity.clone();
+    let wanted = marker.as_ref().map(|m| Wanted {
+        activity: &name,
+        marker: m,
+        placed: false,
+    });
+    update_activity(activity, e, doing, wanted);
 }
 
 /// A live NPC on the reduced update (ENG-SIM, Reduced simulation), in the running tick.
@@ -602,6 +674,7 @@ pub fn register_simulation(
 ) {
     world.insert_resource(settings);
     world.insert_resource(SimState::default());
+    world.register_serial_resource("random", SimRandom::default());
     schedule.add(Phase::PreTick, "select_npcs", |world, _| {
         selection_system(world);
     });
@@ -788,9 +861,7 @@ pub(crate) fn derived_transform(
     }
     let d = derived_now(world, streaming, id)?;
     let mut t = Transform::from_translation(d.position);
-    if let Some(q) = facing(d.heading) {
-        t.rotation = q;
-    }
+    t.rotation = d.facing;
     Some(t)
 }
 

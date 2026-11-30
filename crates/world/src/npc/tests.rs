@@ -616,6 +616,7 @@ fn a_switch_between_full_and_reduced_doesnt_move_the_npc() {
 
 const PLANS: &str = r#"[[activity]]
 id = "stand"
+loop = "idle"
 
 [[vars]]
 id = "world"

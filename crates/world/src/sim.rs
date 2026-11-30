@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mudwright_content::{Checked, Compiled, Value as Content, ValueKind};
-use mudwright_core::math::Vec3;
+use mudwright_core::math::{Quat, Vec3};
+use mudwright_ecs::Transform;
 use mudwright_physics::RouteGraph;
 
 use crate::area::AreaTable;
@@ -147,6 +148,8 @@ pub struct Marker {
     pub id: u64,
     /// Its position as content gives it.
     pub position: Vec3,
+    /// Its rotation as content gives it, which an NPC doing an activity there faces.
+    pub facing: Quat,
     /// Its area.
     pub area: String,
 }
@@ -228,7 +231,7 @@ pub fn add_routines(
         .map(|c| (c.entry.id.as_str(), *c))
         .collect();
     // Every placed entity's position and region, by `<place>#<name>`.
-    let mut placed: BTreeMap<(String, String), (Vec3, String)> = BTreeMap::new();
+    let mut placed: BTreeMap<(String, String), (Transform, String)> = BTreeMap::new();
     for c in entries.iter().filter(|c| c.entry.kind == PLACE_KIND) {
         let region = c
             .entry
@@ -243,7 +246,7 @@ pub fn add_routines(
             ) {
                 placed.insert(
                     (c.entry.id.clone(), name.to_owned()),
-                    (t.translation, region.to_owned()),
+                    (t, region.to_owned()),
                 );
             }
         }
@@ -275,13 +278,14 @@ pub fn add_routines(
             if let Some(ValueKind::Table(t)) = item.get("roles").map(|r| &r.kind) {
                 for (role, _, v) in t {
                     let (mp, mn) = marker(place, v.as_str().unwrap_or(""));
-                    if let Some((position, _)) = placed.get(&(mp.clone(), mn.clone())) {
+                    if let Some((t, _)) = placed.get(&(mp.clone(), mn.clone())) {
                         marker_names.insert(placed_id(&mp, &mn), format!("{mp}#{mn}"));
                         roles.insert(
                             role.clone(),
                             Marker {
                                 id: placed_id(&mp, &mn),
-                                position: *position,
+                                position: t.translation,
+                                facing: t.rotation,
                                 area: mp,
                             },
                         );
@@ -455,6 +459,8 @@ pub struct Derived {
     pub position: Vec3,
     /// The direction it walks in, or zero at rest.
     pub heading: Vec3,
+    /// Its facing: along its heading on the way, and its marker's at rest.
+    pub facing: Quat,
     /// Whether it is at its marker, doing its period's activity.
     pub at_rest: bool,
     /// The index of its current plan.
@@ -499,6 +505,7 @@ pub fn derive_on_plan(
     let rest = |position: Vec3| Derived {
         position,
         heading: Vec3::ZERO,
+        facing: to.facing,
         at_rest: true,
         plan: plan_index,
         period: period_index,
@@ -520,9 +527,11 @@ pub fn derive_on_plan(
     if walked >= route.length() {
         return Some(rest(to.position));
     }
+    let heading = route.heading_at(walked);
     Some(Derived {
         position: route.point_at(walked),
-        heading: route.heading_at(walked),
+        heading,
+        facing: crate::npc::facing(heading).unwrap_or(Quat::IDENTITY),
         at_rest: false,
         plan: plan_index,
         period: period_index,

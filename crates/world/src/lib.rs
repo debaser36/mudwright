@@ -28,6 +28,7 @@ pub mod npc;
 pub mod physics;
 pub mod place;
 pub mod quest;
+pub mod random;
 pub mod regions;
 pub mod reload_defs;
 pub mod reload_sim;
@@ -124,6 +125,7 @@ pub use place::{
     REGION_KIND, area_bounds, place_kind, region_kind, register_world_kinds,
     register_world_kinds_with, view_distance,
 };
+pub use random::{DEFAULT_SEED, SimRandom};
 pub use regions::Regions;
 pub use route_graph::cook_route_graphs;
 pub use routine::{ACTIVITY_KIND, DEFAULT_PACE, Period, Plan, Routine, activity_kind};

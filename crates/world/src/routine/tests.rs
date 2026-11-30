@@ -29,7 +29,7 @@ fn run(text: &str) -> Validated {
     let files = vec![
         (
             "r.toml".to_owned(),
-            "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n\n[[activity]]\nid = \"stand\"\n\n[[activity]]\nid = \"sleep\"\n".to_owned(),
+            "[[region]]\nid = \"vale\"\n\n[[region]]\nid = \"cave\"\n\n[[activity]]\nid = \"stand\"\nloop = \"idle\"\n\n[[activity]]\nid = \"sleep\"\nloop = \"sleep\"\n".to_owned(),
         ),
         ("c.toml".to_owned(), text.to_owned()),
     ];

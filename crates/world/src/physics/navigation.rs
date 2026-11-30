@@ -35,14 +35,6 @@ impl Physics {
     pub fn nav_state(&self, entity: Entity) -> Option<NavState> {
         self.world.nav_state(self.capsule(entity)?)
     }
-
-    /// Whether the crowd has an NPC at its navigation target `target`.
-    pub(crate) fn arrived_at(&self, entity: Entity, target: Vec3) -> bool {
-        self.capsule(entity).is_some_and(|b| {
-            self.world.nav_target(b) == Some(target)
-                && self.world.nav_state(b) == Some(NavState::Arrived)
-        })
-    }
 }
 
 /// P2, Navigation: crossings of navigation links that are done end; the crowd gets each

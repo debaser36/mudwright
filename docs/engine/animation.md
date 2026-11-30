@@ -97,7 +97,7 @@ A system that plays a root-motion cue on an NPC sets the NPC's intent itself, so
 
 Only the base layer's root motion moves the character; root motion on other layers is discarded. Root motion is horizontal translation and rotation about the vertical axis; vertical root movement, as in a jump, is shown in the pose but doesn't move the capsule. The pose holds a root-motion clip's root at its first frame's horizontal position and heading, so its movement shows once, through the character's transform.
 
-An NPC on the reduced update has no character controller and ignores collision (ENG-SIM, Reduced simulation). Its playback applies a cue's root displacement directly to its transform, at its 4 Hz step, and an activity's alignment moves it straight onto its marker's position and facing over the 1 s alignment timeout. A switch between full and reduced simulation keeps each layer's cues, times, and the activity's phase, so a switch in the middle of `enter` continues it; the switch shows no teleported mark (ENG-SIM, Switching levels).
+An NPC on the reduced update has no character controller and ignores collision (ENG-SIM, Reduced simulation). Its playback applies a cue's root displacement directly to its transform, at its 4 Hz step, and an activity's alignment moves it straight onto its marker's position and facing at its 4 Hz step, at the speed and turn rate that align a fully simulated NPC, within the 1 s alignment timeout. A switch between full and reduced simulation keeps each layer's cues, times, and the activity's phase, so a switch in the middle of `enter` continues it; the switch shows no teleported mark (ENG-SIM, Switching levels).
 
 ### Clip events
 
@@ -149,17 +149,17 @@ An **activity** is an entry of the engine's `activity` content kind, named by th
 | --- | --- |
 | `enter` | The cue that starts the activity, such as sitting down. Optional. |
 | `loop` | The cue that plays while the activity lasts. |
-| `variations` | Cues that replace one pass of the loop now and then, such as scratching or stretching, each with a weight. Optional. |
-| `variation_interval` | The range of time between variations, in seconds. |
+| `variations` | Cues that replace one pass of the loop now and then, such as scratching or stretching, each with a weight: a list of `{ cue, weight }`, with `weight` 1 by default. Optional. |
+| `variation_interval` | The range of time between variations, `[shortest, longest]` in seconds. |
 | `exit` | The cue that ends the activity, such as standing up. Optional. |
 | `align` | Whether the NPC aligns to its marker's position and facing before `enter`. On by default. |
-| `props` | Meshes attached to the NPC's sockets for the activity's duration, such as a broom or a mug. Optional. |
+| `props` | Meshes attached to the NPC's sockets for the activity's duration, such as a broom or a mug: a list of `{ mesh, socket }`. Optional. |
 
 An NPC that comes within 0.5 m of its marker leaves navigation: the activity system clears its navigation target and sets its movement intent itself, steering it onto the marker's position and turning it to the marker's facing, so the controller still moves and collides it. It then plays `enter`, and when that cue finishes, `loop`; an activity without `enter` goes straight to `loop`. In the loop, it picks a variation with the simulation's random generator whenever an interval drawn from `variation_interval` runs out. When its period ends, it plays `exit` and walks on; if the period ends during `enter`, `enter` finishes first. An NPC that spawns at its marker starts in `loop`, with no `enter` (ENG-SIM-040). Props are attached whenever the NPC's phase is `enter`, `loop`, or `exit`, so an NPC that spawns or loads in the loop has them too. They are visuals of the activity, not items: they have no entity of their own and can't be picked up.
 
 The cooker checks, for every routine, that each activity it names has its cues in the clip set of the character entry that holds the routine.
 
-An activity's `enter` and `exit` may be root-motion clips, which is how an NPC moves onto a bench. Alignment ends within 2 cm and 3° of the marker, or after 1 s, whichever comes first; after a timeout, `enter` plays where the NPC stands. An NPC that can't reach its marker is ENG-SIM's case (ENG-SIM, When world state gets in the way). Engaging an NPC doesn't end its activity; whatever engages it requests the exit when it needs to, so a seated innkeeper can talk without standing up. `variation_interval` defaults to 8–20 s.
+An activity's `enter` and `exit` may be root-motion clips, which is how an NPC moves onto a bench. Alignment ends within 2 cm and 3° of the marker, or after 1 s, whichever comes first; after a timeout, `enter` plays where the NPC stands. An NPC that can't reach its marker is ENG-SIM's case (ENG-SIM, When world state gets in the way). Engaging an NPC doesn't end its activity; whatever engages it requests the exit when it needs to, so a seated innkeeper can talk without standing up. A detained NPC keeps its activity too (ENG-DLG, Detaining NPCs), while a suspended one ends it as at the end of its period, and starts it again if it is released at its marker. `variation_interval` defaults to 8–20 s.
 
 ### Update rate
 

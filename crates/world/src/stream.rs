@@ -1990,9 +1990,7 @@ impl Streaming {
                 .unwrap_or_else(|| d.marker_area.clone())
         };
         let mut t = Transform::from_translation(d.position);
-        if d.heading.length_squared() > 0.0 {
-            t.rotation = Quat::from_rotation_y(f32::atan2(-d.heading.x, -d.heading.z));
-        }
+        t.rotation = d.facing;
         Some((t, area))
     }
 

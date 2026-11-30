@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use mudwright_assets::AssetId;
 use mudwright_physics::{
-    BodyDesc, BodyKind, Layer, LayerMask, Layers, NavAgent, NavState, Owner, PhysicsWorld, Pose,
-    QueryFilter, Shape, TileCoord,
+    BodyDesc, BodyKind, Layer, LayerMask, Layers, NavAgent, Owner, PhysicsWorld, Pose, QueryFilter,
+    Shape, TileCoord,
 };
 
 use super::*;
@@ -117,7 +117,8 @@ fn a_routine_npc_walks_through_a_doorway_into_an_interior_without_a_teleport() {
     }
     s.ticks(30);
     assert!(s.f.world.has::<FullySimulated>(e));
-    assert_eq!(s.f.world.get::<NavTarget>(e).map(|t| t.0), Some(POST));
+    // At its marker, its activity holds it, not the crowd.
+    assert_eq!(s.f.world.get::<NavTarget>(e).map(|t| t.0), None);
     assert!(s.at(id).distance(POST) < 0.5, "{}", s.at(id));
     // At 22:00 the routine hands the crowd the bed, and the guard walks in through the door.
     s.set_time(22, 0);
@@ -149,10 +150,9 @@ fn a_routine_npc_walks_through_a_doorway_into_an_interior_without_a_teleport() {
     // Its capsule walks at the routine's pace, not the default 1.4 m/s.
     let speed = fastest * 60.0;
     assert!((1.9..2.05).contains(&speed), "at most {speed} m/s");
-    assert_eq!(
-        s.f.world.resource::<Physics>().nav_state(e),
-        Some(NavState::Arrived)
-    );
+    // Within reach of the bed, it left navigation for its activity.
+    s.tick();
+    assert_eq!(s.f.world.resource::<Physics>().nav_state(e), None);
     assert!(s.at(id).distance(BED) < 0.5, "{}", s.at(id));
-    assert_eq!(s.f.world.get::<NavTarget>(e).map(|t| t.0), Some(BED));
+    assert_eq!(s.f.world.get::<NavTarget>(e).map(|t| t.0), None);
 }

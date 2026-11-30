@@ -11,7 +11,7 @@ use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Transform, World};
 use crate::clock::{Clock, ClockSettings, MS_PER_HOUR, MS_PER_MINUTE};
 use crate::effects::LogicFns;
 use crate::entity_logic::with_streaming;
-use crate::npc::{Engaged, Inert, RoutineState, Suspended, derive_any, facing};
+use crate::npc::{Engaged, Inert, RoutineState, Suspended, derive_any};
 use crate::stream::{Persistent, Resolved, SETTLE_PER_TICK, Streaming};
 
 /// One time skip, sent in the tick the clock moves, before its slices begin: a game system
@@ -115,17 +115,18 @@ fn move_live(world: &mut World, id: u64) {
         return;
     };
     let mut t = Transform::from_translation(d.position);
-    if let Some(q) = facing(d.heading) {
-        t.rotation = q;
-    }
+    t.rotation = d.facing;
     with_streaming(world, |world, s| {
         let Some(e) = s.entities.get(&id).copied() else {
             return;
         };
         if loaded {
             world.teleport(e, t);
+            // Placed afresh: at its marker, its activity starts in the loop.
             if let Some(mut state) = world.get_mut::<RoutineState>(e) {
                 state.recheck = true;
+                state.placed = true;
+                state.doing = None;
             }
             s.recheck(world, id, None);
         } else {

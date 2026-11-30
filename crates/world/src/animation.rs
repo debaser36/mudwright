@@ -9,8 +9,10 @@
 //! a rate that falls with distance from the camera ([`UpdateRate`]), with foot placement and
 //! look-at ([`LookAt`]) applied to those evaluated every tick; render-extract hands the tick
 //! poses to render. Equipped items sit at their carriers' sockets, stowed or wielded
-//! ([`Wielded`]), from the tick pose ([`WORN`]).
+//! ([`Wielded`]), from the tick pose ([`WORN`]). A routine NPC at its marker does its
+//! period's [`Activity`] ([`Doing`]), which its routine walk updates.
 
+mod activity;
 mod adjust;
 mod bind;
 mod clip;
@@ -21,6 +23,11 @@ mod rate;
 mod systems;
 mod worn;
 
+pub use activity::{
+    ACTIVITY_REACH, ALIGN_ANGLE, ALIGN_DISTANCE, ALIGN_TIMEOUT, ALIGN_TURN_RATE, Activity,
+    ActivityPhase, Doing, Prop, VARIATION_INTERVAL, activity_schema, check_activity, end_activity,
+};
+pub(crate) use activity::{Update as ActivityUpdate, Wanted, update as update_activity};
 pub use adjust::{FOOT_FADE, FOOT_REACH, LOOK_EASE, LOOK_LIMITS, LOOK_SPEED};
 pub use bind::{BindError, Bound, root_scale};
 pub use clip::{
@@ -38,6 +45,8 @@ pub use systems::{
 pub(crate) use worn::WIELDED;
 pub use worn::{Attached, SlotSockets, Wielded};
 
+#[cfg(test)]
+mod activity_tests;
 #[cfg(test)]
 mod adjust_tests;
 #[cfg(test)]

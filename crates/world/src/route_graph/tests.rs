@@ -74,6 +74,7 @@ fn town(locked: bool) -> String {
     let mut out = String::from(
         r#"[[activity]]
 id = "stand"
+loop = "idle"
 
 [[item]]
 id = "barrier"
@@ -324,6 +325,7 @@ fn lakeside(water: Option<&str>) -> String {
     format!(
         r#"[[activity]]
 id = "stand"
+loop = "idle"
 
 [[character]]
 id = "ferryman"

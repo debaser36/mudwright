@@ -169,6 +169,14 @@ pub struct InteriorVolume {
     pub index: u32,
 }
 
+impl InteriorVolume {
+    /// Whether a point lies inside its box.
+    pub fn contains(&self, point: Vec3) -> bool {
+        let local = self.rotation.inverse() * (point - self.position);
+        local.abs().cmple(self.size * 0.5).all()
+    }
+}
+
 /// The sphere around a box of this center and full size.
 pub(crate) fn box_sphere(center: Vec3, size: Vec3) -> Sphere {
     Sphere {
@@ -651,5 +659,10 @@ impl Scene {
     /// Removes an interior volume. False for a stale handle.
     pub fn remove_volume(&mut self, h: VolumeHandle) -> bool {
         self.volumes.remove(h).is_some()
+    }
+
+    /// The interior volumes.
+    pub fn volumes(&self) -> impl Iterator<Item = &InteriorVolume> {
+        self.volumes.iter().map(|(_, v)| v)
     }
 }

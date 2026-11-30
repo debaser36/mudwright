@@ -383,6 +383,54 @@ pub fn register_entity_logic(logic: &mut LogicRegistry, fns: &mut LogicFns, defi
         }),
     );
     register_wield_logic(logic, fns);
+    register_visual_effect_logic(logic, fns);
+}
+
+/// Registers ENG-ANIM's `play_visual_effect(visual_effect, entity)` and
+/// `stop_visual_effect(visual_effect, entity)` (ENG-ANIM, Visual effects), which request the
+/// start or stop for the next render-extract.
+fn register_visual_effect_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
+    use crate::animation::{EffectPlace, VISUAL_EFFECT_KIND, VisualEffects};
+    for (name, play) in [("play_visual_effect", true), ("stop_visual_effect", false)] {
+        logic.effect(
+            name,
+            vec![Type::Entry(VISUAL_EFFECT_KIND.to_owned()), Type::Entity],
+        );
+        fns.effects.push(Rc::new(move |args, cx| {
+            let effect = entry_id(args.first());
+            let target = args.get(1).and_then(id_of);
+            let entry = cx.entry().to_owned();
+            cx.commands.run(move |world| {
+                let found = reading(world, Err("no world is loaded".to_owned()), |s| {
+                    let (Some(effect), Some(target)) = (effect, target) else {
+                        return Err("no effect or entity".to_owned());
+                    };
+                    let Resolved::Live(entity) = s.resolve(target) else {
+                        return Err(format!("the entity {target:#x} isn't spawned"));
+                    };
+                    let def = s.definitions().visual_effect(&effect).cloned();
+                    Ok((effect, entity, def))
+                });
+                let Some(mut fx) = world.try_resource_mut::<VisualEffects>() else {
+                    return;
+                };
+                match found {
+                    Ok((effect, entity, Some(def))) if play => {
+                        let place = EffectPlace::Entity {
+                            entity,
+                            socket: None,
+                        };
+                        fx.play(&effect, def, place);
+                    }
+                    Ok((effect, entity, _)) if !play => fx.stop(&effect, entity),
+                    Ok((effect, ..)) => {
+                        log::warn!("`{name}` in `{entry}` did nothing: no effect `{effect}`");
+                    }
+                    Err(e) => log::warn!("`{name}` in `{entry}` did nothing: {e}"),
+                }
+            });
+        }));
+    }
 }
 
 /// Registers ENG-ANIM's `is_wielded(stack)`, `wield(stack)`, and `stow(stack)` (ENG-ANIM,

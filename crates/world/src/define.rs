@@ -402,6 +402,7 @@ impl EntityKinds {
     pub fn register(&self, kinds: &mut KindRegistry) {
         kinds.register(slot_kind());
         kinds.register(crate::routine::activity_kind());
+        kinds.register(crate::animation::visual_effect_kind());
         kinds.register_check_kinds(Arc::new(crate::routine::check_roles));
         kinds.leave_uncooked(CHARACTER_KIND, "notes");
         // A use block names its user and its item (ENG-ENT, Item use).
@@ -503,6 +504,10 @@ impl EntityKinds {
                 && let Some(activity) = crate::animation::Activity::of(e)
             {
                 out.activities.insert(e.id.clone(), Arc::new(activity));
+            }
+            if e.kind == crate::animation::VISUAL_EFFECT_KIND {
+                let effect = crate::animation::VisualEffect::of(e);
+                out.visual_effects.insert(e.id.clone(), Arc::new(effect));
             }
             if e.kind == CHARACTER_KIND
                 && let Some(routine) = crate::routine::Routine::of(c, self.day_hours)
@@ -647,6 +652,8 @@ pub struct Definitions {
     activities: BTreeMap<String, Arc<crate::animation::Activity>>,
     /// What each character entry's `movement` table sets, for those that have one.
     movements: BTreeMap<String, crate::physics::Movement>,
+    /// The visual effect entries.
+    visual_effects: BTreeMap<String, Arc<crate::animation::VisualEffect>>,
 }
 
 /// An item's use block, compiled (ENG-ENT, Item use).
@@ -727,6 +734,11 @@ impl Definitions {
     /// An activity entry.
     pub fn activity(&self, id: &str) -> Option<&Arc<crate::animation::Activity>> {
         self.activities.get(id)
+    }
+
+    /// A visual effect entry.
+    pub fn visual_effect(&self, id: &str) -> Option<&Arc<crate::animation::VisualEffect>> {
+        self.visual_effects.get(id)
     }
 
     /// A character entry's routine.

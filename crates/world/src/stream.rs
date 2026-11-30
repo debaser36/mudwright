@@ -928,6 +928,12 @@ impl Streaming {
         self.terrain.held().map(|(id, _)| id)
     }
 
+    /// The height field of the held terrain, once physics holds it: the ground particles
+    /// are removed below (ENG-ANIM, Visual effects), since the terrain's grid is released.
+    pub(crate) fn ground_field(&self) -> Option<&mudwright_physics::TerrainField> {
+        self.terrain.field()
+    }
+
     /// What render draws of the held terrain, once its asset is loaded.
     pub(crate) fn terrain_ready(&self) -> Option<crate::terrain::ShownTerrain> {
         self.terrain.ready()

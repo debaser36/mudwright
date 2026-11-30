@@ -10,7 +10,9 @@
 //! look-at ([`LookAt`]) applied to those evaluated every tick; render-extract hands the tick
 //! poses to render. Equipped items sit at their carriers' sockets, stowed or wielded
 //! ([`Wielded`]), from the tick pose ([`WORN`]). A routine NPC at its marker does its
-//! period's [`Activity`] ([`Doing`]), which its routine walk updates.
+//! period's [`Activity`] ([`Doing`]), which its routine walk updates. Visual effects
+//! ([`VisualEffect`]) play as instances of [`VisualEffects`], simulated once per frame in
+//! render-extract ([`register_visual_effects`]).
 
 mod activity;
 mod adjust;
@@ -21,6 +23,8 @@ mod pose;
 mod procedural;
 mod rate;
 mod systems;
+mod vfx;
+mod vfx_def;
 mod worn;
 
 pub use activity::{
@@ -42,6 +46,14 @@ pub use systems::{
     AnimatedSkeleton, Animation, ClipEventSent, CueFinished, LOCOMOTION, PLAYBACK, POSE,
     RATE_SCALING, START_SPEED, TickPose, WORN, register_animation,
 };
+pub use vfx::{
+    EffectId, EffectPlace, FRAME_PARTICLES, INSTANCE_PARTICLES, MAX_STEP, SPAWN_HALF_DISTANCE,
+    VISUAL_EFFECTS, VisualEffects, register_visual_effects,
+};
+pub use vfx_def::{
+    DEFAULT_DRAW_DISTANCE, Emitter, Trail, VISUAL_EFFECT_KIND, VisualEffect, check_visual_effect,
+    visual_effect_kind,
+};
 pub(crate) use worn::WIELDED;
 pub use worn::{Attached, SlotSockets, Wielded};
 
@@ -55,5 +67,7 @@ mod rate_tests;
 mod system_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vfx_tests;
 #[cfg(test)]
 mod worn_tests;

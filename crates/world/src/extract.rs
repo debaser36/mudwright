@@ -119,6 +119,20 @@ pub fn interpolate(a: &Transform, b: &Transform, t: f32) -> Transform {
     }
 }
 
+/// An entity's world transform as this frame draws it: between its previous and current
+/// world transforms by the interpolation factor, or its current one if it was teleported.
+pub(crate) fn drawn(world: &World, e: Entity, factor: f32) -> Option<Transform> {
+    let current = world.get::<WorldTransform>(e)?.get();
+    let previous = world
+        .get::<PreviousTransform>(e)
+        .map_or(current, |p| p.get());
+    Some(if previous == current || world.has::<Teleported>(e) {
+        current
+    } else {
+        interpolate(&previous, &current, factor)
+    })
+}
+
 pub(crate) fn affine(t: &Transform) -> Affine3A {
     Affine3A::from_scale_rotation_translation(Vec3::splat(t.scale), t.rotation, t.translation)
 }

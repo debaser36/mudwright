@@ -213,13 +213,25 @@ A **visual effect** is an entry of the engine's `visual_effect` content kind, wr
 | Decal | A run-time decal, such as a scorch mark or blood, placed by a ray cast from the effect along a direction, with a fade-out time (ENG-REN, Decals). |
 | Trail | A ribbon that follows a socket or the effect's origin, such as a sword swing or an arrow's streak, with its length in time, width, and color over its length. |
 
+Its fields:
+
+| Field | Holds |
+| --- | --- |
+| `looping` | Whether the effect plays until it is stopped. Off by default, which makes it a one-shot. |
+| `duration` | How long a one-shot's emitters spawn at their rate and its trail records, in seconds. 0 by default, so only bursts spawn. |
+| `draw_distance` | Its draw distance in meters, 60 by default. |
+| `emitters` | Its emitters, a list of tables with the fields below. Optional. |
+| `trail` | Its trail, a table with the fields below. Optional. |
+
+An emitter's fields are `burst`, the particles spawned when the instance starts (0 by default); `rate`, per second (0 by default); `lifetime`, in seconds; `speed`, in meters per second (0 by default); `direction`, the cone's axis in the effect's space as `[x, y, z]` (up by default); `spread`, the cone's half-angle in degrees (0 by default); `gravity`, a multiple of standard gravity (0 by default); `drag`, per second, so a particle's speed falls by a factor of e every 1/`drag` seconds (0 by default); `size`, in meters, and `color`, linear `[r, g, b, a]`, each a list of values spread evenly over the particle's life (`[0.1]` and white by default); `material`, an asset path (optional); `world_space`, whether particles are left behind in world space (on by default); and `box`, the full size of a box around the effect's origin, in its space, that particles spawn in at random (a point by default). A trail's fields are `length`, in seconds; `width`, in meters (0.1 by default); `color`, a list of values spread evenly from its head to its tail (white by default); and `material`.
+
 An **effect instance** is one playing effect, at a point or attached to an entity, optionally at one of its sockets, which it follows. A one-shot effect ends when all its parts have finished; if its entity despawns first, it detaches and finishes where it is. A looping effect, such as a campfire, plays until it is stopped or its entity despawns. Instances start from code, from clip events bound in a clip set (see Clip events), and from content through the effect type `play_visual_effect(visual_effect, entity)`; `stop_visual_effect(visual_effect, entity)` stops an entity's looping instances of it.
 
 Effects are visual only. They never change world state and aren't saved, and their randomness uses the visual generator outside world state (ENG-ARCH, Reproducibility). A looping effect that belongs to an entity, such as the fire of a torch, is named by its entity entry, so it starts again when the entity spawns or a save loads.
 
 Rain and snow are looping effects attached to the camera, emitting in a box around it. A weather system, which belongs to the game (ENG-REN, Sky and weather), sets their rate.
 
-Particles don't collide. A particle below the terrain height at its position, or inside an interior volume (ADR-0018), is removed, so it doesn't rain indoors. Effects farther than their draw distance, 60 m unless the entry says otherwise, don't simulate; looping ones resume when nearer, and a one-shot that starts beyond it is discarded. An effect's lights count against render's lights in view like any other local light. A decal part's ray cast reads the physics state of the last tick. Emitter spawn rates halve beyond 30 m. Within render's limit of 65,536 particles (ENG-REN, Render API), each instance takes at most 4,096; an emitter at that cap spawns no more until some expire. Effects submit their particle batches nearest to the camera first, and effects attached to the camera, such as rain, last; once a frame's live particles reach 60,000, emitters spawn no more that frame, so render's limit drops nothing near the player. An entity's looping visual effects come from its entry's `visual_effects` field (see Worn items).
+Particles don't collide. A particle below the terrain height at its position is removed, unless its instance's origin is below the terrain height at the origin's position, and a particle inside an interior volume (ADR-0018) is removed, unless its instance's origin is inside that volume. So it doesn't rain indoors, while a fire in a hearth or a cellar keeps its particles. An effect attached to the camera counts as above the terrain and outside every interior volume. Effects farther than their draw distance, 60 m unless the entry says otherwise, don't simulate; looping ones resume when nearer, and a one-shot beyond it, at its start or later, is discarded. An effect's lights count against render's lights in view like any other local light. A decal part's ray cast reads the physics state of the last tick. Emitter spawn rates halve beyond 30 m. Within render's limit of 65,536 particles (ENG-REN, Render API), each instance takes at most 4,096; an emitter at that cap spawns no more until some expire. Effects submit their particle batches nearest to the camera first, and effects attached to the camera, such as rain, last; once a frame's live particles reach 60,000, emitters spawn no more that frame, so render's limit drops nothing near the player. An entity's looping visual effects come from its entry's `visual_effects` field (see Worn items).
 
 A trail part records the position of its socket or origin every frame and builds a strip from the points of its last `length` seconds, which it extracts as a ribbon batch (ADR-0022). A trail can be switched on and off while its instance plays, so a sword's trail shows only during a swing, for example between two clip events.
 
@@ -295,8 +307,8 @@ Foot placement's ray casts count here, not against physics.
   - Accept: A test character's clip set binds `foot_left` to a dust effect at `socket_foot_l`; each `foot_left` event starts one instance, whose origin lies within 1 cm of the socket in its first frame.
 - **ENG-ANIM-016** (MUST): A save holds no visual effect state.
   - Accept: A save made with a test torch burning and 30 one-shot sparks in flight holds no effect state, and after loading, no sparks exist.
-- **ENG-ANIM-017** (MUST): Particles below the terrain height at their position are removed.
-  - Accept: With a rain effect around the camera on open terrain, no particle is drawn below the terrain in 600 frames.
+- **ENG-ANIM-017** (MUST): Particles below the terrain height at their position are removed, unless their instance's origin is below it too.
+  - Accept: With a rain effect around the camera on open terrain, no particle is drawn below the terrain in 600 frames, while a test fire below the terrain draws its particles there.
 - **ENG-ANIM-018** (MUST): A trail is extracted as a ribbon batch that covers the points of its socket over its last `length` seconds.
   - Accept: A test sword tip moving at 20 m/s with a 0.2 s trail produces a ribbon whose points span the tip's positions of the last 0.2 s within one frame's movement, with no gap between consecutive points, at 30 fps and at 144 fps.
   - Refs: ADR-0022
@@ -313,8 +325,8 @@ Foot placement's ray casts count here, not against physics.
   - Accept: A test character blends walk and run for 10 s, each with `foot_left` and `foot_right`, with run's weight oscillating between 0.45 and 0.55 at 3 Hz; exactly one footstep event is sent per foot contact of the synced cycle, with none dropped or doubled.
 - **ENG-ANIM-024** (MUST): An entity's looping visual effects start when it spawns and when a save that holds it loads.
   - Accept: A test torch whose entry lists a fire effect shows the fire in the first frame after its area spawns, and again in the first frame after a save is loaded.
-- **ENG-ANIM-025** (MUST): Particles inside an interior volume are removed.
-  - Accept: With a rain effect around the camera standing in a test house's interior volume, no particle is drawn inside the volume in 600 frames.
+- **ENG-ANIM-025** (MUST): Particles inside an interior volume are removed, unless their instance's origin is inside it too.
+  - Accept: With a rain effect around the camera standing in a test house's interior volume, no particle is drawn inside the volume in 600 frames, while a test fire inside the volume draws its particles there.
 - **ENG-ANIM-026** (SHOULD): Visual effects simulation stays within its 0.5 ms per frame on the benchmark scene.
   - Accept: In a capture of the benchmark scene with the per-phase timers, effect simulation's mean time per frame is at most 0.5 ms.
   - Refs: ENG-ARCH-008

@@ -30,3 +30,9 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=terrain::reload_tests::a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_over_5_ms)"
 threads-required = "num-test-threads"
+
+# A test that submits 60,000 particles a frame for 600 frames runs alone, so its memory traffic
+# doesn't slow the budget tests that would run beside it.
+[[profile.default.overrides]]
+filter = "binary(mudwright_world) & test(=animation::vfx_tests::an_instance_keeps_to_4096_particles_and_a_frame_to_60000_nearest_first)"
+threads-required = "num-test-threads"

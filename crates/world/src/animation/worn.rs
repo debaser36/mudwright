@@ -124,7 +124,7 @@ fn place(world: &mut World, placements: Vec<Placement>) {
 /// bind pose before it has one. Its clip set's socket of that name wins over its skeleton's.
 /// A socket that neither has sits at the skeleton's root, with one warning per skeleton and
 /// socket. `None` if the carrier has no skeleton.
-fn socket_transform(
+pub(super) fn socket_transform(
     world: &World,
     anim: &mut Animation,
     carrier: Entity,

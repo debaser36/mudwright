@@ -560,6 +560,11 @@ impl RegionTerrain {
         Some((h.generation, Arc::clone(h.terrain.as_ref()?), incoming))
     }
 
+    /// The height field physics holds of the held terrain, once it is built.
+    pub(crate) fn field(&self) -> Option<&TerrainField> {
+        self.held.as_ref()?.field.as_ref()
+    }
+
     /// The jobs of the last height field build started, in the order they finished.
     pub(crate) fn jobs(&self) -> &[TerrainJob] {
         &self.log

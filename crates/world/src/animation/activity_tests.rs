@@ -17,7 +17,7 @@ use crate::physics::{NavTarget, Physics, register_physics};
 use crate::random::SimRandom;
 use crate::testkit::place;
 
-const SIT: &str = r#"[[activity]]
+pub(super) const SIT: &str = r#"[[activity]]
 id = "sit"
 enter = "sit_down"
 loop = "sit_loop"
@@ -82,7 +82,7 @@ fn content(sit: &str) -> String {
 /// The patron's clip set: `idle`; `walk` at 1.4 m/s, which sends `foot_left` twice a pass;
 /// `sit_down`, a 1 s root-motion clip whose pelvis moves 0.4 m forward; `sit_loop`; a 1 s
 /// `stand_up`; and the sweeper's `sweep` with its variations `scratch` and `stretch`.
-fn set() -> ClipSet {
+pub(super) fn set() -> ClipSet {
     let still =
         |name: &str, length: f32| clip(name, length, &["pelvis"], |_, _| (Quat::IDENTITY, None));
     let mut walk = CueClip::looping(still("walk", 1.0));
@@ -124,7 +124,26 @@ fn inn(sit: &str, player: bool, time: (u64, u64)) -> Sim {
 
 /// As [`inn`], with the patron's clip set `set`.
 fn inn_with(sit: &str, player: bool, time: (u64, u64), set: ClipSet) -> Sim {
-    let mut s = Sim::with(&content(sit), |w, b| {
+    let mut s = inn_world(sit, set);
+    s.set_time(time.0, time.1);
+    s.f.update(0.0);
+    s.f.settle();
+    if player {
+        s.player(Vec3::new(0.0, SKIN, 10.0));
+    }
+    for name in ["a", "b", "s"] {
+        let e = s.live(placed_id("inn", name));
+        s.f.world.insert(e, Animator::new("patron"));
+        s.f.world
+            .insert(e, AnimatedSkeleton(humanoid("humanoid.glb", 1.6)));
+    }
+    s
+}
+
+/// The inn before its area spawns: physics over a floor, its navmesh, and animation with the
+/// patron's clip set `set`, with the clip events recorded.
+pub(super) fn inn_world(sit: &str, set: ClipSet) -> Sim {
+    let s = Sim::with(&content(sit), |w, b| {
         let mut p = PhysicsWorld::new(Layers::new(), TICK);
         floor(&mut p);
         for (x, z) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
@@ -144,32 +163,20 @@ fn inn_with(sit: &str, player: bool, time: (u64, u64), set: ClipSet) -> Sim {
         });
     });
     s.f.world.resource_mut::<Animation>().insert_clip_set(set);
-    s.set_time(time.0, time.1);
-    s.f.update(0.0);
-    s.f.settle();
-    if player {
-        s.player(Vec3::new(0.0, SKIN, 10.0));
-    }
-    for name in ["a", "b", "s"] {
-        let e = s.live(placed_id("inn", name));
-        s.f.world.insert(e, Animator::new("patron"));
-        s.f.world
-            .insert(e, AnimatedSkeleton(humanoid("humanoid.glb", 1.6)));
-    }
     s
 }
 
-fn npc(s: &Sim, name: &str) -> Entity {
+pub(super) fn npc(s: &Sim, name: &str) -> Entity {
     s.live(placed_id("inn", name))
 }
 
 /// The cue the base layer's request plays, if one.
-fn playing(s: &Sim, e: Entity) -> Option<String> {
+pub(super) fn playing(s: &Sim, e: Entity) -> Option<String> {
     let a = s.f.world.get::<Animator>(e).unwrap();
     a.requested(Layer::Base).first().map(|(c, _)| c.to_string())
 }
 
-fn phase(s: &Sim, e: Entity) -> Option<ActivityPhase> {
+pub(super) fn phase(s: &Sim, e: Entity) -> Option<ActivityPhase> {
     let state = s.f.world.get::<RoutineState>(e).unwrap();
     state.doing.as_ref().map(|d| d.phase)
 }

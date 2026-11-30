@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use mudwright_content::{Compiled, LogicRegistry, RunValue, Type, eval};
 use mudwright_core::math::{Quat, Vec3};
-use mudwright_core::serial::Serial;
+use mudwright_core::serial::{FieldType, Serial, Value};
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Transform, World};
 
@@ -55,7 +55,9 @@ pub struct Engaged {
     pub reasons: BTreeSet<String>,
 }
 
-/// A live routine NPC's state between rechecks. All of it is derived, so none is saved.
+/// A live routine NPC's state between rechecks. All of it is derived but what it does at its
+/// marker, which alone is saved, so a load resumes its activity in its phase (ENG-ANIM, Poses
+/// and the tick update).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoutineState {
     /// The index of its current plan; `usize::MAX` until its first update.
@@ -94,6 +96,29 @@ impl Default for RoutineState {
             warned: false,
             steering: false,
         }
+    }
+}
+
+impl Serial for RoutineState {
+    fn field_type() -> FieldType {
+        FieldType::Struct(vec![("doing".to_owned(), Vec::<Doing>::field_type())])
+    }
+
+    fn to_value(&self) -> Value {
+        let doing: Vec<Doing> = self.doing.iter().cloned().collect();
+        Value::Struct(vec![("doing".to_owned(), doing.to_value())])
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        let doing = Vec::<Doing>::from_value(value.field("doing")?)?;
+        Some(Self {
+            doing: doing.into_iter().next(),
+            ..Self::default()
+        })
+    }
+
+    fn default_value() -> Value {
+        Self::default().to_value()
     }
 }
 
@@ -145,7 +170,7 @@ pub fn register_npc_components(world: &mut World) {
     world.register_transient::<FullySimulated>("fully_simulated");
     world.register_transient::<Engaged>("engaged");
     world.register_transient::<Detained>("detained");
-    world.register_transient::<RoutineState>("routine_state");
+    world.register_serial::<RoutineState>("routine_state");
 }
 
 /// Adds an engagement reason to a live NPC. Its first reason triggers a selection run at
@@ -446,7 +471,9 @@ fn routine_system(world: &mut World) {
         };
         let full = world.has::<FullySimulated>(e);
         let due = state.plan == usize::MAX || full || (tick + id).is_multiple_of(settings.interval);
-        let dt = if state.plan == usize::MAX {
+        // A new NPC has had no update, and a loaded one goes on from the update before its
+        // save.
+        let dt = if state.plan == usize::MAX && state.doing.is_none() {
             0.0
         } else if full {
             tick_length

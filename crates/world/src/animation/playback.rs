@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use super::clip::{ClipSet, DEFAULT_CROSSFADE, Layer};
 
+mod saved;
+
 /// The most cues with a weight above zero that one layer holds.
 pub const MAX_CUES: usize = 4;
 
@@ -102,14 +104,31 @@ pub enum PlaybackEvent {
 
 /// The clip set and cue pairs warned about as missing, so each is warned about once.
 #[derive(Debug, Default)]
-pub struct MissingCues(BTreeSet<(Arc<str>, Arc<str>)>);
+pub struct MissingCues {
+    requested: BTreeSet<(Arc<str>, Arc<str>)>,
+    dropped: BTreeSet<(Arc<str>, Arc<str>)>,
+}
 
 impl MissingCues {
-    /// Logs one warning per clip set and cue, in development builds.
+    /// Logs one warning per clip set and requested cue, in development builds.
     fn warn(&mut self, set: &ClipSet, cue: &Arc<str>) {
-        if cfg!(debug_assertions) && self.0.insert((Arc::clone(&set.name), Arc::clone(cue))) {
+        let key = (Arc::clone(&set.name), Arc::clone(cue));
+        if cfg!(debug_assertions) && self.requested.insert(key) {
             log::warn!(
                 "clip set {} has no cue {cue:?}; the layer keeps playing its current cue",
+                set.name
+            );
+        }
+    }
+
+    /// Logs one warning per clip set and playing cue that it no longer has.
+    fn dropped(&mut self, set: &ClipSet, cue: &Arc<str>) {
+        if self
+            .dropped
+            .insert((Arc::clone(&set.name), Arc::clone(cue)))
+        {
+            log::warn!(
+                "clip set {} no longer has the cue {cue:?}; its layer drops it and waits for the next request",
                 set.name
             );
         }
@@ -184,6 +203,8 @@ pub struct Animator {
     layers: [LayerState; 3],
     /// The base layer's root-motion cues in the last tick.
     root: Vec<RootCue>,
+    /// Whether its cues are yet to be checked against its clip set, as after a load.
+    unchecked: bool,
 }
 
 impl Animator {
@@ -193,6 +214,7 @@ impl Animator {
             clip_set: clip_set.into(),
             layers: Default::default(),
             root: Vec::new(),
+            unchecked: false,
         }
     }
 
@@ -241,6 +263,11 @@ impl Animator {
         events: &mut Vec<PlaybackEvent>,
     ) {
         self.root.clear();
+        if std::mem::take(&mut self.unchecked) {
+            for state in &mut self.layers {
+                state.fit(set, missing);
+            }
+        }
         for (layer, state) in Layer::ALL.into_iter().zip(&mut self.layers) {
             if let Some(request) = state.pending.take() {
                 state.resolve(request, set, missing);
@@ -261,6 +288,29 @@ impl Animator {
 }
 
 impl LayerState {
+    /// Fits the layer to its clip set: a cue the set doesn't have is dropped, with one warning,
+    /// and a cue's time is clamped to its clip's length. A layer left with none of its
+    /// requested cues waits for the next request.
+    fn fit(&mut self, set: &ClipSet, missing: &mut MissingCues) {
+        for c in &mut self.cues {
+            match set.cue(&c.cue) {
+                Some(s) => c.time = c.time.min(s.clip.play_length()),
+                None => missing.dropped(set, &c.cue),
+            }
+        }
+        self.cues.retain(|c| set.cue(&c.cue).is_some());
+        self.target.retain(|(c, _)| set.cue(c).is_some());
+        if !self.cues.iter().any(|c| c.requested) {
+            self.target.clear();
+        }
+        if self.cues.is_empty() {
+            self.fade = None;
+        }
+        if !self.cues.iter().any(|c| Some(c.id) == self.source) {
+            self.source = self.heaviest();
+        }
+    }
+
     /// The requested root-motion cues and the clip time each moved through since `before`, its
     /// cues' times before the tick's advance.
     fn root_cues(&self, set: &ClipSet, before: &[(u32, f32)]) -> Vec<RootCue> {

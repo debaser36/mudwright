@@ -12,6 +12,8 @@ use mudwright_content::{
     Entry, Field, FieldType as ContentType, Schema, Value as Content, ValueKind,
 };
 use mudwright_core::math::{Quat, Vec3};
+use mudwright_core::serial::{FieldType, Serial, Value};
+use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Transform, World};
 use mudwright_physics::MovementIntent;
 
@@ -201,8 +203,8 @@ pub enum ActivityPhase {
     Exit,
 }
 
-/// What an NPC does at its marker. Transient, like the rest of its routine state: an NPC that
-/// spawns or loads at its marker starts in the loop.
+/// What an NPC does at its marker. It is saved, so a load resumes it in its phase (ENG-ANIM,
+/// Poses and the tick update); an NPC that spawns at its marker starts in the loop.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Doing {
     /// The activity entry.
@@ -223,6 +225,87 @@ pub struct Doing {
     requested: bool,
     /// Whether its last update moved it the rest of the way onto its marker.
     closing: bool,
+}
+
+serial_struct! {
+    /// What an NPC does at its marker, saved.
+    #[derive(Clone, Debug, PartialEq)]
+    struct SavedDoing {
+        activity: String,
+        marker: u64,
+        phase: String,
+        elapsed: f64,
+        until_variation: f64,
+        /// The variation, if one.
+        variation: Vec<String>,
+        ending: bool,
+        requested: bool,
+        closing: bool,
+    }
+}
+
+impl ActivityPhase {
+    const NAMES: [(Self, &'static str); 5] = [
+        (Self::Align, "align"),
+        (Self::Enter, "enter"),
+        (Self::Loop, "loop"),
+        (Self::Variation, "variation"),
+        (Self::Exit, "exit"),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(p, _)| *p == self)
+            .map_or("loop", |(_, n)| n)
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(p, _)| *p)
+    }
+}
+
+impl Serial for Doing {
+    fn field_type() -> FieldType {
+        SavedDoing::field_type()
+    }
+
+    fn to_value(&self) -> Value {
+        SavedDoing {
+            activity: self.activity.clone(),
+            marker: self.marker,
+            phase: self.phase.name().to_owned(),
+            elapsed: self.elapsed,
+            until_variation: self.until_variation,
+            variation: self.variation.iter().map(|v| v.to_string()).collect(),
+            ending: self.ending,
+            requested: self.requested,
+            closing: self.closing,
+        }
+        .to_value()
+    }
+
+    fn from_value(value: &Value) -> Option<Self> {
+        let s = SavedDoing::from_value(value)?;
+        Some(Self {
+            activity: s.activity,
+            marker: s.marker,
+            phase: ActivityPhase::named(&s.phase)?,
+            elapsed: s.elapsed,
+            until_variation: s.until_variation,
+            variation: s.variation.first().map(|v| Arc::from(v.as_str())),
+            ending: s.ending,
+            requested: s.requested,
+            closing: s.closing,
+        })
+    }
+
+    fn default_value() -> Value {
+        Doing::new("", 0, ActivityPhase::Loop).to_value()
+    }
 }
 
 impl Doing {

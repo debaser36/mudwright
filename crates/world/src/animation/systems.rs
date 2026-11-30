@@ -161,7 +161,7 @@ impl Animation {
 
 /// Registers the animation components and events.
 pub(crate) fn register_animation_components(world: &mut World) {
-    world.register_transient::<Animator>("animator");
+    world.register_serial::<Animator>("animator");
     world.register_transient::<AnimatedSkeleton>("animated_skeleton");
     world.register_transient::<TickPose>("tick_pose");
     world.register_transient::<PoseState>("pose_state");

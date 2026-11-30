@@ -78,6 +78,8 @@ mod clip_def_tests;
 #[cfg(test)]
 mod rate_tests;
 #[cfg(test)]
+mod save_tests;
+#[cfg(test)]
 mod system_tests;
 #[cfg(test)]
 mod tests;

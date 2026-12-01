@@ -462,3 +462,20 @@ impl Reader<'_> {
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| "a cooked name isn't UTF-8".into())
     }
 }
+
+/// `clip` cooked as the clip sub-asset `path`, as the cooker writes it, with its rotations
+/// quantized.
+#[cfg(test)]
+pub(crate) fn cooked(path: &str, clip: &Clip) -> mudwright_assets::CookedAsset {
+    mudwright_assets::CookedAsset {
+        id: AssetRef::parse(path)
+            .map(|r| r.id())
+            .unwrap_or_else(|e| panic!("{path}: {e}")),
+        name: path.to_owned(),
+        kind: mudwright_assets::KindId::of(CLIP_KIND),
+        parts: vec![encode(path, clip.length, &clip.tracks)],
+        dependencies: Vec::new(),
+        sub_assets: Vec::new(),
+        file_level: false,
+    }
+}

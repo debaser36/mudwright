@@ -157,6 +157,18 @@ impl Sim {
         systems: impl FnOnce(&mut mudwright_ecs::World, &mut ScheduleBuilder),
         extra: Option<Vec<mudwright_assets::CookedAsset>>,
     ) -> Self {
+        let rendered = extra.is_some();
+        Self::packaged(content, systems, extra.unwrap_or_default(), rendered)
+    }
+
+    /// As [`Self::with`], with `extra` in the fixture's package; with `rendered`, over
+    /// render's asset kinds and scene.
+    pub(crate) fn packaged(
+        content: &str,
+        systems: impl FnOnce(&mut mudwright_ecs::World, &mut ScheduleBuilder),
+        extra: Vec<mudwright_assets::CookedAsset>,
+        rendered: bool,
+    ) -> Self {
         let mut logic = LogicRegistry::new();
         let mut fns = LogicFns::default();
         register_clock_logic(&mut logic, &mut fns);
@@ -197,7 +209,7 @@ impl Sim {
         let fns = Rc::new(fns);
         let shared = SharedLogic(fns.clone());
         let mut b = ScheduleBuilder::new();
-        let mut f = Fixture::build(
+        let mut f = Fixture::packaged(
             content,
             |w| {
                 register_clock(w, &mut b, ClockSettings::default());
@@ -220,6 +232,7 @@ impl Sim {
             },
             &logic,
             extra,
+            rendered,
         );
         let schedule = b.build(&mut f.world);
         crate::quest::set_quests(

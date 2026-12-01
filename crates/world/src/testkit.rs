@@ -63,13 +63,15 @@ fn test_kind(name: &str, placeholder: bool) -> AssetKind {
     }
 }
 
-/// The test texture and collision kinds, with the world layer's terrain kind.
+/// The test texture and collision kinds, with the world layer's terrain and animation clip
+/// kinds.
 pub(crate) fn asset_kinds() -> AssetKinds {
     let mut kinds = AssetKinds::new();
     for (name, placeholder) in [("texture", true), ("collision", false)] {
         kinds.register(test_kind(name, placeholder));
     }
     kinds.register(crate::terrain::terrain_kind());
+    kinds.register(crate::animation::clip_kind());
     kinds
 }
 
@@ -199,12 +201,24 @@ impl Fixture {
         extra: Option<Vec<CookedAsset>>,
     ) -> Self {
         let rendered = extra.is_some();
+        Self::packaged(places, register, logic, extra.unwrap_or_default(), rendered)
+    }
+
+    /// A fixture whose package also holds `extra`; with `rendered`, over render's asset kinds
+    /// and scene.
+    pub(crate) fn packaged(
+        places: &str,
+        register: impl FnOnce(&mut World),
+        logic: &LogicRegistry,
+        extra: Vec<CookedAsset>,
+        rendered: bool,
+    ) -> Self {
         Self::build_with(
             places,
             register,
             logic,
             Setup {
-                extra: extra.unwrap_or_default(),
+                extra,
                 rendered,
                 physical: false,
                 source: &NoBounds,

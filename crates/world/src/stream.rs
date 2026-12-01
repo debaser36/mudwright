@@ -1673,6 +1673,17 @@ impl Streaming {
                 crate::equipment::Equipped { slot }.to_value(),
             ));
         }
+        // An entity whose entry names a clip set animates, with nothing playing yet (ENG-ANIM,
+        // Animation logic).
+        if let Some(set) = self
+            .entry_of(id)
+            .and_then(|e| self.definitions.clip_set_of(&e).map(str::to_owned))
+        {
+            out.push((
+                crate::animation::ANIMATOR.to_owned(),
+                crate::animation::Animator::new(&set).to_value(),
+            ));
+        }
         out
     }
 

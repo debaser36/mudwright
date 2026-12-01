@@ -39,6 +39,9 @@ pub const POSE: &str = "animation_pose";
 /// The worn system, after [`POSE`]: places attached items at their carriers' sockets.
 pub const WORN: &str = "animation_worn";
 
+/// The animator's component name, under which saves and content hold it.
+pub const ANIMATOR: &str = "animator";
+
 /// Below this horizontal speed, in m/s, locomotion plays `idle`.
 pub const START_SPEED: f32 = 0.1;
 /// The least and the most a locomotion clip's playback rate is scaled by.
@@ -161,7 +164,7 @@ impl Animation {
 
 /// Registers the animation components and events.
 pub(crate) fn register_animation_components(world: &mut World) {
-    world.register_serial::<Animator>("animator");
+    world.register_serial::<Animator>(ANIMATOR);
     world.register_transient::<AnimatedSkeleton>("animated_skeleton");
     world.register_transient::<TickPose>("tick_pose");
     world.register_transient::<PoseState>("pose_state");

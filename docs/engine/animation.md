@@ -262,7 +262,7 @@ Clip sets, activities, and visual effects are data content and hot-reload (ENG-D
 
 | Change | Running state |
 | --- | --- |
-| A clip set or a clip changes | Animators keep their cues by name; a cue's time is clamped to its new clip's length. A cue the set no longer has is dropped from its layer, as after a load. |
+| A clip set or a clip changes | Animators keep their cues by name; a cue's time is clamped to its new clip's length. A cue the set no longer has is dropped from its layer, as after a load. The changed set plays from the first tick after its new clips have loaded, and the set as it was until then. |
 | An activity changes | NPCs doing it keep their phase (`enter`, `loop`, or `exit`) and continue with the new cues. |
 | A visual effect changes | Running instances of it restart with the new definition. |
 

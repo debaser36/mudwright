@@ -203,7 +203,8 @@ pub struct Animator {
     layers: [LayerState; 3],
     /// The base layer's root-motion cues in the last tick.
     root: Vec<RootCue>,
-    /// Whether its cues are yet to be checked against its clip set, as after a load.
+    /// Whether its cues are yet to be checked against its clip set, as after a load or a
+    /// change to the set.
     unchecked: bool,
 }
 
@@ -285,6 +286,11 @@ impl Animator {
     pub(crate) fn root_cues(&self) -> &[RootCue] {
         &self.root
     }
+
+    /// Fits its cues to its clip set in its next playback, as after a load: its set changed.
+    pub(crate) fn refit(&mut self) {
+        self.unchecked = true;
+    }
 }
 
 impl LayerState {
@@ -299,6 +305,22 @@ impl LayerState {
             }
         }
         self.cues.retain(|c| set.cue(&c.cue).is_some());
+        // The requested looping cues take their times from the normalized time they share,
+        // which follows the heaviest one's time where its clip's length changed.
+        let synced = self
+            .cues
+            .iter()
+            .filter(|c| c.requested)
+            .filter_map(|c| {
+                let s = set.cue(&c.cue).filter(|s| s.looping)?;
+                Some((c.to, c.time, s.clip.play_length()))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, time, length)) = synced
+            && (self.phase * length - time).abs() > EPS
+        {
+            self.phase = (time / length).min(1.0);
+        }
         self.target.retain(|(c, _)| set.cue(c).is_some());
         if !self.cues.iter().any(|c| c.requested) {
             self.target.clear();

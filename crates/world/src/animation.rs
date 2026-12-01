@@ -14,7 +14,9 @@
 //! ([`VisualEffect`]) play as instances of [`VisualEffects`], simulated once per frame in
 //! render-extract ([`register_visual_effects`]). Clip sets are content ([`ClipSetDef`]), which
 //! the cooker checks against the cues characters need of them ([`check_clip_sets`]); clips are
-//! assets, cooked from glTF animations ([`clip_kind`]).
+//! assets, cooked from glTF animations ([`clip_kind`]). An entity whose entry names a clip set
+//! gets its animator from content, and [`ClipLoads`] gives the animation resource the sets
+//! animators play once their clips have loaded, again after hot reload.
 
 mod activity;
 mod adjust;
@@ -22,6 +24,7 @@ mod bind;
 mod clip;
 mod clip_asset;
 mod clip_def;
+mod clip_loads;
 mod playback;
 mod pose;
 mod procedural;
@@ -47,12 +50,13 @@ pub use clip_def::{
     CLIP_SET_FIELD, CLIP_SET_KIND, ClipSetDef, CueDef, LOCOMOTION_CUES, check_clip_set,
     check_clip_sets, clip_set_kind, clip_set_warnings,
 };
+pub use clip_loads::ClipLoads;
 pub use playback::{Animator, MAX_CUES, MissingCues, PlaybackEvent, PlayingCue, Priority, Request};
 pub use procedural::{CONVERSATION_LOOK_AT, LookAt, LookTarget};
 pub use rate::{HALF_RATE_DISTANCE, NEAR_DISTANCE, UpdateRate};
 pub(crate) use systems::register_animation_components;
 pub use systems::{
-    AnimatedSkeleton, Animation, ClipEventSent, CueFinished, LOCOMOTION, PLAYBACK, POSE,
+    ANIMATOR, AnimatedSkeleton, Animation, ClipEventSent, CueFinished, LOCOMOTION, PLAYBACK, POSE,
     RATE_SCALING, START_SPEED, TickPose, WORN, register_animation,
 };
 pub(crate) use vfx::start_entity_effects;
@@ -75,6 +79,8 @@ mod adjust_tests;
 mod clip_asset_tests;
 #[cfg(test)]
 mod clip_def_tests;
+#[cfg(test)]
+mod clip_load_tests;
 #[cfg(test)]
 mod rate_tests;
 #[cfg(test)]

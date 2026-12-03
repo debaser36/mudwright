@@ -455,6 +455,122 @@ fn a_carried_item_draws_nothing_and_a_mesh_no_one_draws_is_released() {
     assert_eq!(k.models.pending_uploads(), uploads + 2);
 }
 
+/// The broom prop: its mesh, material, and texture.
+fn broom() -> Vec<CookedAsset> {
+    vec![
+        texture("tex/broom"),
+        material("props/broom#mat", "tex/broom"),
+        mesh("props/broom", "props/broom#mat"),
+    ]
+}
+
+// req: ENG-ANIM-037
+#[test]
+fn a_held_prop_is_drawn_at_its_npc_and_socket_and_its_mesh_released_when_let_go() {
+    let mut k = Kit::new(&content(), broom());
+    k.f.update(0.0);
+    k.settle();
+    let npc = k.f.world.spawn();
+    k.f.world
+        .insert(npc, Transform::from_translation(Vec3::new(2.0, 0.0, 0.0)));
+    let entities = k.f.world.entity_count();
+    // The socket moved from 0.2 m to 0.4 m along X in the last tick.
+    let at = |x: f32| Transform::from_translation(Vec3::new(x, 1.0, 0.0));
+    k.f.world.insert(
+        npc,
+        ActivityProps(vec![crate::animation::HeldProp {
+            mesh: "props/broom".into(),
+            socket: "hand".into(),
+            transform: at(0.4),
+            previous: at(0.2),
+        }]),
+    );
+    k.settle();
+    let drawn = |k: &Kit| -> Vec<MeshInstance> {
+        let scene = k.f.world.resource::<Scene>();
+        let extracted = k.f.world.resource::<Extracted>();
+        extracted
+            .props(npc)
+            .iter()
+            .filter_map(|h| scene.instance(*h).cloned())
+            .collect()
+    };
+    let shown = drawn(&k);
+    assert_eq!(shown.len(), 1);
+    assert_ne!(shown[0].mesh, k.placeholders().mesh, "its own mesh");
+    assert!(!shown[0].skinned);
+    // Drawn at once at its current transform, as the NPC that just spawned is; a tick later,
+    // halfway to the next one, it is drawn halfway between its two socket transforms, at the
+    // NPC that stands still.
+    assert!((shown[0].transform.translation.x - 2.4).abs() < 1e-5);
+    k.f.world.copy_previous_transforms();
+    k.f.world.resource_mut::<Scene>().interpolation = 0.5;
+    k.frame();
+    let x = drawn(&k)[0].transform.translation.x;
+    assert!((x - 2.3).abs() < 1e-5, "{x}");
+    assert_eq!(k.f.world.entity_count(), entities, "the prop has no entity");
+    // Let go of, it is no longer drawn and its mesh is released.
+    k.f.world.remove::<ActivityProps>(npc);
+    k.settle();
+    assert!(drawn(&k).is_empty());
+    assert!(
+        !k.f.assets
+            .is_loaded(AssetRef::parse("props/broom").unwrap().id())
+    );
+}
+
+// req: ENG-ANIM-037
+#[test]
+fn the_broom_of_an_npcs_routine_is_loaded_while_the_npc_is_live() {
+    let text = format!(
+        r#"[[activity]]
+id = "sweep"
+loop = "sweep"
+props = [{{ mesh = "props/broom", socket = "hand" }}]
+
+[[character]]
+id = "sweeper"
+name = "Sweeper"
+body = "items/good"
+
+[[character.plans]]
+id = "normal"
+periods = [{{ at = "00:00", role = "spot", activity = "sweep" }}]
+
+{}"#,
+        place(
+            "yard",
+            0.0,
+            "load_distance = 50\n",
+            "{ id = \"spot\", position = [3, 0, 0] }, \
+             { id = \"s\", position = [3, 0, 0], defines = \"sweeper\", roles = { spot = \"spot\" } }",
+            "tex/other",
+        )
+    );
+    let mut assets = good();
+    assets.extend(broom());
+    let mut k = Kit::new(&text, assets);
+    k.f.update(0.0);
+    k.settle();
+    let broom = AssetRef::parse("props/broom").unwrap().id();
+    let Resolved::Live(s) = k.f.streaming.resolve(crate::placed_id("yard", "s")) else {
+        panic!("the sweeper is live")
+    };
+    // No tick has run, so it holds no broom yet, but the broom is ready for it.
+    assert!(!k.f.world.has::<ActivityProps>(s));
+    assert!(k.f.assets.is_loaded(broom));
+    assert!(
+        k.f.world
+            .resource::<PropModels>()
+            .0
+            .contains_key("props/broom")
+    );
+    k.f.world.despawn(s);
+    k.settle();
+    assert!(!k.f.assets.is_loaded(broom));
+    assert!(k.f.world.resource::<PropModels>().0.is_empty());
+}
+
 /// A rock mesh with its material and texture.
 fn rock(name: &str) -> Vec<CookedAsset> {
     vec![

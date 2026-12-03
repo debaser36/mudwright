@@ -174,11 +174,13 @@ pub(crate) fn register_animation_components(world: &mut World) {
     world.register_event::<CueFinished>("cue_finished");
     world.register_serial::<super::worn::Wielded>(super::worn::WIELDED);
     world.register_transient::<super::worn::Attached>("attached");
+    world.register_transient::<super::props::ActivityProps>("activity_props");
 }
 
 /// Puts the [`Animation`] resource in the world and registers [`LOCOMOTION`] and
 /// [`PLAYBACK`] before physics P1, [`POSE`] after P6, [`CONVERSATION_LOOK_AT`] before it, and
-/// [`WORN`] after it. Register it after [`crate::register_physics`].
+/// [`WORN`] and [`super::PROPS`] after it. Register it after [`crate::register_physics`] and
+/// [`crate::register_simulation`], so props follow the phase the routine walk set in the tick.
 pub fn register_animation(world: &mut World, schedule: &mut ScheduleBuilder) {
     world.insert_resource(Animation::default());
     schedule
@@ -202,6 +204,12 @@ pub fn register_animation(world: &mut World, schedule: &mut ScheduleBuilder) {
     schedule
         .add(Phase::Tick, WORN, |world, _| super::worn::worn(world))
         .after(POSE)
+        .counts_toward(BudgetRow::Animation);
+    schedule
+        .add(Phase::Tick, super::PROPS, |world, _| {
+            super::props::props(world)
+        })
+        .after(WORN)
         .counts_toward(BudgetRow::Animation);
 }
 

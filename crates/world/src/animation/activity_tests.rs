@@ -123,7 +123,7 @@ fn inn(sit: &str, player: bool, time: (u64, u64)) -> Sim {
 }
 
 /// As [`inn`], with the patron's clip set `set`.
-fn inn_with(sit: &str, player: bool, time: (u64, u64), set: ClipSet) -> Sim {
+pub(super) fn inn_with(sit: &str, player: bool, time: (u64, u64), set: ClipSet) -> Sim {
     let mut s = inn_world(sit, set);
     s.set_time(time.0, time.1);
     s.f.update(0.0);

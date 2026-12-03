@@ -4,6 +4,9 @@
 //! drawn between their previous and current world transforms by the frame's interpolation
 //! factor; a teleported entity is drawn at its current transform (ENG-ARCH-021). An
 //! animator's tick poses go to its instance whenever a tick changes them (ENG-REN-059).
+//! An NPC's activity props ([`ActivityProps`]) have no entity of their own: each is an
+//! instance drawn at its NPC's drawn transform and at its socket, blended between its last two
+//! tick transforms, once [`PropModels`] has its mesh.
 //!
 //! Render's [`Scene`] is a world resource here; the main loop sets its interpolation factor
 //! before the render-extract phase and takes the scene for preparation after it.
@@ -18,7 +21,7 @@ use mudwright_ecs::{
 };
 use mudwright_render::{InstanceHandle, MaterialHandle, MeshHandle, MeshInstance, Scene};
 
-use crate::animation::TickPose;
+use crate::animation::{ActivityProps, TickPose};
 
 /// The render-extract system that keeps mesh instances in step with their entities.
 pub const EXTRACT_MODELS: &str = "extract_models";
@@ -69,10 +72,17 @@ impl Model {
     }
 }
 
+/// The models of the meshes that activity props draw, by asset path, a world resource. The
+/// world layer's models keep it; a prop whose mesh isn't in it yet isn't drawn.
+#[derive(Debug, Default)]
+pub struct PropModels(pub HashMap<Arc<str>, Model>);
+
 /// The mesh instances render-extract keeps for entities, a world resource.
 #[derive(Debug, Default)]
 pub struct Extracted {
     instances: HashMap<Entity, InstanceHandle>,
+    /// The instances of each NPC's activity props, with their meshes' asset paths.
+    props: HashMap<Entity, Vec<(Arc<str>, InstanceHandle)>>,
     /// Entities drawn between two different transforms, extracted again every frame.
     moving: Vec<Entity>,
     visited: usize,
@@ -84,17 +94,26 @@ impl Extracted {
         self.instances.get(&entity).copied()
     }
 
+    /// The instances of an NPC's activity props.
+    pub fn props(&self, entity: Entity) -> Vec<InstanceHandle> {
+        self.props
+            .get(&entity)
+            .map(|p| p.iter().map(|(_, h)| *h).collect())
+            .unwrap_or_default()
+    }
+
     /// The number of entities the last run looked at: a test hook for ENG-REN-027.
     pub fn visited_last(&self) -> usize {
         self.visited
     }
 }
 
-/// Registers [`Model`], the [`Extracted`] resource, and an empty [`Scene`] resource if the
-/// world has none.
+/// Registers [`Model`], the [`Extracted`] and [`PropModels`] resources, and an empty [`Scene`]
+/// resource if the world has none.
 pub fn register_extract(world: &mut World) {
     world.register_transient::<Model>("model");
     world.insert_resource(Extracted::default());
+    world.insert_resource(PropModels::default());
     if !world.contains_resource::<Scene>() {
         world.insert_resource(Scene::new());
     }
@@ -253,8 +272,83 @@ fn extract_models(world: &mut World, cx: &mut Context<'_>) {
             scene.set_poses(h, poses.0.clone());
         }
     }
+    extract_props(world, &mut scene, &mut extracted, factor);
     drop(scene);
     *world.resource_mut::<Extracted>() = extracted;
+}
+
+/// Keeps the instances of activity props in step with their NPCs: each held prop whose mesh
+/// has a model is drawn at its NPC's drawn transform and its socket, blended between its last
+/// two tick transforms, or at its current one if the NPC was teleported. A new instance is
+/// teleported, so it doesn't appear on its way from somewhere else. Props let go of, and those
+/// of NPCs without a world presence, lose their instances.
+fn extract_props(world: &World, scene: &mut Scene, extracted: &mut Extracted, factor: f32) {
+    if world.registry().id_of::<ActivityProps>().is_none() {
+        return;
+    }
+    let gone: Vec<Entity> = extracted
+        .props
+        .keys()
+        .copied()
+        .filter(|&e| !world.has::<ActivityProps>(e) || !world.has::<WorldTransform>(e))
+        .collect();
+    for e in gone {
+        for (_, h) in extracted.props.remove(&e).unwrap_or_default() {
+            scene.remove_instance(h);
+        }
+    }
+    let holders: Vec<Entity> = world
+        .query::<(Entity, &ActivityProps, With<WorldTransform>)>()
+        .map(|(e, ..)| e)
+        .collect();
+    let models = world.try_resource::<PropModels>();
+    for e in holders {
+        let (Some(props), Some(at)) = (world.get::<ActivityProps>(e), drawn(world, e, factor))
+        else {
+            continue;
+        };
+        let teleported = world.has::<Teleported>(e);
+        let mut old = extracted.props.remove(&e).unwrap_or_default();
+        let mut new = Vec::with_capacity(props.0.len());
+        for p in &props.0 {
+            let Some(model) = models.as_ref().and_then(|m| m.0.get(&p.mesh)) else {
+                continue;
+            };
+            let local = if teleported {
+                p.transform
+            } else {
+                interpolate(&p.previous, &p.transform, factor)
+            };
+            let desc = model.instance(affine(&at) * affine(&local));
+            let kept = old
+                .iter()
+                .position(|(mesh, _)| *mesh == p.mesh)
+                .map(|i| old.swap_remove(i).1);
+            let h = match kept {
+                Some(h) => {
+                    if scene.instance(h) != Some(&desc) {
+                        scene.update_instance(h, desc);
+                    }
+                    if teleported {
+                        scene.teleport_instance(h);
+                    }
+                    h
+                }
+                None => {
+                    let h = scene.add_instance(desc);
+                    scene.teleport_instance(h);
+                    h
+                }
+            };
+            new.push((Arc::clone(&p.mesh), h));
+        }
+        for (_, h) in old {
+            scene.remove_instance(h);
+        }
+        if !new.is_empty() {
+            extracted.props.insert(e, new);
+        }
+    }
 }
 
 #[cfg(test)]

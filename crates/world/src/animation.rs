@@ -10,7 +10,8 @@
 //! look-at ([`LookAt`]) applied to those evaluated every tick; render-extract hands the tick
 //! poses to render. Equipped items sit at their carriers' sockets, stowed or wielded
 //! ([`Wielded`]), from the tick pose ([`WORN`]). A routine NPC at its marker does its
-//! period's [`Activity`] ([`Doing`]), which its routine walk updates. Visual effects
+//! period's [`Activity`] ([`Doing`]), which its routine walk updates, with its props at its
+//! sockets ([`ActivityProps`]) while it holds them. Visual effects
 //! ([`VisualEffect`]) play as instances of [`VisualEffects`], simulated once per frame in
 //! render-extract ([`register_visual_effects`]). Clip sets are content ([`ClipSetDef`]), which
 //! the cooker checks against the cues characters need of them ([`check_clip_sets`]) and against
@@ -29,6 +30,7 @@ mod clip_loads;
 mod playback;
 mod pose;
 mod procedural;
+mod props;
 mod rate;
 mod skeleton_check;
 mod systems;
@@ -55,6 +57,7 @@ pub use clip_def::{
 pub use clip_loads::ClipLoads;
 pub use playback::{Animator, MAX_CUES, MissingCues, PlaybackEvent, PlayingCue, Priority, Request};
 pub use procedural::{CONVERSATION_LOOK_AT, LookAt, LookTarget};
+pub use props::{ActivityProps, HeldProp, PROPS};
 pub use rate::{HALF_RATE_DISTANCE, NEAR_DISTANCE, UpdateRate};
 pub use skeleton_check::check_skeletons;
 pub(crate) use systems::register_animation_components;
@@ -84,6 +87,10 @@ mod clip_asset_tests;
 mod clip_def_tests;
 #[cfg(test)]
 mod clip_load_tests;
+#[cfg(test)]
+mod frame_rate_tests;
+#[cfg(test)]
+mod props_tests;
 #[cfg(test)]
 mod rate_tests;
 #[cfg(test)]

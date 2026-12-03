@@ -54,11 +54,20 @@ fn wide_floor(w: &mut PhysicsWorld) {
 /// A world with physics, animation playing `set`, render-extract, and the simulation of live
 /// NPCs, whose scene a renderer draws; and the mesh its characters draw.
 fn drawn_world(set: ClipSet) -> (World, Schedule, MeshHandle) {
+    drawn_world_with(set, |_, _| {})
+}
+
+/// As [`drawn_world`], with the systems `setup` registers.
+fn drawn_world_with(
+    set: ClipSet,
+    setup: impl FnOnce(&mut World, &mut ScheduleBuilder),
+) -> (World, Schedule, MeshHandle) {
     let (world, schedule) = sim(wide_floor, set, |w, b: &mut ScheduleBuilder| {
         register_extract(w);
         add_transform_propagation(b);
         add_extract_systems(b);
         register_simulation(w, b, SimSettings::default());
+        setup(w, b);
     });
     let mut scene = world.resource_mut::<Scene>();
     scene.rendered = true;
@@ -530,4 +539,114 @@ fn npcs_on_the_reduced_update_play_back_with_it_moved_by_root_motion_without_cli
         );
     }
     assert!((covered(0) - 2.0).abs() < 0.02, "{}", covered(0));
+}
+
+/// The stepping set whose lunge also sends `hit` at 0.4 s, with `walk` authored at 1 m/s.
+fn fight_set() -> ClipSet {
+    let set = stepping_set();
+    let mut lunge = set.cue("lunge").unwrap().clone();
+    lunge.events.push(ClipEvent {
+        name: "hit".into(),
+        time: 0.4,
+    });
+    let walk = wave_set().cue("walk").unwrap().clone();
+    set.with("lunge", lunge).with("walk", walk)
+}
+
+/// The clip events sent, by entity, with their ticks.
+#[derive(Default)]
+struct Events(Vec<(Entity, u64, Arc<str>)>);
+
+/// What a scripted fight showed: the clip events the test NPC sent, with their ticks counted
+/// from the fight's start; its position in every tick; and its update rate at the end.
+struct Fight {
+    events: Vec<(u64, Arc<str>)>,
+    path: Vec<Vec3>,
+    rate: Option<UpdateRate>,
+}
+
+/// A 600-tick fight between the player and a test NPC, scripted by tick number and drawn from
+/// `camera` after every tick: four rounds of a root-motion lunge at the player, which sends
+/// `hit` and two steps, and a walk back.
+fn scripted_fight(camera: Camera) -> Fight {
+    let (mut world, mut schedule, mesh) = drawn_world_with(fight_set(), |w, b| {
+        w.insert_resource(Events::default());
+        b.add(Phase::PostTick, "record_clip_events", |world, cx| {
+            let tick = world.tick();
+            let sent: Vec<(Entity, u64, Arc<str>)> = cx
+                .read_events::<ClipEventSent>(world)
+                .iter()
+                .map(|e| (e.entity, tick, Arc::clone(&e.event)))
+                .collect();
+            world.resource_mut::<Events>().0.extend(sent);
+        });
+    });
+    let foe = npc(&mut world, mesh, 2, Vec3::new(0.0, SKIN, -40.0), true);
+    let player = npc(&mut world, mesh, 5, Vec3::new(0.0, SKIN, -45.0), true);
+    world.remove::<Npc>(player);
+    world.remove::<FullySimulated>(player);
+    world.insert(player, Player);
+    world.resource_mut::<Scene>().camera = camera;
+    let start = world.tick();
+    let mut path = Vec::new();
+    for t in 0..600 {
+        let round = t % 150;
+        let back = if (60..140).contains(&round) {
+            Vec3::Z * 1.5
+        } else {
+            Vec3::ZERO
+        };
+        tick_with(&mut world, &mut schedule, |w| {
+            if round < 48 {
+                request(w, foe, Request::cue("lunge", Priority::HIGH));
+            }
+            w.insert(
+                foe,
+                MovementIntent {
+                    velocity: back,
+                    ..MovementIntent::default()
+                },
+            );
+        });
+        draw(&mut world, &mut schedule, 1.0);
+        path.push(at(&world, foe));
+    }
+    let events = world
+        .resource::<Events>()
+        .0
+        .iter()
+        .filter(|(e, ..)| *e == foe)
+        .map(|(_, tick, name)| (tick - start, Arc::clone(name)))
+        .collect();
+    let rate = rate_of(&world, foe);
+    Fight { events, path, rate }
+}
+
+// req: ENG-ANIM-014
+#[test]
+fn clip_events_and_root_motion_are_the_same_with_the_camera_3_m_off_or_60_m_off_turned_away() {
+    // The camera looks along -Z: 3 m in front of the test NPC, or 60 m from it facing away.
+    let near = scripted_fight(Camera {
+        position: Vec3::new(0.0, 1.6, -37.0),
+        ..Camera::default()
+    });
+    let far = scripted_fight(Camera {
+        position: Vec3::new(0.0, 1.6, 20.0),
+        rotation: Quat::from_rotation_y(PI),
+        ..Camera::default()
+    });
+    // Its pose is evaluated every tick in the first run and not at all in the second.
+    assert_eq!(near.rate, Some(UpdateRate::EveryTick));
+    assert_ne!(far.rate, Some(UpdateRate::EveryTick));
+    assert_ne!(far.rate, near.rate);
+    let hits = near.events.iter().filter(|(_, n)| &**n == "hit").count();
+    assert_eq!(hits, 4, "{:?}", near.events);
+    assert_eq!(near.events.len(), 12, "{:?}", near.events);
+    assert_eq!(near.events, far.events);
+    for (t, (a, b)) in near.path.iter().zip(&far.path).enumerate() {
+        assert!(a.distance(*b) < 1.0e-4, "tick {t}: {a} against {b}");
+    }
+    // Each lunge covered its 2 m.
+    let lunged = flat(near.path[47] - near.path[0]);
+    assert!(lunged > 1.9, "{lunged}");
 }

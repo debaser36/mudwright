@@ -21,6 +21,9 @@
 //! Failures). The terrain leaves the scene, and its textures and meshes are released, when the
 //! region's terrain is released.
 //!
+//! The meshes of the activity props a live NPC's routine names load while it is live, and
+//! [`PropModels`] gives render-extract their models once made (ENG-ANIM, Activities).
+//!
 //! It also hands each area's scenery to render as one scenery block (ENG-WORLD, Spawning),
 //! from the step the area's load group is ready until the area has unloaded. The meshes come
 //! from the group, so the block is added in the step the area starts spawning. A reloaded
@@ -41,7 +44,9 @@ use mudwright_render::{
 use mudwright_terrain::Terrain;
 use mudwright_terrain::source::{MAX_COVER_KINDS, MAX_LAYERS};
 
-use crate::extract::{Model, affine};
+use crate::animation::ActivityProps;
+use crate::extract::{Model, PropModels, affine};
+use crate::npc::RoutineState;
 use crate::stream::{Persistent, SceneryItem, Streaming};
 
 /// The mesh an entity draws, from its defining entry: an item's `mesh`, a character's `body`.
@@ -181,6 +186,9 @@ pub struct Models {
     reloads: Vec<AssetId>,
     /// The terrain the scene draws.
     terrain: Option<ShownTerrain>,
+    /// The meshes activity props draw, by asset path, each with one use while a prop names
+    /// it; `None` for a path that isn't valid.
+    props: BTreeMap<Arc<str>, Option<AssetId>>,
 }
 
 impl Models {
@@ -210,6 +218,7 @@ impl Models {
             .filter(|(e, ..)| !self.known.contains(e))
             .map(|(e, m, ..)| (e, m.0.clone()))
             .collect();
+        self.want_props(world, assets, streaming);
         for (e, asset) in new {
             self.known.insert(e);
             if carried(world, streaming, e) {
@@ -254,9 +263,82 @@ impl Models {
             self.waiting.swap_remove(i);
             self.attached.push((e, id));
         }
+        self.show_props(world);
         self.show_scenery(world, assets);
         self.show_terrain(world, assets, streaming);
         self.show_cover(world);
+    }
+
+    /// Takes a use of each prop mesh of the activities that a live NPC's routine names, so it
+    /// is loaded by the time the NPC needs it (ENG-ANIM, Streaming, hot reload, and failures),
+    /// and of each prop an NPC holds; releases those neither names any more.
+    fn want_props(&mut self, world: &World, assets: &mut Assets, streaming: &Streaming) {
+        if world.registry().id_of::<ActivityProps>().is_none() {
+            return;
+        }
+        let defs = streaming.definitions();
+        let npcs = &streaming.table().sim.npcs;
+        let mut wanted: BTreeSet<&str> = BTreeSet::new();
+        for (p, _) in world.query::<(&Persistent, &RoutineState)>() {
+            let Some(routine) = npcs.get(&p.0).and_then(|n| defs.routine(&n.character)) else {
+                continue;
+            };
+            let periods = routine.plans.iter().flat_map(|plan| &plan.periods);
+            for activity in periods.filter_map(|period| defs.activity(&period.activity)) {
+                wanted.extend(activity.props.iter().map(|prop| prop.mesh.as_str()));
+            }
+        }
+        let mut held: Vec<Arc<str>> = Vec::new();
+        for p in world.query::<&ActivityProps>() {
+            held.extend(p.0.iter().map(|h| Arc::clone(&h.mesh)));
+        }
+        wanted.extend(held.iter().map(|h| &**h));
+        let gone: Vec<Arc<str>> = self
+            .props
+            .keys()
+            .filter(|p| !wanted.contains(&***p))
+            .cloned()
+            .collect();
+        for path in gone {
+            if let Some(Some(id)) = self.props.remove(&path) {
+                self.release_mesh(world, assets, id);
+            }
+        }
+        for path in wanted {
+            if self.props.contains_key(path) {
+                continue;
+            }
+            let id = match AssetRef::parse(path) {
+                Ok(r) => Some(self.use_mesh(assets, &r)),
+                Err(e) => {
+                    log::error!("the prop mesh `{path}` isn't a valid asset path: {e}");
+                    None
+                }
+            };
+            self.props.insert(Arc::from(path), id);
+        }
+    }
+
+    /// Gives render-extract the models of the prop meshes made, as they are now.
+    fn show_props(&self, world: &World) {
+        let Some(mut shown) = world.try_resource_mut::<PropModels>() else {
+            return;
+        };
+        let models: HashMap<Arc<str>, Model> = self
+            .props
+            .iter()
+            .filter_map(|(path, id)| {
+                let made = self.meshes.get(&(*id)?)?.made.as_ref()?;
+                let model = Model {
+                    materials: made.materials.clone(),
+                    ..Model::new(made.mesh)
+                };
+                Some((Arc::clone(path), model))
+            })
+            .collect();
+        if shown.0 != models {
+            shown.0 = models;
+        }
     }
 
     /// Keeps the scene's terrain the held terrain whose asset is loaded: the one shown before

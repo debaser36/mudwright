@@ -78,11 +78,16 @@ fn inn() -> Sim {
 /// A save of `s` loaded into a new inn whose patron set is `set`: what the save holds comes
 /// back, and the NPCs get their skeletons, which content would give them.
 fn loaded(s: &Sim, set: ClipSet) -> Sim {
+    loaded_with(s, SIT, set)
+}
+
+/// As [`loaded`], into an inn whose `sit` activity is `sit`.
+pub(super) fn loaded_with(s: &Sim, sit: &str, set: ClipSet) -> Sim {
     let schema = schema_of(&s.f.world);
     let state = capture(&s.f.world, &s.f.streaming, "vale", 0);
     let bytes = encode_body(&state, &schema).unwrap();
     let decoded = decode_body(&bytes, &schema).unwrap();
-    let mut l = inn_world(SIT, set);
+    let mut l = inn_world(sit, set);
     let table = l.f.tables["vale"].clone();
     let warnings = install(&decoded, &mut l.f.world, &mut l.f.streaming, &table);
     assert!(warnings.is_empty(), "{warnings:?}");

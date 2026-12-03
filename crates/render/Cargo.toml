@@ -25,5 +25,9 @@ wgpu.workspace = true
 mudwright-platform.workspace = true
 mudwright-terrain = { workspace = true, features = ["testkit"] }
 
+[features]
+# Readbacks of what a frame drew, for other crates' GPU tests.
+testkit = []
+
 [lints]
 workspace = true

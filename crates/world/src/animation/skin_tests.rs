@@ -59,17 +59,17 @@ slots = ["back"]
 "#;
 
 /// The test character's mesh.
-const BODY: &str = "bodies/walker";
+pub(super) const BODY: &str = "bodies/walker";
 /// The coat's bones, a part of the character's in another order.
 const COAT_BONES: [&str; 6] = ["arm_r", "spine", "thigh_l", "pelvis", "arm_l", "thigh_r"];
 /// The player's persistent ID.
 const PLAYER: u64 = 1;
 /// The frame time at 144 fps.
-const FRAME: f32 = 1.0 / 144.0;
+pub(super) const FRAME: f32 = 1.0 / 144.0;
 
 /// The test character's bones: the 1.6 m humanoid's, with its bind pose's inverse bind
 /// matrices.
-fn bones() -> Vec<Bone> {
+pub(super) fn bones() -> Vec<Bone> {
     let mut bones = humanoid(BODY, 1.6).bones.to_vec();
     let bind = bone_globals(&bones, &[]);
     for (b, g) in bones.iter_mut().zip(&bind) {
@@ -136,7 +136,7 @@ fn coat_vertices() -> Vec<Vertex> {
 }
 
 /// A cooked skinned mesh of one primitive whose vertices form triangles in order.
-fn skinned(name: &str, bones: Vec<Bone>, vertices: Vec<Vertex>) -> CookedAsset {
+pub(super) fn skinned(name: &str, bones: Vec<Bone>, vertices: Vec<Vertex>) -> CookedAsset {
     let points = vertices.iter().map(|v| v.position);
     let bounds_min = points.clone().fold(Vec3::INFINITY, Vec3::min);
     let bounds_max = points.fold(Vec3::NEG_INFINITY, Vec3::max);
@@ -224,19 +224,26 @@ fn set() -> ClipSet {
         .with("walk", CueClip::looping(walk))
 }
 
-/// A test character walking at 1.4 m/s over a floor, with the world layer's models and
-/// render-extract, run frame by frame at 144 fps with 60 ticks per second.
-struct Walker {
-    s: Sim,
-    models: Models,
-    p: Entity,
+/// A test character walking over a floor, with the world layer's models and render-extract,
+/// run frame by frame at 144 fps with 60 ticks per second.
+pub(super) struct Walker {
+    pub(super) s: Sim,
+    pub(super) models: Models,
+    pub(super) p: Entity,
     ticks: u32,
-    time: f32,
+    pub(super) time: f32,
     next_id: u64,
 }
 
 impl Walker {
+    /// The character with the coat's test assets, walking at 1.4 m/s.
     fn new() -> Self {
+        Self::with(assets(), 1.4)
+    }
+
+    /// The character with the meshes of `assets`, its body among them, walking at `speed`
+    /// meters per second along -z.
+    pub(super) fn with(assets: Vec<CookedAsset>, speed: f32) -> Self {
         let content = format!(
             "{ITEMS}{}",
             place("yard", 0.0, "load_distance = 50\n", "", "tex/other")
@@ -251,7 +258,7 @@ impl Walker {
                 add_transform_propagation(b);
                 add_extract_systems(b);
             },
-            Some(assets()),
+            Some(assets),
         );
         s.f.update(0.0);
         s.f.settle();
@@ -263,7 +270,7 @@ impl Walker {
         s.f.world.insert(
             p,
             MovementIntent {
-                velocity: Vec3::new(0.0, 0.0, -1.4),
+                velocity: Vec3::new(0.0, 0.0, -speed),
                 ..MovementIntent::default()
             },
         );
@@ -310,7 +317,7 @@ impl Walker {
 
     /// One frame: step 2's model work, the ticks its time adds up to, then render-extract at
     /// the frame's interpolation factor, which it returns.
-    fn frame(&mut self) -> f32 {
+    pub(super) fn frame(&mut self) -> f32 {
         let s = &mut self.s;
         step2(&mut s.f.pool, &mut s.f.assets);
         self.models
@@ -328,7 +335,7 @@ impl Walker {
     }
 
     /// Frames until no load is pending.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         for _ in 0..10_000 {
             self.frame();
             if self.s.f.pool.pending() == 0 && self.models.pending_loads() == 0 {
@@ -343,7 +350,7 @@ impl Walker {
     }
 
     /// The character's world transform as this frame draws it.
-    fn drawn(&self, alpha: f32) -> mudwright_ecs::Transform {
+    pub(super) fn drawn(&self, alpha: f32) -> mudwright_ecs::Transform {
         let world = &self.s.f.world;
         let current = world.get::<WorldTransform>(self.p).unwrap().get();
         let previous = world.get::<PreviousTransform>(self.p).unwrap().get();

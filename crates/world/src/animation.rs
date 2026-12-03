@@ -98,6 +98,8 @@ mod save_tests;
 #[cfg(test)]
 mod skeleton_check_tests;
 #[cfg(test)]
+mod skin_gpu_tests;
+#[cfg(test)]
 mod skin_tests;
 #[cfg(test)]
 mod system_tests;

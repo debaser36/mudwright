@@ -74,41 +74,7 @@ pub(crate) fn read_rgba8(gpu: &mut Gpu, texture: &wgpu::Texture) -> Vec<[u8; 4]>
 /// Reads back a 2D texture of `texel` bytes per pixel, rows top to bottom, after every
 /// submitted frame finished.
 pub(crate) fn read_texels(gpu: &mut Gpu, texture: &wgpu::Texture, texel: u32) -> Vec<u8> {
-    let (width, height) = (texture.width(), texture.height());
-    let row = (width * texel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = gpu.device().create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: u64::from(row * height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = gpu
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: None,
-            },
-        },
-        texture.size(),
-    );
-    gpu.queue().submit([encoder.finish()]);
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    gpu.wait_idle();
-    let data = buffer.slice(..).get_mapped_range().unwrap();
-    let mut texels = Vec::with_capacity((width * height * texel) as usize);
-    for y in 0..height {
-        let start = (y * row) as usize;
-        texels.extend_from_slice(&data[start..start + (width * texel) as usize]);
-    }
-    texels
+    crate::testkit::read_texels(gpu, texture, texel).unwrap()
 }
 
 /// The value of IEEE half-precision bits.

@@ -889,7 +889,7 @@ impl Passes {
     }
 
     /// The prepass's depth.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn depth(&self) -> Option<&wgpu::Texture> {
         self.targets.as_ref().map(|t| &t.depth.texture)
     }

@@ -50,6 +50,8 @@ mod warn;
 
 #[cfg(test)]
 mod testing;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 
 pub use bloom::{BLOOM_LEVELS, BLOOM_STRENGTH};
 pub use cluster::{

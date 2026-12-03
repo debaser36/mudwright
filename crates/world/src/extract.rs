@@ -8,6 +8,12 @@
 //! instance drawn at its NPC's drawn transform and at its socket, blended between its last two
 //! tick transforms, once [`PropModels`] has its mesh.
 //!
+//! An equipped item attached to its carrier (ENG-ANIM, Worn items) is drawn at its socket if
+//! it is rigid, and as a worn mesh of its carrier's instance if it is skinned and sits on its
+//! carrier, using the carrier's skeleton and poses (ENG-REN-028); otherwise it waits for the
+//! worn system to place it and isn't drawn. A carried item isn't drawn. Each frame looks again
+//! at the attached items it drew or hid, whose form also changes with their carrier's instance.
+//!
 //! Render's [`Scene`] is a world resource here; the main loop sets its interpolation factor
 //! before the render-extract phase and takes the scene for preparation after it.
 
@@ -21,7 +27,9 @@ use mudwright_ecs::{
 };
 use mudwright_render::{InstanceHandle, MaterialHandle, MeshHandle, MeshInstance, Scene};
 
-use crate::animation::{ActivityProps, TickPose};
+use crate::animation::{ActivityProps, Attached, OnCarrier, TickPose};
+use crate::models::carried;
+use crate::stream::Streaming;
 
 /// The render-extract system that keeps mesh instances in step with their entities.
 pub const EXTRACT_MODELS: &str = "extract_models";
@@ -58,14 +66,14 @@ impl Model {
         }
     }
 
-    fn instance(&self, transform: Affine3A) -> MeshInstance {
+    fn instance(&self, transform: Affine3A, wears: Option<InstanceHandle>) -> MeshInstance {
         MeshInstance {
             mesh: self.mesh,
             transform,
             max_draw_distance: self.max_draw_distance,
             casts_shadows: self.casts_shadows,
             skinned: self.skinned,
-            wears: None,
+            wears,
             hidden: self.hidden.clone(),
             materials: self.materials.clone(),
         }
@@ -85,7 +93,21 @@ pub struct Extracted {
     props: HashMap<Entity, Vec<(Arc<str>, InstanceHandle)>>,
     /// Entities drawn between two different transforms, extracted again every frame.
     moving: Vec<Entity>,
+    /// Attached and carried entities with models, each with its form when last extracted,
+    /// which each frame compares with its form now.
+    attached: HashMap<Entity, Form>,
     visited: usize,
+}
+
+/// How an entity with a model is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// As an instance of its own.
+    Own,
+    /// As a worn mesh of its carrier's instance.
+    Worn(InstanceHandle),
+    /// Not at all.
+    Hidden,
 }
 
 impl Extracted {
@@ -177,10 +199,11 @@ fn extract_models(world: &mut World, cx: &mut Context<'_>) {
         gone.extend(extracted.instances.keys().copied());
     }
     for e in gone {
-        if (!world.has::<Model>(e) || !world.has::<WorldTransform>(e))
-            && let Some(h) = extracted.instances.remove(&e)
-        {
-            scene.remove_instance(h);
+        if !world.has::<Model>(e) || !world.has::<WorldTransform>(e) {
+            extracted.attached.remove(&e);
+            if let Some(h) = extracted.instances.remove(&e) {
+                scene.remove_instance(h);
+            }
         }
     }
 
@@ -211,6 +234,14 @@ fn extract_models(world: &mut World, cx: &mut Context<'_>) {
             )>()
             .map(|(e, ..)| e),
     );
+    let worn = world.registry().id_of::<Attached>().is_some();
+    if worn {
+        dirty.extend(
+            world
+                .query::<(Entity, &Attached, Changed<Attached>, With<Model>)>()
+                .map(|(e, ..)| e),
+        );
+    }
     dirty.sort_unstable();
     dirty.dedup();
     extracted.visited = dirty.len();
@@ -227,46 +258,35 @@ fn extract_models(world: &mut World, cx: &mut Context<'_>) {
         Vec::new()
     };
 
+    let mut x = Extraction {
+        world,
+        scene: &mut scene,
+        extracted: &mut extracted,
+        streaming: world.try_resource::<Streaming>(),
+        worn,
+        factor,
+        animated,
+        posed: &mut posed,
+    };
     for e in dirty {
-        let (Some(model), Some(current)) = (world.get::<Model>(e), world.get::<WorldTransform>(e))
-        else {
-            continue;
-        };
-        let current = current.get();
-        let previous = world
-            .get::<PreviousTransform>(e)
-            .map_or(current, |p| p.get());
-        let teleported = world.has::<Teleported>(e);
-        let moving = !teleported && previous != current;
-        let drawn = if moving {
-            interpolate(&previous, &current, factor)
-        } else {
-            current
-        };
-        let desc = model.instance(affine(&drawn));
-        let h = match extracted.instances.get(&e) {
-            Some(&h) => {
-                if scene.instance(h) != Some(&desc) {
-                    scene.update_instance(h, desc);
-                }
-                h
-            }
-            None => {
-                let h = scene.add_instance(desc);
-                extracted.instances.insert(e, h);
-                if animated {
-                    posed.push(e);
-                }
-                h
-            }
-        };
-        if teleported {
-            scene.teleport_instance(h);
-        }
-        if moving {
-            extracted.moving.push(e);
-        }
+        x.extract(e);
     }
+    // Attached items whose form changed, as with their carrier's instance in this frame.
+    let changed: Vec<Entity> = x
+        .extracted
+        .attached
+        .iter()
+        .filter(|&(&e, &was)| x.form(e) != Some(was))
+        .map(|(&e, _)| e)
+        .collect();
+    if !changed.is_empty() {
+        for e in changed {
+            x.extract(e);
+        }
+        x.extracted.moving.sort_unstable();
+        x.extracted.moving.dedup();
+    }
+    drop(x);
     for e in posed {
         if let (Some(&h), Some(poses)) = (extracted.instances.get(&e), world.get::<TickPose>(e)) {
             scene.set_poses(h, poses.0.clone());
@@ -275,6 +295,113 @@ fn extract_models(world: &mut World, cx: &mut Context<'_>) {
     extract_props(world, &mut scene, &mut extracted, factor);
     drop(scene);
     *world.resource_mut::<Extracted>() = extracted;
+}
+
+/// One frame's extraction of entities with models.
+struct Extraction<'a, 'w> {
+    world: &'w World,
+    scene: &'a mut Scene,
+    extracted: &'a mut Extracted,
+    streaming: Option<std::cell::Ref<'w, Streaming>>,
+    /// Whether the world has worn items.
+    worn: bool,
+    factor: f32,
+    animated: bool,
+    posed: &'a mut Vec<Entity>,
+}
+
+impl Extraction<'_, '_> {
+    /// How an entity is drawn now; `None` without a model or a world transform.
+    fn form(&self, e: Entity) -> Option<Form> {
+        let model = self.world.get::<Model>(e)?;
+        if !self.world.has::<WorldTransform>(e) {
+            return None;
+        }
+        if !self.worn {
+            return Some(Form::Own);
+        }
+        if !self.world.has::<Attached>(e) {
+            let held = self
+                .streaming
+                .as_ref()
+                .is_some_and(|s| carried(self.world, s, e));
+            return Some(if held { Form::Hidden } else { Form::Own });
+        }
+        Some(match (self.world.has::<OnCarrier>(e), model.skinned) {
+            (true, true) => self
+                .world
+                .parent(e)
+                .and_then(|c| self.extracted.instance(c))
+                .map_or(Form::Hidden, Form::Worn),
+            (false, false) => Form::Own,
+            _ => Form::Hidden,
+        })
+    }
+
+    /// Adds, updates, or removes an entity's instance as its form and transform say.
+    fn extract(&mut self, e: Entity) {
+        let Some(form) = self.form(e) else {
+            self.extracted.attached.remove(&e);
+            return;
+        };
+        let attached = self.worn && self.world.has::<Attached>(e);
+        if attached || form != Form::Own {
+            self.extracted.attached.insert(e, form);
+        } else {
+            self.extracted.attached.remove(&e);
+        }
+        let wears = match form {
+            Form::Own => None,
+            Form::Worn(h) => Some(h),
+            Form::Hidden => {
+                if let Some(h) = self.extracted.instances.remove(&e) {
+                    self.scene.remove_instance(h);
+                }
+                return;
+            }
+        };
+        let (Some(model), Some(current)) = (
+            self.world.get::<Model>(e),
+            self.world.get::<WorldTransform>(e),
+        ) else {
+            return;
+        };
+        let current = current.get();
+        let previous = self
+            .world
+            .get::<PreviousTransform>(e)
+            .map_or(current, |p| p.get());
+        let teleported = self.world.has::<Teleported>(e);
+        let moving = !teleported && previous != current;
+        let drawn = if moving {
+            interpolate(&previous, &current, self.factor)
+        } else {
+            current
+        };
+        let desc = model.instance(affine(&drawn), wears);
+        let h = match self.extracted.instances.get(&e) {
+            Some(&h) => {
+                if self.scene.instance(h) != Some(&desc) {
+                    self.scene.update_instance(h, desc);
+                }
+                h
+            }
+            None => {
+                let h = self.scene.add_instance(desc);
+                self.extracted.instances.insert(e, h);
+                if self.animated {
+                    self.posed.push(e);
+                }
+                h
+            }
+        };
+        if teleported {
+            self.scene.teleport_instance(h);
+        }
+        if moving {
+            self.extracted.moving.push(e);
+        }
+    }
 }
 
 /// Keeps the instances of activity props in step with their NPCs: each held prop whose mesh
@@ -319,7 +446,7 @@ fn extract_props(world: &World, scene: &mut Scene, extracted: &mut Extracted, fa
             } else {
                 interpolate(&p.previous, &p.transform, factor)
             };
-            let desc = model.instance(affine(&at) * affine(&local));
+            let desc = model.instance(affine(&at) * affine(&local), None);
             let kept = old
                 .iter()
                 .position(|(mesh, _)| *mesh == p.mesh)

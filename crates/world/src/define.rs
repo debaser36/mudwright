@@ -286,6 +286,7 @@ pub fn item_kind() -> ContentKind {
             Field::optional("description", ContentType::PlayerText),
             Field::optional("icon", ContentType::AssetPath),
             Field::required("mesh", ContentType::AssetPath),
+            Field::optional("worn_mesh", ContentType::AssetPath),
             Field::optional("stack_limit", ContentType::Int),
             Field::optional("tags", text_list()),
             Field::optional("accepts", text_list()),
@@ -599,6 +600,11 @@ impl EntityKinds {
                 out.entity_effects
                     .insert((e.kind.clone(), e.id.clone()), effects.into());
             }
+            if e.kind == ITEM_KIND
+                && let Some(worn) = e.fields.get("worn_mesh").and_then(Content::as_str)
+            {
+                out.worn_meshes.insert(e.id.clone(), worn.to_owned());
+            }
             // The mesh its entities draw (ENG-WORLD, Run-time spawns).
             if let Some(mesh) = MESH_FIELDS
                 .iter()
@@ -668,6 +674,8 @@ pub struct Definitions {
     assets: BTreeMap<(String, String), Vec<String>>,
     /// Each defining entry's mesh, by kind and ID.
     meshes: BTreeMap<(String, String), String>,
+    /// Each item entry's worn mesh, for those that have one.
+    worn_meshes: BTreeMap<String, String>,
     /// Each character entry's routine.
     routines: BTreeMap<String, Arc<crate::routine::Routine>>,
     /// The activity entries.
@@ -752,6 +760,11 @@ impl Definitions {
         self.meshes
             .get(&(entry.kind.clone(), entry.id.clone()))
             .map(String::as_str)
+    }
+
+    /// The mesh an item entry shows while equipped, if it has its own (ENG-ANIM, Worn items).
+    pub fn worn_mesh_of(&self, item: &str) -> Option<&str> {
+        self.worn_meshes.get(item).map(String::as_str)
     }
 
     /// What a character entry's `movement` table sets, if it has one.

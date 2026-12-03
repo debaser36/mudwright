@@ -27,6 +27,7 @@ pub struct Persistent(pub u64);
 pub fn register_components(world: &mut World) {
     world.register_transient::<Persistent>("persistent");
     world.register_transient::<crate::models::ModelAsset>("model_asset");
+    world.register_transient::<crate::models::MeshShape>("mesh_shape");
     crate::items::register_item_components(world);
     crate::equipment::register_equipment(world);
     crate::npc::register_npc_components(world);

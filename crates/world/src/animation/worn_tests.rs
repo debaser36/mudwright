@@ -292,15 +292,6 @@ fn skeleton_bones(world: &World, e: Entity) -> Arc<[Bone]> {
     Arc::clone(&world.get::<AnimatedSkeleton>(e).unwrap().0.bones)
 }
 
-#[test]
-fn an_item_in_a_slot_without_its_socket_isnt_shown() {
-    let (mut s, p) = world(&content(SLOTS, ITEMS));
-    let armor = give(&mut s, "armor", 100);
-    s.f.streaming.equip(&mut s.f.world, armor, "torso").unwrap();
-    walk(&mut s, p);
-    assert!(!s.f.world.has::<Attached>(live(&s, armor)));
-}
-
 // req: ENG-ANIM-035
 #[test]
 fn wield_on_an_unequipped_sword_or_a_slot_without_a_wielded_socket_only_warns() {

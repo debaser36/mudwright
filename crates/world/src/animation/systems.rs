@@ -174,6 +174,8 @@ pub(crate) fn register_animation_components(world: &mut World) {
     world.register_event::<CueFinished>("cue_finished");
     world.register_serial::<super::worn::Wielded>(super::worn::WIELDED);
     world.register_transient::<super::worn::Attached>("attached");
+    world.register_transient::<super::worn::OnCarrier>("on_carrier");
+    world.register_transient::<super::worn::WornModel>("worn_model");
     world.register_transient::<super::props::ActivityProps>("activity_props");
 }
 

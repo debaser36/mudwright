@@ -1,8 +1,12 @@
 //! Worn items (ENG-ANIM, Worn items): the wield mark, and the sockets that attached items sit
-//! at. Every tick after the pose system, each live equipped item whose slot names the socket
-//! it needs takes its transform, relative to its carrier, from that socket in the carrier's
-//! tick pose, and is marked [`Attached`], which gives it world presence in worn form. Render-
-//! extract interpolates that transform like any other.
+//! at. Every tick after the pose system, each live equipped item shows its entry's worn mesh,
+//! if it has one, and is marked [`Attached`], which gives it world presence in worn form. A
+//! rigid one whose slot names the socket it needs takes its transform, relative to its
+//! carrier, from that socket in the carrier's tick pose, which render-extract interpolates
+//! like any other. A skinned one sits at its carrier's origin, marked [`OnCarrier`], and
+//! render-extract binds it to its carrier's skeleton. Whether a mesh is skinned is known once
+//! it has loaded ([`MeshShape`]); until then an item whose slot names a socket sits there, and
+//! one whose slot names none sits on its carrier, undrawn, so its mesh loads.
 
 use std::sync::Arc;
 
@@ -12,10 +16,13 @@ use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Transform, Without, World};
 use mudwright_render::{Bone, BonePose, Skeleton};
 
+use mudwright_assets::AssetRef;
+
 use super::playback::Animator;
 use super::systems::{AnimatedSkeleton, Animation, TickPose};
 use crate::equipment::Equipped;
-use crate::stream::{Resolved, Streaming};
+use crate::models::{MeshShape, ModelAsset};
+use crate::stream::{Persistent, Resolved, Streaming};
 
 serial_struct! {
     /// The wield mark: an equipped item sits at its slot's wielded socket.
@@ -26,10 +33,20 @@ serial_struct! {
 /// The wield mark's registered name.
 pub(crate) const WIELDED: &str = "wielded";
 
-/// Marks an equipped item attached to a socket of its carrier, which gives it world presence
-/// in worn form. Transient; the worn system sets and clears it.
+/// Marks an equipped item attached to its carrier, which gives it world presence in worn form.
+/// Transient; the worn system sets and clears it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attached;
+
+/// Marks an attached item that sits at its carrier's origin instead of a socket: a skinned
+/// one, which render-extract draws with its carrier's skeleton and poses, or one whose mesh
+/// isn't known yet in a slot that names no socket for it, which isn't drawn. Transient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OnCarrier;
+
+/// Marks an equipped item that shows its entry's worn mesh instead of its own. Transient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WornModel;
 
 /// Where an equipped item of a slot sits on its carrier: the slot entry's sockets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -40,21 +57,42 @@ pub struct SlotSockets {
     pub wielded: Option<String>,
 }
 
-/// An item entity to place: its carrier's entity and the socket it needs, if both exist.
-type Placement = (Entity, Option<(Entity, String)>);
+/// Where an equipped item sits.
+enum Spot {
+    /// At a socket of its carrier, by name.
+    Socket(Entity, String),
+    /// At its carrier's origin.
+    Carrier,
+    /// Nowhere: it isn't shown.
+    Nowhere,
+}
 
-/// The worn system: places every live equipped item at its socket.
+/// The worn system: shows every live equipped item's worn mesh and places it on its carrier.
 pub(super) fn worn(world: &mut World) {
     let items: Vec<Entity> = world
         .query::<(Entity, &Equipped)>()
         .map(|(e, _)| e)
         .collect();
-    let placements = {
+    let (placements, models) = {
         let Some(s) = world.try_resource::<Streaming>() else {
             return;
         };
-        placements(world, &s, items)
+        (placements(world, &s, &items), models(world, &s, &items))
     };
+    for (e, model) in models {
+        match model {
+            ModelChange::Worn(mesh) => {
+                world.insert(e, ModelAsset(mesh));
+                world.insert(e, WornModel);
+            }
+            ModelChange::Own(mesh) => {
+                if let Some(mesh) = mesh {
+                    world.insert(e, ModelAsset(mesh));
+                }
+                world.remove::<WornModel>(e);
+            }
+        }
+    }
     place(world, placements);
     let stale: Vec<Entity> = world
         .query::<(Entity, &Attached, Without<Equipped>)>()
@@ -62,14 +100,55 @@ pub(super) fn worn(world: &mut World) {
         .collect();
     for e in stale {
         world.remove::<Attached>(e);
+        world.remove::<OnCarrier>(e);
     }
 }
 
-/// Each item's carrier and the socket its slot names for it, wielded or stowed.
-fn placements(world: &World, s: &Streaming, items: Vec<Entity>) -> Vec<Placement> {
+/// A change of an item's model.
+enum ModelChange {
+    /// It shows its entry's worn mesh.
+    Worn(AssetRef),
+    /// It shows its entry's own mesh again, if the entry has one.
+    Own(Option<AssetRef>),
+}
+
+/// The model changes of items: an equipped item whose entry has a worn mesh shows it, and an
+/// item that showed one and is no longer equipped shows its own mesh again.
+fn models(world: &World, s: &Streaming, items: &[Entity]) -> Vec<(Entity, ModelChange)> {
+    let entry = |e: Entity| {
+        let id = world.get::<Persistent>(e)?.0;
+        s.entry_of(id).map(|entry| entry.id)
+    };
+    let mesh = |path: Option<&str>| path.and_then(|p| AssetRef::parse(p).ok());
+    let mut out = Vec::new();
+    for &e in items {
+        let worn = entry(e).and_then(|id| mesh(s.definitions().worn_mesh_of(&id)));
+        if let Some(worn) = worn
+            && world.get::<ModelAsset>(e).is_none_or(|m| m.0 != worn)
+        {
+            out.push((e, ModelChange::Worn(worn)));
+        }
+    }
+    for (e, ..) in world.query::<(Entity, &WornModel, Without<Equipped>)>() {
+        let own = world
+            .get::<Persistent>(e)
+            .and_then(|p| s.entry_of(p.0))
+            .and_then(|entry| mesh(s.definitions().mesh_of(&entry)));
+        out.push((e, ModelChange::Own(own)));
+    }
+    out
+}
+
+/// Each item and where it sits: a skinned one on its carrier, a rigid one at the socket its
+/// slot names for it, wielded or stowed, and one whose mesh isn't known yet at that socket if
+/// its slot names one, else on its carrier.
+fn placements(world: &World, s: &Streaming, items: &[Entity]) -> Vec<(Entity, Spot)> {
     items
-        .into_iter()
-        .map(|e| {
+        .iter()
+        .map(|&e| {
+            let Some(carrier) = world.parent(e) else {
+                return (e, Spot::Nowhere);
+            };
             let socket = world.get::<Equipped>(e).and_then(|eq| {
                 let sockets = s.definitions().slot_sockets(&eq.slot)?;
                 if world.has::<Wielded>(e) {
@@ -78,43 +157,64 @@ fn placements(world: &World, s: &Streaming, items: Vec<Entity>) -> Vec<Placement
                     sockets.stowed.clone()
                 }
             });
-            (e, world.parent(e).zip(socket))
+            let shape = world.get::<MeshShape>(e).filter(|shape| {
+                world
+                    .get::<ModelAsset>(e)
+                    .is_some_and(|m| m.0.id() == shape.mesh)
+            });
+            let spot = match (shape.map(|shape| shape.skinned), socket) {
+                (Some(true), _) | (None, None) => Spot::Carrier,
+                (_, Some(socket)) => Spot::Socket(carrier, socket),
+                (Some(false), None) => Spot::Nowhere,
+            };
+            (e, spot)
         })
         .collect()
 }
 
-/// Sets each item's transform from its socket and marks it attached; one without a socket,
-/// or whose carrier has no skeleton, isn't shown.
-fn place(world: &mut World, placements: Vec<Placement>) {
+/// Sets each item's transform from its spot and marks it attached; one with no spot, or at a
+/// socket of a carrier without a skeleton, isn't shown. An item that becomes attached, or moves
+/// between a socket and its carrier's origin, appears there, not on its way from elsewhere.
+fn place(world: &mut World, placements: Vec<(Entity, Spot)>) {
     let mut placed = Vec::with_capacity(placements.len());
     {
         let Some(mut anim) = world.try_resource_mut::<Animation>() else {
             return;
         };
-        for (item, at) in placements {
-            let t = at
-                .and_then(|(carrier, socket)| socket_transform(world, &mut anim, carrier, &socket));
+        for (item, spot) in placements {
+            let t = match spot {
+                Spot::Socket(carrier, socket) => {
+                    socket_transform(world, &mut anim, carrier, &socket).map(|t| (t, false))
+                }
+                Spot::Carrier => Some((Transform::IDENTITY, true)),
+                Spot::Nowhere => None,
+            };
             placed.push((item, t));
         }
     }
     for (item, t) in placed {
         match t {
-            Some(t) if world.has::<Attached>(item) => {
+            Some((t, on)) if world.has::<Attached>(item) && world.has::<OnCarrier>(item) == on => {
                 if let Some(mut own) = world.get_mut::<Transform>(item)
                     && *own != t
                 {
                     *own = t;
                 }
             }
-            // Newly attached: it appears at the socket, not on its way from the carrier.
-            Some(t) if world.has::<Transform>(item) => {
+            Some((t, on)) if world.has::<Transform>(item) => {
                 world.insert(item, Attached);
+                if on {
+                    world.insert(item, OnCarrier);
+                } else {
+                    world.remove::<OnCarrier>(item);
+                }
                 world.teleport(item, t);
             }
             _ => {
                 if world.has::<Attached>(item) {
                     world.remove::<Attached>(item);
                 }
+                world.remove::<OnCarrier>(item);
             }
         }
     }
@@ -278,7 +378,7 @@ impl Streaming {
                 _ => None,
             })
             .collect();
-        let placements = placements(world, self, items);
+        let placements = placements(world, self, &items);
         place(world, placements);
     }
 

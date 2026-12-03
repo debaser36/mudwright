@@ -75,7 +75,7 @@ pub use vfx_def::{
     VisualEffect, check_visual_effect, effects_field, entity_effects, visual_effect_kind,
 };
 pub(crate) use worn::WIELDED;
-pub use worn::{Attached, SlotSockets, Wielded};
+pub use worn::{Attached, OnCarrier, SlotSockets, Wielded};
 
 #[cfg(test)]
 mod activity_tests;
@@ -97,6 +97,8 @@ mod rate_tests;
 mod save_tests;
 #[cfg(test)]
 mod skeleton_check_tests;
+#[cfg(test)]
+mod skin_tests;
 #[cfg(test)]
 mod system_tests;
 #[cfg(test)]

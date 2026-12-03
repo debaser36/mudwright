@@ -21,6 +21,12 @@
 //! Failures). The terrain leaves the scene, and its textures and meshes are released, when the
 //! region's terrain is released.
 //!
+//! A skinned mesh, one with bones, gives render's scene its skeleton, and each entity that
+//! draws it a skinned [`Model`] and the skeleton as its [`AnimatedSkeleton`], which its
+//! animator poses (ENG-ANIM, Skeletons and clips). Every entity whose model is attached learns
+//! its mesh's [`MeshShape`], which the worn system places equipped items by (ENG-ANIM, Worn
+//! items).
+//!
 //! The meshes of the activity props a live NPC's routine names load while it is live, and
 //! [`PropModels`] gives render-extract their models once made (ENG-ANIM, Activities).
 //!
@@ -38,13 +44,13 @@ use mudwright_ecs::{Entity, With, Without, World, WorldTransform};
 use mudwright_render::{
     CoverMesh, Gpu, GpuUploads, MATERIAL_KIND, MESH_KIND, Material, MaterialHandle,
     MaterialTextures, MeshData, MeshHandle, Passes, Scene, SceneryBlock, SceneryHandle,
-    SceneryObject, Sphere, TEXTURE_KIND, TerrainLayerTextures, TerrainTextures, TextureData,
-    TextureHandle, TextureSlot, TextureStream, split_clusters,
+    SceneryObject, Skeleton, Sphere, TEXTURE_KIND, TerrainLayerTextures, TerrainTextures,
+    TextureData, TextureHandle, TextureSlot, TextureStream, split_clusters,
 };
 use mudwright_terrain::Terrain;
 use mudwright_terrain::source::{MAX_COVER_KINDS, MAX_LAYERS};
 
-use crate::animation::ActivityProps;
+use crate::animation::{ActivityProps, AnimatedSkeleton};
 use crate::extract::{Model, PropModels, affine};
 use crate::npc::RoutineState;
 use crate::stream::{Persistent, SceneryItem, Streaming};
@@ -53,6 +59,17 @@ use crate::stream::{Persistent, SceneryItem, Streaming};
 /// Transient; the world layer gives it when the entity spawns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelAsset(pub AssetRef);
+
+/// Whether an entity's mesh, once loaded, is skinned. It stays when the entity's model goes,
+/// so an equipped rigid item in a slot without the socket it needs isn't attached again to
+/// learn it. Transient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MeshShape {
+    /// The mesh asset.
+    pub(crate) mesh: AssetId,
+    /// Whether it is skinned.
+    pub(crate) skinned: bool,
+}
 
 /// The priority an entity's mesh is requested at: a run-time spawn should show soon.
 pub const MODEL_PRIORITY: Priority = Priority::Urgent;
@@ -92,10 +109,14 @@ struct MadeMesh {
     materials: Arc<[MaterialHandle]>,
     /// The material assets it holds a use of.
     uses: Vec<AssetId>,
+    /// Its skeleton, if it is skinned.
+    skeleton: Option<Skeleton>,
 }
 
 struct MeshSlot {
     _handle: OwningHandle,
+    /// The asset's name, which its skeleton's errors name.
+    name: Arc<str>,
     made: Option<MadeMesh>,
     users: usize,
 }
@@ -257,9 +278,21 @@ impl Models {
             };
             let model = Model {
                 materials: made.materials.clone(),
+                skinned: made.skeleton.is_some(),
                 ..Model::new(made.mesh)
             };
+            let skeleton = made.skeleton.clone();
             world.insert(e, model);
+            world.insert(
+                e,
+                MeshShape {
+                    mesh: id,
+                    skinned: skeleton.is_some(),
+                },
+            );
+            if let Some(skeleton) = skeleton {
+                world.insert(e, AnimatedSkeleton(skeleton));
+            }
             self.waiting.swap_remove(i);
             self.attached.push((e, id));
         }
@@ -608,7 +641,11 @@ impl Models {
         };
         let (materials, uses) = self.mesh_materials(scene, assets, &data, p);
         let info = data.info();
-        let Some(made) = self.meshes.get_mut(&id).and_then(|s| s.made.as_mut()) else {
+        let Some(slot) = self.meshes.get_mut(&id) else {
+            return false;
+        };
+        let skeleton = skeleton_of(&data, &slot.name);
+        let Some(made) = slot.made.as_mut() else {
             return false;
         };
         if made.own {
@@ -617,6 +654,10 @@ impl Models {
             made.mesh = scene.add_mesh(info);
             made.own = true;
         }
+        if let Some(skeleton) = &skeleton {
+            scene.set_skeleton(made.mesh, skeleton.clone());
+        }
+        made.skeleton = skeleton;
         made.bounds = info.bounds;
         made.materials = materials;
         let old = std::mem::replace(&mut made.uses, uses);
@@ -637,6 +678,22 @@ impl Models {
             if let Some(mut model) = world.get_mut::<Model>(e) {
                 model.mesh = made.mesh;
                 model.materials = Arc::clone(&made.materials);
+                model.skinned = made.skeleton.is_some();
+            }
+            world.insert(
+                e,
+                MeshShape {
+                    mesh: id,
+                    skinned: made.skeleton.is_some(),
+                },
+            );
+            match &made.skeleton {
+                Some(skeleton) => {
+                    world.insert(e, AnimatedSkeleton(skeleton.clone()));
+                }
+                None => {
+                    world.remove::<AnimatedSkeleton>(e);
+                }
             }
         }
         let areas: Vec<String> = self
@@ -677,6 +734,7 @@ impl Models {
             self.loading.push(id);
             MeshSlot {
                 _handle: assets.request(asset, MODEL_PRIORITY),
+                name: Arc::from(asset.to_string()),
                 made: None,
                 users: 0,
             }
@@ -872,6 +930,12 @@ impl Models {
         self.gpu.len()
     }
 
+    /// The meshes requested and not made yet.
+    #[cfg(test)]
+    pub(crate) fn pending_loads(&self) -> usize {
+        self.loading.len()
+    }
+
     /// The number of meshes held for entities and scenery.
     pub fn mesh_count(&self) -> usize {
         self.meshes.len()
@@ -897,6 +961,9 @@ impl Models {
             }
             self.attached.swap_remove(self.cursor);
             if world.is_alive(e) {
+                if world.get::<Model>(e).is_some_and(|m| m.skinned) {
+                    world.remove::<AnimatedSkeleton>(e);
+                }
                 world.remove::<Model>(e);
             }
             if world.get::<ModelAsset>(e).is_some_and(|m| m.0.id() == id)
@@ -965,11 +1032,17 @@ impl Models {
                 bounds: p.mesh_bounds,
                 materials: Arc::from([p.material]),
                 uses: Vec::new(),
+                skeleton: None,
             },
             Some(data) => {
                 let info = data.info();
                 let mesh = scene.add_mesh(info);
                 let (materials, used) = self.mesh_materials(scene, assets, &data, p);
+                let name = self.meshes.get(&id).map(|s| Arc::clone(&s.name));
+                let skeleton = skeleton_of(&data, name.as_deref().unwrap_or_default());
+                if let Some(skeleton) = &skeleton {
+                    scene.set_skeleton(mesh, skeleton.clone());
+                }
                 self.gpu.push(GpuWork::Mesh(mesh, data));
                 MadeMesh {
                     mesh,
@@ -977,6 +1050,7 @@ impl Models {
                     bounds: info.bounds,
                     materials,
                     uses: used,
+                    skeleton,
                 }
             }
         };
@@ -1180,6 +1254,15 @@ impl Models {
 
 /// Whether an entity still draws a mesh: alive, in the world, not carried unless attached,
 /// and with that mesh.
+/// A skinned mesh's skeleton, named by its asset; `None` for a mesh without bones.
+fn skeleton_of(data: &MeshData, name: &str) -> Option<Skeleton> {
+    (!data.bones.is_empty()).then(|| Skeleton {
+        mesh: Arc::from(name),
+        bones: data.bones.clone().into(),
+        sockets: data.sockets.clone().into(),
+    })
+}
+
 fn uses(world: &World, streaming: &Streaming, e: Entity, id: AssetId) -> bool {
     world.is_alive(e)
         && world.has::<WorldTransform>(e)

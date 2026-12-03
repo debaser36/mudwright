@@ -269,6 +269,7 @@ pub fn character_kind() -> ContentKind {
             ]
             .into_iter()
             .chain(crate::routine::routine_fields())
+            .chain(crate::combat::character_fields())
             .collect(),
         ),
         cook_version: 1,
@@ -281,30 +282,35 @@ pub fn item_kind() -> ContentKind {
     let text_list = || ContentType::List(Box::new(ContentType::Text));
     ContentKind {
         name: ITEM_KIND.to_owned(),
-        schema: Schema::new(vec![
-            Field::required("name", ContentType::PlayerText),
-            Field::optional("description", ContentType::PlayerText),
-            Field::optional("icon", ContentType::AssetPath),
-            Field::required("mesh", ContentType::AssetPath),
-            Field::optional("worn_mesh", ContentType::AssetPath),
-            Field::optional("stack_limit", ContentType::Int),
-            Field::optional("tags", text_list()),
-            Field::optional("accepts", text_list()),
-            Field::optional("hides", text_list()),
-            Field::optional("items", rows()),
-            Field::optional(
-                "slots",
-                ContentType::List(Box::new(ContentType::EntryRef(SLOT_KIND.to_owned()))),
-            ),
-            Field::optional(
-                "use",
-                ContentType::Table(Schema::new(vec![
-                    Field::optional("when", ContentType::Condition),
-                    Field::optional("effects", ContentType::Effects),
-                    Field::optional("consume", ContentType::Int),
-                ])),
-            ),
-        ]),
+        schema: Schema::new(
+            vec![
+                Field::required("name", ContentType::PlayerText),
+                Field::optional("description", ContentType::PlayerText),
+                Field::optional("icon", ContentType::AssetPath),
+                Field::required("mesh", ContentType::AssetPath),
+                Field::optional("worn_mesh", ContentType::AssetPath),
+                Field::optional("stack_limit", ContentType::Int),
+                Field::optional("tags", text_list()),
+                Field::optional("accepts", text_list()),
+                Field::optional("hides", text_list()),
+                Field::optional("items", rows()),
+                Field::optional(
+                    "slots",
+                    ContentType::List(Box::new(ContentType::EntryRef(SLOT_KIND.to_owned()))),
+                ),
+                Field::optional(
+                    "use",
+                    ContentType::Table(Schema::new(vec![
+                        Field::optional("when", ContentType::Condition),
+                        Field::optional("effects", ContentType::Effects),
+                        Field::optional("consume", ContentType::Int),
+                    ])),
+                ),
+            ]
+            .into_iter()
+            .chain(crate::combat::item_fields())
+            .collect(),
+        ),
         cook_version: 1,
         check: Some(Arc::new(check_item)),
     }
@@ -406,6 +412,9 @@ impl EntityKinds {
         kinds.register(crate::routine::activity_kind());
         kinds.register(crate::animation::visual_effect_kind());
         kinds.register(crate::animation::clip_set_kind());
+        kinds.register(crate::combat::projectile_kind());
+        kinds.register(crate::combat::attack_kind(self.types.clone()));
+        kinds.register_check_kinds(Arc::new(crate::combat::check_combat));
         kinds.register_check_kinds(Arc::new(crate::routine::check_roles));
         kinds.register_check_kinds(Arc::new(crate::animation::check_clip_sets));
         kinds.leave_uncooked(CHARACTER_KIND, "notes");
@@ -433,6 +442,10 @@ impl EntityKinds {
                 if entry.kind == CHARACTER_KIND {
                     out.extend(crate::routine::check_routine(entry, day_hours));
                     out.extend(crate::physics::check_movement(entry));
+                    out.extend(crate::combat::check_fighter(entry));
+                }
+                if entry.kind == ITEM_KIND {
+                    out.extend(crate::combat::check_weapon(entry));
                 }
                 if let Some(table) = entry.fields.get("components")
                     && let Err(e) = types.values(table)
@@ -494,6 +507,10 @@ impl EntityKinds {
             ..Definitions::default()
         };
         out.clip_sets = crate::animation::ClipSetDef::of_entries(entries.iter().map(|c| &c.entry));
+        out.combat = Arc::new(crate::combat::CombatDefs::of(
+            entries.iter().map(|c| &c.entry),
+            &self.types,
+        ));
         let mut places = Vec::new();
         for c in entries {
             let e = &c.entry;
@@ -690,6 +707,8 @@ pub struct Definitions {
     clip_set_of: BTreeMap<(String, String), String>,
     /// Each defining entry's looping visual effects, by kind and ID, for those that list some.
     entity_effects: BTreeMap<(String, String), Arc<[crate::animation::EntityEffect]>>,
+    /// The combat definitions: attacks, weapons, and fighters.
+    combat: Arc<crate::combat::CombatDefs>,
 }
 
 /// An item's use block, compiled (ENG-ENT, Item use).
@@ -821,6 +840,11 @@ impl Definitions {
     /// The persistent ID of a placed unique entry's entity.
     pub fn unique_entity(&self, id: &str) -> Option<u64> {
         self.unique.get(id).copied()
+    }
+
+    /// The combat definitions (ENG-CMB, Content interface).
+    pub fn combat(&self) -> &crate::combat::CombatDefs {
+        &self.combat
     }
 
     /// The game's player entry.

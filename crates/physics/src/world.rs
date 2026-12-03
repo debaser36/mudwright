@@ -535,6 +535,20 @@ impl PhysicsWorld {
         self.owned(parents)
     }
 
+    /// The point of the colliders of body `id` nearest `point`: `point` itself if it lies
+    /// inside one; `None` if there is no such body.
+    pub fn nearest_point(&self, id: BodyId, point: Vec3) -> Option<Vec3> {
+        let body = self.body(id)?;
+        body.colliders()
+            .iter()
+            .filter_map(|&c| self.rapier.colliders.get(c))
+            .map(|c| {
+                let p = c.shape().project_point(c.position(), vector(point), true);
+                vec3(p.point)
+            })
+            .min_by(|a, b| a.distance(point).total_cmp(&b.distance(point)))
+    }
+
     /// Every body that the sensor body `sensor` detects after the last step, in body order:
     /// the characters and loose objects inside a trigger or water body.
     pub fn detected(&self, sensor: BodyId) -> Vec<(BodyId, Owner)> {

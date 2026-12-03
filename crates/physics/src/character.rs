@@ -397,6 +397,13 @@ impl PhysicsWorld {
         self.characters.get(&rapier_handle(id)).map(|c| &c.state)
     }
 
+    /// The character's capsule radius and its current height, crouched or standing; `None` if
+    /// `id` is no character. Its lowest point is the body's position.
+    pub fn capsule_size(&self, id: BodyId) -> Option<(f32, f32)> {
+        let c = self.characters.get(&rapier_handle(id))?;
+        Some((c.settings.radius, c.height()))
+    }
+
     /// The landings since the last call, in the order they happened.
     pub fn take_landings(&mut self) -> Vec<Landing> {
         std::mem::take(&mut self.landings)

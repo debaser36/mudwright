@@ -40,8 +40,9 @@ An **attack** is an entry of the engine's `attack` content kind. It is the one d
 | Field | Meaning |
 | --- | --- |
 | `cue` | The cue the attacker plays (ADR-0021). |
+| `layer` | The layer the cue plays on: `base` or `upper_body`. Default `base`. |
 | `hit_mode` | `volume`, `swept`, `projectile`, or `none` for an attack that only makes an area hit, such as a ground slam (see Hit windows, Projectiles, and Area hits). |
-| `volume` | For `volume`: the shape and its offset relative to the attacker. |
+| `volume` | For `volume`: a table `{ shape, size, offset }`. `shape` is `box`, `capsule`, or `sphere`; `size` is `[x, y, z]` for a box, `[radius, height]` for a capsule, and `[radius]` for a sphere, in meters; `offset` is the shape's center in the attacker's space, `[0, 0, 0]` by default. |
 | `projectile` | For `projectile`: the projectile entry it releases. |
 | `socket` | For `projectile`: the attacker's socket the projectile is released from (ENG-ANIM, Worn items). |
 | `area`, `area_event` | An area hit's radius, and the clip event of the cue at which it is made. Optional, with any hit mode. |
@@ -52,7 +53,9 @@ An **attack** is an entry of the engine's `attack` content kind. It is the one d
 | `range`, `weight` | AI hints: the distance range it is used at, and its weight among the attacks that fit (see Combat AI). |
 | `components` | The game's own fields, such as damage, by registered name, as in a defining entry (ENG-ENT, Entity definitions). |
 
-A weapon item's entry lists the attacks it allows, and so does a character entry, for attacks without a weapon such as a wolf's bite. A weapon item also holds its **weapon reach**, a factor that scales the volumes of its attacks, and its **hit shape** in its wielded socket's space, which a swept attack casts. Attacks are not entities and hold no state; an attack in progress is a transient component on the attacker.
+A weapon item's entry lists the attacks it allows, and so does a character entry, for attacks without a weapon such as a wolf's bite. A weapon item also holds its **weapon reach**, a factor that scales the volumes of its attacks horizontally: the offset's horizontal components and the shape's size, but for a box's or capsule's height. It also holds its **hit shape** in its wielded socket's space, which a swept attack casts. Attacks are not entities and hold no state; an attack in progress is a component on the attacker, saved with it (see Determinism and saves).
+
+Combat requests an attack's cue at high priority in every tick of the attack, early in the tick, so a game system later in the tick that requests a cue on the same layer at high priority, such as a stagger, replaces it.
 
 An attack whose `ammo` the attacker doesn't carry is **unavailable**, as an item use is (ENG-ENT, Item use): starting it changes nothing.
 
@@ -278,6 +281,16 @@ A known opponent that no longer exists after a load, for example because a mod w
 ### Content interface
 
 The engine registers the content kinds `attack`, `projectile`, and `combat_style`; the character and item fields named above; and the query functions and effect types below, following ENG-ENT's parameter naming (ENG-ENT, Content interface).
+
+| Kind | Field | Holds |
+| --- | --- | --- |
+| Item | `attacks` | The attacks the weapon allows, a list of attack entries, in order. Optional. |
+| Item | `reach` | Its weapon reach. Optional; 1 by default. |
+| Item | `hit_shape` | Its hit shape, a table like an attack's `volume`, in its wielded socket's space. Optional. |
+| Character | `attacks` | Its attacks without a weapon. Optional. |
+| Character | `body_parts` | Its body parts: a list of `{ name, from }`, each the band of the capsule from the fraction `from` of its height up to the next band's, the first from 0. Optional; without it, the game's default. |
+
+A projectile entry's fields are `speed`, in m/s, which is required; `gravity_scale`, 1 by default; `drag`, 0 by default; `radius`, 0 by default; `mesh`; `visual_effects`, as an entity entry's (ENG-ANIM, Worn items); `flight_time`, its longest flight time in seconds, 10 by default; `leaves`, the item entry it leaves; `impact_area`; and `hits_attacker`.
 
 | Query function | Returns | If the entity is absent | Meaning |
 | --- | --- | --- | --- |

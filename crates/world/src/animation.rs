@@ -13,10 +13,11 @@
 //! period's [`Activity`] ([`Doing`]), which its routine walk updates. Visual effects
 //! ([`VisualEffect`]) play as instances of [`VisualEffects`], simulated once per frame in
 //! render-extract ([`register_visual_effects`]). Clip sets are content ([`ClipSetDef`]), which
-//! the cooker checks against the cues characters need of them ([`check_clip_sets`]); clips are
-//! assets, cooked from glTF animations ([`clip_kind`]). An entity whose entry names a clip set
-//! gets its animator from content, and [`ClipLoads`] gives the animation resource the sets
-//! animators play once their clips have loaded, again after hot reload.
+//! the cooker checks against the cues characters need of them ([`check_clip_sets`]) and against
+//! cooked skeletons ([`check_skeletons`]); clips are assets, cooked from glTF animations
+//! ([`clip_kind`]). An entity whose entry names a clip set gets its animator from content, and
+//! [`ClipLoads`] gives the animation resource the sets animators play once their clips have
+//! loaded, again after hot reload.
 
 mod activity;
 mod adjust;
@@ -29,6 +30,7 @@ mod playback;
 mod pose;
 mod procedural;
 mod rate;
+mod skeleton_check;
 mod systems;
 mod vfx;
 mod vfx_def;
@@ -54,6 +56,7 @@ pub use clip_loads::ClipLoads;
 pub use playback::{Animator, MAX_CUES, MissingCues, PlaybackEvent, PlayingCue, Priority, Request};
 pub use procedural::{CONVERSATION_LOOK_AT, LookAt, LookTarget};
 pub use rate::{HALF_RATE_DISTANCE, NEAR_DISTANCE, UpdateRate};
+pub use skeleton_check::check_skeletons;
 pub(crate) use systems::register_animation_components;
 pub use systems::{
     ANIMATOR, AnimatedSkeleton, Animation, ClipEventSent, CueFinished, LOCOMOTION, PLAYBACK, POSE,
@@ -85,6 +88,8 @@ mod clip_load_tests;
 mod rate_tests;
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod skeleton_check_tests;
 #[cfg(test)]
 mod system_tests;
 #[cfg(test)]

@@ -44,6 +44,15 @@ pub trait BoundsSource: Send + Sync {
     fn collision(&self, _path: &str) -> Option<Arc<mudwright_physics::CollisionAsset>> {
         None
     }
+    /// The cooked mesh at `path`, whose skeleton, sockets, and parts characters' clip sets and
+    /// starting items are checked against (ENG-ANIM, Worn items); `None` if unknown.
+    fn mesh(&self, _path: &str) -> Option<Arc<mudwright_render::MeshData>> {
+        None
+    }
+    /// The cooked clip at `path`, a sub-asset reference; `None` if unknown.
+    fn clip(&self, _path: &str) -> Option<Arc<crate::animation::Clip>> {
+        None
+    }
 }
 
 /// A source that knows no boxes, so every item counts as its position.
@@ -427,6 +436,10 @@ pub fn register_world_kinds_with(
 ) {
     kinds.register(region_kind());
     kinds.register(place_kind(Arc::clone(&source)));
+    let assets = Arc::clone(&source);
+    kinds.register_check_kinds(Arc::new(move |entries| {
+        crate::animation::check_skeletons(entries, assets.as_ref())
+    }));
     kinds.register_check_kinds(Arc::new(move |entries| {
         crate::collision_use::check_collision_uses(entries, source.as_ref())
     }));

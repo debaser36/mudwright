@@ -117,7 +117,7 @@ fn text(v: &Content, key: &str) -> Option<Arc<str>> {
     v.get(key).and_then(Content::as_str).map(Arc::from)
 }
 
-fn texts(v: Option<&Content>) -> Vec<String> {
+pub(super) fn texts(v: Option<&Content>) -> Vec<String> {
     list(v)
         .iter()
         .filter_map(Content::as_str)

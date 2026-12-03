@@ -289,6 +289,7 @@ pub fn item_kind() -> ContentKind {
             Field::optional("stack_limit", ContentType::Int),
             Field::optional("tags", text_list()),
             Field::optional("accepts", text_list()),
+            Field::optional("hides", text_list()),
             Field::optional("items", rows()),
             Field::optional(
                 "slots",

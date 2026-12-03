@@ -25,6 +25,8 @@ mod syntax;
 mod tags;
 
 pub use bark::{Barking, barks, say};
+#[cfg(test)]
+pub(crate) use conversation::ConversationUi;
 pub use conversation::{
     CONVERSATION_REASON, Change, Conversation, DialogueSettings, DialogueTable, Dialogues, Element,
     Kind, LineAdvance, LineVoice, Shown, ToldTopics, Topic, TopicsTold, VoiceClips, advance_line,

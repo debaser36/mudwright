@@ -391,10 +391,66 @@ fn an_instance_keeps_to_4096_particles_and_a_frame_to_60000_nearest_first() {
         let p = fx.frame(1.0 / 60.0);
         let total: usize = p.particles.iter().map(|b| b.particles.len()).sum();
         assert!(total <= FRAME_PARTICLES, "{frame}: {total}");
+        let live: usize = ids.iter().map(|id| fx.live(*id)).sum();
+        assert!(live <= FRAME_PARTICLES, "{frame}: {live} live");
         if frame >= 150 {
             assert_eq!(fx.live(nearest), INSTANCE_PARTICLES, "frame {frame}");
         }
     }
+}
+
+// req: ENG-ANIM-026
+#[test]
+fn simulating_ten_combat_effects_of_1000_particles_takes_at_most_0_5_ms_a_frame() {
+    // The benchmark scene's fight with 10 NPCs, each with an effect of 1,000 live particles
+    // moving and falling with drag, from 2 m to 20 m away: a heavy fight, since a hit's sparks
+    // or a torch's flame are a few hundred.
+    let spray = VisualEffect {
+        emitters: vec![Emitter {
+            gravity: 1.0,
+            drag: 0.5,
+            spread: 30.0,
+            size: vec![0.05, 0.1],
+            color: vec![Vec4::ONE, Vec4::new(1.0, 0.5, 0.0, 0.0)],
+            ..emitter(500.0, 2.0, 3.0).emitters[0].clone()
+        }],
+        ..emitter(500.0, 2.0, 3.0)
+    };
+    let mut fx = Fx::new();
+    let ids: Vec<EffectId> = (0..10)
+        .map(|k| {
+            let at = Vec3::new(2.0 + 2.0 * k as f32, 0.0, 0.0);
+            fx.play("spray", &spray, point(at))
+        })
+        .collect();
+    for _ in 0..150 {
+        fx.frame(1.0 / 60.0);
+    }
+    let live: usize = ids.iter().map(|id| fx.live(*id)).sum();
+    assert!(live >= 9_500, "{live} live");
+    // The fastest of 10 batches of 20 frames, so a batch a shared CI runner preempts doesn't
+    // count.
+    let frames = 20;
+    let simulation = (0..10)
+        .map(|_| {
+            let _ = fx.s.take_row_times().count();
+            for _ in 0..frames {
+                fx.frame(1.0 / 60.0);
+            }
+            let vfx: std::time::Duration =
+                fx.s.take_row_times()
+                    .filter(|(row, _)| *row == BudgetRow::Vfx)
+                    .map(|(_, t)| t)
+                    .sum();
+            vfx / frames
+        })
+        .min()
+        .unwrap();
+    within_budget(
+        "simulating 10 effects of 1,000 particles, per frame",
+        simulation,
+        std::time::Duration::from_micros(500),
+    );
 }
 
 // req: ENG-ANIM-053

@@ -383,6 +383,37 @@ fn effects_queued_before_the_end_are_applied() {
     assert_eq!(carried, ["letter"]);
 }
 
+const WIELD: &str = r#"dialogue smith_arms
+topic arms for smith
+  menu "Arm yourself."
+  do wield(speaker)
+  speaker: With what?
+"#;
+
+// req: ENG-ANIM-035
+#[test]
+fn a_wield_in_a_do_line_that_cant_happen_warns_naming_the_stack_and_the_dialogue_entry() {
+    logs::start();
+    let mut s = talk(WIELD);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Arm yourself.");
+    s.tick();
+    assert_eq!(line(&s), "With what?");
+    // The smith isn't an equipped stack, so its `wield` changes nothing.
+    assert!(!s.f.streaming.is_wielded(&s.f.world, smith()));
+    let warnings: Vec<String> = logs::at(log::Level::Warn)
+        .into_iter()
+        .filter(|w| w.contains("`wield`"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let stack = format!("{:#x}", smith());
+    assert!(
+        warnings[0].contains("dialogue:smith_arms") && warnings[0].contains(&stack),
+        "{warnings:?}"
+    );
+}
+
 const OPENING: &str = r#"dialogue o
 topic first for smith
   opening

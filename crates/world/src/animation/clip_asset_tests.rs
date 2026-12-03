@@ -259,6 +259,38 @@ fn a_gltf_animation_cooks_to_a_clip_at_30_hz_with_constant_tracks_stored_once() 
     );
 }
 
+// req: ENG-ANIM-019
+#[test]
+fn an_animation_longer_than_10_minutes_is_invalid_naming_its_file_and_sub_asset() {
+    let mut b = Builder::spine();
+    let held: Vec<f32> = [0.0, 10.0].into_iter().flat_map(about_x).collect();
+    b.animation("Idle", &[(1, "rotation", "LINEAR", &[0.0, 1.0], &held)]);
+    b.animation(
+        "Endless",
+        &[(1, "rotation", "LINEAR", &[0.0, 1.0e6], &held)],
+    );
+    b.animation("Long", &[(1, "rotation", "LINEAR", &[0.0, 600.0], &held)]);
+    let report = cook(&source(&b));
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let error = cooked_clip(&report, "models/orc#endless").unwrap_err();
+    for part in ["models/orc.glb", "models/orc#endless", "600 s"] {
+        assert!(error.contains(part), "{error}");
+    }
+    let orc = &report.results[&LogicalPath::new("models/orc").unwrap()];
+    let warned = |w: &&String| w.contains("models/orc#endless");
+    assert_eq!(
+        orc.warnings.iter().filter(warned).count(),
+        1,
+        "{:?}",
+        orc.warnings
+    );
+    // The file's other clips cook, one of exactly 10 minutes among them.
+    assert_eq!(cooked_clip(&report, "models/orc#idle").unwrap().length, 1.0);
+    let long = cooked_clip(&report, "models/orc#long").unwrap();
+    assert_eq!(long.length, 600.0);
+    assert_eq!(long.tracks[0].rotations.len(), 18_001);
+}
+
 // req: ENG-ASSET-032
 #[test]
 fn two_animations_named_idle_and_idle_fail_the_cook_naming_the_file_and_both_names() {

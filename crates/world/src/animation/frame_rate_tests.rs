@@ -1,5 +1,6 @@
 //! Playback depends on ticks only: 20 NPCs doing an activity with variations, drawn at 30 fps,
-//! 60 fps, and uncapped, play the same cues at the same times and weights after 3600 ticks.
+//! 60 fps, and uncapped, play the same cues at the same times and weights after 3600 ticks;
+//! and 50 of them animate within the tick's 1.3 ms.
 
 use mudwright_core::math::Vec3;
 use mudwright_core::serial::{Serial, Value};
@@ -51,9 +52,14 @@ fn spot(i: usize) -> Vec3 {
 /// The inn with 20 sweepers at their spots, the player among them, so all are fully simulated,
 /// and a scene a renderer draws, with each sweeper drawn.
 fn sweepers() -> Sim {
+    let spots: Vec<Vec3> = (0..SWEEPERS).map(spot).collect();
+    sweepers_at(&spots)
+}
+
+/// As [`sweepers`], with a sweeper at each of `spots`.
+fn sweepers_at(spots: &[Vec3]) -> Sim {
     let mut entities = Vec::new();
-    for i in 0..SWEEPERS {
-        let p = spot(i);
+    for (i, &p) in spots.iter().enumerate() {
         entities.push(format!(
             "{{ id = \"spot{i}\", position = [{}, 0, {}], rotation = [0, 180, 0] }}",
             p.x, p.z
@@ -103,7 +109,7 @@ fn sweepers() -> Sim {
             uv_density: 1.0,
         })
     };
-    for i in 0..SWEEPERS {
+    for i in 0..spots.len() {
         let e = npc(&s, &format!("s{i}"));
         s.f.world.insert(e, Animator::new("patron"));
         s.f.world
@@ -212,4 +218,56 @@ fn twenty_npcs_play_the_same_cues_times_and_weights_at_30_fps_60_fps_and_uncappe
             );
         }
     }
+}
+
+/// One tick, and a frame of 1/60 s drawn.
+fn tick_and_draw(s: &mut Sim) {
+    s.tick();
+    s.f.world.resource_mut::<Scene>().interpolation = 0.0;
+    s.frame(1.0 / 60.0);
+    s.f.world
+        .resource_mut::<Scene>()
+        .prepare(16.0 / 9.0, &GraphicsSettings::default());
+}
+
+// req: ENG-ANIM-021
+#[test]
+fn fifty_sweeping_npcs_animate_within_1_3_ms_a_tick() {
+    // The benchmark scene's 50 fully simulated NPCs: ten abreast in five rows around the
+    // player, drawn, each with its activity's loop and variations.
+    let spots: Vec<Vec3> = (0..50)
+        .map(|i| {
+            Vec3::new(
+                -18.0 + 4.0 * (i % 10) as f32,
+                0.0,
+                8.0 - 8.0 * (i / 10) as f32,
+            )
+        })
+        .collect();
+    let mut s = sweepers_at(&spots);
+    let all: Vec<_> = (0..spots.len())
+        .map(|i| npc(&s, &format!("s{i}")))
+        .collect();
+    for _ in 0..60 {
+        tick_and_draw(&mut s);
+    }
+    assert!(all.iter().all(|&e| phase(&s, e).is_some()));
+    // The fastest of 10 batches of 20 ticks, so a batch a shared CI runner preempts doesn't
+    // count.
+    let ticks = 20;
+    let animation = (0..10)
+        .map(|_| {
+            let _ = s.row_time(mudwright_core::BudgetRow::Animation);
+            for _ in 0..ticks {
+                tick_and_draw(&mut s);
+            }
+            s.row_time(mudwright_core::BudgetRow::Animation) / ticks
+        })
+        .min()
+        .unwrap();
+    crate::testkit::within_budget(
+        "animating 50 NPCs, per tick",
+        animation,
+        std::time::Duration::from_micros(1300),
+    );
 }

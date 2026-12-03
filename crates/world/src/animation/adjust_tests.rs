@@ -13,7 +13,7 @@ use super::procedural::{conversation_targets, set_conversation_targets};
 use super::system_tests::{SKIN, at, block, character, clip, floor, sim, tick};
 use super::tests::humanoid;
 use super::*;
-use crate::dialogue::Conversation;
+use crate::dialogue::{Conversation, ConversationUi, Shown};
 use crate::physics::Player;
 use crate::stream::register_components;
 
@@ -309,6 +309,29 @@ fn conversation_participants_look_at_each_other_and_code_takes_precedence() {
     assert_eq!(current(&world, speaker), Some(LookTarget::Entity(player)));
     assert_eq!(current(&world, player), Some(LookTarget::Entity(owner)));
     assert_eq!(current(&world, other), None);
+
+    // While a line by the second NPC shows, the player looks at that speaker, and back at the
+    // owner once nothing is shown.
+    let line = |by| Shown::Line {
+        label: "smith".into(),
+        by,
+        text: "Mind the forge.".into(),
+        tag: None,
+    };
+    world.insert_resource(ConversationUi::default());
+    world.resource_mut::<ConversationUi>().shown = line(Some(8));
+    step(&mut world);
+    assert_eq!(current(&world, player), Some(LookTarget::Entity(speaker)));
+    assert_eq!(current(&world, owner), Some(LookTarget::Entity(player)));
+    // A line by someone who isn't in the conversation leaves the player facing the owner.
+    world.resource_mut::<ConversationUi>().shown = line(Some(9));
+    step(&mut world);
+    assert_eq!(current(&world, player), Some(LookTarget::Entity(owner)));
+    world.resource_mut::<ConversationUi>().shown = line(Some(8));
+    step(&mut world);
+    world.resource_mut::<ConversationUi>().shown = Shown::Nothing;
+    step(&mut world);
+    assert_eq!(current(&world, player), Some(LookTarget::Entity(owner)));
 
     // A target game code sets takes precedence, and survives the conversation's end.
     let point = LookTarget::Point(Vec3::new(1.0, 2.0, 3.0));

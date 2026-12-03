@@ -27,6 +27,9 @@ const COOK_VERSION: u32 = 1;
 const VALID: u8 = 0;
 /// A cooked clip's first byte: the animation was invalid, and its error follows.
 const INVALID: u8 = 1;
+/// The longest an animation may be, in seconds; a longer one is invalid, so a bad keyframe
+/// time can't make the cook resample millions of keys.
+const MAX_LENGTH: f32 = 600.0;
 /// Two samples of a track closer than this are the same, so a track whose samples all are
 /// is stored once.
 const SAME: f32 = 1.0e-6;
@@ -278,6 +281,11 @@ fn import(g: &Gltf<'_>, animation: &Value) -> Result<(f32, Vec<Track>), String> 
         .flatten()
         .filter_map(|c| c.times.last().copied())
         .fold(0.0f32, f32::max);
+    if length > MAX_LENGTH {
+        return Err(format!(
+            "it is {length} s long, longer than the {MAX_LENGTH} s an animation may be"
+        ));
+    }
     let count = if length > 0.0 {
         (length * SAMPLE_RATE).ceil() as usize + 1
     } else {

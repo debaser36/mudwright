@@ -505,6 +505,110 @@ fn a_spawned_mesh_sharing_no_bones_with_its_clip_set_holds_its_bind_pose_with_on
     );
 }
 
+/// Whether the test's game system requests `attack`.
+struct Attacking(bool);
+
+/// The humanoid's clip set with `walk` at 1.4 m/s, and `attack` and `wave` looping.
+fn fighting_set() -> ClipSet {
+    let still = |name: &str| clip(name, 1.0, &["pelvis"], |_, _| (Quat::IDENTITY, None));
+    let mut walk = CueClip::looping(still("walk"));
+    walk.speed = Some(1.4);
+    humanoid_set(0.0)
+        .with("walk", walk)
+        .with("attack", CueClip::looping(still("attack")))
+        .with("wave", CueClip::looping(still("wave")))
+}
+
+/// Requests `cue` at `priority` on the base layer of every player.
+fn request_players(world: &World, cue: &str, priority: Priority) {
+    let players: Vec<Entity> = world.query::<(Entity, &Player)>().map(|(e, _)| e).collect();
+    for e in players {
+        request(world, e, Request::cue(cue, priority));
+    }
+}
+
+/// The cues and weights the player's base layer plays.
+fn playing(world: &World, p: Entity) -> Vec<(Arc<str>, f32)> {
+    world
+        .get::<Animator>(p)
+        .unwrap()
+        .requested(Layer::Base)
+        .to_vec()
+}
+
+// req: ENG-ANIM-028
+#[test]
+fn a_system_s_attack_beats_walking_whichever_runs_first_and_the_later_system_wins_a_tie() {
+    let cue = |name: &str| vec![(Arc::from(name), 1.0)];
+    for attack_first in [true, false] {
+        let (mut world, mut schedule) = sim(floor, fighting_set(), |world, b| {
+            world.insert_resource(Attacking(false));
+            let attack = b.add(Phase::Tick, "game_attack", |world, _| {
+                if world.resource::<Attacking>().0 {
+                    request_players(world, "attack", Priority::HIGH);
+                }
+            });
+            if attack_first {
+                attack.before(LOCOMOTION);
+            } else {
+                attack.after(LOCOMOTION).before(PLAYBACK);
+            }
+        });
+        let skeleton = humanoid("humanoid.glb", 1.6);
+        let p = character(&mut world, "humanoid", skeleton, Vec3::new(0.0, SKIN, 0.0));
+        world.insert(
+            p,
+            MovementIntent {
+                velocity: Vec3::new(0.0, 0.0, -1.4),
+                ..MovementIntent::default()
+            },
+        );
+        for _ in 0..30 {
+            tick(&mut world, &mut schedule);
+        }
+        assert_eq!(playing(&world, p), cue("walk"), "first {attack_first}");
+        world.resource_mut::<Attacking>().0 = true;
+        for t in 0..60 {
+            tick(&mut world, &mut schedule);
+            assert_eq!(
+                playing(&world, p),
+                cue("attack"),
+                "first {attack_first}, tick {t}"
+            );
+        }
+        world.resource_mut::<Attacking>().0 = false;
+        tick(&mut world, &mut schedule);
+        assert_eq!(playing(&world, p), cue("walk"), "first {attack_first}");
+    }
+    // Two systems request at one priority: the later in the tick order wins, whichever was
+    // registered first.
+    for wave_later in [true, false] {
+        let (mut world, mut schedule) = sim(floor, fighting_set(), |_, b| {
+            b.add(Phase::Tick, "game_wave", |world, _| {
+                request_players(world, "wave", Priority::MEDIUM);
+            })
+            .before(PLAYBACK);
+            let attack = b
+                .add(Phase::Tick, "game_attack", |world, _| {
+                    request_players(world, "attack", Priority::MEDIUM);
+                })
+                .before(PLAYBACK);
+            if wave_later {
+                attack.before("game_wave");
+            } else {
+                attack.after("game_wave");
+            }
+        });
+        let skeleton = humanoid("humanoid.glb", 1.6);
+        let p = character(&mut world, "humanoid", skeleton, Vec3::new(0.0, SKIN, 0.0));
+        for _ in 0..3 {
+            tick(&mut world, &mut schedule);
+            let later = if wave_later { "wave" } else { "attack" };
+            assert_eq!(playing(&world, p), cue(later));
+        }
+    }
+}
+
 #[test]
 fn a_root_motion_turn_turns_the_character_and_not_its_pose() {
     let turn = clip("turn", 1.0, &["pelvis"], |_, u| {

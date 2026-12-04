@@ -8,15 +8,15 @@ use mudwright_core::math::{Quat, Vec3};
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Entity, Transform, World};
 use mudwright_physics::{
-    GRAVITY, Hit, Layer as BodyLayer, LayerMask, Owner, Pose, QueryFilter, QueryShape,
+    GRAVITY, Layer as BodyLayer, LayerMask, Owner, Pose, QueryFilter, QueryShape,
 };
 
 use super::area::{Area, area_hits};
 use super::attack::{
-    Attacking, HitEvent, HitTarget, body_of, body_part, capsule_center, horizontal,
+    Attacking, Body, HitEvent, HitTarget, body_of, body_part, capsule_center, horizontal,
 };
 use super::defs::{AttackDef, ProjectileDef};
-use super::{Combat, swept};
+use super::{Combat, reduced, swept};
 use crate::animation::{Animation, socket_transform};
 use crate::define::ITEM_KIND;
 use crate::entity_logic::with_streaming;
@@ -166,12 +166,25 @@ pub(super) fn fly(world: &mut World, tick: f32, sent: &mut Vec<HitEvent>) {
     }
 }
 
-/// What a projectile's cast hit: the hit, and for an entity its persistent ID and handle.
-type Struck = (Hit, Option<(u64, Entity)>);
+/// What a projectile's cast hit.
+enum Struck {
+    /// An entity, by persistent ID and handle, with its body.
+    Entity { id: u64, e: Entity, body: Body },
+    /// A world target.
+    World(HitTarget),
+}
 
-/// The first thing the segment from `from` to `to` touches: a character, a loose object, or
-/// the world layer, never the attacker, an inert character, or an entity without a persistent
-/// ID. A radius of 0 casts a ray, any other a sphere.
+/// Where a projectile's cast first touched something: the contact point, the surface normal
+/// there, and what it hit.
+struct Impact {
+    point: Vec3,
+    normal: Vec3,
+    struck: Struck,
+}
+
+/// The first thing the segment from `from` to `to` touches: a character, reduced NPCs
+/// included, a loose object, or the world layer, never the attacker, an inert character, or an
+/// entity without a persistent ID. A radius of 0 casts a ray, any other a sphere.
 fn cast(
     world: &World,
     physics: &Physics,
@@ -179,7 +192,7 @@ fn cast(
     radius: f32,
     from: Vec3,
     to: Vec3,
-) -> Option<Struck> {
+) -> Option<Impact> {
     let d = to - from;
     let length = d.length();
     if length <= f32::EPSILON {
@@ -192,6 +205,7 @@ fn cast(
         BodyLayer::WORLD,
     ]);
     let mut exclude = vec![p.attacker.to_bits()];
+    let mut first: Option<(f32, Impact)> = None;
     for _ in 0..MAX_SKIPS {
         let filter = QueryFilter {
             layers,
@@ -204,17 +218,57 @@ fn cast(
                 .cast_shape(shape, Pose::at(from), direction, length, filter)
         } else {
             physics.world.cast_ray(from, direction, length, filter)
-        }?;
-        let Owner::Entity(bits) = hit.owner else {
-            return Some((hit, None));
         };
-        let target = Entity::from_bits(bits);
-        match world.get::<Persistent>(target).map(|p| p.0) {
-            Some(tid) if !world.has::<Inert>(target) => return Some((hit, Some((tid, target)))),
-            _ => exclude.push(bits),
-        }
+        let Some(hit) = hit else {
+            break;
+        };
+        let struck = match hit.owner {
+            Owner::Entity(bits) => {
+                let target = Entity::from_bits(bits);
+                let id = world.get::<Persistent>(target).map(|p| p.0);
+                match (id, body_of(physics, hit.body)) {
+                    (Some(id), Some(body)) if !world.has::<Inert>(target) => Struck::Entity {
+                        id,
+                        e: target,
+                        body,
+                    },
+                    _ => {
+                        exclude.push(bits);
+                        continue;
+                    }
+                }
+            }
+            _ => match swept::world_target(&hit.owner) {
+                Some((_, target)) => Struck::World(target),
+                None => break,
+            },
+        };
+        let impact = Impact {
+            point: hit.point,
+            normal: hit.normal,
+            struck,
+        };
+        first = Some((hit.distance, impact));
+        break;
     }
-    None
+    let near = reduced::first_on_segment(world, (from, direction, length), radius, p.attacker);
+    let near = near.map(|(proxy, c)| {
+        let struck = Struck::Entity {
+            id: proxy.id,
+            e: proxy.e,
+            body: proxy.body(),
+        };
+        let impact = Impact {
+            point: c.point,
+            normal: c.normal,
+            struck,
+        };
+        (c.distance, impact)
+    });
+    match (first, near) {
+        (Some(a), Some(b)) if b.0 < a.0 => Some(b.1),
+        (a, b) => a.or(b).map(|(_, impact)| impact),
+    }
 }
 
 /// One projectile's tick: gravity times its gravity scale is added to its velocity, the
@@ -240,7 +294,7 @@ fn step(world: &mut World, e: Entity, tick: f32, sent: &mut Vec<HitEvent>) {
     let from = t.translation;
     let to = from + p.velocity * tick;
     let struck = world.try_resource::<Physics>().and_then(|physics| {
-        let (hit, entity) = cast(world, &physics, &p, def.radius, from, to)?;
+        let hit = cast(world, &physics, &p, def.radius, from, to)?;
         let direction = p.velocity.try_normalize().unwrap_or(Vec3::NEG_Z);
         let event = HitEvent {
             attacker: p.attacker_id,
@@ -253,24 +307,25 @@ fn step(world: &mut World, e: Entity, tick: f32, sent: &mut Vec<HitEvent>) {
             body_part: None,
             area_distance: None,
         };
-        let event = match entity {
-            Some((tid, target)) => {
-                let body = body_of(&physics, hit.body)?;
+        let (event, carrier, skip) = match &hit.struck {
+            Struck::Entity { id, e, body } => (
                 HitEvent {
-                    target: HitTarget::Entity(tid),
-                    body_part: Some(body_part(world, target, tid, &body, hit.point)),
+                    target: HitTarget::Entity(*id),
+                    body_part: Some(body_part(world, *e, *id, body, hit.point)),
                     ..event
-                }
-            }
-            None => HitEvent {
-                target: swept::world_target(&hit.owner)?.1,
-                ..event
-            },
+                },
+                body.is_character().then_some(*id),
+                vec![*id],
+            ),
+            Struck::World(target) => (
+                HitEvent {
+                    target: target.clone(),
+                    ..event
+                },
+                None,
+                Vec::new(),
+            ),
         };
-        let carrier = entity
-            .filter(|_| body_of(&physics, hit.body).is_some_and(|b| b.is_character()))
-            .map(|(tid, _)| tid);
-        let skip: Vec<u64> = entity.map(|(tid, _)| tid).into_iter().collect();
         let areas = def.impact_area.map_or_else(Vec::new, |radius| {
             let area = Area {
                 center: hit.point + hit.normal * def.radius,
@@ -340,4 +395,4 @@ fn leave(world: &mut World, item: &str, carrier: Option<u64>, place: Vec3, direc
 
 #[cfg(test)]
 #[path = "projectile_tests.rs"]
-mod tests;
+pub(super) mod tests;

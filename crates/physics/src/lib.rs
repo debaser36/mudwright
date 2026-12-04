@@ -37,7 +37,7 @@ pub use nav::{
     TileCoord, TileInput,
 };
 pub use platform::{BlockedMode, Crushed};
-pub use shape::{HeightField, Pose, QueryShape, Shape, ShapeError};
+pub use shape::{Contact, HeightField, Pose, QueryShape, Shape, ShapeError};
 pub use terrain::{EXPAND_SAMPLES, HeightBlock, HeightMatrix, TerrainField};
 pub use water::{FLOAT_HEIGHT, SWIM_DEPTH, WATER_DENSITY, WaterDesc};
 pub use world::{

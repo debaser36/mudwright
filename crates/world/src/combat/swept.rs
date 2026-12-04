@@ -14,6 +14,7 @@ use super::attack::{
     overlap_hits, send_found, target_of,
 };
 use super::defs::{AttackDef, Volume};
+use super::reduced;
 use crate::animation::{Animation, socket_transform};
 use crate::physics::Physics;
 use crate::stream::Streaming;
@@ -55,7 +56,7 @@ fn placed(at: &Transform, shape: &Volume) -> Pose {
 }
 
 /// How far a shape's farthest point lies from its center.
-fn extent(shape: QueryShape) -> f32 {
+pub(super) fn extent(shape: QueryShape) -> f32 {
     match shape {
         QueryShape::Sphere { radius } => radius,
         QueryShape::Capsule {
@@ -105,7 +106,7 @@ pub(super) fn world_target(owner: &Owner) -> Option<(String, HitTarget)> {
 /// One tick of a swept attack: keeps its weapon socket's pose in every tick of the attack, and
 /// in every tick of its window casts its hit shape from the last tick's pose to this tick's.
 /// The cast hits each character and loose object it passes through before it moves into the
-/// world layer, ignoring any world overlap it starts in; moving into the world layer sends one
+/// world layer, reduced NPCs included, ignoring any world overlap it starts in; moving into the world layer sends one
 /// world hit and closes the window, as the blade has stopped. In the window's first tick,
 /// without a last pose, the shape is only overlap-tested against characters and loose objects.
 pub(super) fn swept_hits(
@@ -205,6 +206,17 @@ pub(super) fn swept_hits(
             .unwrap_or(Vec3::NEG_Z);
         let part = body_part(world, target, tid, &body, h.hit.point);
         found.push((tid, h.hit.point, direction, part));
+    }
+    for (at, p, c) in reduced::swept(world, shape.shape, &path, e) {
+        if at > until || a.hit.contains(&p.id) || found.iter().any(|f| f.0 == p.id) {
+            continue;
+        }
+        let body = p.body();
+        let direction = moved(c.local)
+            .or_else(|| horizontal(body.center - from))
+            .unwrap_or(Vec3::NEG_Z);
+        let part = body_part(world, p.e, p.id, &body, c.point);
+        found.push((p.id, c.point, direction, part));
     }
     send_found(id, def, a, found, sent);
     if wall.is_some() {

@@ -10,6 +10,7 @@ use mudwright_ecs::{Context, Entity, Transform, World};
 use mudwright_physics::{BodyId, Layer as BodyLayer, LayerMask, Owner, Pose, QueryFilter};
 
 use super::defs::{AttackDef, HitMode, band_of};
+use super::reduced::{self, Struck};
 use super::{COMBAT_REASON, Combat, CombatSettings, area, projectile, swept};
 use crate::animation::{Animation, Animator, ClipEventSent, CueFinished, Layer, Priority, Request};
 use crate::npc::{Engaged, FullySimulated, Inert, Npc, disengage, engage};
@@ -282,13 +283,14 @@ fn end_attack(world: &mut World, attacker: Entity) {
 }
 
 /// Gives an NPC combat's engagement reason while it makes a swept attack, whoever started
-/// it, or its combat state engages it, and takes the reason away once neither holds (ENG-CMB,
-/// Engagement).
+/// it, its combat state engages it, or it was struck on the reduced update, and takes the
+/// reason away once none holds (ENG-CMB, Engagement).
 pub(super) fn sync_engagement(world: &mut World, e: Entity) {
     if !world.has::<Npc>(e) || world.has::<Inert>(e) {
         return;
     }
     let holds = world.get::<Attacking>(e).is_some_and(|a| a.swept)
+        || world.has::<Struck>(e)
         || world
             .get::<super::Combatant>(e)
             .is_some_and(|c| c.engages());
@@ -344,12 +346,15 @@ pub(super) fn attack_cues(world: &mut World) {
 
 /// Moves the projectiles in flight, then steps every attack in progress after physics and the
 /// pose system: ends those that ended, opens and closes hit windows and releases projectiles
-/// by the tick's clip events, and runs their hit tests. It sends the hit events of melee
-/// attacks in attacker persistent ID order, then those of projectiles in release order; a
-/// projectile released in this tick first moves in the next.
+/// by the tick's clip events, and runs their hit tests, which test the reduced NPCs too. It
+/// sends the hit events of melee attacks in attacker persistent ID order, then those of
+/// projectiles in release order; a projectile released in this tick first moves in the next.
+/// A hit on a reduced NPC engages it.
 pub(super) fn hits(world: &mut World, cx: &mut Context<'_>) {
     let clips: Vec<ClipEventSent> = cx.read_events(world).iter().cloned().collect();
     let finished: Vec<CueFinished> = cx.read_events(world).iter().cloned().collect();
+    reduced::count_down(world);
+    reduced::sync(world);
     let mut flown = Vec::new();
     let tick = tick_length(world);
     projectile::fly(world, tick, &mut flown);
@@ -362,7 +367,9 @@ pub(super) fn hits(world: &mut World, cx: &mut Context<'_>) {
     for (id, e) in attackers {
         step(world, e, id, &clips, &finished, &mut sent);
     }
-    for event in sent.into_iter().chain(flown) {
+    sent.extend(flown);
+    reduced::strike(world, &sent);
+    for event in sent {
         world.send_event(event);
     }
 }
@@ -495,6 +502,14 @@ pub(super) struct Body {
 }
 
 impl Body {
+    /// A character's capsule, with its lowest point at `feet`.
+    pub(super) fn capsule(feet: Vec3, height: f32) -> Self {
+        Self {
+            center: feet + Vec3::Y * (height * 0.5),
+            capsule: Some((feet, height)),
+        }
+    }
+
     /// Whether it is a character's capsule.
     pub(super) fn is_character(&self) -> bool {
         self.capsule.is_some()
@@ -504,10 +519,7 @@ impl Body {
 pub(super) fn body_of(physics: &Physics, body: BodyId) -> Option<Body> {
     let at = physics.world.pose(body)?.position;
     Some(match physics.world.capsule_size(body) {
-        Some((_, height)) => Body {
-            center: at + Vec3::Y * (height * 0.5),
-            capsule: Some((at, height)),
-        },
+        Some((_, height)) => Body::capsule(at, height),
         None => Body {
             center: at,
             capsule: None,
@@ -658,9 +670,9 @@ fn volume_hits(
 }
 
 /// The characters and loose objects other than the attacker that `shape` placed at `pose`
-/// overlaps, each hit as by an attack volume centered there: at its point nearest the center,
-/// in the direction from the attacker's capsule center to its center, and, with `walls`, only
-/// with that line clear of the world layer.
+/// overlaps, reduced NPCs included, each hit as by an attack volume centered there: at its
+/// point nearest the center, in the direction from the attacker's capsule center to its
+/// center, and, with `walls`, only with that line clear of the world layer.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn overlap_hits(
     world: &World,
@@ -680,20 +692,30 @@ pub(super) fn overlap_hits(
         exclude: &exclude,
     };
     let mut found: Vec<Found> = Vec::new();
-    for (b, owner) in physics.world.overlap(shape, pose, filter) {
-        let Some((tid, target, body)) = target_of(world, physics, (b, &owner), &a.hit, &found)
-        else {
-            continue;
-        };
+    let add = |found: &mut Vec<Found>, (tid, target, body): (u64, Entity, Body), point| {
         if walls && blocked(physics, from, body.center) {
-            continue;
+            return;
         }
-        let Some(point) = physics.world.nearest_point(b, pose.position) else {
-            continue;
-        };
         let direction = horizontal(body.center - from).unwrap_or(forward);
         let part = body_part(world, target, tid, &body, point);
         found.push((tid, point, direction, part));
+    };
+    for (b, owner) in physics.world.overlap(shape, pose, filter) {
+        let Some(target) = target_of(world, physics, (b, &owner), &a.hit, &found) else {
+            continue;
+        };
+        if let Some(point) = physics.world.nearest_point(b, pose.position) {
+            add(&mut found, target, point);
+        }
+    }
+    for p in reduced::overlapping(world, shape, pose, Some(e)) {
+        if !a.hit.contains(&p.id) && !found.iter().any(|f| f.0 == p.id) {
+            add(
+                &mut found,
+                (p.id, p.e, p.body()),
+                p.nearest_point(pose.position),
+            );
+        }
     }
     found
 }

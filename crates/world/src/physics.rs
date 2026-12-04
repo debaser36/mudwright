@@ -309,7 +309,11 @@ fn solid_characters(world: &World) -> BTreeMap<Entity, (u64, Transform)> {
 /// The settings of the character with persistent ID `id`: the `defaults`, with its routine's
 /// pace as the walking speed (ENG-SIM, Daily routines), and what its character entry's
 /// `movement` table sets in their place (ENG-PHYS, Character movement).
-fn character_settings(world: &World, id: u64, defaults: CharacterSettings) -> CharacterSettings {
+pub(crate) fn character_settings(
+    world: &World,
+    id: u64,
+    defaults: CharacterSettings,
+) -> CharacterSettings {
     let Some(s) = world.try_resource::<Streaming>() else {
         return defaults;
     };

@@ -83,7 +83,7 @@ impl Rng {
 
 impl Arena {
     /// Gives `e` the bow skeleton.
-    fn bowman(&mut self, e: Entity) {
+    pub(crate) fn bowman(&mut self, e: Entity) {
         self.s.f.world.insert(e, AnimatedSkeleton(skeleton()));
     }
 
@@ -93,7 +93,7 @@ impl Arena {
         t.translation + t.rotation * BOW
     }
 
-    fn aim(&mut self, e: Entity, attack: &str, aim: Vec3) {
+    pub(crate) fn aim(&mut self, e: Entity, attack: &str, aim: Vec3) {
         lend(&mut self.s.f.world, &mut self.s.f.streaming, |w| {
             start_attack(w, e, attack, Some(aim))
         })
@@ -111,7 +111,7 @@ impl Arena {
     }
 
     /// Launches a projectile of `entry` from the player, released by `shoot`.
-    fn launch(&mut self, entry: &str, from: Vec3, velocity: Vec3) {
+    pub(crate) fn launch(&mut self, entry: &str, from: Vec3, velocity: Vec3) {
         let def = self
             .s
             .f
@@ -142,7 +142,7 @@ impl Arena {
             .sum()
     }
 
-    fn give(&mut self, carrier: u64, item: &str, count: i64) {
+    pub(crate) fn give(&mut self, carrier: u64, item: &str, count: i64) {
         let mut next = 700;
         let mut ids = || {
             next += 1;
@@ -156,7 +156,7 @@ impl Arena {
     }
 
     /// Runs `e`'s attack in progress to its end.
-    fn finish(&mut self, e: Entity) {
+    pub(crate) fn finish(&mut self, e: Entity) {
         for _ in 0..30 {
             if self.window(e).is_none() {
                 return;

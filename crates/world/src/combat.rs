@@ -1,8 +1,9 @@
 //! Combat (ENG-CMB): the engine's combat mechanisms, with the rules left to each game. This
 //! part holds the combat content and attacks: starting them, their cues and hit windows, what
 //! volume and swept attacks hit, projectiles, and area hits; hostility, perception, and
-//! opponent tracking; combat behavior with its attack slots; weapon choice; knockback; and the
-//! player-attack system.
+//! opponent tracking; combat behavior with its attack slots; weapon choice; knockback; the
+//! player-attack system; and the grid of reduced NPCs that hit tests test, with the engagement
+//! a hit on one gives it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ mod logic;
 mod perception;
 mod player;
 mod projectile;
+mod reduced;
 mod slots;
 mod swept;
 mod tracking;
@@ -43,6 +45,7 @@ pub use perception::{
 };
 pub use player::{AIM_DISTANCE, AimCamera, AttackActions, PLAYER_ATTACK, register_player_attack};
 pub use projectile::Projectile;
+pub use reduced::{GRID_CELL, STRUCK_TIME};
 pub use slots::{AttackSlots, acquire_slot, release_slot, slot_holders};
 pub use tracking::{
     CombatState, Combatant, KnownOpponent, add_opponent, calm, combat_state, known_opponents,
@@ -128,6 +131,7 @@ pub(crate) fn register_combat_components(world: &mut World) {
     world.register_transient::<Perceived>("perceived");
     world.register_transient::<Fight>("fight");
     world.register_transient::<Knockback>("knockback");
+    world.register_transient::<reduced::Struck>("struck");
     world.register_event::<HitEvent>("hit");
     world.register_event::<NoiseEvent>("noise");
 }
@@ -144,6 +148,7 @@ pub fn register_combat(
     world.insert_resource(settings);
     world.insert_resource(Combat::default());
     world.insert_resource(AttackSlots::default());
+    world.insert_resource(reduced::ReducedGrid::default());
     schedule
         .add(Phase::Tick, WEAPON_CHOICE, |world, _| {
             weapons::choose_weapons(world)

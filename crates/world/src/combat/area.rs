@@ -7,8 +7,9 @@ use mudwright_core::math::Vec3;
 use mudwright_ecs::{Entity, Transform, World};
 use mudwright_physics::{Layer as BodyLayer, LayerMask, Pose, QueryFilter, QueryShape};
 
-use super::attack::{Attacking, HitEvent, HitTarget, body_part, target_of};
+use super::attack::{Attacking, Body, HitEvent, HitTarget, body_part, target_of};
 use super::defs::AttackDef;
+use super::reduced;
 use crate::physics::Physics;
 
 /// How far along the line from an area's center to a target the world-layer test starts, so
@@ -52,10 +53,10 @@ fn blocked(physics: &Physics, center: Vec3, to: Vec3) -> bool {
         .is_some()
 }
 
-/// The hit events of an area hit, by target persistent ID: one per character and loose object
-/// whose body overlaps the sphere and whose center has a line from the sphere's center clear of
-/// the world layer, each copied from `like`, which names the attacker, attack, projectile, and
-/// weapon.
+/// The hit events of an area hit, by target persistent ID: one per character and loose object,
+/// reduced NPCs included, whose body overlaps the sphere and whose center has a line from the
+/// sphere's center clear of the world layer, each copied from `like`, which names the attacker,
+/// attack, projectile, and weapon.
 pub(super) fn area_hits(
     world: &World,
     physics: &Physics,
@@ -70,18 +71,27 @@ pub(super) fn area_hits(
     let shape = QueryShape::Sphere {
         radius: area.radius,
     };
-    let mut found: Vec<(u64, HitEvent)> = Vec::new();
+    let mut targets: Vec<(u64, Entity, Body, Vec3)> = Vec::new();
     for (b, owner) in physics.world.overlap(shape, Pose::at(area.center), filter) {
         let Some((tid, target, body)) = target_of(world, physics, (b, &owner), area.skip, &[])
         else {
             continue;
         };
+        if let Some(point) = physics.world.nearest_point(b, area.center) {
+            targets.push((tid, target, body, point));
+        }
+    }
+    let except = (!area.hits_attacker).then_some(area.attacker);
+    for p in reduced::overlapping(world, shape, Pose::at(area.center), except) {
+        if !area.skip.contains(&p.id) {
+            targets.push((p.id, p.e, p.body(), p.nearest_point(area.center)));
+        }
+    }
+    let mut found: Vec<(u64, HitEvent)> = Vec::new();
+    for (tid, target, body, point) in targets {
         if found.iter().any(|f| f.0 == tid) || blocked(physics, area.center, body.center) {
             continue;
         }
-        let Some(point) = physics.world.nearest_point(b, area.center) else {
-            continue;
-        };
         let direction = (point - area.center)
             .try_normalize()
             .or_else(|| (body.center - area.center).try_normalize())

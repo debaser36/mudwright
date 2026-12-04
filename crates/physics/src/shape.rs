@@ -223,6 +223,94 @@ impl QueryShape {
             QueryShape::Box { half_extents: h } => rp::SharedShape::cuboid(h.x, h.y, h.z),
         }
     }
+
+    /// Whether this shape placed at `pose` overlaps `other` placed at `at`. Like the tests
+    /// below, it needs no physics world, for shapes that aren't bodies in one.
+    pub fn overlaps(self, pose: Pose, other: QueryShape, at: Pose) -> bool {
+        parry3d::query::intersection_test(
+            &to_pose(pose),
+            &*self.to_rapier().0,
+            &to_pose(at),
+            &*other.to_rapier().0,
+        )
+        .is_ok_and(|i| i.intersecting)
+    }
+
+    /// The first contact of this shape, placed at `pose` and moved along the unit vector
+    /// `direction` for at most `max_distance`, with `other` placed at `at`. A shape that starts
+    /// overlapping it touches at distance 0.
+    pub fn cast_onto(
+        self,
+        pose: Pose,
+        direction: Vec3,
+        max_distance: f32,
+        other: QueryShape,
+        at: Pose,
+    ) -> Option<Contact> {
+        let options = parry3d::query::ShapeCastOptions {
+            max_time_of_impact: max_distance,
+            stop_at_penetration: true,
+            ..Default::default()
+        };
+        let target = to_pose(at);
+        let hit = parry3d::query::cast_shapes(
+            &to_pose(pose),
+            vector(direction),
+            &*self.to_rapier().0,
+            &target,
+            vector(Vec3::ZERO),
+            &*other.to_rapier().0,
+            options,
+        )
+        .ok()??;
+        Some(Contact {
+            distance: hit.time_of_impact.clamp(0.0, max_distance),
+            point: vec3(target * hit.witness2),
+            normal: vec3(target.rotation * hit.normal2),
+            local: vec3(hit.witness1),
+        })
+    }
+
+    /// Where a ray from `origin` along the unit vector `direction` first touches this shape
+    /// placed at `pose`, within `max_distance`: how far along the ray, and the surface normal
+    /// there. A ray that starts inside it touches at distance 0.
+    pub fn ray_hit(
+        self,
+        pose: Pose,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+    ) -> Option<(f32, Vec3)> {
+        let ray = rp::Ray::new(vector(origin), vector(direction));
+        let hit =
+            self.to_rapier()
+                .0
+                .cast_ray_and_get_normal(&to_pose(pose), &ray, max_distance, true)?;
+        Some((hit.time_of_impact, vec3(hit.normal)))
+    }
+
+    /// The point of this shape placed at `pose` nearest `point`: `point` itself if it lies
+    /// inside.
+    pub fn nearest_point(self, pose: Pose, point: Vec3) -> Vec3 {
+        let p = self
+            .to_rapier()
+            .0
+            .project_point(&to_pose(pose), vector(point), true);
+        vec3(p.point)
+    }
+}
+
+/// Where a cast shape first touched another ([`QueryShape::cast_onto`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Contact {
+    /// How far the cast shape travelled to the contact, in meters.
+    pub distance: f32,
+    /// The contact point on the shape it touched, in region space.
+    pub point: Vec3,
+    /// That shape's surface normal at the point, pointing out of it.
+    pub normal: Vec3,
+    /// The contact point in the cast shape's own space.
+    pub local: Vec3,
 }
 
 pub(crate) fn vector(v: Vec3) -> rp::Vector {
@@ -249,5 +337,79 @@ pub(crate) fn from_pose(p: &rp::Pose) -> Pose {
     Pose {
         position: vec3(p.translation),
         rotation: quat(p.rotation),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A standing capsule 1.8 m tall with a 0.3 m radius, its lowest point at the origin.
+    fn person() -> (QueryShape, Pose) {
+        let shape = QueryShape::Capsule {
+            half_height: 0.6,
+            radius: 0.3,
+        };
+        (shape, Pose::at(Vec3::Y * 0.9))
+    }
+
+    #[test]
+    fn shapes_overlap_only_where_they_touch() {
+        let (capsule, at) = person();
+        let ball = QueryShape::Sphere { radius: 0.2 };
+        assert!(ball.overlaps(Pose::at(Vec3::new(0.45, 1.0, 0.0)), capsule, at));
+        assert!(!ball.overlaps(Pose::at(Vec3::new(0.55, 1.0, 0.0)), capsule, at));
+        let slab = QueryShape::Box {
+            half_extents: Vec3::new(0.1, 0.1, 1.0),
+        };
+        let turned = Pose {
+            position: Vec3::new(0.0, 2.0, 0.0),
+            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        };
+        assert!(slab.overlaps(turned, capsule, at));
+        assert!(!slab.overlaps(Pose::at(Vec3::new(0.0, 2.2, 0.0)), capsule, at));
+    }
+
+    #[test]
+    fn a_cast_finds_the_first_contact_on_the_other_shape() {
+        let (capsule, at) = person();
+        let ball = QueryShape::Sphere { radius: 0.1 };
+        let from = Pose::at(Vec3::new(-5.0, 1.0, 0.0));
+        let c = ball.cast_onto(from, Vec3::X, 10.0, capsule, at).unwrap();
+        assert!((c.distance - 4.6).abs() < 1.0e-3, "{c:?}");
+        assert!(
+            c.point.distance(Vec3::new(-0.3, 1.0, 0.0)) < 1.0e-3,
+            "{c:?}"
+        );
+        assert!(c.normal.distance(Vec3::NEG_X) < 1.0e-3, "{c:?}");
+        assert!(c.local.distance(Vec3::X * 0.1) < 1.0e-3, "{c:?}");
+        assert!(ball.cast_onto(from, Vec3::X, 4.5, capsule, at).is_none());
+        let inside = Pose::at(Vec3::Y);
+        let c = ball.cast_onto(inside, Vec3::X, 1.0, capsule, at).unwrap();
+        assert_eq!(c.distance, 0.0);
+    }
+
+    #[test]
+    fn a_ray_touches_the_surface_or_starts_inside() {
+        let (capsule, at) = person();
+        let origin = Vec3::new(0.0, 1.0, 5.0);
+        let (d, n) = capsule.ray_hit(at, origin, Vec3::NEG_Z, 10.0).unwrap();
+        assert!((d - 4.7).abs() < 1.0e-3);
+        assert!(n.distance(Vec3::Z) < 1.0e-3);
+        assert!(capsule.ray_hit(at, origin, Vec3::NEG_Z, 4.0).is_none());
+        let beside = Vec3::new(1.0, 1.0, 5.0);
+        assert!(capsule.ray_hit(at, beside, Vec3::NEG_Z, 10.0).is_none());
+        let (d, _) = capsule.ray_hit(at, Vec3::Y, Vec3::X, 1.0).unwrap();
+        assert_eq!(d, 0.0);
+    }
+
+    #[test]
+    fn the_nearest_point_lies_on_the_surface_or_is_the_point_inside() {
+        let (capsule, at) = person();
+        let p = capsule.nearest_point(at, Vec3::new(2.0, 1.0, 0.0));
+        assert!(p.distance(Vec3::new(0.3, 1.0, 0.0)) < 1.0e-4);
+        let top = capsule.nearest_point(at, Vec3::new(0.0, 5.0, 0.0));
+        assert!(top.distance(Vec3::new(0.0, 1.8, 0.0)) < 1.0e-4);
+        assert_eq!(capsule.nearest_point(at, Vec3::Y), Vec3::Y);
     }
 }

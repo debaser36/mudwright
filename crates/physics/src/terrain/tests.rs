@@ -516,3 +516,25 @@ fn the_matrix_and_the_field_report_the_ram_they_hold() {
     }
     assert_eq!(matrix.finish(&t).unwrap().bytes(), expected);
 }
+
+#[test]
+fn an_overlap_test_finds_the_terrain_with_every_query_shape() {
+    let w = world_with(&mound(0.0));
+    let all = QueryFilter::layers(LayerMask::ALL);
+    let shapes = [
+        crate::QueryShape::Sphere { radius: 0.1 },
+        crate::QueryShape::Capsule {
+            half_height: 0.4,
+            radius: 0.05,
+        },
+        crate::QueryShape::Box {
+            half_extents: Vec3::splat(0.1),
+        },
+    ];
+    for shape in shapes {
+        let at = |y: f32| w.overlap(shape, Pose::at(Vec3::new(1.0, y, 2.0)), all);
+        let owners: Vec<Owner> = at(0.0).into_iter().map(|(_, o)| o).collect();
+        assert_eq!(owners, [Owner::Terrain], "{shape:?}");
+        assert!(at(1.0).is_empty(), "{shape:?}");
+    }
+}

@@ -1,6 +1,6 @@
 //! Combat (ENG-CMB): the engine's combat mechanisms, with the rules left to each game. This
 //! part holds the combat content and attacks: starting them, their cues and hit windows, and
-//! what volume attacks hit.
+//! what volume and swept attacks hit.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use mudwright_ecs::{Phase, ScheduleBuilder, World};
 
 mod attack;
 mod defs;
+mod swept;
 
 pub use attack::{
     Attacking, Cooldown, Cooldowns, HitEvent, HitTarget, StartError, Window, cancel_attack,
@@ -28,6 +29,9 @@ pub const ATTACK_CUES: &str = "combat_attack_cues";
 /// The hit tests, after physics P6 and the pose and worn systems: hit windows open and close,
 /// attacks end, and hit events are sent.
 pub const HITS: &str = "combat_hits";
+
+/// The engagement reason combat adds (ENG-CMB, Engagement).
+pub const COMBAT_REASON: &str = "combat";
 
 /// Combat's settings, which the game gives at registration.
 #[derive(Clone, Debug)]

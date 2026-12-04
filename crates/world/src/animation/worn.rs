@@ -224,7 +224,7 @@ fn place(world: &mut World, placements: Vec<(Entity, Spot)>) {
 /// bind pose before it has one. Its clip set's socket of that name wins over its skeleton's.
 /// A socket that neither has sits at the skeleton's root, with one warning per skeleton and
 /// socket. `None` if the carrier has no skeleton.
-pub(super) fn socket_transform(
+pub(crate) fn socket_transform(
     world: &World,
     anim: &mut Animation,
     carrier: Entity,
@@ -306,7 +306,7 @@ impl Streaming {
     }
 
     /// The socket an item's slot names for it while wielded.
-    fn wielded_socket(&self, world: &World, id: u64) -> Option<String> {
+    pub(crate) fn wielded_socket(&self, world: &World, id: u64) -> Option<String> {
         let slot = self.equipped_slot(world, id)?;
         self.definitions().slot_sockets(&slot)?.wielded.clone()
     }

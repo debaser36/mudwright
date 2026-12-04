@@ -74,8 +74,8 @@ pub use vfx_def::{
     DEFAULT_DRAW_DISTANCE, EFFECTS_FIELD, Emitter, EntityEffect, Trail, VISUAL_EFFECT_KIND,
     VisualEffect, check_visual_effect, effects_field, entity_effects, visual_effect_kind,
 };
-pub(crate) use worn::WIELDED;
 pub use worn::{Attached, OnCarrier, SlotSockets, Wielded};
+pub(crate) use worn::{WIELDED, socket_transform};
 
 #[cfg(test)]
 mod activity_tests;

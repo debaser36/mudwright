@@ -133,6 +133,18 @@ pub struct Hit {
     pub terrain_layer: Option<u8>,
 }
 
+/// What a sweep along a path of poses hit ([`PhysicsWorld::sweep_shape`]).
+#[derive(Clone, PartialEq, Debug)]
+pub struct SweepHit {
+    /// The hit; its `distance` is how far the shape's center travelled along the path.
+    pub hit: Hit,
+    /// Where along the path: the index of the pose its leg starts from, plus the fraction of
+    /// that leg.
+    pub at: f32,
+    /// The contact point in the shape's own space.
+    pub local: Vec3,
+}
+
 /// The physics world of the active region.
 pub struct PhysicsWorld {
     pub(crate) rapier: rp::PhysicsWorld,
@@ -519,6 +531,61 @@ impl PhysicsWorld {
         )
     }
 
+    /// The first hit of `shape` moved along `path`, a list of at least two poses: each leg is
+    /// cast from one pose toward the next one's position, turned as the pose it starts from.
+    /// A path of many short legs follows a turning shape, such as a swung blade. Bodies in
+    /// `ignore` are never hit; a leg that starts overlapping another body hits it there.
+    pub fn sweep_shape(
+        &self,
+        shape: QueryShape,
+        path: &[Pose],
+        filter: QueryFilter<'_>,
+        ignore: &[BodyId],
+    ) -> Option<SweepHit> {
+        let predicate = |_: rp::ColliderHandle, c: &rp::Collider| {
+            self.sees(c, filter) && c.parent().is_none_or(|p| !ignore.contains(&body_id(p)))
+        };
+        let query = self.query(&predicate);
+        let cast = shape.to_rapier();
+        let mut travelled = 0.0;
+        for (i, leg) in path.windows(2).enumerate() {
+            let d = leg[1].position - leg[0].position;
+            let length = d.length();
+            let direction = if length > f32::EPSILON {
+                d / length
+            } else {
+                Vec3::Y
+            };
+            let options = parry3d::query::ShapeCastOptions {
+                max_time_of_impact: length,
+                stop_at_penetration: true,
+                ..Default::default()
+            };
+            if let Some((collider, hit)) =
+                query.cast_shape(&to_pose(leg[0]), vector(direction), &*cast.0, options)
+            {
+                let toi = hit.time_of_impact.clamp(0.0, length);
+                return Some(SweepHit {
+                    hit: self.hit(
+                        collider,
+                        vec3(hit.witness1),
+                        vec3(hit.normal1),
+                        travelled + toi,
+                    )?,
+                    at: i as f32
+                        + if length > f32::EPSILON {
+                            toi / length
+                        } else {
+                            0.0
+                        },
+                    local: vec3(hit.witness2),
+                });
+            }
+            travelled += length;
+        }
+        None
+    }
+
     /// Every body whose colliders overlap `shape` placed at `pose`, in body order.
     pub fn overlap(
         &self,
@@ -529,10 +596,23 @@ impl PhysicsWorld {
         let predicate = |_: rp::ColliderHandle, c: &rp::Collider| self.sees(c, filter);
         let query = self.query(&predicate);
         let shape = shape.to_rapier();
-        let parents = query
-            .intersect_shape(to_pose(pose), &*shape.0)
+        let at = to_pose(pose);
+        let mut parents: Vec<rp::RigidBodyHandle> = query
+            .intersect_shape(at, &*shape.0)
+            .filter_map(|(_, c)| c.parent())
+            .collect();
+        // Parry's intersection test takes no height field but against a ball, so the terrain
+        // is tested by its contact.
+        let fields = query
+            .intersect_aabb_conservative(shape.0.compute_aabb(&at))
+            .filter(|(_, c)| c.shape().as_heightfield().is_some())
+            .filter(|(_, c)| {
+                parry3d::query::contact(&at, &*shape.0, c.position(), c.shape(), 0.0)
+                    .is_ok_and(|hit| hit.is_some_and(|h| h.dist <= 0.0))
+            })
             .filter_map(|(_, c)| c.parent());
-        self.owned(parents)
+        parents.extend(fields);
+        self.owned(parents.into_iter())
     }
 
     /// The point of the colliders of body `id` nearest `point`: `point` itself if it lies

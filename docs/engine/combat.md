@@ -72,7 +72,7 @@ The attack's hit mode (ADR-0023) says what is tested in each tick of the window:
 | Hit mode | What is tested, every tick of the window |
 | --- | --- |
 | Attack volume | A box, capsule, or sphere placed relative to the attacker's transform, scaled by the weapon reach, by an overlap test. |
-| Swept weapon | The weapon's hit shape, cast from its socket's pose in the previous tick to its pose in this tick. In the window's first tick, when the attacker has no previous tick's pose, such as an attack started in that tick, the shape is only overlap-tested at its current pose. |
+| Swept weapon | The weapon's hit shape, cast from its socket's pose in the previous tick to its pose in this tick. In the window's first tick, when the attacker has no previous tick's pose, such as an attack started in that tick, the shape is only overlap-tested at its current pose, against characters and loose objects, and a hit there gets the point and direction of an attack volume centered on the shape. |
 
 A `projectile` attack has no window; it releases its projectile at its cue's `release` clip event (see Projectiles). A `none` attack has no window and hits only through its area hit.
 
@@ -272,7 +272,7 @@ Alerted doesn't engage, so a noise doesn't move an NPC up the selection.
 
 Combat runs only in simulation ticks and reads nothing that depends on the frame rate or the camera (ADR-0023), so it is part of the reproducible simulation (ENG-ARCH-002). Its systems process NPCs in order of persistent ID and projectiles in the order they were released, by a counter that combat keeps, and every random choice uses the simulation's random generator. Hit events of a tick are sent in a fixed order: melee attacks by attacker persistent ID, then projectiles by release counter; within one attack or projectile, direct hits on entities by target persistent ID, then world hits, then area hits by target persistent ID.
 
-A save holds, as persistent components on each NPC: its combat state; its known opponents, with their last known positions and the tick it last perceived each; its search point; the ticks left of its reaction time, search time, and weapon switch time; its attack cooldowns; and any attack in progress, with its window state and the entities and world targets it has already hit. A fight therefore continues after a load as it was, and a save in the middle of a swing doesn't let the swing hit the same target twice. On load, combat adds its engagement reason again wherever Engagement says it holds, since `Engaged` is transient.
+A save holds, as persistent components on each NPC: its combat state; its known opponents, with their last known positions and the tick it last perceived each; its search point; the ticks left of its reaction time, search time, and weapon switch time; its attack cooldowns; and any attack in progress, with its window state, its weapon socket's pose in the last tick, and the entities and world targets it has already hit. A fight therefore continues after a load as it was, and a save in the middle of a swing doesn't let the swing hit the same target twice. On load, combat adds its engagement reason again wherever Engagement says it holds, since `Engaged` is transient.
 
 Transient and rebuilt: attack slots, the chosen opponent, paths (ENG-PHYS, Determinism and saves), noise events, the reduced-NPC grid, and projectiles in flight, which a save drops (see Projectiles), so the release counter restarts after a load. Knockback in progress is transient too.
 

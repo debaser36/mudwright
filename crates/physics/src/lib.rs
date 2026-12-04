@@ -42,5 +42,5 @@ pub use terrain::{EXPAND_SAMPLES, HeightBlock, HeightMatrix, TerrainField};
 pub use water::{FLOAT_HEIGHT, SWIM_DEPTH, WATER_DENSITY, WaterDesc};
 pub use world::{
     BodyDesc, BodyId, BodyKind, BodyMarker, DEFAULT_MASS, DEFAULT_PUSH_LIMIT, GRAVITY, Hit, Owner,
-    PhysicsWorld, QueryFilter,
+    PhysicsWorld, QueryFilter, SweepHit,
 };

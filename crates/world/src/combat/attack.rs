@@ -1,17 +1,18 @@
 //! Attacks in progress (ENG-CMB, Attacks; Hit windows; Hit targets; Hits; Rust API): starting,
-//! cancelling, and reading them, requesting their cues, their hit windows, and volume hits.
+//! cancelling, and reading them, requesting their cues, their hit windows, volume hits, and
+//! the engagement a swept attack holds.
 
 use std::sync::Arc;
 
-use mudwright_core::math::Vec3;
+use mudwright_core::math::{Quat, Vec3};
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Context, Entity, Transform, World};
-use mudwright_physics::{Layer as BodyLayer, LayerMask, Owner, Pose, QueryFilter};
+use mudwright_physics::{BodyId, Layer as BodyLayer, LayerMask, Owner, Pose, QueryFilter};
 
 use super::defs::{AttackDef, HitMode, band_of};
-use super::{Combat, CombatSettings};
+use super::{COMBAT_REASON, Combat, CombatSettings, swept};
 use crate::animation::{Animation, Animator, ClipEventSent, CueFinished, Layer, Priority, Request};
-use crate::npc::{FullySimulated, Inert, Npc};
+use crate::npc::{Engaged, FullySimulated, Inert, Npc, disengage, engage};
 use crate::physics::{Physics, Player};
 use crate::stream::{Persistent, Streaming};
 
@@ -59,12 +60,21 @@ serial_struct! {
         pub hit: Vec<u64>,
         /// The world targets it has hit: `terrain`, or a scenery item as `<area>#<index>`.
         pub world_hit: Vec<String>,
+        /// Whether it is a swept attack, which engages its attacker (ENG-CMB, Engagement).
+        pub swept: bool,
+        /// Whether `socket_at` and `socket_turn` hold its weapon socket's pose in the last
+        /// tick, which a swept attack casts from.
+        pub posed: bool,
+        /// The weapon socket's position in the last tick, in region space.
+        pub socket_at: Vec3,
+        /// The weapon socket's rotation in the last tick.
+        pub socket_turn: Quat,
     }
 }
 
 const PENDING: u8 = 0;
-const OPEN: u8 = 1;
-const CLOSED: u8 = 2;
+pub(super) const OPEN: u8 = 1;
+pub(super) const CLOSED: u8 = 2;
 
 /// The state of an attack's hit window (ENG-CMB, Hit windows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,9 +255,11 @@ pub fn start_attack(
             weapon: weapon.unwrap_or(0),
             aimed: aim.is_some(),
             aim: aim.unwrap_or(Vec3::ZERO),
+            swept: def.hit_mode == HitMode::Swept,
             ..Attacking::default()
         },
     );
+    sync_engagement(world, attacker);
     Ok(())
 }
 
@@ -259,6 +271,24 @@ pub fn cancel_attack(world: &mut World, attacker: Entity) {
 /// Ends an attack: its window closes, and it hits nothing more.
 fn end_attack(world: &mut World, attacker: Entity) {
     world.remove::<Attacking>(attacker);
+    sync_engagement(world, attacker);
+}
+
+/// Gives an NPC combat's engagement reason while it makes a swept attack, whoever started
+/// it, and takes the reason away once it doesn't (ENG-CMB, Engagement).
+fn sync_engagement(world: &mut World, e: Entity) {
+    if !world.has::<Npc>(e) {
+        return;
+    }
+    let holds = world.get::<Attacking>(e).is_some_and(|a| a.swept);
+    let has = world
+        .get::<Engaged>(e)
+        .is_some_and(|en| en.reasons.contains(COMBAT_REASON));
+    if holds && !has {
+        engage(world, e, COMBAT_REASON);
+    } else if has && !holds {
+        disengage(world, e, COMBAT_REASON);
+    }
 }
 
 /// Counts down cooldowns, and requests every attack's cue on its layer at high priority:
@@ -370,8 +400,10 @@ fn step(
             _ => {}
         }
     }
-    if a.window == OPEN && def.hit_mode == HitMode::Volume {
-        volume_hits(world, e, id, &def, &mut a, sent);
+    match def.hit_mode {
+        HitMode::Volume if a.window == OPEN => volume_hits(world, e, id, &def, &mut a, sent),
+        HitMode::Swept => swept::swept_hits(world, e, id, &def, &mut a, sent),
+        _ => {}
     }
     if close {
         a.window = CLOSED;
@@ -428,12 +460,12 @@ fn warn_missing_events(world: &World, e: Entity, a: &Attacking, def: &AttackDef)
 
 /// A body that hit tests find: its center, and for a character its capsule's lowest point
 /// and height.
-struct Body {
-    center: Vec3,
+pub(super) struct Body {
+    pub(super) center: Vec3,
     capsule: Option<(Vec3, f32)>,
 }
 
-fn body_of(physics: &Physics, body: mudwright_physics::BodyId) -> Option<Body> {
+pub(super) fn body_of(physics: &Physics, body: BodyId) -> Option<Body> {
     let at = physics.world.pose(body)?.position;
     Some(match physics.world.capsule_size(body) {
         Some((_, height)) => Body {
@@ -464,7 +496,13 @@ fn blocked(physics: &Physics, from: Vec3, to: Vec3) -> bool {
 /// The body part of a target hit at `point`: the band of its capsule's height that holds the
 /// point, by its character entry's body parts or the game's default; `body` for a loose
 /// object (ENG-CMB, Hit targets).
-fn body_part(world: &World, target: Entity, id: u64, body: &Body, point: Vec3) -> Arc<str> {
+pub(super) fn body_part(
+    world: &World,
+    target: Entity,
+    id: u64,
+    body: &Body,
+    point: Vec3,
+) -> Arc<str> {
     let fallback: Arc<str> = Arc::from("body");
     let Some((feet, height)) = body.capsule else {
         return fallback;
@@ -491,8 +529,65 @@ fn body_part(world: &World, target: Entity, id: u64, body: &Body, point: Vec3) -
 }
 
 /// The horizontal unit vector along `v`, if it has a horizontal part.
-fn horizontal(v: Vec3) -> Option<Vec3> {
+pub(super) fn horizontal(v: Vec3) -> Option<Vec3> {
     Vec3::new(v.x, 0.0, v.z).try_normalize()
+}
+
+/// The entity hit, by persistent ID, a hit test has found so far: its hit point, direction,
+/// and body part.
+pub(super) type Found = (u64, Vec3, Vec3, Arc<str>);
+
+/// The target that body `b` of `owner` makes for an attack: a live entity with a persistent
+/// ID, not inert, and not hit before by the attack, nor found in this tick.
+pub(super) fn target_of(
+    world: &World,
+    physics: &Physics,
+    (b, owner): (BodyId, &Owner),
+    a: &Attacking,
+    found: &[Found],
+) -> Option<(u64, Entity, Body)> {
+    let Owner::Entity(bits) = owner else {
+        return None;
+    };
+    let target = Entity::from_bits(*bits);
+    let tid = world.get::<Persistent>(target)?.0;
+    if a.hit.contains(&tid) || found.iter().any(|f| f.0 == tid) || world.has::<Inert>(target) {
+        return None;
+    }
+    Some((tid, target, body_of(physics, b)?))
+}
+
+/// The attacker's capsule center, which volume hits are measured from.
+pub(super) fn capsule_center(physics: &Physics, e: Entity, t: &Transform) -> Vec3 {
+    physics
+        .capsule(e)
+        .and_then(|b| body_of(physics, b))
+        .map_or(t.translation + Vec3::Y * 0.9, |b| b.center)
+}
+
+/// Sends the hits found in a tick, by target persistent ID, and marks them hit.
+pub(super) fn send_found(
+    id: u64,
+    def: &AttackDef,
+    a: &mut Attacking,
+    mut found: Vec<Found>,
+    sent: &mut Vec<HitEvent>,
+) {
+    found.sort_by_key(|f| f.0);
+    for (tid, point, direction, part) in found {
+        a.hit.push(tid);
+        sent.push(HitEvent {
+            attacker: id,
+            target: HitTarget::Entity(tid),
+            attack: Some(Arc::clone(&def.id)),
+            projectile: None,
+            weapon: (a.weapon != 0).then_some(a.weapon),
+            point,
+            direction,
+            body_part: Some(part),
+            area_distance: None,
+        });
+    }
 }
 
 /// One tick of a volume attack's window: an overlap test of its volume, scaled by its weapon's
@@ -518,62 +613,54 @@ fn volume_hits(
     });
     let v = volume.reached(reach.unwrap_or(1.0));
     let center = t.translation + t.rotation * v.offset;
-    let from = physics
-        .capsule(e)
-        .and_then(|b| body_of(&physics, b))
-        .map_or(t.translation + Vec3::Y * 0.9, |b| b.center);
+    let pose = Pose {
+        position: center,
+        rotation: t.rotation,
+    };
+    let found = overlap_hits(world, &physics, e, &t, v.shape, pose, a, true);
+    send_found(id, def, a, found, sent);
+}
+
+/// The characters and loose objects other than the attacker that `shape` placed at `pose`
+/// overlaps, each hit as by an attack volume centered there: at its point nearest the center,
+/// in the direction from the attacker's capsule center to its center, and, with `walls`, only
+/// with that line clear of the world layer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn overlap_hits(
+    world: &World,
+    physics: &Physics,
+    e: Entity,
+    t: &Transform,
+    shape: mudwright_physics::QueryShape,
+    pose: Pose,
+    a: &Attacking,
+    walls: bool,
+) -> Vec<Found> {
+    let from = capsule_center(physics, e, t);
     let forward = horizontal(t.rotation * Vec3::NEG_Z).unwrap_or(Vec3::NEG_Z);
     let exclude = [e.to_bits()];
     let filter = QueryFilter {
         layers: LayerMask::of(&[BodyLayer::CHARACTER, BodyLayer::LOOSE_OBJECT]),
         exclude: &exclude,
     };
-    let pose = Pose {
-        position: center,
-        rotation: t.rotation,
-    };
-    let mut found: Vec<(u64, Vec3, Vec3, Arc<str>)> = Vec::new();
-    for (b, owner) in physics.world.overlap(v.shape, pose, filter) {
-        let Owner::Entity(bits) = owner else {
+    let mut found: Vec<Found> = Vec::new();
+    for (b, owner) in physics.world.overlap(shape, pose, filter) {
+        let Some((tid, target, body)) = target_of(world, physics, (b, &owner), a, &found) else {
             continue;
         };
-        let target = Entity::from_bits(bits);
-        let Some(tid) = world.get::<Persistent>(target).map(|p| p.0) else {
-            continue;
-        };
-        if a.hit.contains(&tid) || found.iter().any(|f| f.0 == tid) || world.has::<Inert>(target) {
+        if walls && blocked(physics, from, body.center) {
             continue;
         }
-        let Some(body) = body_of(&physics, b) else {
-            continue;
-        };
-        if blocked(&physics, from, body.center) {
-            continue;
-        }
-        let Some(point) = physics.world.nearest_point(b, center) else {
+        let Some(point) = physics.world.nearest_point(b, pose.position) else {
             continue;
         };
         let direction = horizontal(body.center - from).unwrap_or(forward);
         let part = body_part(world, target, tid, &body, point);
         found.push((tid, point, direction, part));
     }
-    found.sort_by_key(|f| f.0);
-    for (tid, point, direction, part) in found {
-        a.hit.push(tid);
-        sent.push(HitEvent {
-            attacker: id,
-            target: HitTarget::Entity(tid),
-            attack: Some(Arc::clone(&def.id)),
-            projectile: None,
-            weapon: (a.weapon != 0).then_some(a.weapon),
-            point,
-            direction,
-            body_part: Some(part),
-            area_distance: None,
-        });
-    }
+    found
 }
 
 #[cfg(test)]
 #[path = "attack_tests.rs"]
-mod tests;
+pub(super) mod tests;

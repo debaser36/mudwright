@@ -596,3 +596,46 @@ fn a_5_cm_object_thrown_at_50_m_s_never_passes_a_5_cm_wall() {
         assert!(v.x <= 0.0, "throw {i} never met the wall: {v}");
     }
 }
+
+#[test]
+fn a_sweep_follows_a_turning_path_and_skips_the_bodies_it_ignores() {
+    let mut w = world();
+    let post = |w: &mut PhysicsWorld, at: Vec3, item: u32| {
+        let desc = BodyDesc::new(
+            BodyKind::Static,
+            Pose::at(at),
+            boxed(Vec3::new(0.1, 1.0, 0.1)),
+            Layer::WORLD,
+            scenery("yard", item, "post.glb"),
+        );
+        w.add_body(desc).unwrap()
+    };
+    // Two posts on a circle of 1 m around the origin, a quarter and a half turn from -Z.
+    let first = post(&mut w, Vec3::new(-1.0, 0.0, 0.0), 0);
+    let second = post(&mut w, Vec3::new(0.0, 0.0, 1.0), 1);
+    // A blade along the radius from 0.5 m to 1.5 m, turning about the origin in 64 legs.
+    let blade = crate::QueryShape::Capsule {
+        half_height: 0.45,
+        radius: 0.05,
+    };
+    let path: Vec<Pose> = (0..=64)
+        .map(|i| {
+            let turn = Quat::from_rotation_y(std::f32::consts::PI * i as f32 / 64.0)
+                * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+            Pose {
+                position: turn * Vec3::Y,
+                rotation: turn,
+            }
+        })
+        .collect();
+    let all = QueryFilter::layers(LayerMask::ALL);
+    let hit = w.sweep_shape(blade, &path, all, &[]).unwrap();
+    assert_eq!(hit.hit.body, first);
+    // It touches the first post's side 0.15 m off its center line, about 5° before it.
+    assert!((25.0..32.0).contains(&hit.at), "{}", hit.at);
+    assert!(hit.local.y.abs() < 0.55, "{:?}", hit.local);
+    let hit = w.sweep_shape(blade, &path, all, &[first]).unwrap();
+    assert_eq!(hit.hit.body, second);
+    assert!(w.sweep_shape(blade, &path, all, &[first, second]).is_none());
+    assert!(w.sweep_shape(blade, &path[..20], all, &[]).is_none());
+}

@@ -8,7 +8,7 @@ use mudwright_assets::AssetId;
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_ecs::{Entity, Phase, Transform, World};
 use mudwright_physics::{
-    BodyDesc, BodyKind, Layer as BodyLayer, Layers, Owner, PhysicsWorld, Pose, Shape,
+    BodyDesc, BodyKind, HeightMatrix, Layer as BodyLayer, Layers, Owner, PhysicsWorld, Pose, Shape,
 };
 
 use super::*;
@@ -24,8 +24,8 @@ use crate::npc::tests::Sim;
 use crate::physics::register_physics;
 use crate::testkit::{logs, place};
 
-const TICK: f32 = 1.0 / 60.0;
-const PLAYER: u64 = 1;
+pub(crate) const TICK: f32 = 1.0 / 60.0;
+pub(crate) const PLAYER: u64 = 1;
 
 const CONTENT: &str = r#"[[slot]]
 id = "weapon"
@@ -77,6 +77,11 @@ volume = { shape = "sphere", size = [0.05], offset = [0.0, 1.0, -1.0] }
 cooldown = 2.0
 
 [[attack]]
+id = "slash"
+cue = "slash"
+hit_mode = "swept"
+
+[[attack]]
 id = "volley"
 cue = "bash"
 hit_mode = "volume"
@@ -104,6 +109,22 @@ slots = ["weapon"]
 attacks = ["bash"]
 reach = 1.0
 
+[[item]]
+id = "sword"
+name = "Sword"
+mesh = "items/sword"
+slots = ["weapon"]
+attacks = ["slash"]
+hit_shape = { shape = "capsule", size = [0.02, 1.0], offset = [0.0, 0.9, 0.0] }
+
+[[item]]
+id = "dagger"
+name = "Dagger"
+mesh = "items/dagger"
+slots = ["weapon"]
+attacks = ["slash"]
+hit_shape = { shape = "capsule", size = [0.05, 0.6], offset = [0.0, 0.3, 0.0] }
+
 [[character]]
 id = "dummy"
 name = "Dummy"
@@ -114,7 +135,7 @@ body_parts = [{ name = "body", from = 0.0 }, { name = "head", from = 0.85 }]
 
 /// The hit events sent, with the tick that sent them.
 #[derive(Default)]
-struct Recorded(Vec<(u64, HitEvent)>);
+pub(crate) struct Recorded(pub(crate) Vec<(u64, HitEvent)>);
 
 /// An entity whose base layer a test game's system staggers in the next tick, after
 /// [`ATTACK_CUES`] and before playback.
@@ -144,7 +165,8 @@ fn once(name: &str, length: f32, events: &[(&str, f32)]) -> CueClip {
 }
 
 /// `bash`: 0.5 s, its window from 6.5 to 17.5 ticks in, so 12 ticks; `jab`: 0.1 s, its window
-/// from 0.5 to 4.5 ticks in; `dud`, without events; and `stagger`.
+/// from 0.5 to 4.5 ticks in; `slash`: 0.25 s, its window from 2.5 to 10.5 ticks in, so its
+/// ticks 3 to 11; `dud`, without events; and `stagger`.
 fn set() -> ClipSet {
     ClipSet::new("fighter", "humanoid.glb")
         .with("idle", CueClip::looping(clip("idle", 1.0)))
@@ -157,10 +179,14 @@ fn set() -> ClipSet {
             once("jab", 0.1, &[("hit_start", 0.5), ("hit_end", 4.5)]),
         )
         .with("dud", once("dud", 0.2, &[]))
+        .with(
+            "slash",
+            once("slash", 0.25, &[("hit_start", 2.5), ("hit_end", 10.5)]),
+        )
         .with("stagger", once("stagger", 0.5, &[]))
 }
 
-fn block(w: &mut PhysicsWorld, min: Vec3, max: Vec3) {
+pub(crate) fn block(w: &mut PhysicsWorld, min: Vec3, max: Vec3) {
     let owner = Owner::Scenery {
         area: Arc::from("test"),
         item: 0,
@@ -179,15 +205,36 @@ fn block(w: &mut PhysicsWorld, min: Vec3, max: Vec3) {
     w.add_body(desc).unwrap();
 }
 
-struct Arena {
-    s: Sim,
-    player: Entity,
+/// A flat 64 m terrain at height 0 around the origin.
+fn flat_terrain(w: &mut PhysicsWorld) {
+    let t = mudwright_terrain::testkit::shaped(65, 1.0, |_, _| 0.0);
+    let matrix = HeightMatrix::new(&t);
+    for block in matrix.blocks() {
+        block.expand(&t, &matrix);
+    }
+    let field = matrix.finish(&t).unwrap();
+    w.add_terrain(field, Arc::new(t.layer_map()), BodyLayer::WORLD)
+        .unwrap();
+}
+
+pub(crate) struct Arena {
+    pub(crate) s: Sim,
+    pub(crate) player: Entity,
 }
 
 /// The yard with test dummies placed at `dummies`, the scenery `scene` builds on a floor, and
 /// the player at the origin facing -Z, playing [`set`]; after 10 ticks, so everything rests
 /// and the dummies are fully simulated.
-fn arena(dummies: &[(&str, Vec3)], scene: impl FnOnce(&mut PhysicsWorld)) -> Arena {
+pub(crate) fn arena(dummies: &[(&str, Vec3)], scene: impl FnOnce(&mut PhysicsWorld)) -> Arena {
+    arena_on(dummies, false, scene)
+}
+
+/// [`arena`], on a flat terrain at height 0 instead of a floor, with `terrain`.
+pub(crate) fn arena_on(
+    dummies: &[(&str, Vec3)],
+    terrain: bool,
+    scene: impl FnOnce(&mut PhysicsWorld),
+) -> Arena {
     let entities: Vec<String> = dummies
         .iter()
         .map(|(id, p)| {
@@ -209,11 +256,15 @@ fn arena(dummies: &[(&str, Vec3)], scene: impl FnOnce(&mut PhysicsWorld)) -> Are
     );
     let mut s = Sim::with(&content, |w, b| {
         let mut p = PhysicsWorld::new(Layers::new(), TICK);
-        block(
-            &mut p,
-            Vec3::new(-30.0, -0.2, -30.0),
-            Vec3::new(30.0, 0.0, 30.0),
-        );
+        if terrain {
+            flat_terrain(&mut p);
+        } else {
+            block(
+                &mut p,
+                Vec3::new(-30.0, -0.2, -30.0),
+                Vec3::new(30.0, 0.0, 30.0),
+            );
+        }
         scene(&mut p);
         register_physics(w, b, p);
         register_animation(w, b);
@@ -252,46 +303,46 @@ fn arena(dummies: &[(&str, Vec3)], scene: impl FnOnce(&mut PhysicsWorld)) -> Are
 }
 
 impl Arena {
-    fn dummy(&self, name: &str) -> Entity {
+    pub(crate) fn dummy(&self, name: &str) -> Entity {
         self.s.live(placed_id("yard", name))
     }
 
-    fn id(&self, e: Entity) -> u64 {
+    pub(crate) fn id(&self, e: Entity) -> u64 {
         self.s.f.world.get::<Persistent>(e).unwrap().0
     }
 
     /// Gives a dummy an animator, so it can attack.
-    fn arm(&mut self, e: Entity) {
+    pub(crate) fn arm(&mut self, e: Entity) {
         self.s.f.world.insert(e, Animator::new("fighter"));
     }
 
-    fn feet(&self, e: Entity) -> Vec3 {
+    pub(crate) fn feet(&self, e: Entity) -> Vec3 {
         self.s.f.world.get::<Transform>(e).unwrap().translation
     }
 
     /// Moves `e` to `x`, `z`, at the height it rests at.
-    fn put(&mut self, e: Entity, x: f32, z: f32) {
+    pub(crate) fn put(&mut self, e: Entity, x: f32, z: f32) {
         let mut t = self.s.f.world.get_mut::<Transform>(e).unwrap();
         t.translation = Vec3::new(x, t.translation.y, z);
     }
 
-    fn start(&mut self, e: Entity, attack: &str) -> Result<(), StartError> {
+    pub(crate) fn start(&mut self, e: Entity, attack: &str) -> Result<(), StartError> {
         lend(&mut self.s.f.world, &mut self.s.f.streaming, |w| {
             start_attack(w, e, attack, None)
         })
     }
 
-    fn window(&self, e: Entity) -> Option<Window> {
+    pub(crate) fn window(&self, e: Entity) -> Option<Window> {
         self.s.f.world.get::<Attacking>(e).map(|a| a.window())
     }
 
-    fn hits(&self) -> Vec<HitEvent> {
+    pub(crate) fn hits(&self) -> Vec<HitEvent> {
         let recorded = self.s.f.world.resource::<Recorded>();
         recorded.0.iter().map(|(_, h)| h.clone()).collect()
     }
 
     /// The persistent IDs of the entities hit.
-    fn targets(&self) -> Vec<u64> {
+    pub(crate) fn targets(&self) -> Vec<u64> {
         self.hits()
             .iter()
             .filter_map(|h| match h.target {
@@ -302,7 +353,7 @@ impl Arena {
     }
 
     /// Gives the player one `item`, equips it, and wields it, returning its persistent ID.
-    fn wield(&mut self, item: &str) -> u64 {
+    pub(crate) fn wield(&mut self, item: &str) -> u64 {
         let mut next = 500;
         let mut ids = || {
             next += 1;
@@ -325,7 +376,7 @@ impl Arena {
 }
 
 /// The ticks after an attack's start, counted from 1, in which its window opened and closed.
-fn window_ticks(a: &mut Arena, attacker: Entity, attack: &str) -> (usize, usize) {
+pub(crate) fn window_ticks(a: &mut Arena, attacker: Entity, attack: &str) -> (usize, usize) {
     a.start(attacker, attack).unwrap();
     let (mut open, mut closed) = (None, None);
     for tick in 1..=60 {
@@ -340,7 +391,7 @@ fn window_ticks(a: &mut Arena, attacker: Entity, attack: &str) -> (usize, usize)
     (open.unwrap(), closed.unwrap())
 }
 
-const PARK: f32 = 8.0;
+pub(crate) const PARK: f32 = 8.0;
 
 // req: ENG-CMB-003
 #[test]

@@ -14,7 +14,8 @@ use mudwright_physics::{
 use super::*;
 use crate::access::lend;
 use crate::animation::{
-    Clip, ClipEvent, ClipSet, CueClip, PLAYBACK, Priority, Request, register_animation,
+    Clip, ClipEvent, ClipEventSent, ClipSet, CueClip, PLAYBACK, Priority, Request,
+    register_animation,
 };
 use crate::combat::{ATTACK_CUES, CombatSettings, register_combat};
 use crate::ids::placed_id;
@@ -22,6 +23,7 @@ use crate::items::Carrier;
 use crate::npc::Engaged;
 use crate::npc::tests::Sim;
 use crate::physics::register_physics;
+use crate::state::{WorldState, install};
 use crate::testkit::{logs, place};
 
 pub(crate) const TICK: f32 = 1.0 / 60.0;
@@ -88,6 +90,68 @@ hit_mode = "volume"
 volume = { shape = "box", size = [1.0, 1.8, 2.0], offset = [0.0, 0.9, -1.0] }
 ammo = "arrow"
 
+[[attack]]
+id = "shoot"
+cue = "shoot"
+hit_mode = "projectile"
+projectile = "arrow_shot"
+socket = "bow"
+ammo = "arrow"
+
+[[attack]]
+id = "flare_shot"
+cue = "shoot"
+hit_mode = "projectile"
+projectile = "flare"
+socket = "bow"
+
+[[attack]]
+id = "pebble_shot"
+cue = "shoot"
+hit_mode = "projectile"
+projectile = "pebble"
+socket = "bow"
+
+[[attack]]
+id = "dart_shot"
+cue = "shoot"
+hit_mode = "projectile"
+projectile = "dart"
+socket = "bow"
+
+[[attack]]
+id = "misfire"
+cue = "dud"
+hit_mode = "projectile"
+projectile = "arrow_shot"
+socket = "bow"
+
+[[projectile]]
+id = "arrow_shot"
+speed = 50.0
+leaves = "arrow"
+
+[[projectile]]
+id = "drag_shot"
+speed = 50.0
+drag = 0.5
+
+[[projectile]]
+id = "dart"
+speed = 100.0
+gravity_scale = 0.0
+
+[[projectile]]
+id = "flare"
+speed = 30.0
+gravity_scale = 0.0
+flight_time = 2.0
+
+[[projectile]]
+id = "pebble"
+speed = 20.0
+flight_time = 0.5
+
 [[item]]
 id = "arrow"
 name = "Arrow"
@@ -100,6 +164,13 @@ mesh = "items/spear"
 slots = ["weapon"]
 attacks = ["bash"]
 reach = 1.5
+
+[[item]]
+id = "bow"
+name = "Bow"
+mesh = "items/bow"
+slots = ["weapon"]
+attacks = ["shoot", "dart_shot"]
 
 [[item]]
 id = "staff"
@@ -137,6 +208,10 @@ body_parts = [{ name = "body", from = 0.0 }, { name = "head", from = 0.85 }]
 #[derive(Default)]
 pub(crate) struct Recorded(pub(crate) Vec<(u64, HitEvent)>);
 
+/// The clip events sent, with the tick that sent them.
+#[derive(Default)]
+pub(crate) struct Clips(pub(crate) Vec<(u64, ClipEventSent)>);
+
 /// An entity whose base layer a test game's system staggers in the next tick, after
 /// [`ATTACK_CUES`] and before playback.
 #[derive(Default)]
@@ -166,7 +241,8 @@ fn once(name: &str, length: f32, events: &[(&str, f32)]) -> CueClip {
 
 /// `bash`: 0.5 s, its window from 6.5 to 17.5 ticks in, so 12 ticks; `jab`: 0.1 s, its window
 /// from 0.5 to 4.5 ticks in; `slash`: 0.25 s, its window from 2.5 to 10.5 ticks in, so its
-/// ticks 3 to 11; `dud`, without events; and `stagger`.
+/// ticks 3 to 11; `shoot`: 0.1 s, its `release` 3.5 ticks in; `dud`, without events; and
+/// `stagger`.
 fn set() -> ClipSet {
     ClipSet::new("fighter", "humanoid.glb")
         .with("idle", CueClip::looping(clip("idle", 1.0)))
@@ -179,6 +255,7 @@ fn set() -> ClipSet {
             once("jab", 0.1, &[("hit_start", 0.5), ("hit_end", 4.5)]),
         )
         .with("dud", once("dud", 0.2, &[]))
+        .with("shoot", once("shoot", 0.1, &[("release", 3.5)]))
         .with(
             "slash",
             once("slash", 0.25, &[("hit_start", 2.5), ("hit_end", 10.5)]),
@@ -220,6 +297,8 @@ fn flat_terrain(w: &mut PhysicsWorld) {
 pub(crate) struct Arena {
     pub(crate) s: Sim,
     pub(crate) player: Entity,
+    /// The content it was built from.
+    pub(crate) content: String,
 }
 
 /// The yard with test dummies placed at `dummies`, the scenery `scene` builds on a floor, and
@@ -234,6 +313,17 @@ pub(crate) fn arena_on(
     dummies: &[(&str, Vec3)],
     terrain: bool,
     scene: impl FnOnce(&mut PhysicsWorld),
+) -> Arena {
+    arena_from(dummies, terrain, scene, None)
+}
+
+/// [`arena_on`], loaded from `state` when given: the save's player and dummies instead of new
+/// ones.
+pub(crate) fn arena_from(
+    dummies: &[(&str, Vec3)],
+    terrain: bool,
+    scene: impl FnOnce(&mut PhysicsWorld),
+    state: Option<&WorldState>,
 ) -> Arena {
     let entities: Vec<String> = dummies
         .iter()
@@ -270,7 +360,17 @@ pub(crate) fn arena_on(
         register_animation(w, b);
         register_combat(w, b, CombatSettings::default());
         w.insert_resource(Recorded::default());
+        w.insert_resource(Clips::default());
         w.insert_resource(Stagger::default());
+        b.add(Phase::PostTick, "record_clips", |world, cx| {
+            let tick = world.tick();
+            let sent: Vec<(u64, ClipEventSent)> = cx
+                .read_events::<ClipEventSent>(world)
+                .iter()
+                .map(|e| (tick, e.clone()))
+                .collect();
+            world.resource_mut::<Clips>().0.extend(sent);
+        });
         b.add(Phase::PostTick, "record_hits", |world, cx| {
             let tick = world.tick();
             let sent: Vec<(u64, HitEvent)> = cx
@@ -290,14 +390,22 @@ pub(crate) fn arena_on(
         .after(ATTACK_CUES)
         .before(PLAYBACK);
     });
+    if let Some(state) = state {
+        let table = s.f.tables["vale"].clone();
+        let warnings = install(state, &mut s.f.world, &mut s.f.streaming, &table);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
     s.f.update(0.0);
     s.f.settle();
     s.f.streaming.set_counter(1_000_000);
-    let player = s.player(Vec3::ZERO);
+    let player = match state {
+        Some(_) => s.f.streaming.player_entity().unwrap(),
+        None => s.player(Vec3::ZERO),
+    };
     s.f.world.insert(player, Carrier {});
     s.f.world.insert(player, Animator::new("fighter"));
     s.f.world.resource_mut::<Animation>().insert_clip_set(set());
-    let mut a = Arena { s, player };
+    let mut a = Arena { s, player, content };
     a.s.ticks(10);
     a
 }

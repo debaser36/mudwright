@@ -10,7 +10,7 @@ use mudwright_ecs::{Context, Entity, Transform, World};
 use mudwright_physics::{BodyId, Layer as BodyLayer, LayerMask, Owner, Pose, QueryFilter};
 
 use super::defs::{AttackDef, HitMode, band_of};
-use super::{COMBAT_REASON, Combat, CombatSettings, swept};
+use super::{COMBAT_REASON, Combat, CombatSettings, projectile, swept};
 use crate::animation::{Animation, Animator, ClipEventSent, CueFinished, Layer, Priority, Request};
 use crate::npc::{Engaged, FullySimulated, Inert, Npc, disengage, engage};
 use crate::physics::{Physics, Player};
@@ -129,7 +129,7 @@ pub struct HitEvent {
     pub attacker: u64,
     /// What was hit.
     pub target: HitTarget,
-    /// The attack entry, for a hit by an attack.
+    /// The attack entry: the attack that hit, or that released the projectile.
     pub attack: Option<Arc<str>>,
     /// The projectile entry, for a hit by a projectile.
     pub projectile: Option<Arc<str>>,
@@ -173,7 +173,7 @@ impl std::fmt::Display for StartError {
 impl std::error::Error for StartError {}
 
 /// The length of a tick, in seconds.
-fn tick_length(world: &World) -> f32 {
+pub(super) fn tick_length(world: &World) -> f32 {
     world
         .try_resource::<Physics>()
         .map_or(1.0 / 60.0, |p| p.world.tick_length())
@@ -331,12 +331,17 @@ pub(super) fn attack_cues(world: &mut World) {
     }
 }
 
-/// Steps every attack in progress after physics and the pose system: ends those that ended,
-/// opens and closes hit windows by the tick's clip events, and runs their hit tests, sending
-/// the hit events of melee attacks in attacker persistent ID order.
+/// Moves the projectiles in flight, then steps every attack in progress after physics and the
+/// pose system: ends those that ended, opens and closes hit windows and releases projectiles
+/// by the tick's clip events, and runs their hit tests. It sends the hit events of melee
+/// attacks in attacker persistent ID order, then those of projectiles in release order; a
+/// projectile released in this tick first moves in the next.
 pub(super) fn hits(world: &mut World, cx: &mut Context<'_>) {
     let clips: Vec<ClipEventSent> = cx.read_events(world).iter().cloned().collect();
     let finished: Vec<CueFinished> = cx.read_events(world).iter().cloned().collect();
+    let mut flown = Vec::new();
+    let tick = tick_length(world);
+    projectile::fly(world, tick, &mut flown);
     let mut attackers: Vec<(u64, Entity)> = world
         .query::<(Entity, &Persistent, &Attacking)>()
         .map(|(e, p, _)| (p.0, e))
@@ -346,7 +351,7 @@ pub(super) fn hits(world: &mut World, cx: &mut Context<'_>) {
     for (id, e) in attackers {
         step(world, e, id, &clips, &finished, &mut sent);
     }
-    for event in sent {
+    for event in sent.into_iter().chain(flown) {
         world.send_event(event);
     }
 }
@@ -393,12 +398,17 @@ fn step(
     };
     warn_missing_events(world, e, &a, &def);
     let mut close = false;
+    let mut releases = 0;
     for c in clips.iter().filter(|c| mine(c.entity, c.layer, &c.cue)) {
         match &*c.event {
             "hit_start" if a.window == PENDING && def.hit_mode.melee() => a.window = OPEN,
             "hit_end" if a.window == OPEN => close = true,
+            "release" if def.hit_mode == HitMode::Projectile => releases += 1,
             _ => {}
         }
+    }
+    for _ in 0..releases {
+        projectile::release(world, e, id, &def, &a);
     }
     match def.hit_mode {
         HitMode::Volume if a.window == OPEN => volume_hits(world, e, id, &def, &mut a, sent),
@@ -463,6 +473,13 @@ fn warn_missing_events(world: &World, e: Entity, a: &Attacking, def: &AttackDef)
 pub(super) struct Body {
     pub(super) center: Vec3,
     capsule: Option<(Vec3, f32)>,
+}
+
+impl Body {
+    /// Whether it is a character's capsule.
+    pub(super) fn is_character(&self) -> bool {
+        self.capsule.is_some()
+    }
 }
 
 pub(super) fn body_of(physics: &Physics, body: BodyId) -> Option<Body> {

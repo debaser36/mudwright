@@ -88,7 +88,7 @@ fn path(from: &Transform, to: &Transform, shape: &Volume) -> Vec<Pose> {
 
 /// The world target a body makes, with its key in [`Attacking::world_hit`]; `None` for an
 /// entity's body.
-fn world_target(owner: &Owner) -> Option<(String, HitTarget)> {
+pub(super) fn world_target(owner: &Owner) -> Option<(String, HitTarget)> {
     match owner {
         Owner::Terrain => Some(("terrain".to_owned(), HitTarget::Terrain)),
         Owner::Scenery { area, item, .. } => Some((

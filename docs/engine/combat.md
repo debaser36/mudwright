@@ -44,7 +44,7 @@ An **attack** is an entry of the engine's `attack` content kind. It is the one d
 | `hit_mode` | `volume`, `swept`, `projectile`, or `none` for an attack that only makes an area hit, such as a ground slam (see Hit windows, Projectiles, and Area hits). |
 | `volume` | For `volume`: a table `{ shape, size, offset }`. `shape` is `box`, `capsule`, or `sphere`; `size` is `[x, y, z]` for a box, `[radius, height]` for a capsule, and `[radius]` for a sphere, in meters; `offset` is the shape's center in the attacker's space, `[0, 0, 0]` by default. |
 | `projectile` | For `projectile`: the projectile entry it releases. |
-| `socket` | For `projectile`: the attacker's socket the projectile is released from (ENG-ANIM, Worn items). |
+| `socket` | For `projectile`: the attacker's socket the projectile is released from (ENG-ANIM, Worn items). Without one, or for an attacker without a skeleton, it is released from the attacker's capsule center. |
 | `area`, `area_event` | An area hit's radius, and the clip event of the cue at which it is made. Optional, with any hit mode. |
 | `hits_attacker` | Whether its area hit can hit the attacker. Default false. |
 | `ammo` | An item the attacker must carry; one is removed per release. Optional. |

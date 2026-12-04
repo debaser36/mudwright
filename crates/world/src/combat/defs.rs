@@ -133,6 +133,44 @@ pub struct AttackDef {
     pub components: Vec<(String, Value)>,
 }
 
+/// A projectile entry, compiled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectileDef {
+    /// The entry's ID.
+    pub id: Arc<str>,
+    /// Its release speed, in m/s.
+    pub speed: f32,
+    /// The factor of gravity it falls by.
+    pub gravity_scale: f32,
+    /// Its linear drag: the fraction of its velocity it loses per second.
+    pub drag: f32,
+    /// Its radius, in meters; 0 for a ray.
+    pub radius: f32,
+    /// Its longest flight time, in seconds.
+    pub flight_time: f32,
+    /// The item entry it leaves on impact.
+    pub leaves: Option<Arc<str>>,
+    /// The radius of its area hit on impact.
+    pub impact_area: Option<f32>,
+    /// Whether its area hit can hit the attacker.
+    pub hits_attacker: bool,
+}
+
+fn projectile_of(e: &Entry) -> Option<ProjectileDef> {
+    let f = |k: &str| e.fields.get(k);
+    Some(ProjectileDef {
+        id: Arc::from(e.id.as_str()),
+        speed: f("speed").and_then(number)?,
+        gravity_scale: f("gravity_scale").and_then(number).unwrap_or(1.0),
+        drag: f("drag").and_then(number).unwrap_or(0.0),
+        radius: f("radius").and_then(number).unwrap_or(0.0),
+        flight_time: f("flight_time").and_then(number).unwrap_or(10.0),
+        leaves: f("leaves").and_then(Content::as_str).map(Arc::from),
+        impact_area: f("impact_area").and_then(number),
+        hits_attacker: f("hits_attacker").and_then(Content::as_bool) == Some(true),
+    })
+}
+
 /// What an item entry gives combat: the attacks it allows, its reach, and its hit shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Weapon {
@@ -177,6 +215,7 @@ pub struct Fighter {
 #[derive(Clone, Debug, Default)]
 pub struct CombatDefs {
     attacks: BTreeMap<String, Arc<AttackDef>>,
+    projectiles: BTreeMap<String, Arc<ProjectileDef>>,
     weapons: BTreeMap<String, Arc<Weapon>>,
     fighters: BTreeMap<String, Arc<Fighter>>,
 }
@@ -190,6 +229,11 @@ impl CombatDefs {
                 ATTACK_KIND => {
                     if let Some(a) = attack_of(e, types) {
                         out.attacks.insert(e.id.clone(), Arc::new(a));
+                    }
+                }
+                PROJECTILE_KIND => {
+                    if let Some(p) = projectile_of(e) {
+                        out.projectiles.insert(e.id.clone(), Arc::new(p));
                     }
                 }
                 ITEM_KIND => {
@@ -220,6 +264,11 @@ impl CombatDefs {
     /// An attack entry.
     pub fn attack(&self, id: &str) -> Option<&Arc<AttackDef>> {
         self.attacks.get(id)
+    }
+
+    /// A projectile entry.
+    pub fn projectile(&self, id: &str) -> Option<&Arc<ProjectileDef>> {
+        self.projectiles.get(id)
     }
 
     /// What an item entry gives combat, if it allows attacks or has a hit shape.

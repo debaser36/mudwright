@@ -79,7 +79,10 @@ pub use clock::{
     Clock, ClockSettings, MS_PER_HOUR, MS_PER_MINUTE, register_clock, register_clock_logic,
     reset_clock, set_clock_rate_hook,
 };
-pub use combat::{CombatSettings, HitEvent, HitTarget, register_combat};
+pub use combat::{
+    AimCamera, AttackActions, CombatSettings, HitEvent, HitTarget, register_combat,
+    register_player_attack,
+};
 pub use define::{
     BOUND_NAMES, CHARACTER_KIND, ComponentTypes, Definition, Definitions, EntityKinds, ITEM_KIND,
     PLAYER_NAME, SLOT_KIND, character_kind, item_kind, slot_kind,

@@ -1,7 +1,8 @@
 //! Combat (ENG-CMB): the engine's combat mechanisms, with the rules left to each game. This
 //! part holds the combat content and attacks: starting them, their cues and hit windows, what
 //! volume and swept attacks hit, projectiles, and area hits; hostility, perception, and
-//! opponent tracking; combat behavior with its attack slots; and weapon choice.
+//! opponent tracking; combat behavior with its attack slots; weapon choice; and the
+//! player-attack system.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ mod behavior;
 mod defs;
 mod logic;
 mod perception;
+mod player;
 mod projectile;
 mod slots;
 mod swept;
@@ -37,6 +39,7 @@ pub use perception::{
     EYE_HEIGHT, HostilityCheck, NoiseEvent, PairFn, Perceived, SIGHT_INTERVAL, SightCheck, hostile,
     send_noise,
 };
+pub use player::{AIM_DISTANCE, AimCamera, AttackActions, PLAYER_ATTACK, register_player_attack};
 pub use projectile::Projectile;
 pub use slots::{AttackSlots, acquire_slot, release_slot, slot_holders};
 pub use tracking::{

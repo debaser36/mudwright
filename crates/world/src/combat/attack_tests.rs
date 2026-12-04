@@ -6,7 +6,7 @@ use std::sync::Arc;
 use log::Level;
 use mudwright_assets::AssetId;
 use mudwright_core::math::{Quat, Vec3};
-use mudwright_ecs::{Entity, Phase, Transform, World};
+use mudwright_ecs::{Entity, Phase, ScheduleBuilder, Transform, World};
 use mudwright_physics::{
     BodyDesc, BodyKind, HeightMatrix, Layer as BodyLayer, Layers, Owner, PhysicsWorld, Pose, Shape,
 };
@@ -77,11 +77,13 @@ cue = "jab"
 hit_mode = "volume"
 volume = { shape = "sphere", size = [0.05], offset = [0.0, 1.0, -1.0] }
 cooldown = 2.0
+input = "primary"
 
 [[attack]]
 id = "slash"
 cue = "slash"
 hit_mode = "swept"
+input = "primary"
 
 [[attack]]
 id = "volley"
@@ -97,6 +99,7 @@ hit_mode = "projectile"
 projectile = "arrow_shot"
 socket = "bow"
 ammo = "arrow"
+input = "primary"
 
 [[attack]]
 id = "flare_shot"
@@ -118,6 +121,7 @@ cue = "shoot"
 hit_mode = "projectile"
 projectile = "dart"
 socket = "bow"
+input = "primary"
 
 [[attack]]
 id = "misfire"
@@ -231,6 +235,7 @@ cue = "bash"
 hit_mode = "volume"
 volume = { shape = "box", size = [1.0, 1.8, 2.0], offset = [0.0, 0.9, -1.0] }
 range = [0.0, 1.0]
+input = "primary"
 
 [[attack]]
 id = "thrust"
@@ -239,6 +244,7 @@ hit_mode = "volume"
 volume = { shape = "sphere", size = [0.05], offset = [0.0, 1.0, -1.0] }
 range = [1.0, 3.0]
 cooldown = 5.0
+input = "alternate"
 
 [[attack]]
 id = "lunge"
@@ -452,6 +458,25 @@ pub(crate) fn arena_with(
     state: Option<&WorldState>,
     settings: CombatSettings,
 ) -> Arena {
+    arena_built(
+        extra,
+        entities,
+        (terrain, scene),
+        state,
+        settings,
+        |_, _| {},
+    )
+}
+
+/// [`arena_with`], with the further systems `systems` registers after combat's.
+pub(crate) fn arena_built(
+    extra: &str,
+    entities: &[String],
+    (terrain, scene): (bool, impl FnOnce(&mut PhysicsWorld)),
+    state: Option<&WorldState>,
+    settings: CombatSettings,
+    systems: impl FnOnce(&mut World, &mut ScheduleBuilder),
+) -> Arena {
     let content = format!(
         "{CONTENT}{extra}{}",
         place(
@@ -477,6 +502,7 @@ pub(crate) fn arena_with(
         register_physics(w, b, p);
         register_animation(w, b);
         register_combat(w, b, settings);
+        systems(w, b);
         w.insert_resource(Recorded::default());
         w.insert_resource(Clips::default());
         w.insert_resource(Stagger::default());

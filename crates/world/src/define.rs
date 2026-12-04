@@ -852,6 +852,15 @@ impl Definitions {
     pub fn player(&self) -> Option<&str> {
         self.player.as_deref()
     }
+
+    /// These definitions with `id` as the game's player entry.
+    #[cfg(test)]
+    pub(crate) fn with_player(&self, id: &str) -> Self {
+        Self {
+            player: Some(id.to_owned()),
+            ..self.clone()
+        }
+    }
 }
 
 fn entities(entry: &Entry) -> &[Content] {

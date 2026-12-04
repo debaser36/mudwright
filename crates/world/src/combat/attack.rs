@@ -10,7 +10,7 @@ use mudwright_ecs::{Context, Entity, Transform, World};
 use mudwright_physics::{BodyId, Layer as BodyLayer, LayerMask, Owner, Pose, QueryFilter};
 
 use super::defs::{AttackDef, HitMode, band_of};
-use super::{COMBAT_REASON, Combat, CombatSettings, projectile, swept};
+use super::{COMBAT_REASON, Combat, CombatSettings, area, projectile, swept};
 use crate::animation::{Animation, Animator, ClipEventSent, CueFinished, Layer, Priority, Request};
 use crate::npc::{Engaged, FullySimulated, Inert, Npc, disengage, engage};
 use crate::physics::{Physics, Player};
@@ -399,7 +399,12 @@ fn step(
     warn_missing_events(world, e, &a, &def);
     let mut close = false;
     let mut releases = 0;
+    let mut areas = false;
     for c in clips.iter().filter(|c| mine(c.entity, c.layer, &c.cue)) {
+        areas |= def
+            .area
+            .as_ref()
+            .is_some_and(|(_, event)| *event == c.event);
         match &*c.event {
             "hit_start" if a.window == PENDING && def.hit_mode.melee() => a.window = OPEN,
             "hit_end" if a.window == OPEN => close = true,
@@ -414,6 +419,9 @@ fn step(
         HitMode::Volume if a.window == OPEN => volume_hits(world, e, id, &def, &mut a, sent),
         HitMode::Swept => swept::swept_hits(world, e, id, &def, &mut a, sent),
         _ => {}
+    }
+    if areas {
+        area::attack_area(world, e, id, &def, &mut a, sent);
     }
     if close {
         a.window = CLOSED;
@@ -555,12 +563,12 @@ pub(super) fn horizontal(v: Vec3) -> Option<Vec3> {
 pub(super) type Found = (u64, Vec3, Vec3, Arc<str>);
 
 /// The target that body `b` of `owner` makes for an attack: a live entity with a persistent
-/// ID, not inert, and not hit before by the attack, nor found in this tick.
+/// ID, not inert, and neither in `hit`, those the attack has hit, nor found in this tick.
 pub(super) fn target_of(
     world: &World,
     physics: &Physics,
     (b, owner): (BodyId, &Owner),
-    a: &Attacking,
+    hit: &[u64],
     found: &[Found],
 ) -> Option<(u64, Entity, Body)> {
     let Owner::Entity(bits) = owner else {
@@ -568,7 +576,7 @@ pub(super) fn target_of(
     };
     let target = Entity::from_bits(*bits);
     let tid = world.get::<Persistent>(target)?.0;
-    if a.hit.contains(&tid) || found.iter().any(|f| f.0 == tid) || world.has::<Inert>(target) {
+    if hit.contains(&tid) || found.iter().any(|f| f.0 == tid) || world.has::<Inert>(target) {
         return None;
     }
     Some((tid, target, body_of(physics, b)?))
@@ -662,7 +670,8 @@ pub(super) fn overlap_hits(
     };
     let mut found: Vec<Found> = Vec::new();
     for (b, owner) in physics.world.overlap(shape, pose, filter) {
-        let Some((tid, target, body)) = target_of(world, physics, (b, &owner), a, &found) else {
+        let Some((tid, target, body)) = target_of(world, physics, (b, &owner), &a.hit, &found)
+        else {
             continue;
         };
         if walls && blocked(physics, from, body.center) {

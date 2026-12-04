@@ -151,7 +151,7 @@ An **area hit** hits everything within a sphere. A projectile entry can make one
 - **A projectile's direct target** gets only the direct hit event, not an area event as well, so no target gets two events from one projectile.
 - **The attacker** is never hit by its own area hit unless the entry's `hits_attacker` is set.
 
-A target whose capsule or collider contains the center has a distance of 0.
+A target whose capsule or collider contains the center has a distance of 0, and its direction runs from the center to the target's center, or straight up where they coincide. A world surface the center lies on, such as the floor under a ground slam or the wall a ray projectile hit, blocks only the lines that pass into it.
 
 ### Player attacks
 

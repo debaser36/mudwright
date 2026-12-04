@@ -126,6 +126,35 @@ hit_mode = "projectile"
 projectile = "arrow_shot"
 socket = "bow"
 
+[[attack]]
+id = "slam"
+cue = "slam"
+hit_mode = "none"
+area = 3.0
+area_event = "impact"
+
+[[attack]]
+id = "slam_self"
+cue = "slam"
+hit_mode = "none"
+area = 3.0
+area_event = "impact"
+hits_attacker = true
+
+[[attack]]
+id = "cleave"
+cue = "slash"
+hit_mode = "swept"
+area = 3.0
+area_event = "hit_end"
+
+[[projectile]]
+id = "fireball"
+speed = 30.0
+gravity_scale = 0.0
+radius = 0.1
+impact_area = 3.0
+
 [[projectile]]
 id = "arrow_shot"
 speed = 50.0
@@ -185,7 +214,7 @@ id = "sword"
 name = "Sword"
 mesh = "items/sword"
 slots = ["weapon"]
-attacks = ["slash"]
+attacks = ["slash", "cleave"]
 hit_shape = { shape = "capsule", size = [0.02, 1.0], offset = [0.0, 0.9, 0.0] }
 
 [[item]]
@@ -241,8 +270,8 @@ fn once(name: &str, length: f32, events: &[(&str, f32)]) -> CueClip {
 
 /// `bash`: 0.5 s, its window from 6.5 to 17.5 ticks in, so 12 ticks; `jab`: 0.1 s, its window
 /// from 0.5 to 4.5 ticks in; `slash`: 0.25 s, its window from 2.5 to 10.5 ticks in, so its
-/// ticks 3 to 11; `shoot`: 0.1 s, its `release` 3.5 ticks in; `dud`, without events; and
-/// `stagger`.
+/// ticks 3 to 11; `shoot`: 0.1 s, its `release` 3.5 ticks in; `slam`: 0.3 s, its `impact` 6.5
+/// ticks in; `dud`, without events; and `stagger`.
 fn set() -> ClipSet {
     ClipSet::new("fighter", "humanoid.glb")
         .with("idle", CueClip::looping(clip("idle", 1.0)))
@@ -256,6 +285,7 @@ fn set() -> ClipSet {
         )
         .with("dud", once("dud", 0.2, &[]))
         .with("shoot", once("shoot", 0.1, &[("release", 3.5)]))
+        .with("slam", once("slam", 0.3, &[("impact", 6.5)]))
         .with(
             "slash",
             once("slash", 0.25, &[("hit_start", 2.5), ("hit_end", 10.5)]),

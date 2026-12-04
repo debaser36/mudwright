@@ -21,7 +21,7 @@ const BLADE: (f32, f32, f32) = (0.42, 1.38, 0.02);
 /// A dummy's capsule radius.
 const BODY: f32 = 0.3;
 /// The turn per tick that moves the sword's tip 0.5 m.
-const STEP: f32 = 0.5 / 1.4;
+pub(crate) const STEP: f32 = 0.5 / 1.4;
 
 /// The test skeleton: one bone at the feet, and the hand socket on it, `HAND` m up, turned by
 /// `turn` from pointing its +Y, along which a hit shape lies, to the wielder's forward, -Z.
@@ -48,7 +48,7 @@ fn skeleton(turn: Quat) -> Skeleton {
 }
 
 /// Gives the player the test skeleton and wields `item`, returning its persistent ID.
-fn armed(a: &mut Arena, item: &str) -> u64 {
+pub(crate) fn armed(a: &mut Arena, item: &str) -> u64 {
     let p = a.player;
     a.s.f
         .world
@@ -57,12 +57,12 @@ fn armed(a: &mut Arena, item: &str) -> u64 {
 }
 
 /// The wielder's forward, turned by `yaw`, in the horizontal plane as (x, z).
-fn forward(yaw: f32) -> Vec2 {
+pub(crate) fn forward(yaw: f32) -> Vec2 {
     Vec2::new(-yaw.sin(), -yaw.cos())
 }
 
 /// The player's turn in tick `k` of a level swing, counted from 1: `STEP` a tick.
-fn level(k: usize) -> f32 {
+pub(crate) fn level(k: usize) -> f32 {
     (k as f32 - 1.0) * STEP
 }
 
@@ -76,10 +76,19 @@ fn hand(a: &mut Arena, turn: Quat) {
 /// `k` of the attack, counted from 1, as a swing animation would turn it; the hits, with the
 /// attack's tick that sent each.
 fn swing(a: &mut Arena, turn: impl Fn(usize) -> Quat) -> Vec<(usize, HitEvent)> {
+    swing_with(a, "slash", turn)
+}
+
+/// [`swing`] with the swept attack `attack`.
+pub(crate) fn swing_with(
+    a: &mut Arena,
+    attack: &str,
+    turn: impl Fn(usize) -> Quat,
+) -> Vec<(usize, HitEvent)> {
     let p = a.player;
     a.s.f.world.resource_mut::<Recorded>().0.clear();
     let base = a.s.f.world.tick();
-    a.start(p, "slash").unwrap();
+    a.start(p, attack).unwrap();
     for k in 1..=30 {
         hand(a, turn(k));
         a.s.tick();
@@ -104,7 +113,7 @@ fn gap(origin: Vec2, c: Vec2, yaw: f32) -> f32 {
     (origin + u * along).distance(c) - BLADE.2 - BODY
 }
 
-fn flat(v: Vec3) -> Vec2 {
+pub(crate) fn flat(v: Vec3) -> Vec2 {
     Vec2::new(v.x, v.z)
 }
 

@@ -1,6 +1,6 @@
 //! Projectiles (ENG-CMB, Projectiles): their release at a projectile attack's `release` event,
 //! their flight by velocity, gravity scale, and drag, the cast that ends it at the first thing
-//! it touches, and the item it leaves.
+//! it touches, its area hit on impact, and the item it leaves.
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use mudwright_physics::{
     GRAVITY, Hit, Layer as BodyLayer, LayerMask, Owner, Pose, QueryFilter, QueryShape,
 };
 
+use super::area::{Area, area_hits};
 use super::attack::{
     Attacking, HitEvent, HitTarget, body_of, body_part, capsule_center, horizontal,
 };
@@ -218,8 +219,9 @@ fn cast(
 
 /// One projectile's tick: gravity times its gravity scale is added to its velocity, the
 /// velocity loses the fraction drag times the tick length, and it moves by the result, casting
-/// along the way. The first thing the cast hits ends its flight with a hit event and leaves its
-/// entry's item; otherwise it despawns without a hit once it has flown its longest flight time.
+/// along the way. The first thing the cast hits ends its flight with a hit event, then the
+/// events of its entry's area hit, which skips that target, and leaves its entry's item;
+/// otherwise it despawns without a hit once it has flown its longest flight time.
 fn step(world: &mut World, e: Entity, tick: f32, sent: &mut Vec<HitEvent>) {
     let Some(mut p) = world.get::<Projectile>(e).map(|p| p.clone()) else {
         return;
@@ -268,14 +270,31 @@ fn step(world: &mut World, e: Entity, tick: f32, sent: &mut Vec<HitEvent>) {
         let carrier = entity
             .filter(|_| body_of(&physics, hit.body).is_some_and(|b| b.is_character()))
             .map(|(tid, _)| tid);
-        Some((event, carrier, hit.point + hit.normal * LEAVE_CLEARANCE))
+        let skip: Vec<u64> = entity.map(|(tid, _)| tid).into_iter().collect();
+        let areas = def.impact_area.map_or_else(Vec::new, |radius| {
+            let area = Area {
+                center: hit.point + hit.normal * def.radius,
+                radius,
+                attacker: p.attacker,
+                hits_attacker: def.hits_attacker,
+                skip: &skip,
+            };
+            area_hits(world, &physics, &area, &event)
+        });
+        Some((
+            event,
+            areas,
+            carrier,
+            hit.point + hit.normal * LEAVE_CLEARANCE,
+        ))
     });
-    if let Some((event, carrier, place)) = struck {
+    if let Some((event, areas, carrier, place)) = struck {
         world.despawn(e);
         if let Some(item) = &def.leaves {
             leave(world, item, carrier, place, event.direction);
         }
         sent.push(event);
+        sent.extend(areas);
         return;
     }
     if p.ticks >= (def.flight_time / tick).round().max(1.0) as u32 {

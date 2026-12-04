@@ -196,7 +196,7 @@ pub(super) fn swept_hits(
             continue;
         }
         let Some((tid, target, body)) =
-            target_of(world, &physics, (h.hit.body, &h.hit.owner), a, &found)
+            target_of(world, &physics, (h.hit.body, &h.hit.owner), &a.hit, &found)
         else {
             continue;
         };
@@ -228,4 +228,4 @@ pub(super) fn swept_hits(
 
 #[cfg(test)]
 #[path = "swept_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -1,6 +1,6 @@
 //! Combat (ENG-CMB): the engine's combat mechanisms, with the rules left to each game. This
 //! part holds the combat content and attacks: starting them, their cues and hit windows, what
-//! volume and swept attacks hit, and projectiles.
+//! volume and swept attacks hit, projectiles, and area hits.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use mudwright_core::BudgetRow;
 use mudwright_ecs::{Phase, ScheduleBuilder, World};
 
+mod area;
 mod attack;
 mod defs;
 mod projectile;

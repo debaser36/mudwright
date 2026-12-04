@@ -156,6 +156,14 @@ pub fn set_combat_state(world: &mut World, npc: Entity, state: CombatState) {
     });
 }
 
+/// Whether combat holds an NPC's routine: it isn't Calm, or knows an opponent (ENG-CMB, Combat
+/// AI).
+pub(crate) fn holds_routine(world: &World, npc: Entity) -> bool {
+    world
+        .get::<Combatant>(npc)
+        .is_some_and(|c| c.state() != CombatState::Calm || !c.opponents.is_empty())
+}
+
 /// An NPC's known opponents (ENG-CMB, Rust API).
 pub fn known_opponents(world: &World, npc: Entity) -> Vec<KnownOpponent> {
     world
@@ -210,7 +218,7 @@ fn store(world: &mut World, npc: Entity, c: Combatant) {
 }
 
 /// An NPC's combat style: its character entry's over the game's default style.
-fn style_of(world: &World, npc: Entity) -> CombatStyle {
+pub(super) fn style_of(world: &World, npc: Entity) -> CombatStyle {
     let defaults = world
         .try_resource::<CombatSettings>()
         .map(|s| s.style)

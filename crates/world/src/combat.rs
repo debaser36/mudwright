@@ -1,7 +1,7 @@
 //! Combat (ENG-CMB): the engine's combat mechanisms, with the rules left to each game. This
 //! part holds the combat content and attacks: starting them, their cues and hit windows, what
-//! volume and swept attacks hit, projectiles, and area hits; and hostility, perception, and
-//! opponent tracking.
+//! volume and swept attacks hit, projectiles, and area hits; hostility, perception, and
+//! opponent tracking; and combat behavior with its attack slots.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -11,10 +11,12 @@ use mudwright_ecs::{Phase, ScheduleBuilder, World};
 
 mod area;
 mod attack;
+mod behavior;
 mod defs;
 mod logic;
 mod perception;
 mod projectile;
+mod slots;
 mod swept;
 mod tracking;
 
@@ -22,6 +24,7 @@ pub use attack::{
     Attacking, Cooldown, Cooldowns, HitEvent, HitTarget, StartError, Window, cancel_attack,
     start_attack,
 };
+pub use behavior::{Fight, FleeCheck, OPPONENT_MARGIN, OpponentScore, ScoreFn, opponent};
 pub use defs::{
     ATTACK_KIND, AttackDef, AttackInput, BodyPart, COMBAT_STYLE_KIND, CombatDefs, CombatStyle,
     Fighter, HitMode, PROJECTILE_KIND, ProjectileDef, Volume, Weapon, attack_kind, band_of,
@@ -34,6 +37,8 @@ pub use perception::{
     send_noise,
 };
 pub use projectile::Projectile;
+pub use slots::{AttackSlots, acquire_slot, release_slot, slot_holders};
+pub(crate) use tracking::holds_routine;
 pub use tracking::{
     CombatState, Combatant, KnownOpponent, add_opponent, calm, combat_state, known_opponents,
     remove_opponent, set_combat_state,
@@ -51,6 +56,10 @@ pub const HITS: &str = "combat_hits";
 pub const PERCEPTION: &str = "combat_perception";
 /// Opponent tracking, after perception: known opponents and combat states.
 pub const OPPONENT_TRACKING: &str = "combat_opponent_tracking";
+/// Combat behavior, before [`ATTACK_CUES`], so an attack it starts plays in the tick: each
+/// Fighting NPC's opponent, movement, and attack, with what opponent tracking gave in the
+/// last tick.
+pub const COMBAT_BEHAVIOR: &str = "combat_behavior";
 
 /// The engagement reason combat adds (ENG-CMB, Engagement).
 pub const COMBAT_REASON: &str = "combat";
@@ -67,6 +76,8 @@ pub struct CombatSettings {
     pub sight_distance: f32,
     /// The view cone of a character whose entry sets none, in degrees.
     pub view_cone: f32,
+    /// The attack slot limit: how many attackers make melee attacks on one target at a time.
+    pub slot_limit: usize,
 }
 
 impl Default for CombatSettings {
@@ -79,6 +90,7 @@ impl Default for CombatSettings {
             style: CombatStyle::default(),
             sight_distance: 40.0,
             view_cone: 120.0,
+            slot_limit: 2,
         }
     }
 }
@@ -101,12 +113,13 @@ pub(crate) fn register_combat_components(world: &mut World) {
     world.register_serial::<Combatant>("combatant");
     world.register_transient::<Projectile>("projectile");
     world.register_transient::<Perceived>("perceived");
+    world.register_transient::<Fight>("fight");
     world.register_event::<HitEvent>("hit");
     world.register_event::<NoiseEvent>("noise");
 }
 
-/// Puts combat's resources in the world and registers [`ATTACK_CUES`], [`HITS`],
-/// [`PERCEPTION`], and [`OPPONENT_TRACKING`]. Register it with [`crate::register_animation`]
+/// Puts combat's resources in the world and registers [`COMBAT_BEHAVIOR`], [`ATTACK_CUES`],
+/// [`HITS`], [`PERCEPTION`], and [`OPPONENT_TRACKING`]. Register it with [`crate::register_animation`]
 /// and [`crate::register_physics`], whose systems these are ordered against.
 pub fn register_combat(
     world: &mut World,
@@ -115,6 +128,13 @@ pub fn register_combat(
 ) {
     world.insert_resource(settings);
     world.insert_resource(Combat::default());
+    world.insert_resource(AttackSlots::default());
+    schedule
+        .add(Phase::Tick, COMBAT_BEHAVIOR, |world, _| {
+            behavior::behave(world)
+        })
+        .before(ATTACK_CUES)
+        .counts_toward(BudgetRow::Ai);
     schedule
         .add(Phase::Tick, ATTACK_CUES, |world, _| {
             attack::attack_cues(world)

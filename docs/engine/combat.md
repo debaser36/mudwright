@@ -216,10 +216,10 @@ All combat timers, such as reaction, memory, search, weapon switch, and cooldown
 
 In Fighting, every tick:
 
-1. **Opponent**: the nearest known opponent, kept until another is closer by a margin, so two at equal distance don't swap every tick. A game may register an **opponent score** that replaces distance.
+1. **Opponent**: the nearest known opponent, kept until another is closer by a margin, so two at equal distance don't swap every tick. A game may register an **opponent score** that replaces distance: the lowest score wins, and the margin applies to it.
 2. **Weapon**: on entering Fighting, the NPC wields its equipped weapon with an attack that fits the distance, or its first equipped weapon if none does. When no available attack of the wielded weapon has fit for the weapon switch time, and another equipped weapon has one that fits, it stows the wielded weapon and wields that one (ENG-ANIM, Worn items). So an archer draws a sword when cornered. It stows its weapon on returning to Calm.
 3. **Movement**: it sets a navigation target to come within range of an attack (ENG-PHYS, Character movement), or, while waiting for an attack slot, keeps its preferred distance and circles the opponent. An NPC with no attack at all, such as an unarmed commoner whose entry lists none, keeps its preferred distance and never attacks; a game that wants it to flee registers a flee check. It sets the opponent as its look-at target (ENG-ANIM, Procedural adjustments).
-4. **Attack**: when it isn't attacking, it considers the available attacks of its wielded weapon and its character entry whose distance range fits and whose cooldown has passed. A melee attack also needs an attack slot. In each tick in which one fits, it starts one with probability 1 − (1 − `aggression`)^(tick length in seconds), chosen by the attacks' weights. Both draws use the simulation's random generator (ENG-ARCH, Reproducibility). It aims projectile attacks at the opponent's capsule center.
+4. **Attack**: when it isn't attacking, it considers the available attacks of its wielded weapon and its character entry whose distance range fits and whose cooldown has passed. A melee attack, here any attack but a projectile attack, also needs an attack slot. In each tick in which one fits, it starts one with probability 1 − (1 − `aggression`)^(tick length in seconds), chosen by the attacks' weights. Both draws use the simulation's random generator (ENG-ARCH, Reproducibility). It aims projectile attacks at the opponent's capsule center.
 5. **Flee**: a game may register a **flee check**; while it returns true, the NPC moves away from its opponent and starts no attack. Without one, NPCs never flee.
 
 **Attack slots** keep a fight readable: at most a set number of NPCs make melee attacks on one target at a time, and the rest wait at their preferred distance. An NPC holds a slot from choosing a melee attack until the attack ends (see Attacks). A freed slot goes to the NPC that has waited longest for one on that target, so every attacker gets its turn. The limit is a setting the game sets at registration.
@@ -228,7 +228,7 @@ A **combat style**, an entry of the engine's `combat_style` content kind, tunes 
 
 | Field | Meaning |
 | --- | --- |
-| `preferred_distance` | Where it waits and circles while it has no slot. |
+| `preferred_distance` | Where it waits and circles while it has no slot, between capsule surfaces like an attack's range. |
 | `aggression` | The chance per second of starting an attack while one fits. |
 | `reaction_time` | How long after gaining a known opponent it starts Fighting. |
 | `memory_time` | How long it keeps an opponent it no longer perceives. |

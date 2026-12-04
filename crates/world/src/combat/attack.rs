@@ -179,6 +179,15 @@ pub(super) fn tick_length(world: &World) -> f32 {
         .map_or(1.0 / 60.0, |p| p.world.tick_length())
 }
 
+/// Whether attacker `id` carries the attack's `ammo`, if it has one (ENG-CMB, Attacks).
+pub(super) fn available(s: &Streaming, id: u64, def: &AttackDef) -> bool {
+    def.ammo.as_ref().is_none_or(|ammo| {
+        s.carried_deep(id)
+            .iter()
+            .any(|&i| s.item_entry(i).as_deref() == Some(&**ammo))
+    })
+}
+
 /// Whether the entity can attack: it isn't inert, and isn't an NPC outside full simulation.
 fn can_attack(world: &World, e: Entity) -> bool {
     !world.has::<Inert>(e) && (!world.has::<Npc>(e) || world.has::<FullySimulated>(e))
@@ -210,12 +219,7 @@ pub fn start_attack(
             .attack(attack)
             .cloned()
             .ok_or(StartError::UnknownAttack)?;
-        if let Some(ammo) = &def.ammo
-            && !s
-                .carried_deep(id)
-                .iter()
-                .any(|&i| s.item_entry(i).as_deref() == Some(&**ammo))
-        {
+        if !available(&s, id, &def) {
             return Err(StartError::Unavailable);
         }
         let weapon = s.carried_items(id).into_iter().find(|&item| {
@@ -232,7 +236,8 @@ pub fn start_attack(
     {
         return Err(StartError::CoolingDown);
     }
-    end_attack(world, attacker);
+    // The attack in progress ends; a slot the attacker holds stays its own.
+    world.remove::<Attacking>(attacker);
     let ticks = (def.cooldown / tick_length(world)).round() as u32;
     if ticks > 0 {
         let cooldown = Cooldown {
@@ -268,9 +273,11 @@ pub fn cancel_attack(world: &mut World, attacker: Entity) {
     end_attack(world, attacker);
 }
 
-/// Ends an attack: its window closes, and it hits nothing more.
+/// Ends an attack: its window closes, it hits nothing more, and its attack slot is released.
 fn end_attack(world: &mut World, attacker: Entity) {
-    world.remove::<Attacking>(attacker);
+    if world.remove::<Attacking>(attacker).is_some() {
+        super::slots::release_slot(world, attacker);
+    }
     sync_engagement(world, attacker);
 }
 

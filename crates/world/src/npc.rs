@@ -508,9 +508,11 @@ fn routine_system(world: &mut World) {
                 );
             }
         }
-        // A detained NPC stays; when detention ends, it walks on as on release. It keeps the
-        // activity it does until something asks it to end, and a suspended one ends it.
-        if suspended.is_some() || world.has::<Detained>(e) {
+        // A detained NPC stays, and so does one in combat; when that ends, it walks on as on
+        // release. It keeps the activity it does until something asks it to end, and a
+        // suspended one ends it.
+        let held = world.has::<Detained>(e) || crate::combat::holds_routine(world, e);
+        if suspended.is_some() || held {
             state.recheck = true;
             if std::mem::take(&mut state.steering) {
                 targets.push((e, None));

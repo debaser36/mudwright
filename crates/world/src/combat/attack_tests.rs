@@ -225,6 +225,56 @@ slots = ["weapon"]
 attacks = ["slash"]
 hit_shape = { shape = "capsule", size = [0.05, 0.6], offset = [0.0, 0.3, 0.0] }
 
+[[attack]]
+id = "punch"
+cue = "bash"
+hit_mode = "volume"
+volume = { shape = "box", size = [1.0, 1.8, 2.0], offset = [0.0, 0.9, -1.0] }
+range = [0.0, 1.0]
+
+[[attack]]
+id = "thrust"
+cue = "jab"
+hit_mode = "volume"
+volume = { shape = "sphere", size = [0.05], offset = [0.0, 1.0, -1.0] }
+range = [1.0, 3.0]
+cooldown = 5.0
+
+[[attack]]
+id = "lunge"
+cue = "jab"
+hit_mode = "volume"
+volume = { shape = "sphere", size = [0.05], offset = [0.0, 1.0, -1.0] }
+range = [3.0, 5.0]
+
+[[item]]
+id = "pike"
+name = "Pike"
+mesh = "items/pike"
+slots = ["weapon"]
+attacks = ["thrust", "lunge"]
+
+[[item]]
+id = "longbow"
+name = "Longbow"
+mesh = "items/longbow"
+slots = ["weapon"]
+attacks = ["shoot"]
+
+[[combat_style]]
+id = "eager"
+aggression = 1.0
+reaction_time = 0.5
+memory_time = 10.0
+search_time = 10.0
+
+[[character]]
+id = "brute"
+name = "Brute"
+body = "bodies/dummy"
+attacks = ["punch"]
+combat_style = "eager"
+
 [[combat_style]]
 id = "brawler"
 reaction_time = 0.5
@@ -252,7 +302,7 @@ pub(crate) struct Clips(pub(crate) Vec<(u64, ClipEventSent)>);
 /// An entity whose base layer a test game's system staggers in the next tick, after
 /// [`ATTACK_CUES`] and before playback.
 #[derive(Default)]
-struct Stagger(Option<Entity>);
+pub(crate) struct Stagger(pub(crate) Option<Entity>);
 
 fn clip(name: &str, length: f32) -> Arc<Clip> {
     Arc::new(Clip {
@@ -337,6 +387,8 @@ pub(crate) struct Arena {
     pub(crate) player: Entity,
     /// The content it was built from.
     pub(crate) content: String,
+    /// How many item IDs [`Arena::wield_on`] has handed out.
+    given: u64,
 }
 
 /// The yard with test dummies placed at `dummies`, the scenery `scene` builds on a floor, and
@@ -363,11 +415,23 @@ pub(crate) fn arena_from(
     scene: impl FnOnce(&mut PhysicsWorld),
     state: Option<&WorldState>,
 ) -> Arena {
-    let entities: Vec<String> = dummies
+    let cast: Vec<(&str, &str, Vec3)> = dummies.iter().map(|&(id, p)| (id, "dummy", p)).collect();
+    arena_cast(&cast, terrain, scene, state, CombatSettings::default())
+}
+
+/// [`arena_from`], with each of `cast` placed from its character entry, and `settings`.
+pub(crate) fn arena_cast(
+    cast: &[(&str, &str, Vec3)],
+    terrain: bool,
+    scene: impl FnOnce(&mut PhysicsWorld),
+    state: Option<&WorldState>,
+    settings: CombatSettings,
+) -> Arena {
+    let entities: Vec<String> = cast
         .iter()
-        .map(|(id, p)| {
+        .map(|(id, character, p)| {
             format!(
-                "{{ id = \"{id}\", position = [{}, 0, {}], defines = \"dummy\" }}",
+                "{{ id = \"{id}\", position = [{}, 0, {}], defines = \"{character}\" }}",
                 p.x, p.z
             )
         })
@@ -396,7 +460,7 @@ pub(crate) fn arena_from(
         scene(&mut p);
         register_physics(w, b, p);
         register_animation(w, b);
-        register_combat(w, b, CombatSettings::default());
+        register_combat(w, b, settings);
         w.insert_resource(Recorded::default());
         w.insert_resource(Clips::default());
         w.insert_resource(Stagger::default());
@@ -443,7 +507,12 @@ pub(crate) fn arena_from(
     s.f.world.insert(player, Carrier {});
     s.f.world.insert(player, Animator::new("fighter"));
     s.f.world.resource_mut::<Animation>().insert_clip_set(set());
-    let mut a = Arena { s, player, content };
+    let mut a = Arena {
+        s,
+        player,
+        content,
+        given: 0,
+    };
     a.s.ticks(10);
     a
 }
@@ -500,7 +569,16 @@ impl Arena {
 
     /// Gives the player one `item`, equips it, and wields it, returning its persistent ID.
     pub(crate) fn wield(&mut self, item: &str) -> u64 {
-        let mut next = 500;
+        self.wield_on(PLAYER, item)
+    }
+
+    /// Gives `owner` one `item`, equips it, and wields it, returning its persistent ID.
+    pub(crate) fn wield_on(&mut self, owner: u64, item: &str) -> u64 {
+        let e = self.s.live(owner);
+        if !self.s.f.world.has::<Carrier>(e) {
+            self.s.f.world.insert(e, Carrier {});
+        }
+        let mut next = 500 + self.given;
         let mut ids = || {
             next += 1;
             next
@@ -509,8 +587,9 @@ impl Arena {
             .s
             .f
             .streaming
-            .give(&mut self.s.f.world, &mut ids, PLAYER, item, 1)
+            .give(&mut self.s.f.world, &mut ids, owner, item, 1)
             .unwrap()[0];
+        self.given = id - 500;
         self.s
             .f
             .streaming

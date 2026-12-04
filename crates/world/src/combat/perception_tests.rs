@@ -2,18 +2,22 @@
 //! hear, known opponents, combat states and their timers, and combat's logic.
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::f32::consts::PI;
 use std::rc::Rc;
 
 use mudwright_content::RunValue;
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_ecs::{Entity, Transform};
 
+use crate::access::lend;
 use crate::combat::attack::tests::{Arena, PARK, PLAYER, Recorded, arena, block, window_ticks};
 use crate::combat::{
     COMBAT_REASON, CombatState, Combatant, HostilityCheck, Perceived, SightCheck, calm,
     combat_state, known_opponents, send_noise,
 };
-use crate::npc::Engaged;
+use crate::dialogue::{CONVERSATION_REASON, end_conversation_now};
+use crate::npc::{Engaged, FullySimulated, SimSettings};
 
 /// Ticks in 0.5 s, the test style's reaction time.
 const REACTION: usize = 30;
@@ -480,6 +484,56 @@ fn combat_engages_through_the_reaction_time_and_while_fighting_or_searching() {
     a.s.ticks(4);
     assert!(known(&a, n).is_empty());
     assert!(!engaged(&a, n), "gone once it is dropped");
+}
+
+// req: ENG-CMB-051
+#[test]
+fn calm_leaves_an_npc_in_a_conversation_engaged_by_it_until_the_conversation_ends() {
+    let mut a = arena(&[("d", Vec3::new(0.0, 0.0, -2.0))], |_| {});
+    let d = a.dummy("d");
+    let did = a.id(d);
+    face(&mut a, d, PI);
+    let hostile = Rc::new(Cell::new(true));
+    let h = hostile.clone();
+    hostility(&mut a, move |from, to| {
+        from == did && to == PLAYER && h.get()
+    });
+    effect(&mut a, "start_conversation", &[did]);
+    // From here only engagement keeps it fully simulated.
+    {
+        let mut s = a.s.f.world.resource_mut::<SimSettings>();
+        s.radius = 0.0;
+        s.margin = 0.0;
+    }
+    assert!(until(&mut a, d, CombatState::Fighting, REACTION + 4).is_some());
+    let reasons = |a: &Arena| {
+        a.s.f
+            .world
+            .get::<Engaged>(d)
+            .map(|e| e.reasons.clone())
+            .unwrap_or_default()
+    };
+    let both = BTreeSet::from([COMBAT_REASON.to_owned(), CONVERSATION_REASON.to_owned()]);
+    assert_eq!(reasons(&a), both);
+    // A surrender in the conversation: no longer hostile, and calmed.
+    hostile.set(false);
+    effect(&mut a, "calm", &[did]);
+    let talking = BTreeSet::from([CONVERSATION_REASON.to_owned()]);
+    for tick in 0..120 {
+        a.s.tick();
+        assert_eq!(state(&a, d), CombatState::Calm, "tick {tick}");
+        assert_eq!(reasons(&a), talking, "tick {tick}");
+        assert!(a.s.f.world.has::<FullySimulated>(d), "tick {tick}");
+    }
+    // The conversation ends, and with it full simulation, at the next selection.
+    lend(&mut a.s.f.world, &mut a.s.f.streaming, end_conversation_now);
+    assert!(a.s.f.world.get::<Engaged>(d).is_none());
+    let interval = a.s.f.world.resource::<SimSettings>().interval as usize;
+    let left = (1..=interval + 1).find(|_| {
+        a.s.tick();
+        !a.s.f.world.has::<FullySimulated>(d)
+    });
+    assert!(left.is_some(), "still fully simulated");
 }
 
 // req: ENG-CMB-047

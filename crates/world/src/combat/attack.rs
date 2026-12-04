@@ -414,6 +414,17 @@ fn step(
         end_attack(world, e);
         return;
     };
+    if let Some(mut combat) = world.try_resource_mut::<Combat>()
+        && !combat.removed.is_empty()
+    {
+        // An entry that is back warns again when it is removed again.
+        combat.removed.remove(&a.attack);
+    }
+    // A changed entry applies from this tick: its hit mode, and with it the engagement a
+    // swept attack holds (ENG-CMB, Hot reload and failures).
+    let swept = def.hit_mode == HitMode::Swept;
+    let resync = a.swept != swept;
+    a.swept = swept;
     warn_missing_events(world, e, &a, &def);
     let mut close = false;
     let mut releases = 0;
@@ -448,6 +459,9 @@ fn step(
         end_attack(world, e);
     } else {
         world.insert(e, a);
+        if resync {
+            sync_engagement(world, e);
+        }
     }
 }
 

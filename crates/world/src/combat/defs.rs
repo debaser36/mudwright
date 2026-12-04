@@ -1,5 +1,6 @@
-//! Combat's content (ENG-CMB, Content interface): the `attack` and `projectile` kinds, the
-//! fields combat adds to characters and items, their checks, and the compiled definitions.
+//! Combat's content (ENG-CMB, Content interface): the `attack`, `projectile`, and
+//! `combat_style` kinds, the fields combat adds to characters and items, their checks, and the
+//! compiled definitions.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,6 +19,70 @@ use crate::define::{CHARACTER_KIND, ComponentTypes, ITEM_KIND};
 pub const ATTACK_KIND: &str = "attack";
 /// The projectile kind's name.
 pub const PROJECTILE_KIND: &str = "projectile";
+/// The combat style kind's name.
+pub const COMBAT_STYLE_KIND: &str = "combat_style";
+
+/// A combat style's fields, in the order of [`CombatStyle`]'s.
+const STYLE_FIELDS: [&str; 6] = [
+    "preferred_distance",
+    "aggression",
+    "reaction_time",
+    "memory_time",
+    "search_time",
+    "weapon_switch_time",
+];
+
+/// A combat style (ENG-CMB, Combat AI): distances in meters, times in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CombatStyle {
+    /// Where it waits and circles while it has no attack slot.
+    pub preferred_distance: f32,
+    /// The chance per second of starting an attack while one fits.
+    pub aggression: f32,
+    /// How long after gaining a known opponent it starts Fighting.
+    pub reaction_time: f32,
+    /// How long it keeps an opponent it no longer perceives.
+    pub memory_time: f32,
+    /// How long it searches or stays Alerted before returning to Calm.
+    pub search_time: f32,
+    /// How long no attack of the wielded weapon must fit before it switches.
+    pub weapon_switch_time: f32,
+}
+
+impl Default for CombatStyle {
+    /// The engine's default style.
+    fn default() -> Self {
+        Self {
+            preferred_distance: 3.0,
+            aggression: 0.5,
+            reaction_time: 0.5,
+            memory_time: 10.0,
+            search_time: 20.0,
+            weapon_switch_time: 2.0,
+        }
+    }
+}
+
+impl CombatStyle {
+    /// `self` with the fields a style entry sets, in the order of [`STYLE_FIELDS`], in their
+    /// place.
+    fn over(mut self, set: &[Option<f32>; 6]) -> Self {
+        let slots = [
+            &mut self.preferred_distance,
+            &mut self.aggression,
+            &mut self.reaction_time,
+            &mut self.memory_time,
+            &mut self.search_time,
+            &mut self.weapon_switch_time,
+        ];
+        for (slot, value) in slots.into_iter().zip(set) {
+            if let Some(v) = value {
+                *slot = *v;
+            }
+        }
+        self
+    }
+}
 
 /// What an attack tests (ADR-0023).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +274,12 @@ pub struct Fighter {
     pub attacks: Vec<Arc<str>>,
     /// Its body parts; `None` for the game's default.
     pub body_parts: Option<Vec<BodyPart>>,
+    /// Its combat style entry; `None` for the game's default style.
+    pub style: Option<Arc<str>>,
+    /// Its sight distance, in meters; `None` for the game's default.
+    pub sight_distance: Option<f32>,
+    /// Its view cone, in degrees; `None` for the game's default.
+    pub view_cone: Option<f32>,
 }
 
 /// The combat definitions of every valid entry.
@@ -218,6 +289,7 @@ pub struct CombatDefs {
     projectiles: BTreeMap<String, Arc<ProjectileDef>>,
     weapons: BTreeMap<String, Arc<Weapon>>,
     fighters: BTreeMap<String, Arc<Fighter>>,
+    styles: BTreeMap<String, [Option<f32>; 6]>,
 }
 
 impl CombatDefs {
@@ -246,10 +318,18 @@ impl CombatDefs {
                         out.weapons.insert(e.id.clone(), Arc::new(weapon));
                     }
                 }
+                COMBAT_STYLE_KIND => {
+                    let set = STYLE_FIELDS.map(|f| e.fields.get(f).and_then(number));
+                    out.styles.insert(e.id.clone(), set);
+                }
                 CHARACTER_KIND => {
+                    let f = |k: &str| e.fields.get(k);
                     let fighter = Fighter {
-                        attacks: refs(e.fields.get("attacks")),
-                        body_parts: e.fields.get("body_parts").map(body_parts),
+                        attacks: refs(f("attacks")),
+                        body_parts: f("body_parts").map(body_parts),
+                        style: f("combat_style").and_then(Content::as_str).map(Arc::from),
+                        sight_distance: f("sight_distance").and_then(number),
+                        view_cone: f("view_cone").and_then(number),
                     };
                     if fighter != Fighter::default() {
                         out.fighters.insert(e.id.clone(), Arc::new(fighter));
@@ -279,6 +359,15 @@ impl CombatDefs {
     /// What a character entry gives combat, if it sets anything.
     pub fn fighter(&self, character: &str) -> Option<&Arc<Fighter>> {
         self.fighters.get(character)
+    }
+
+    /// The combat style of a character entry: its style entry's fields over `defaults`, the
+    /// game's default style; `defaults` for a character without one or for no character.
+    pub fn style(&self, character: Option<&str>, defaults: CombatStyle) -> CombatStyle {
+        character
+            .and_then(|c| self.fighters.get(c)?.style.as_ref())
+            .and_then(|s| self.styles.get(&**s))
+            .map_or(defaults, |set| defaults.over(set))
     }
 }
 
@@ -548,6 +637,9 @@ pub fn character_fields() -> Vec<Field> {
             T::List(Box::new(T::EntryRef(ATTACK_KIND.to_owned()))),
         ),
         Field::optional("body_parts", T::List(Box::new(T::Table(part)))),
+        Field::optional("combat_style", T::EntryRef(COMBAT_STYLE_KIND.to_owned())),
+        Field::optional("sight_distance", T::Float),
+        Field::optional("view_cone", T::Float),
     ]
 }
 
@@ -563,9 +655,20 @@ pub fn item_fields() -> Vec<Field> {
     ]
 }
 
-/// A character entry's combat rules: body parts that start at 0 and rise below 1.
+/// A character entry's combat rules: a sight distance above 0, a view cone above 0 and at
+/// most 360, and body parts that start at 0 and rise below 1.
 pub fn check_fighter(entry: &Entry) -> Vec<(usize, String)> {
     let mut out = Vec::new();
+    for (field, most, rule) in [
+        ("sight_distance", f32::INFINITY, "above 0"),
+        ("view_cone", 360.0, "above 0 and at most 360"),
+    ] {
+        if let Some(v) = entry.fields.get(field)
+            && number(v).is_none_or(|n| n <= 0.0 || n > most)
+        {
+            out.push((v.span.start, format!("`{field}` must be {rule}")));
+        }
+    }
     let Some(v) = entry.fields.get("body_parts") else {
         return out;
     };
@@ -671,6 +774,39 @@ pub fn projectile_kind() -> ContentKind {
         cook_version: 1,
         check: Some(Arc::new(check_projectile)),
     }
+}
+
+/// The `combat_style` kind.
+pub fn combat_style_kind() -> ContentKind {
+    ContentKind {
+        name: COMBAT_STYLE_KIND.to_owned(),
+        schema: Schema::new(
+            STYLE_FIELDS
+                .iter()
+                .map(|f| Field::optional(f, T::Float))
+                .collect(),
+        ),
+        cook_version: 1,
+        check: Some(Arc::new(check_style)),
+    }
+}
+
+/// A combat style entry's own rules: no field below 0, and an aggression of at most 1.
+fn check_style(entry: &Entry) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for field in STYLE_FIELDS {
+        if let Some(v) = entry.fields.get(field)
+            && number(v).is_none_or(|n| n < 0.0 || (field == "aggression" && n > 1.0))
+        {
+            let rule = if field == "aggression" {
+                "from 0 to 1"
+            } else {
+                "at least 0"
+            };
+            out.push((v.span.start, format!("`{field}` must be {rule}")));
+        }
+    }
+    out
 }
 
 /// A projectile entry's own rules: its numbers in range.

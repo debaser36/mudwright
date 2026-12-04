@@ -275,12 +275,16 @@ fn end_attack(world: &mut World, attacker: Entity) {
 }
 
 /// Gives an NPC combat's engagement reason while it makes a swept attack, whoever started
-/// it, and takes the reason away once it doesn't (ENG-CMB, Engagement).
-fn sync_engagement(world: &mut World, e: Entity) {
-    if !world.has::<Npc>(e) {
+/// it, or its combat state engages it, and takes the reason away once neither holds (ENG-CMB,
+/// Engagement).
+pub(super) fn sync_engagement(world: &mut World, e: Entity) {
+    if !world.has::<Npc>(e) || world.has::<Inert>(e) {
         return;
     }
-    let holds = world.get::<Attacking>(e).is_some_and(|a| a.swept);
+    let holds = world.get::<Attacking>(e).is_some_and(|a| a.swept)
+        || world
+            .get::<super::Combatant>(e)
+            .is_some_and(|c| c.engages());
     let has = world
         .get::<Engaged>(e)
         .is_some_and(|en| en.reasons.contains(COMBAT_REASON));
@@ -505,7 +509,7 @@ pub(super) fn body_of(physics: &Physics, body: BodyId) -> Option<Body> {
 }
 
 /// Whether the world layer blocks the line from `from` to `to`.
-fn blocked(physics: &Physics, from: Vec3, to: Vec3) -> bool {
+pub(super) fn blocked(physics: &Physics, from: Vec3, to: Vec3) -> bool {
     let d = to - from;
     let length = d.length();
     if length <= f32::EPSILON {

@@ -414,6 +414,7 @@ impl EntityKinds {
         kinds.register(crate::animation::clip_set_kind());
         kinds.register(crate::combat::projectile_kind());
         kinds.register(crate::combat::attack_kind(self.types.clone()));
+        kinds.register(crate::combat::combat_style_kind());
         kinds.register_check_kinds(Arc::new(crate::combat::check_combat));
         kinds.register_check_kinds(Arc::new(crate::routine::check_roles));
         kinds.register_check_kinds(Arc::new(crate::animation::check_clip_sets));

@@ -178,7 +178,7 @@ Known opponents are checked again at every sight check: one that is inert, destr
 
 Only characters with a capsule are perceived, so an NPC on the reduced update is neither seen nor heard as a cause, until something engages it (see Engagement).
 
-Sight distance and view cone are character-entry fields with game and engine defaults, like the capsule size (ENG-PHYS, Character movement). NPCs outside full simulation perceive nothing. Each NPC checks sight every 4th tick, staggered across NPCs, and casts at most one ray per candidate it could see. Perception reads the noise events sent in the current and the previous tick, so a noise is heard within one tick of being sent, whichever system sends it.
+Sight distance and view cone are character-entry fields with game and engine defaults, like the capsule size (ENG-PHYS, Character movement): the view cone is the full horizontal angle around the NPC's facing, and the engine's defaults are 40 m and 120°. The eyes are on the capsule's axis at 90 % of its height. NPCs outside full simulation perceive nothing. Each NPC checks sight every 4th tick, staggered across NPCs, and casts at most one ray per candidate it could see. Perception reads the noise events sent in the current and the previous tick, so a noise is heard within one tick of being sent, whichever system sends it.
 
 ### Combat AI
 
@@ -235,7 +235,7 @@ A **combat style**, an entry of the engine's `combat_style` content kind, tunes 
 | `search_time` | How long it searches or stays Alerted before returning to Calm. |
 | `weapon_switch_time` | How long no attack of the wielded weapon must fit before it switches. |
 
-The default slot limit is 2; projectile attacks need no slot. The opponent margin is 2 m. A character without a combat style uses the game's default style, and the engine has one of its own. Combat AI requests only attack cues and leaves movement cues to locomotion (ENG-ANIM, Engine cues). An NPC in a running conversation doesn't change combat state; a game that wants an ambush to interrupt a conversation ends it first (ENG-DLG, Ending a conversation).
+The default slot limit is 2; projectile attacks need no slot. The opponent margin is 2 m. A character without a combat style uses the game's default style, and the engine has one of its own: a preferred distance of 3 m, an aggression of 0.5, and reaction, memory, search, and weapon switch times of 0.5 s, 10 s, 20 s, and 2 s. A style entry's fields are optional; what it leaves out comes from the game's default style. Combat AI requests only attack cues and leaves movement cues to locomotion (ENG-ANIM, Engine cues). An NPC in a running conversation doesn't change combat state; a game that wants an ambush to interrupt a conversation ends it first (ENG-DLG, Ending a conversation).
 
 ### Rust API
 
@@ -272,7 +272,7 @@ Alerted doesn't engage, so a noise doesn't move an NPC up the selection.
 
 Combat runs only in simulation ticks and reads nothing that depends on the frame rate or the camera (ADR-0023), so it is part of the reproducible simulation (ENG-ARCH-002). Its systems process NPCs in order of persistent ID and projectiles in the order they were released, by a counter that combat keeps, and every random choice uses the simulation's random generator. Hit events of a tick are sent in a fixed order: melee attacks by attacker persistent ID, then projectiles by release counter; within one attack or projectile, direct hits on entities by target persistent ID, then world hits, then area hits by target persistent ID.
 
-A save holds, as persistent components on each NPC: its combat state; its known opponents, with their last known positions and the tick it last perceived each; its search point; the ticks left of its reaction time, search time, and weapon switch time; its attack cooldowns; and any attack in progress, with its window state, its weapon socket's pose in the last tick, and the entities and world targets it has already hit. A fight therefore continues after a load as it was, and a save in the middle of a swing doesn't let the swing hit the same target twice. On load, combat adds its engagement reason again wherever Engagement says it holds, since `Engaged` is transient.
+A save holds, as persistent components on each NPC: its combat state; its known opponents, with their last known positions and the ticks since it last perceived each; its search point; the ticks left of its reaction time, search time, and weapon switch time; its attack cooldowns; and any attack in progress, with its window state, its weapon socket's pose in the last tick, and the entities and world targets it has already hit. A fight therefore continues after a load as it was, and a save in the middle of a swing doesn't let the swing hit the same target twice. On load, combat adds its engagement reason again wherever Engagement says it holds, since `Engaged` is transient.
 
 Transient and rebuilt: attack slots, the chosen opponent, paths (ENG-PHYS, Determinism and saves), noise events, the reduced-NPC grid, and projectiles in flight, which a save drops (see Projectiles), so the release counter restarts after a load. Knockback in progress is transient too.
 
@@ -288,6 +288,9 @@ The engine registers the content kinds `attack`, `projectile`, and `combat_style
 | Item | `reach` | Its weapon reach. Optional; 1 by default. |
 | Item | `hit_shape` | Its hit shape, a table like an attack's `volume`, in its wielded socket's space. Optional. |
 | Character | `attacks` | Its attacks without a weapon. Optional. |
+| Character | `combat_style` | Its combat style entry. Optional; without it, the game's default style. |
+| Character | `sight_distance` | Its sight distance, in meters. Optional; without it, the game's default. |
+| Character | `view_cone` | Its view cone, in degrees, above 0 and at most 360. Optional; without it, the game's default. |
 | Character | `body_parts` | Its body parts: a list of `{ name, from }`, each the band of the capsule from the fraction `from` of its height up to the next band's, the first from 0. Optional; without it, the game's default. |
 
 A projectile entry's fields are `speed`, in m/s, which is required; `gravity_scale`, 1 by default; `drag`, 0 by default; `radius`, 0 by default; `mesh`; `visual_effects`, as an entity entry's (ENG-ANIM, Worn items); `flight_time`, its longest flight time in seconds, 10 by default; `leaves`, the item entry it leaves; `impact_area`; and `hits_attacker`.

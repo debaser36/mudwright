@@ -225,11 +225,19 @@ slots = ["weapon"]
 attacks = ["slash"]
 hit_shape = { shape = "capsule", size = [0.05, 0.6], offset = [0.0, 0.3, 0.0] }
 
+[[combat_style]]
+id = "brawler"
+reaction_time = 0.5
+memory_time = 10.0
+search_time = 10.0
+
 [[character]]
 id = "dummy"
 name = "Dummy"
 body = "bodies/dummy"
 body_parts = [{ name = "body", from = 0.0 }, { name = "head", from = 0.85 }]
+combat_style = "brawler"
+sight_distance = 20.0
 
 "#;
 

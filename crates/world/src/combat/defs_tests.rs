@@ -221,3 +221,67 @@ fn reach_scales_a_volume_horizontally() {
         }
     );
 }
+
+#[test]
+fn a_combat_style_sets_its_fields_over_the_games_default_style() {
+    let content = r#"[[combat_style]]
+id = "archer"
+preferred_distance = 12.0
+reaction_time = 0.25
+
+[[character]]
+id = "bowman"
+name = "Bowman"
+body = "bodies/human"
+combat_style = "archer"
+sight_distance = 60.0
+view_cone = 90.0
+
+[[character]]
+id = "farmer"
+name = "Farmer"
+body = "bodies/human"
+"#;
+    let (v, defs) = validate(content);
+    assert!(v.errors.is_empty(), "{:?}", errors(&v));
+    let game = CombatStyle {
+        search_time: 30.0,
+        ..CombatStyle::default()
+    };
+    let combat = defs.combat();
+    let archer = combat.style(Some("bowman"), game);
+    assert_eq!(archer.preferred_distance, 12.0);
+    assert_eq!(archer.reaction_time, 0.25);
+    assert_eq!(archer.search_time, 30.0, "left out, so the game's");
+    assert_eq!(combat.style(Some("farmer"), game), game);
+    let bowman = combat.fighter("bowman").unwrap();
+    assert_eq!(bowman.sight_distance, Some(60.0));
+    assert_eq!(bowman.view_cone, Some(90.0));
+}
+
+#[test]
+fn the_cook_rejects_styles_and_sight_out_of_range() {
+    let content = r#"[[combat_style]]
+id = "wild"
+aggression = 1.5
+memory_time = -1.0
+
+[[character]]
+id = "c"
+name = "C"
+body = "bodies/human"
+sight_distance = 0.0
+view_cone = 400.0
+"#;
+    let (v, _) = validate(content);
+    let errs = errors(&v);
+    for field in [
+        "`aggression`",
+        "`memory_time`",
+        "`sight_distance`",
+        "`view_cone`",
+    ] {
+        assert!(errs.iter().any(|e| e.contains(field)), "{field}: {errs:?}");
+    }
+    assert_eq!(errs.len(), 4, "{errs:?}");
+}

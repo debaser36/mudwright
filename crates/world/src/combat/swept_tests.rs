@@ -285,7 +285,7 @@ fn a_blade_resting_in_the_ground_at_hit_start_that_rises_sends_no_terrain_hit() 
     assert_eq!(targets, [&HitTarget::Entity(a.id(d))], "{hits:?}");
 }
 
-// req: ENG-CMB-063
+// req: ENG-CMB-063, ENG-CMB-021
 #[test]
 fn a_swept_attack_engages_its_npc_in_every_tick_until_it_ends() {
     let mut a = arena(&[("npc", Vec3::new(0.0, 0.0, 6.0))], |_| {});

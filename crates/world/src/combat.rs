@@ -1,6 +1,7 @@
 //! Combat (ENG-CMB): the engine's combat mechanisms, with the rules left to each game. This
 //! part holds the combat content and attacks: starting them, their cues and hit windows, what
-//! volume and swept attacks hit, projectiles, and area hits.
+//! volume and swept attacks hit, projectiles, and area hits; and hostility, perception, and
+//! opponent tracking.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -11,19 +12,32 @@ use mudwright_ecs::{Phase, ScheduleBuilder, World};
 mod area;
 mod attack;
 mod defs;
+mod logic;
+mod perception;
 mod projectile;
 mod swept;
+mod tracking;
 
 pub use attack::{
     Attacking, Cooldown, Cooldowns, HitEvent, HitTarget, StartError, Window, cancel_attack,
     start_attack,
 };
 pub use defs::{
-    ATTACK_KIND, AttackDef, AttackInput, BodyPart, CombatDefs, Fighter, HitMode, PROJECTILE_KIND,
-    ProjectileDef, Volume, Weapon, attack_kind, band_of, character_fields, check_combat,
-    check_fighter, check_weapon, item_fields, projectile_kind,
+    ATTACK_KIND, AttackDef, AttackInput, BodyPart, COMBAT_STYLE_KIND, CombatDefs, CombatStyle,
+    Fighter, HitMode, PROJECTILE_KIND, ProjectileDef, Volume, Weapon, attack_kind, band_of,
+    character_fields, check_combat, check_fighter, check_weapon, combat_style_kind, item_fields,
+    projectile_kind,
+};
+pub use logic::register_combat_logic;
+pub use perception::{
+    EYE_HEIGHT, HostilityCheck, NoiseEvent, PairFn, Perceived, SIGHT_INTERVAL, SightCheck, hostile,
+    send_noise,
 };
 pub use projectile::Projectile;
+pub use tracking::{
+    CombatState, Combatant, KnownOpponent, add_opponent, calm, combat_state, known_opponents,
+    remove_opponent, set_combat_state,
+};
 
 /// Requests every attack's cue, early in the tick, before locomotion and playback, so a game's
 /// request on the same layer at high priority later in the tick, such as a stagger, replaces
@@ -32,6 +46,11 @@ pub const ATTACK_CUES: &str = "combat_attack_cues";
 /// The hit tests, after physics P6 and the pose and worn systems: projectiles move, hit windows
 /// open and close, attacks end and release projectiles, and hit events are sent.
 pub const HITS: &str = "combat_hits";
+
+/// Perception, after the hit tests: what each fully simulated NPC sees, hears, and was hit by.
+pub const PERCEPTION: &str = "combat_perception";
+/// Opponent tracking, after perception: known opponents and combat states.
+pub const OPPONENT_TRACKING: &str = "combat_opponent_tracking";
 
 /// The engagement reason combat adds (ENG-CMB, Engagement).
 pub const COMBAT_REASON: &str = "combat";
@@ -42,6 +61,12 @@ pub struct CombatSettings {
     /// The body parts of a character whose entry names none; the engine's is one band,
     /// `body`.
     pub body_parts: Vec<BodyPart>,
+    /// The combat style of a character whose entry names none.
+    pub style: CombatStyle,
+    /// The sight distance of a character whose entry sets none, in meters.
+    pub sight_distance: f32,
+    /// The view cone of a character whose entry sets none, in degrees.
+    pub view_cone: f32,
 }
 
 impl Default for CombatSettings {
@@ -51,6 +76,9 @@ impl Default for CombatSettings {
                 name: Arc::from("body"),
                 from: 0.0,
             }],
+            style: CombatStyle::default(),
+            sight_distance: 40.0,
+            view_cone: 120.0,
         }
     }
 }
@@ -70,13 +98,16 @@ pub struct Combat {
 pub(crate) fn register_combat_components(world: &mut World) {
     world.register_serial::<Attacking>("attacking");
     world.register_serial::<Cooldowns>("attack_cooldowns");
+    world.register_serial::<Combatant>("combatant");
     world.register_transient::<Projectile>("projectile");
+    world.register_transient::<Perceived>("perceived");
     world.register_event::<HitEvent>("hit");
+    world.register_event::<NoiseEvent>("noise");
 }
 
-/// Puts combat's resources in the world and registers [`ATTACK_CUES`] and [`HITS`]. Register
-/// it with [`crate::register_animation`] and [`crate::register_physics`], whose systems these
-/// are ordered against.
+/// Puts combat's resources in the world and registers [`ATTACK_CUES`], [`HITS`],
+/// [`PERCEPTION`], and [`OPPONENT_TRACKING`]. Register it with [`crate::register_animation`]
+/// and [`crate::register_physics`], whose systems these are ordered against.
 pub fn register_combat(
     world: &mut World,
     schedule: &mut ScheduleBuilder,
@@ -93,5 +124,15 @@ pub fn register_combat(
     schedule
         .add(Phase::Tick, HITS, attack::hits)
         .after(crate::animation::WORN)
+        .counts_toward(BudgetRow::Ai);
+    schedule
+        .add(Phase::Tick, PERCEPTION, perception::perceive)
+        .after(HITS)
+        .counts_toward(BudgetRow::Ai);
+    schedule
+        .add(Phase::Tick, OPPONENT_TRACKING, |world, _| {
+            tracking::track(world)
+        })
+        .after(PERCEPTION)
         .counts_toward(BudgetRow::Ai);
 }

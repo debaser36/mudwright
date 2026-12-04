@@ -2,6 +2,7 @@
 //! their timers, from what perception gives each NPC.
 
 use mudwright_core::math::Vec3;
+use mudwright_core::serial::Serial;
 use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, World};
 
@@ -11,7 +12,7 @@ use super::defs::CombatStyle;
 use super::perception::{Perceived, hostile, live, perceivers};
 use crate::define::CHARACTER_KIND;
 use crate::npc::Inert;
-use crate::stream::Streaming;
+use crate::stream::{Persistent, Resolved, Streaming};
 
 /// An NPC's combat state (ENG-CMB, Combat AI).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -215,6 +216,42 @@ pub(crate) fn release(world: &mut World, npc: Entity) {
     if holds_routine(world, npc) {
         calm(world, npc);
     }
+}
+
+/// Whether the stored combat state of an NPC that isn't live holds its routine, as a save
+/// taken in a fight gives it: derivation then leaves it where it was saved (ENG-SIM, Saves
+/// and hot reload). An NPC that unloads is stored Calm, so only a load gives this.
+pub(crate) fn holds_stored(streaming: &Streaming, id: u64) -> bool {
+    streaming
+        .stored_component(id, "combatant")
+        .and_then(|v| Combatant::from_value(&v))
+        .is_some_and(|c| c.state() != CombatState::Calm || !c.opponents.is_empty())
+}
+
+/// Restores combat on an entity spawned with its stored state, as after a load: each known
+/// opponent that no longer exists is dropped with a warning, and combat's engagement reason
+/// is added wherever Engagement says it holds, since `Engaged` isn't saved (ENG-CMB,
+/// Determinism and saves).
+pub(crate) fn restore(world: &mut World, streaming: &Streaming, e: Entity) {
+    let gone: Vec<u64> = world
+        .get::<Combatant>(e)
+        .map(|c| {
+            c.opponents
+                .iter()
+                .map(|o| o.id)
+                .filter(|&id| matches!(streaming.resolve(id), Resolved::Gone | Resolved::Unknown))
+                .collect()
+        })
+        .unwrap_or_default();
+    if gone.is_empty() {
+        sync_engagement(world, e);
+        return;
+    }
+    let npc = world.get::<Persistent>(e).map_or(0, |p| p.0);
+    for id in &gone {
+        log::warn!("{npc:#x} drops its known opponent {id:#x}, which no longer exists");
+    }
+    change(world, e, |c| c.opponents.retain(|o| !gone.contains(&o.id)));
 }
 
 /// Applies `f` to an NPC's [`Combatant`], keeping it only while it differs from Calm with

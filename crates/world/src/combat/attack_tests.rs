@@ -414,7 +414,7 @@ pub(crate) fn arena_on(
 }
 
 /// [`arena_on`], loaded from `state` when given: the save's player and dummies instead of new
-/// ones.
+/// ones, with no tick run yet.
 pub(crate) fn arena_from(
     dummies: &[(&str, Vec3)],
     terrain: bool,
@@ -547,7 +547,9 @@ pub(crate) fn arena_built(
         None => s.player(Vec3::ZERO),
     };
     s.f.world.insert(player, Carrier {});
-    s.f.world.insert(player, Animator::new("fighter"));
+    if !s.f.world.has::<Animator>(player) {
+        s.f.world.insert(player, Animator::new("fighter"));
+    }
     s.f.world.resource_mut::<Animation>().insert_clip_set(set());
     let mut a = Arena {
         s,
@@ -555,7 +557,9 @@ pub(crate) fn arena_built(
         content,
         given: 0,
     };
-    a.s.ticks(10);
+    if state.is_none() {
+        a.s.ticks(10);
+    }
     a
 }
 

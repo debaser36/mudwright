@@ -25,19 +25,19 @@ const REACTION: usize = 30;
 const RADIUS: f32 = 0.3;
 
 /// Makes `from` hostile to `to` exactly where `check` says so.
-fn hostility(a: &mut Arena, check: impl Fn(u64, u64) -> bool + 'static) {
+pub(crate) fn hostility(a: &mut Arena, check: impl Fn(u64, u64) -> bool + 'static) {
     a.s.f
         .world
         .insert_resource(HostilityCheck(Box::new(move |_, from, to| check(from, to))));
 }
 
 /// Turns `e` to face `yaw` radians from -Z, counterclockwise seen from above.
-fn face(a: &mut Arena, e: Entity, yaw: f32) {
+pub(crate) fn face(a: &mut Arena, e: Entity, yaw: f32) {
     a.s.f.world.get_mut::<Transform>(e).unwrap().rotation = Quat::from_rotation_y(yaw);
 }
 
 /// Builds the navmesh tiles around the origin, as frame step 2 would.
-fn navmesh(a: &mut Arena) {
+pub(crate) fn navmesh(a: &mut Arena) {
     let mut p = a.s.f.world.resource_mut::<Physics>();
     for (x, z) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
         let input = p.world.tile_input(TileCoord { x, z }, NavAgent::default());
@@ -56,7 +56,7 @@ fn attacking(a: &Arena, e: Entity) -> Option<String> {
 }
 
 /// Ticks until `e` is Fighting, at most a second past its reaction time.
-fn fighting(a: &mut Arena, e: Entity) {
+pub(crate) fn fighting(a: &mut Arena, e: Entity) {
     for _ in 0..REACTION + 60 {
         if combat_state(&a.s.f.world, e) == CombatState::Fighting {
             return;
@@ -373,7 +373,7 @@ fn a_waiting_npc_takes_the_slot_an_attacker_marked_inert_freed() {
 
 /// A walker whose routine takes it to its marker `a` from 06:00 and to `b` from 12:00, and
 /// which reacts in 1 s, forgets an opponent unseen for 1 s, and searches for 5 s.
-const WALKER: &str = r#"[[activity]]
+pub(crate) const WALKER: &str = r#"[[activity]]
 id = "stand"
 loop = "idle"
 
@@ -411,12 +411,12 @@ combat_style = "seeking"
 "#;
 
 /// A marker of the yard at `p`.
-fn marker(id: &str, p: Vec3) -> String {
+pub(crate) fn marker(id: &str, p: Vec3) -> String {
     format!("{{ id = \"{id}\", position = [{}, 0, {}] }}", p.x, p.z)
 }
 
 /// The yard with [`WALKER`]'s content, `entities`, and the scenery `scene`, on a navmesh.
-fn yard(entities: &[String], scene: impl FnOnce(&mut PhysicsWorld)) -> Arena {
+pub(crate) fn yard(entities: &[String], scene: impl FnOnce(&mut PhysicsWorld)) -> Arena {
     let mut a = arena_with(
         WALKER,
         entities,
@@ -438,7 +438,7 @@ fn off_facing(a: &Arena, e: Entity, p: Vec3) -> f32 {
 }
 
 /// The horizontal distance between `e` and `p`.
-fn flat(a: &Arena, e: Entity, p: Vec3) -> f32 {
+pub(crate) fn flat(a: &Arena, e: Entity, p: Vec3) -> f32 {
     (a.feet(e) - p).with_y(0.0).length()
 }
 
@@ -559,7 +559,7 @@ fn an_npc_whose_period_changes_in_a_fight_fights_on_and_then_walks_to_the_new_po
 }
 
 /// Ticks until `e` comes within 2 m of `p`, at most 10 s; true if it does.
-fn reaches(a: &mut Arena, e: Entity, p: Vec3) -> bool {
+pub(crate) fn reaches(a: &mut Arena, e: Entity, p: Vec3) -> bool {
     (0..10 * 60).any(|_| {
         a.s.tick();
         flat(a, e, p) <= 2.0
@@ -581,7 +581,7 @@ fn an_npc_that_hears_a_hostile_noise_15_m_away_walks_to_it() {
 }
 
 /// A wall from x = 1.5 to 3 between z = -8 and 2, which the player goes behind.
-fn corner(w: &mut PhysicsWorld) {
+pub(crate) fn corner(w: &mut PhysicsWorld) {
     block(w, Vec3::new(1.5, 0.0, -8.0), Vec3::new(3.0, 3.0, 2.0));
 }
 

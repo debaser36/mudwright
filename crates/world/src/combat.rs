@@ -26,6 +26,9 @@ mod swept;
 mod tracking;
 mod weapons;
 
+#[cfg(test)]
+mod save_tests;
+
 pub use attack::{
     Attacking, Cooldown, Cooldowns, HitEvent, HitTarget, StartError, Window, cancel_attack,
     start_attack,
@@ -51,7 +54,7 @@ pub use tracking::{
     CombatState, Combatant, KnownOpponent, add_opponent, calm, combat_state, known_opponents,
     remove_opponent, set_combat_state,
 };
-pub(crate) use tracking::{holds_routine, release};
+pub(crate) use tracking::{holds_routine, holds_stored, release, restore};
 
 /// Requests every attack's cue, early in the tick, before locomotion and playback, so a game's
 /// request on the same layer at high priority later in the tick, such as a stagger, replaces

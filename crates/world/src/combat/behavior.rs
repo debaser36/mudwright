@@ -613,4 +613,4 @@ fn look_at(world: &mut World, e: Entity, target: LookTarget) {
 
 #[cfg(test)]
 #[path = "behavior_tests.rs"]
-mod tests;
+pub(super) mod tests;

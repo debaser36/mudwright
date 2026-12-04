@@ -1254,7 +1254,8 @@ impl Streaming {
                         },
                     );
                 }
-                // Suspended or inert: it stays where it was stored, or where content puts it.
+                // Suspended, inert, or held by a saved fight: it stays where it was stored, or
+                // where content puts it.
                 None => {
                     let here = match self.states.get(&id) {
                         Some(EntityState::Stored { holder, .. }) => holder == area,
@@ -1934,6 +1935,8 @@ impl Streaming {
             if let Some(pe) = extra.parent.and_then(|p| self.entities.get(&p).copied()) {
                 world.attach(e, pe);
             }
+            // A saved fight goes on, engaging the NPC again.
+            crate::combat::restore(world, self, e);
         }
         // What it carries, found through the carried index and its starting items, not
         // by scanning stored state (ENG-ENT-046).
@@ -2003,8 +2006,9 @@ impl Streaming {
 
     /// The derived transform of an unloaded routine NPC and the area that holds it there:
     /// at rest, the area of its marker; on the way, the nearest area in the area table.
-    /// `None` if it is suspended, inert, live, or in another region than its markers. The
-    /// streaming state is lent to the world while its plans' conditions are evaluated.
+    /// `None` where [`crate::npc::derived_now`] gives none, such as for a suspended, inert, or
+    /// live NPC. The streaming state is lent to the world while its plans' conditions are
+    /// evaluated.
     pub(crate) fn derive_for(&mut self, world: &mut World, id: u64) -> Option<(Transform, String)> {
         self.derivations += 1;
         let d = crate::access::lend(world, self, |world| {

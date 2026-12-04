@@ -383,11 +383,13 @@ fn holds<'a>(
 }
 
 /// The derived position of an unloaded routine NPC at the current clock and world state;
-/// `None` if it has no routine, is suspended or inert, or isn't unloaded.
+/// `None` if it has no routine, is suspended or inert, isn't unloaded, or a save gave it a
+/// combat state that holds its routine (ENG-SIM, Saves and hot reload).
 pub fn derived_now(world: &World, streaming: &Streaming, id: u64) -> Option<Derived> {
     if !matches!(streaming.resolve(id), Resolved::NotLoaded)
         || streaming.stored_component(id, "suspended").is_some()
         || streaming.stored_component(id, "inert").is_some()
+        || crate::combat::holds_stored(streaming, id)
     {
         return None;
     }

@@ -141,7 +141,7 @@ The derived position decides the NPC's holder (ENG-WORLD, Area record): at rest,
 
 Derivation runs on the main thread, so it may read nothing that isn't in memory. Character entries are (ENG-ENT, Entity definitions), but a place entry that holds a role's binding or a marker may not be. A cooked **routine table** therefore holds, for each placed NPC with a routine, its role bindings and the position of each marker. It is built with the area tables and loads at Boot. The named-entity table stays as ENG-ENT defines it. Routines read marker positions only from this table, so moving a marker entity at run time doesn't change a routine.
 
-A cooked **visitor list** on each area names the routine NPCs that can stand in it, or whose routes pass within its load distance. It is built with the routine table. Derivation runs on those NPCs, and on a stored NPC the area holds, except suspended and inert ones:
+A cooked **visitor list** on each area names the routine NPCs that can stand in it, or whose routes pass within its load distance. It is built with the routine table. Derivation runs on those NPCs, and on a stored NPC the area holds, except suspended and inert ones and one a save left in a fight (see Saves and hot reload):
 
 - **At an area's spawn**: just before it spawns, the world layer derives each one, in the slices of spawning. An NPC that belongs elsewhere doesn't spawn, and its holder and state stay unchanged, even when it is held by the spawning area and belongs in an unloaded one; the holder rule applies only to an NPC moved into a loaded area. An NPC that belongs here is moved here with ENG-WORLD's operation for moving a stored entity, and spawns at its derived position.
 - **While areas are loaded**: a rolling check derives the unloaded NPCs in loaded areas' visitor lists. An NPC whose derived position has come within the **arrival distance** of the focus, just past the region's view distance, spawns there and walks on under reduced simulation. Its holder follows ENG-WORLD's rules for a moving live entity. The player sees people walk into town at dawn.
@@ -253,7 +253,7 @@ Hot reload therefore keeps no running state, but it must rebuild what is cooked 
 
 Reduced simulation, the rolling check, and selection are deterministic from world state, so they keep to reproducibility (ENG-ARCH-002). Arrivals depend on what is loaded, which is excluded from it.
 
-Loading a save spawns areas as usual, so a routine NPC that was live at the save is derived too, and can shift a few meters from its saved position to its route. An NPC that was at rest on its marker doesn't move. This adds no case to loading, and it takes place behind the load.
+Loading a save spawns areas as usual, so a routine NPC that was live at the save is derived too, and can shift a few meters from its saved position to its route. An NPC that was at rest on its marker doesn't move. The exception is an NPC whose saved combat state holds its routine, because it isn't Calm or knows an opponent (ENG-CMB, Combat AI): it isn't derived, like a suspended one, and spawns where it was saved, so its fight goes on there. This takes place behind the load.
 
 ## Requirements
 

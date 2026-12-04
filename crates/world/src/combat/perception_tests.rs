@@ -10,8 +10,8 @@ use mudwright_ecs::{Entity, Transform};
 
 use crate::combat::attack::tests::{Arena, PARK, PLAYER, Recorded, arena, block, window_ticks};
 use crate::combat::{
-    COMBAT_REASON, CombatState, Combatant, HostilityCheck, Perceived, calm, combat_state,
-    known_opponents, send_noise,
+    COMBAT_REASON, CombatState, Combatant, HostilityCheck, Perceived, SightCheck, calm,
+    combat_state, known_opponents, send_noise,
 };
 use crate::npc::Engaged;
 
@@ -239,12 +239,17 @@ fn a_noise_alerts_without_making_a_known_opponent_until_the_cause_is_seen() {
     let sid = a.id(s);
     hostility(&mut a, move |_, to| to == sid);
     a.s.ticks(8);
+    // It can't see the cause, though it turns toward the noise.
+    a.s.f
+        .world
+        .insert_resource(SightCheck(Box::new(|_, _, _| false)));
     send_noise(&a.s.f.world, a.feet(s), 20.0, sid);
     for _ in 0..60 {
         a.s.tick();
         assert_eq!(state(&a, n), CombatState::Alerted);
         assert!(known(&a, n).is_empty());
     }
+    a.s.f.world.remove_resource::<SightCheck>();
     face(&mut a, n, std::f32::consts::PI);
     a.s.ticks(4);
     assert_eq!(known(&a, n), vec![sid], "once it sees the cause");
@@ -426,6 +431,10 @@ fn calm_forgets_every_opponent() {
     effect(&mut a, "provoke", &[nid, tid]);
     a.s.ticks(REACTION + 1);
     assert_eq!(state(&a, n), CombatState::Fighting);
+    // Its opponent is out of sight.
+    a.s.f
+        .world
+        .insert_resource(SightCheck(Box::new(|_, _, _| false)));
     effect(&mut a, "calm", &[nid]);
     assert_eq!(state(&a, n), CombatState::Calm);
     assert!(known(&a, n).is_empty());

@@ -1,5 +1,7 @@
-//! Combat behavior (ENG-CMB, Combat AI): what a Fighting NPC does in every tick. It chooses its
-//! opponent, moves, attacks, and flees; weapon choice is a system of its own.
+//! Combat behavior (ENG-CMB, Combat AI): what an NPC that isn't Calm, or knows an opponent,
+//! does in every tick. A Fighting NPC chooses its opponent, moves, attacks, and flees; one
+//! that reacts stands and turns to face its opponent; an Alerted or Searching one walks to its
+//! search point and looks around. Weapon choice is a system of its own.
 
 use std::sync::Arc;
 
@@ -11,12 +13,13 @@ use super::attack::{Attacking, Cooldowns, available, capsule_center, start_attac
 use super::defs::{AttackDef, HitMode};
 use super::perception::{PairFn, live, perceivers};
 use super::slots::{acquire_slot, prune, release_slot, slot_open};
-use super::tracking::{CombatState, KnownOpponent, combat_state, known_opponents, style_of};
+use super::tracking::{CombatState, Combatant, KnownOpponent, known_opponents, style_of};
 use crate::animation::{LookAt, LookTarget};
 use crate::define::CHARACTER_KIND;
 use crate::physics::{NavTarget, Physics};
 use crate::random::SimRandom;
 use crate::stream::Streaming;
+use mudwright_physics::NavState;
 
 /// How much nearer than its opponent another known opponent must be before a Fighting NPC
 /// changes to it, in meters (ENG-CMB, Combat AI).
@@ -32,6 +35,11 @@ const KEEP: f32 = 0.5;
 const CIRCLE_STEP: f32 = 0.6;
 /// How far ahead of a fleeing NPC its navigation target lies, in meters.
 const FLEE_AHEAD: f32 = 8.0;
+/// How near its search point an NPC must come before it looks around there, in meters.
+const SEARCH_REACH: f32 = 1.0;
+/// How fast an NPC turns while it looks around: a full circle over 4 s, in radians per second
+/// (ENG-CMB, Combat AI).
+const LOOK_AROUND_RATE: f32 = std::f32::consts::TAU / 4.0;
 
 /// The game's flee check: whether an NPC (the first) flees its opponent (the second)
 /// (ENG-CMB, Combat AI). Without one, NPCs never flee.
@@ -44,18 +52,37 @@ pub struct OpponentScore(pub Box<ScoreFn>);
 /// A function of the world and two entities, by persistent ID, that gives a number.
 pub type ScoreFn = dyn Fn(&World, u64, u64) -> f32;
 
-/// What combat behavior keeps on a Fighting NPC; transient, chosen again after a load.
+/// What combat behavior keeps on an NPC whose movement it holds; transient, chosen again after
+/// a load.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fight {
-    /// Its opponent, by persistent ID.
-    pub opponent: u64,
+    /// Its opponent, by persistent ID: the one it fights, or turns to face while it reacts;
+    /// none while it searches.
+    pub opponent: Option<u64>,
     /// The navigation target combat set, if any.
     steering: Option<Vec3>,
+    /// What combat makes it do.
+    hold: Hold,
+    /// The search point it reached and looks around at.
+    searched: Option<Vec3>,
 }
 
-/// A Fighting NPC's opponent, by persistent ID (ENG-CMB, Combat AI).
+/// What combat behavior makes an NPC do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Hold {
+    /// It fights.
+    #[default]
+    Fight,
+    /// It gained a known opponent while Calm or Alerted: it stands and turns to face it.
+    React,
+    /// Alerted or Searching: it walks to its search point and looks around.
+    Search,
+}
+
+/// The opponent an NPC fights, or turns to face while it reacts, by persistent ID (ENG-CMB,
+/// Combat AI).
 pub fn opponent(world: &World, npc: Entity) -> Option<u64> {
-    world.get::<Fight>(npc).map(|f| f.opponent)
+    world.get::<Fight>(npc).and_then(|f| f.opponent)
 }
 
 /// The chance that an NPC whose attack fits starts one in a tick of `tick` seconds: the one
@@ -89,6 +116,13 @@ fn radius(physics: &Physics, e: Entity) -> f32 {
         .capsule(e)
         .and_then(|b| physics.world.capsule_size(b))
         .map_or(0.0, |(r, _)| r)
+}
+
+/// The radii of the capsules of `e` and of `other`, 0 for one without a capsule.
+pub(super) fn radii(world: &World, e: Entity, other: Option<Entity>) -> (f32, f32) {
+    world.try_resource::<Physics>().map_or((0.0, 0.0), |p| {
+        (radius(&p, e), other.map_or(0.0, |x| radius(&p, x)))
+    })
 }
 
 /// The available attacks of an NPC: those of its wielded weapon, then its character entry's.
@@ -129,7 +163,8 @@ enum Goal {
 }
 
 /// Runs combat behavior for each fully simulated NPC that isn't inert, in persistent ID order:
-/// a Fighting NPC fights, and one that stopped fighting gives back its movement.
+/// a Fighting NPC fights, one that gained a known opponent while Calm or Alerted reacts, an
+/// Alerted or Searching one searches, and one that is Calm again gives back its movement.
 pub(super) fn behave(world: &mut World) {
     prune(world);
     let npcs = perceivers(world);
@@ -142,11 +177,30 @@ pub(super) fn behave(world: &mut World) {
         stop(world, e);
     }
     for (id, e) in npcs {
-        if combat_state(world, e) == CombatState::Fighting {
-            fight(world, id, e);
-        } else if world.has::<Fight>(e) {
+        let hold = hold_of(world, e);
+        // A change of what combat makes it do gives back what the last took, except that one
+        // that reacted fights on, facing the same opponent.
+        let was = world.get::<Fight>(e).map(|f| f.hold);
+        if was.is_some_and(|w| Some(w) != hold && (w, hold) != (Hold::React, Some(Hold::Fight))) {
             stop(world, e);
         }
+        match hold {
+            Some(Hold::Fight) => fight(world, id, e),
+            Some(Hold::React) => react(world, id, e),
+            Some(Hold::Search) => search(world, e),
+            None => {}
+        }
+    }
+}
+
+/// What combat makes an NPC do: none while it is Calm and knows no opponent.
+fn hold_of(world: &World, e: Entity) -> Option<Hold> {
+    let c = world.get::<Combatant>(e)?;
+    match c.state() {
+        CombatState::Fighting => Some(Hold::Fight),
+        CombatState::Calm | CombatState::Alerted if !c.opponents.is_empty() => Some(Hold::React),
+        CombatState::Alerted | CombatState::Searching => Some(Hold::Search),
+        CombatState::Calm => None,
     }
 }
 
@@ -164,7 +218,10 @@ fn stop(world: &mut World, e: Entity) {
         i.velocity = Vec3::ZERO;
         i.turn = 0.0;
     }
-    let target = live(world, f.opponent).map(LookTarget::Entity);
+    let target = f
+        .opponent
+        .and_then(|o| live(world, o))
+        .map(LookTarget::Entity);
     if let Some(mut l) = world.get_mut::<LookAt>(e)
         && l.target == target
     {
@@ -182,7 +239,7 @@ struct Foe {
 
 /// The NPC's opponent: the known opponent with the lowest score, its distance or the game's,
 /// kept until another's is lower by the margin.
-fn choose(
+pub(super) fn choose(
     world: &World,
     (id, e): (u64, Entity),
     at: Vec3,
@@ -210,15 +267,13 @@ fn fight(world: &mut World, id: u64, e: Entity) {
     let Some(at) = world.get::<Transform>(e).map(|t| t.translation) else {
         return;
     };
-    let kept = world.get::<Fight>(e).map(|f| f.opponent);
+    let kept = world.get::<Fight>(e).and_then(|f| f.opponent);
     let Some((opponent, seen_at)) = choose(world, (id, e), at, kept) else {
         stop(world, e);
         return;
     };
     let fe = live(world, opponent);
-    let (mine, theirs) = world.try_resource::<Physics>().map_or((0.0, 0.0), |p| {
-        (radius(&p, e), fe.map_or(0.0, |x| radius(&p, x)))
-    });
+    let (mine, theirs) = radii(world, e, fe);
     let foe = Foe {
         id: opponent,
         at: seen_at,
@@ -274,13 +329,117 @@ fn fight(world: &mut World, id: u64, e: Entity) {
     };
     let previous = world.get::<Fight>(e).and_then(|f| f.steering);
     let steering = steer(world, e, at, &foe, mine + foe.radius, goal, previous);
-    face(world, e, at, &foe, steering.filter(|_| flees));
+    let toward = steering.filter(|_| flees).unwrap_or(foe.at);
+    turn(world, e, at, Turn::Toward(toward));
     if let Some(fe) = foe.e {
         look_at(world, e, LookTarget::Entity(fe));
     }
-    let f = Fight { opponent, steering };
+    keep(
+        world,
+        e,
+        Fight {
+            opponent: Some(opponent),
+            steering,
+            hold: Hold::Fight,
+            searched: None,
+        },
+    );
+}
+
+/// Puts `f` on the NPC, unless it has it already.
+fn keep(world: &mut World, e: Entity, f: Fight) {
     if world.get::<Fight>(e).is_none_or(|old| *old != f) {
         world.insert(e, f);
+    }
+}
+
+/// One tick of an NPC that gained a known opponent while Calm or Alerted: it stands where it
+/// is and turns in place to face its opponent, until it fights.
+fn react(world: &mut World, id: u64, e: Entity) {
+    let Some(at) = world.get::<Transform>(e).map(|t| t.translation) else {
+        return;
+    };
+    let kept = world.get::<Fight>(e).and_then(|f| f.opponent);
+    let Some((opponent, seen_at)) = choose(world, (id, e), at, kept) else {
+        stop(world, e);
+        return;
+    };
+    let foe = Foe {
+        id: opponent,
+        at: seen_at,
+        e: live(world, opponent),
+        radius: 0.0,
+    };
+    let previous = world.get::<Fight>(e).and_then(|f| f.steering);
+    let steering = steer(world, e, at, &foe, 0.0, Goal::Stand, previous);
+    turn(world, e, at, Turn::Toward(foe.at));
+    if let Some(fe) = foe.e {
+        look_at(world, e, LookTarget::Entity(fe));
+    }
+    keep(
+        world,
+        e,
+        Fight {
+            opponent: Some(opponent),
+            steering,
+            hold: Hold::React,
+            searched: None,
+        },
+    );
+}
+
+/// One tick of an Alerted or Searching NPC: it walks to its search point, facing it, and once
+/// there looks around, turning in place, until the point moves.
+fn search(world: &mut World, e: Entity) {
+    let (Some(at), Some(point)) = (
+        world.get::<Transform>(e).map(|t| t.translation),
+        world.get::<Combatant>(e).map(|c| c.search_point),
+    ) else {
+        return;
+    };
+    let old = world.get::<Fight>(e).map(|f| f.clone()).unwrap_or_default();
+    let arrived = world
+        .try_resource::<Physics>()
+        .is_some_and(|p| p.nav_state(e) == Some(NavState::Arrived));
+    let there = old.searched == Some(point)
+        || (point - at).with_y(0.0).length() <= SEARCH_REACH
+        || (old.steering == Some(point) && arrived);
+    let steering = if there {
+        if old.steering.is_some() {
+            world.remove::<NavTarget>(e);
+        }
+        stand(world, e);
+        turn(
+            world,
+            e,
+            at,
+            Turn::By(LOOK_AROUND_RATE * tick_length(world)),
+        );
+        None
+    } else {
+        if old.steering != Some(point) || !world.has::<NavTarget>(e) {
+            world.insert(e, NavTarget(point));
+        }
+        turn(world, e, at, Turn::Toward(point));
+        Some(point)
+    };
+    keep(
+        world,
+        e,
+        Fight {
+            opponent: None,
+            steering,
+            hold: Hold::Search,
+            searched: there.then_some(point),
+        },
+    );
+}
+
+/// Zeroes the velocity of the NPC's intent, so it stands where it is.
+fn stand(world: &mut World, e: Entity) {
+    match world.get_mut::<MovementIntent>(e) {
+        Some(mut i) if i.velocity != Vec3::ZERO => i.velocity = Vec3::ZERO,
+        _ => {}
     }
 }
 
@@ -387,29 +546,38 @@ fn steer(
         _ => {}
     }
     if target.is_none() {
-        match world.get_mut::<MovementIntent>(e) {
-            Some(mut i) if i.velocity != Vec3::ZERO => i.velocity = Vec3::ZERO,
-            _ => {}
-        }
+        stand(world, e);
     }
     target
 }
 
-/// Turns the NPC toward its opponent, or away from it toward `fleeing`, at most at the turn
-/// rate.
-fn face(world: &mut World, e: Entity, at: Vec3, foe: &Foe, fleeing: Option<Vec3>) {
+/// How combat turns an NPC in a tick.
+enum Turn {
+    /// Toward a point, at most at the turn rate.
+    Toward(Vec3),
+    /// By this angle, in radians, counterclockwise seen from above.
+    By(f32),
+}
+
+/// Turns the NPC as `how` says, through its movement intent.
+fn turn(world: &mut World, e: Entity, at: Vec3, how: Turn) {
     let Some(facing) = world.get::<Transform>(e).map(|t| t.rotation) else {
         return;
     };
-    let toward = fleeing.map_or(foe.at - at, |p| p - at);
     let forward = (facing * Vec3::NEG_Z).with_y(0.0);
-    let turn = match (forward.try_normalize(), toward.with_y(0.0).try_normalize()) {
-        (Some(f), Some(w)) => {
-            let angle = f32::atan2(f.cross(w).y, f.dot(w));
-            let max = TURN_RATE * tick_length(world);
-            angle.clamp(-max, max)
-        }
-        _ => 0.0,
+    let turn = match how {
+        Turn::By(angle) => angle,
+        Turn::Toward(p) => match (
+            forward.try_normalize(),
+            (p - at).with_y(0.0).try_normalize(),
+        ) {
+            (Some(f), Some(w)) => {
+                let angle = f32::atan2(f.cross(w).y, f.dot(w));
+                let max = TURN_RATE * tick_length(world);
+                angle.clamp(-max, max)
+            }
+            _ => 0.0,
+        },
     };
     let had = world
         .get_mut::<MovementIntent>(e)

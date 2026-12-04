@@ -429,15 +429,31 @@ pub(crate) fn arena_cast(
 ) -> Arena {
     let entities: Vec<String> = cast
         .iter()
-        .map(|(id, character, p)| {
-            format!(
-                "{{ id = \"{id}\", position = [{}, 0, {}], defines = \"{character}\" }}",
-                p.x, p.z
-            )
-        })
+        .map(|&(id, character, p)| placed_as(id, character, p, ""))
         .collect();
+    arena_with("", &entities, terrain, scene, state, settings)
+}
+
+/// The yard's entity `id` at `p` from the character entry `character`, with the further
+/// fields `more`, such as `, roles = { … }`.
+pub(crate) fn placed_as(id: &str, character: &str, p: Vec3, more: &str) -> String {
+    format!(
+        "{{ id = \"{id}\", position = [{}, 0, {}], defines = \"{character}\"{more} }}",
+        p.x, p.z
+    )
+}
+
+/// [`arena_cast`], with the content `extra` and the yard's `entities` as written.
+pub(crate) fn arena_with(
+    extra: &str,
+    entities: &[String],
+    terrain: bool,
+    scene: impl FnOnce(&mut PhysicsWorld),
+    state: Option<&WorldState>,
+    settings: CombatSettings,
+) -> Arena {
     let content = format!(
-        "{CONTENT}{}",
+        "{CONTENT}{extra}{}",
         place(
             "yard",
             0.0,
@@ -574,6 +590,13 @@ impl Arena {
 
     /// Gives `owner` one `item`, equips it, and wields it, returning its persistent ID.
     pub(crate) fn wield_on(&mut self, owner: u64, item: &str) -> u64 {
+        let id = self.equip_on(owner, item, "weapon");
+        self.s.f.streaming.wield(&mut self.s.f.world, id).unwrap();
+        id
+    }
+
+    /// Gives `owner` one `item` and equips it in `slot`, returning its persistent ID.
+    pub(crate) fn equip_on(&mut self, owner: u64, item: &str, slot: &str) -> u64 {
         let e = self.s.live(owner);
         if !self.s.f.world.has::<Carrier>(e) {
             self.s.f.world.insert(e, Carrier {});
@@ -593,9 +616,8 @@ impl Arena {
         self.s
             .f
             .streaming
-            .equip(&mut self.s.f.world, id, "weapon")
+            .equip(&mut self.s.f.world, id, slot)
             .unwrap();
-        self.s.f.streaming.wield(&mut self.s.f.world, id).unwrap();
         id
     }
 }

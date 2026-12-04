@@ -5,15 +5,17 @@ use std::f32::consts::PI;
 
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_ecs::{Entity, Transform};
-use mudwright_physics::{NavAgent, TileCoord};
+use mudwright_physics::{NavAgent, PhysicsWorld, TileCoord};
 
 use super::{draw, start_chance};
-use crate::combat::attack::tests::{Arena, PLAYER, Stagger, TICK, arena, arena_cast};
-use crate::combat::{
-    Attacking, CombatSettings, CombatState, FleeCheck, HostilityCheck, SightCheck, combat_state,
-    opponent, slot_holders,
+use crate::combat::attack::tests::{
+    Arena, PLAYER, Stagger, TICK, arena, arena_cast, arena_with, block, placed_as,
 };
-use crate::npc::Inert;
+use crate::combat::{
+    Attacking, CombatSettings, CombatState, Combatant, FleeCheck, HostilityCheck, SightCheck,
+    combat_state, known_opponents, opponent, send_noise, slot_holders,
+};
+use crate::npc::{FullySimulated, Inert, SimSettings};
 use crate::physics::Physics;
 use crate::random::SimRandom;
 
@@ -367,4 +369,355 @@ fn a_waiting_npc_takes_the_slot_an_attacker_marked_inert_freed() {
     let (mut a, holder, waiter) = waiting_pair();
     a.s.f.world.insert(holder, Inert {});
     assert!(takes_slot(&mut a, waiter));
+}
+
+/// A walker whose routine takes it to its marker `a` from 06:00 and to `b` from 12:00, and
+/// which reacts in 1 s, forgets an opponent unseen for 1 s, and searches for 5 s.
+const WALKER: &str = r#"[[activity]]
+id = "stand"
+loop = "idle"
+
+[[combat_style]]
+id = "watchful"
+reaction_time = 1.0
+memory_time = 1.0
+search_time = 5.0
+
+[[character]]
+id = "walker"
+name = "Walker"
+body = "bodies/dummy"
+combat_style = "watchful"
+
+[[character.plans]]
+id = "day"
+periods = [
+  { at = "06:00", role = "a", activity = "stand" },
+  { at = "12:00", role = "b", activity = "stand" },
+]
+
+[[combat_style]]
+id = "seeking"
+reaction_time = 0.5
+memory_time = 1.0
+search_time = 20.0
+
+[[character]]
+id = "seeker"
+name = "Seeker"
+body = "bodies/dummy"
+combat_style = "seeking"
+
+"#;
+
+/// A marker of the yard at `p`.
+fn marker(id: &str, p: Vec3) -> String {
+    format!("{{ id = \"{id}\", position = [{}, 0, {}] }}", p.x, p.z)
+}
+
+/// The yard with [`WALKER`]'s content, `entities`, and the scenery `scene`, on a navmesh.
+fn yard(entities: &[String], scene: impl FnOnce(&mut PhysicsWorld)) -> Arena {
+    let mut a = arena_with(
+        WALKER,
+        entities,
+        false,
+        scene,
+        None,
+        CombatSettings::default(),
+    );
+    navmesh(&mut a);
+    a
+}
+
+/// The angle between where `e` faces and the direction to `p`, in degrees.
+fn off_facing(a: &Arena, e: Entity, p: Vec3) -> f32 {
+    let t = *a.s.f.world.get::<Transform>(e).unwrap();
+    let forward = (t.rotation * Vec3::NEG_Z).with_y(0.0).normalize();
+    let to = (p - t.translation).with_y(0.0).normalize();
+    forward.dot(to).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+/// The horizontal distance between `e` and `p`.
+fn flat(a: &Arena, e: Entity, p: Vec3) -> f32 {
+    (a.feet(e) - p).with_y(0.0).length()
+}
+
+// req: ENG-CMB-065
+#[test]
+fn a_walking_npc_that_sees_a_hostile_target_stops_and_turns_to_face_it() {
+    // Its routine walks it along z = 3 toward +x, past the player at the origin.
+    let (ma, mb) = (Vec3::new(-12.0, 0.0, 3.0), Vec3::new(12.0, 0.0, 3.0));
+    let mut a = yard(
+        &[
+            marker("ma", ma),
+            marker("mb", mb),
+            placed_as("w", "walker", ma, ", roles = { a = \"ma\", b = \"mb\" }"),
+        ],
+        |_| {},
+    );
+    let w = a.dummy("w");
+    face(&mut a, w, -PI / 2.0);
+    a.s.set_time(13, 0);
+    for _ in 0..10 * 60 {
+        a.s.tick();
+        if a.feet(w).x > -7.0 {
+            break;
+        }
+    }
+    let before = a.feet(w);
+    a.s.tick();
+    assert!(
+        (a.feet(w) - before).length() > 0.01,
+        "it walks: {before} {}",
+        a.feet(w)
+    );
+    hostility(&mut a, |_, to| to == PLAYER);
+    let mut ticks = 0;
+    while known_opponents(&a.s.f.world, w).is_empty() {
+        a.s.tick();
+        ticks += 1;
+        assert!(ticks <= 8, "it saw the player");
+    }
+    let start = a.feet(w);
+    let target = a.feet(a.player);
+    assert!(
+        off_facing(&a, w, target) > 20.0,
+        "it doesn't face the player yet"
+    );
+    // Its reaction time of 1 s.
+    for tick in 0..60 {
+        a.s.tick();
+        let moved = (a.feet(w) - start).length();
+        assert!(moved < 0.1, "moved {moved} m by tick {tick}");
+        if combat_state(&a.s.f.world, w) == CombatState::Fighting {
+            assert!(tick >= 58, "Fighting after {tick} ticks");
+            break;
+        }
+    }
+    assert_eq!(combat_state(&a.s.f.world, w), CombatState::Fighting);
+    let off = off_facing(&a, w, target);
+    assert!(off <= 10.0, "{off}° off the target");
+}
+
+// req: ENG-CMB-020
+#[test]
+fn an_npc_whose_period_changes_in_a_fight_fights_on_and_then_walks_to_the_new_position() {
+    let (ma, mb) = (Vec3::new(0.0, 0.0, -6.0), Vec3::new(15.0, 0.0, -6.0));
+    let mut a = yard(
+        &[
+            marker("ma", ma),
+            marker("mb", mb),
+            placed_as("w", "walker", ma, ", roles = { a = \"ma\", b = \"mb\" }"),
+        ],
+        |_| {},
+    );
+    let w = a.dummy("w");
+    face(&mut a, w, PI);
+    // Two clock minutes, at 2 ticks a clock second, before 12:00.
+    a.s.set_time(11, 58);
+    a.s.ticks(10);
+    assert!(flat(&a, w, ma) < 0.5, "at rest at its marker");
+    hostility(&mut a, |_, to| to == PLAYER);
+    fighting(&mut a, w);
+    // Through 12:00 and 5 s beyond, it fights on, and doesn't walk off to its new marker.
+    let ticks = (2 * 60 * 2 + 5 * 60) as usize;
+    for tick in 0..ticks {
+        a.s.tick();
+        assert_eq!(
+            combat_state(&a.s.f.world, w),
+            CombatState::Fighting,
+            "tick {tick}"
+        );
+        assert!(flat(&a, w, mb) > 14.0, "at {}", a.feet(w));
+    }
+    assert!(gap(&a, w) < 4.0, "{} m from the player", gap(&a, w));
+    assert!(
+        a.s.f
+            .world
+            .resource::<crate::clock::Clock>()
+            .minutes_of_day()
+            >= 12 * 60
+    );
+    // Forgiven, it searches and then calms down.
+    hostility(&mut a, |_, _| false);
+    for _ in 0..10 * 60 {
+        a.s.tick();
+        if combat_state(&a.s.f.world, w) == CombatState::Calm {
+            break;
+        }
+    }
+    assert_eq!(combat_state(&a.s.f.world, w), CombatState::Calm);
+    let mut arrived = false;
+    for _ in 0..60 * 60 {
+        a.s.tick();
+        if flat(&a, w, mb) <= 2.0 {
+            arrived = true;
+            break;
+        }
+    }
+    assert!(arrived, "at {} after 60 s", a.feet(w));
+}
+
+/// Ticks until `e` comes within 2 m of `p`, at most 10 s; true if it does.
+fn reaches(a: &mut Arena, e: Entity, p: Vec3) -> bool {
+    (0..10 * 60).any(|_| {
+        a.s.tick();
+        flat(a, e, p) <= 2.0
+    })
+}
+
+// req: ENG-CMB-052
+#[test]
+fn an_npc_that_hears_a_hostile_noise_15_m_away_walks_to_it() {
+    let at = Vec3::new(0.0, 0.0, -10.0);
+    let mut a = yard(&[placed_as("s", "seeker", at, "")], |_| {});
+    let s = a.dummy("s");
+    hostility(&mut a, |_, to| to == PLAYER);
+    let noise = at + Vec3::new(15.0, 0.0, 0.0);
+    send_noise(&a.s.f.world, noise, 20.0, PLAYER);
+    a.s.tick();
+    assert_eq!(combat_state(&a.s.f.world, s), CombatState::Alerted);
+    assert!(reaches(&mut a, s, noise), "at {}", a.feet(s));
+}
+
+/// A wall from x = 1.5 to 3 between z = -8 and 2, which the player goes behind.
+fn corner(w: &mut PhysicsWorld) {
+    block(w, Vec3::new(1.5, 0.0, -8.0), Vec3::new(3.0, 3.0, 2.0));
+}
+
+// req: ENG-CMB-052
+#[test]
+fn an_npc_whose_opponent_disappears_around_a_corner_searches_where_it_was_last_seen() {
+    let mut a = yard(
+        &[placed_as("s", "seeker", Vec3::new(0.0, 0.0, -12.0), "")],
+        corner,
+    );
+    let s = a.dummy("s");
+    face(&mut a, s, PI);
+    hostility(&mut a, |_, to| to == PLAYER);
+    fighting(&mut a, s);
+    // The player walks behind the wall at 3 m/s.
+    let player = a.player;
+    while a.feet(player).x < 6.0 {
+        let p = a.feet(player);
+        a.put(player, p.x + 3.0 * TICK, p.z);
+        a.s.tick();
+    }
+    let gone = a.s.f.world.tick();
+    let mut lost = None;
+    while lost.is_none() {
+        a.s.tick();
+        if combat_state(&a.s.f.world, s) == CombatState::Searching {
+            lost = a.s.f.world.get::<Combatant>(s).map(|c| c.search_point);
+        }
+        assert!(a.s.f.world.tick() - gone <= 3 * 60, "it lost the player");
+    }
+    let point = lost.unwrap();
+    assert!(point.x < 3.0, "last seen before the wall, at {point}");
+    let mut came = false;
+    while a.s.f.world.tick() - gone < 10 * 60 {
+        a.s.tick();
+        if flat(&a, s, point) <= 2.0 {
+            came = true;
+            break;
+        }
+    }
+    assert!(came, "at {} for {point}", a.feet(s));
+    // A hostile noise during the search sends it there and restarts its search time.
+    a.s.ticks(60);
+    let noise = a.feet(s).with_y(0.0) + Vec3::new(-6.0, 0.0, -4.0);
+    send_noise(&a.s.f.world, noise, 30.0, PLAYER);
+    a.s.tick();
+    let c = a.s.f.world.get::<Combatant>(s).unwrap().clone();
+    assert_eq!(c.state(), CombatState::Searching);
+    assert!(
+        c.search_point.distance(noise) < 1.0e-4,
+        "{}",
+        c.search_point
+    );
+    assert_eq!(c.search, 20 * 60, "its search time restarted");
+    assert!(reaches(&mut a, s, noise), "at {}", a.feet(s));
+}
+
+// req: ENG-CMB-046
+#[test]
+fn the_farthest_fighting_npc_that_loses_its_place_is_calm_and_its_routine_moves_it() {
+    let mut a = yard(
+        &[
+            placed_as("d1", "dummy", Vec3::new(0.0, 0.0, -4.0), ""),
+            placed_as("d2", "dummy", Vec3::new(0.0, 0.0, -6.0), ""),
+            marker("ma", Vec3::new(0.0, 0.0, -8.0)),
+            marker("mb", Vec3::new(10.0, 0.0, -8.0)),
+            placed_as(
+                "w",
+                "walker",
+                Vec3::new(0.0, 0.0, -8.0),
+                ", roles = { a = \"ma\", b = \"mb\" }",
+            ),
+            placed_as("late", "dummy", Vec3::new(20.0, 0.0, 20.0), ""),
+        ],
+        |_| {},
+    );
+    let names = ["d1", "d2", "w"];
+    let fighters: Vec<Entity> = names.iter().map(|n| a.dummy(n)).collect();
+    let (w, late) = (a.dummy("w"), a.dummy("late"));
+    for &f in &fighters {
+        face(&mut a, f, PI);
+    }
+    a.s.f.world.resource_mut::<SimSettings>().budget = 3;
+    a.s.ticks(20);
+    assert!(!a.s.f.world.has::<FullySimulated>(late));
+    let late_id = a.id(late);
+    hostility(&mut a, move |_, to| to == PLAYER);
+    for &f in &fighters {
+        fighting(&mut a, f);
+    }
+    // Its period changes in the fight, so its routine would take it elsewhere.
+    a.s.set_time(13, 0);
+    a.s.tick();
+    let at = a.feet(w);
+    // A nearer NPC is engaged, so the budget is full of engaged NPCs and the farthest
+    // Fighting one loses its place.
+    a.put(late, 2.0, -2.0);
+    crate::npc::engage(&mut a.s.f.world, late, "test");
+    a.s.tick();
+    assert_eq!(a.id(late), late_id);
+    assert!(a.s.f.world.has::<FullySimulated>(late));
+    assert!(!a.s.f.world.has::<FullySimulated>(w));
+    assert_eq!(combat_state(&a.s.f.world, w), CombatState::Calm);
+    assert!(known_opponents(&a.s.f.world, w).is_empty());
+    for d in [fighters[0], fighters[1]] {
+        assert_eq!(combat_state(&a.s.f.world, d), CombatState::Fighting);
+    }
+    let moved = (0..60).any(|_| {
+        a.s.tick();
+        flat(&a, w, at) > 0.01
+    });
+    assert!(moved, "its routine moved it within 1 s");
+}
+
+// req: ENG-CMB-046
+#[test]
+fn an_npc_that_unloads_with_its_area_is_stored_calm_with_no_known_opponents() {
+    use mudwright_core::serial::Serial;
+    let (mut a, f) = facing_player("brute", 2.0);
+    let id = a.id(f);
+    assert!(!known_opponents(&a.s.f.world, f).is_empty());
+    a.s.f.update(1000.0);
+    a.s.f.settle();
+    assert!(
+        matches!(
+            a.s.f.streaming.resolve(id),
+            crate::stream::Resolved::NotLoaded
+        ),
+        "the yard unloaded"
+    );
+    let stored =
+        a.s.f
+            .streaming
+            .stored_component(id, "combatant")
+            .and_then(|v| Combatant::from_value(&v))
+            .unwrap_or_default();
+    assert_eq!(stored.state(), CombatState::Calm);
+    assert!(stored.opponents.is_empty());
 }

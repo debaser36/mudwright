@@ -1360,6 +1360,8 @@ impl Streaming {
             self.region_live.retain(|l| *l != cid);
             self.store_one(world, area, a, cid);
         }
+        // An NPC that unloads returns to Calm and forgets its opponents (ENG-CMB, Combat AI).
+        crate::combat::release(world, e);
         let transform = world.get::<Transform>(e).map(|t| *t);
         let content = self.content_values(id);
         let extra = StoredExtra {

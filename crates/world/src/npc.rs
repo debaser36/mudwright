@@ -359,6 +359,8 @@ fn selection_system(world: &mut World) {
             }
             (false, true) => {
                 world.remove::<FullySimulated>(e);
+                // It returns to Calm and forgets its opponents, so its routine moves it again.
+                crate::combat::release(world, e);
             }
             _ => {}
         }

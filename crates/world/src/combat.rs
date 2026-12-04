@@ -1,7 +1,7 @@
 //! Combat (ENG-CMB): the engine's combat mechanisms, with the rules left to each game. This
 //! part holds the combat content and attacks: starting them, their cues and hit windows, what
 //! volume and swept attacks hit, projectiles, and area hits; hostility, perception, and
-//! opponent tracking; and combat behavior with its attack slots.
+//! opponent tracking; combat behavior with its attack slots; and weapon choice.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -19,6 +19,7 @@ mod projectile;
 mod slots;
 mod swept;
 mod tracking;
+mod weapons;
 
 pub use attack::{
     Attacking, Cooldown, Cooldowns, HitEvent, HitTarget, StartError, Window, cancel_attack,
@@ -38,11 +39,11 @@ pub use perception::{
 };
 pub use projectile::Projectile;
 pub use slots::{AttackSlots, acquire_slot, release_slot, slot_holders};
-pub(crate) use tracking::holds_routine;
 pub use tracking::{
     CombatState, Combatant, KnownOpponent, add_opponent, calm, combat_state, known_opponents,
     remove_opponent, set_combat_state,
 };
+pub(crate) use tracking::{holds_routine, release};
 
 /// Requests every attack's cue, early in the tick, before locomotion and playback, so a game's
 /// request on the same layer at high priority later in the tick, such as a stagger, replaces
@@ -57,9 +58,13 @@ pub const PERCEPTION: &str = "combat_perception";
 /// Opponent tracking, after perception: known opponents and combat states.
 pub const OPPONENT_TRACKING: &str = "combat_opponent_tracking";
 /// Combat behavior, before [`ATTACK_CUES`], so an attack it starts plays in the tick: each
-/// Fighting NPC's opponent, movement, and attack, with what opponent tracking gave in the
-/// last tick.
+/// Fighting NPC's opponent, movement, and attack, a reacting NPC's turn toward its opponent,
+/// and an Alerted or Searching NPC's search, with what opponent tracking gave in the last
+/// tick.
 pub const COMBAT_BEHAVIOR: &str = "combat_behavior";
+/// Weapon choice, before [`COMBAT_BEHAVIOR`], so a Fighting NPC attacks with the weapon it
+/// chose: the weapon each Fighting NPC wields, and stowing it on returning to Calm.
+pub const WEAPON_CHOICE: &str = "combat_weapon_choice";
 
 /// The engagement reason combat adds (ENG-CMB, Engagement).
 pub const COMBAT_REASON: &str = "combat";
@@ -118,8 +123,8 @@ pub(crate) fn register_combat_components(world: &mut World) {
     world.register_event::<NoiseEvent>("noise");
 }
 
-/// Puts combat's resources in the world and registers [`COMBAT_BEHAVIOR`], [`ATTACK_CUES`],
-/// [`HITS`], [`PERCEPTION`], and [`OPPONENT_TRACKING`]. Register it with [`crate::register_animation`]
+/// Puts combat's resources in the world and registers [`WEAPON_CHOICE`], [`COMBAT_BEHAVIOR`],
+/// [`ATTACK_CUES`], [`HITS`], [`PERCEPTION`], and [`OPPONENT_TRACKING`]. Register it with [`crate::register_animation`]
 /// and [`crate::register_physics`], whose systems these are ordered against.
 pub fn register_combat(
     world: &mut World,
@@ -129,6 +134,12 @@ pub fn register_combat(
     world.insert_resource(settings);
     world.insert_resource(Combat::default());
     world.insert_resource(AttackSlots::default());
+    schedule
+        .add(Phase::Tick, WEAPON_CHOICE, |world, _| {
+            weapons::choose_weapons(world)
+        })
+        .before(COMBAT_BEHAVIOR)
+        .counts_toward(BudgetRow::Ai);
     schedule
         .add(Phase::Tick, COMBAT_BEHAVIOR, |world, _| {
             behavior::behave(world)

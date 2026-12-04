@@ -72,6 +72,12 @@ serial_struct! {
         pub reaction: u32,
         /// The ticks left of its search time.
         pub search: u32,
+        /// The ticks left of its weapon switch time: how much longer no attack of its wielded
+        /// weapon may fit before it switches.
+        pub switch: u32,
+        /// Whether weapon choice armed it in its fight, so it stows its weapon on returning to
+        /// Calm.
+        pub armed: bool,
     }
 }
 
@@ -126,6 +132,16 @@ impl Combatant {
         self.set(CombatState::Calm);
         self.search_point = Vec3::ZERO;
         self.search = 0;
+        self.switch = 0;
+    }
+
+    /// Calm, knowing no opponent; only whether it is armed stays, so weapon choice stows its
+    /// weapon.
+    fn forget(&mut self) {
+        *self = Self {
+            armed: self.armed,
+            ..Self::default()
+        };
     }
 }
 
@@ -190,12 +206,20 @@ pub fn remove_opponent(world: &mut World, npc: Entity, id: u64) {
 
 /// Returns an NPC to Calm and makes it forget all its opponents (ENG-CMB, Content interface).
 pub fn calm(world: &mut World, npc: Entity) {
-    change(world, npc, |c| *c = Combatant::default());
+    change(world, npc, Combatant::forget);
+}
+
+/// Returns an NPC that leaves full simulation or unloads to Calm, forgetting its opponents
+/// (ENG-CMB, Combat AI); nothing for one that is Calm and knows none.
+pub(crate) fn release(world: &mut World, npc: Entity) {
+    if holds_routine(world, npc) {
+        calm(world, npc);
+    }
 }
 
 /// Applies `f` to an NPC's [`Combatant`], keeping it only while it differs from Calm with
 /// nothing known, and syncs the engagement reason.
-fn change(world: &mut World, npc: Entity, f: impl FnOnce(&mut Combatant)) {
+pub(super) fn change(world: &mut World, npc: Entity, f: impl FnOnce(&mut Combatant)) {
     let mut c = stored(world, npc);
     f(&mut c);
     store(world, npc, c);
@@ -236,7 +260,7 @@ pub(super) fn style_of(world: &World, npc: Entity) -> CombatStyle {
 }
 
 /// Converts seconds to whole ticks.
-fn ticks_of(world: &World) -> impl Fn(f32) -> u32 + use<> {
+pub(super) fn ticks_of(world: &World) -> impl Fn(f32) -> u32 + use<> {
     let tick = tick_length(world);
     move |seconds| (seconds / tick).round() as u32
 }

@@ -102,9 +102,9 @@ mod skin_gpu_tests;
 #[cfg(test)]
 mod skin_tests;
 #[cfg(test)]
-mod system_tests;
+pub(crate) mod system_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod vfx_content_tests;
 #[cfg(test)]

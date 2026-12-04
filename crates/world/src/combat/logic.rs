@@ -1,11 +1,12 @@
 //! Combat's query functions and effect types (ENG-CMB, Content interface): `hostile`,
-//! `in_combat`, `provoke`, `calm`, and `noise`.
+//! `in_combat`, `provoke`, `calm`, `noise`, and `knockback`.
 
 use std::rc::Rc;
 
 use mudwright_content::{LogicRegistry, RunValue, Type};
 use mudwright_ecs::Transform;
 
+use super::knockback::{knockback, knockback_away};
 use super::perception::{hostile, live, position, send_noise};
 use super::tracking::{CombatState, Combatant, add_opponent, calm};
 use crate::access::{exists, id_of, read_as};
@@ -118,6 +119,32 @@ pub fn register_combat_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
             if let Some(at) = position(cx.world, id) {
                 send_noise(cx.world, at, radius, id);
             }
+        }),
+    );
+    effect(
+        "knockback",
+        vec![Type::Entity, Type::Entity, Type::Float],
+        Rc::new(|args, cx| {
+            let (Some(id), Some(from)) = (arg(args, 0), arg(args, 1)) else {
+                return;
+            };
+            let speed = match args.get(2) {
+                Some(RunValue::Float(s)) => *s as f32,
+                Some(RunValue::Int(s)) => *s as f32,
+                _ => return,
+            };
+            if !present(cx.world, id, "knockback") || !present(cx.world, from, "knockback") {
+                return;
+            }
+            let Some(from) = position(cx.world, from) else {
+                return;
+            };
+            cx.commands.run(move |world| {
+                if let Some(e) = live(world, id) {
+                    let velocity = knockback_away(world, e, from, speed);
+                    knockback(world, e, velocity);
+                }
+            });
         }),
     );
 }

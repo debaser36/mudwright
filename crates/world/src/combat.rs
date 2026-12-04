@@ -1,7 +1,7 @@
 //! Combat (ENG-CMB): the engine's combat mechanisms, with the rules left to each game. This
 //! part holds the combat content and attacks: starting them, their cues and hit windows, what
 //! volume and swept attacks hit, projectiles, and area hits; hostility, perception, and
-//! opponent tracking; combat behavior with its attack slots; weapon choice; and the
+//! opponent tracking; combat behavior with its attack slots; weapon choice; knockback; and the
 //! player-attack system.
 
 use std::collections::BTreeSet;
@@ -14,6 +14,7 @@ mod area;
 mod attack;
 mod behavior;
 mod defs;
+mod knockback;
 mod logic;
 mod perception;
 mod player;
@@ -34,6 +35,7 @@ pub use defs::{
     character_fields, check_combat, check_fighter, check_weapon, combat_style_kind, item_fields,
     projectile_kind,
 };
+pub use knockback::{KNOCKBACK_HOLD, KNOCKBACK_TIME, Knockback, knockback, knockback_away};
 pub use logic::register_combat_logic;
 pub use perception::{
     EYE_HEIGHT, HostilityCheck, NoiseEvent, PairFn, Perceived, SIGHT_INTERVAL, SightCheck, hostile,
@@ -68,6 +70,9 @@ pub const COMBAT_BEHAVIOR: &str = "combat_behavior";
 /// Weapon choice, before [`COMBAT_BEHAVIOR`], so a Fighting NPC attacks with the weapon it
 /// chose: the weapon each Fighting NPC wields, and stowing it on returning to Calm.
 pub const WEAPON_CHOICE: &str = "combat_weapon_choice";
+/// Knockback, directly before physics P1: each knocked-back character's external velocity
+/// for the tick.
+pub const KNOCKBACK: &str = "combat_knockback";
 
 /// The engagement reason combat adds (ENG-CMB, Engagement).
 pub const COMBAT_REASON: &str = "combat";
@@ -122,13 +127,15 @@ pub(crate) fn register_combat_components(world: &mut World) {
     world.register_transient::<Projectile>("projectile");
     world.register_transient::<Perceived>("perceived");
     world.register_transient::<Fight>("fight");
+    world.register_transient::<Knockback>("knockback");
     world.register_event::<HitEvent>("hit");
     world.register_event::<NoiseEvent>("noise");
 }
 
 /// Puts combat's resources in the world and registers [`WEAPON_CHOICE`], [`COMBAT_BEHAVIOR`],
-/// [`ATTACK_CUES`], [`HITS`], [`PERCEPTION`], and [`OPPONENT_TRACKING`]. Register it with [`crate::register_animation`]
-/// and [`crate::register_physics`], whose systems these are ordered against.
+/// [`ATTACK_CUES`], [`KNOCKBACK`], [`HITS`], [`PERCEPTION`], and [`OPPONENT_TRACKING`].
+/// Register it with [`crate::register_animation`] and [`crate::register_physics`], whose
+/// systems these are ordered against.
 pub fn register_combat(
     world: &mut World,
     schedule: &mut ScheduleBuilder,
@@ -154,6 +161,10 @@ pub fn register_combat(
             attack::attack_cues(world)
         })
         .before(crate::animation::LOCOMOTION)
+        .counts_toward(BudgetRow::Ai);
+    schedule
+        .add(Phase::Tick, KNOCKBACK, |world, _| knockback::knock(world))
+        .before(crate::physics::SYNC_IN)
         .counts_toward(BudgetRow::Ai);
     schedule
         .add(Phase::Tick, HITS, attack::hits)

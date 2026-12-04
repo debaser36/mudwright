@@ -132,7 +132,7 @@ fn smooth(u: f32) -> f32 {
 
 /// The humanoid set: `idle`, and `lunge` and `dodge`, root-motion clips whose pelvis moves 2.0
 /// and 1.5 m forward; the dodge steers at `steer` degrees per second.
-pub(super) fn humanoid_set(steer: f32) -> ClipSet {
+pub(crate) fn humanoid_set(steer: f32) -> ClipSet {
     let idle = clip("idle", 1.0, &["pelvis"], |_, _| (Quat::IDENTITY, None));
     let forward = |metres: f32, ease: fn(f32) -> f32| {
         move |_: &str, u: f32| {

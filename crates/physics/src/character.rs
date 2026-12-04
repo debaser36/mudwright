@@ -106,6 +106,9 @@ pub struct MovementIntent {
     /// How far the character turns about the vertical axis this tick, in radians,
     /// counterclockwise seen from above.
     pub turn: f32,
+    /// An external velocity in m/s, such as knockback's, added to the velocity or the
+    /// displacement's; the speeds don't limit it and wading doesn't slow it. Y is ignored.
+    pub external: Vec3,
 }
 
 /// How a character is moving.
@@ -692,6 +695,7 @@ impl PhysicsWorld {
         if let Some(d) = intent.displacement {
             velocity = Vec3::new(d.x, 0.0, d.z) / dt;
         }
+        velocity += Vec3::new(intent.external.x, 0.0, intent.external.z);
 
         let grounded = state.mode == MovementMode::Grounded;
         let jumped = grounded && intent.jump;
@@ -842,6 +846,7 @@ impl PhysicsWorld {
         if let Some(d) = intent.displacement {
             velocity = Vec3::new(d.x, 0.0, d.z) / dt;
         }
+        velocity += Vec3::new(intent.external.x, 0.0, intent.external.z);
         let walked = self.slide(h, feet, velocity * dt, s, true, None);
         let feet = feet + walked;
         let sink = -s.swimming_speed * dt;

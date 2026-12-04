@@ -10,7 +10,7 @@ use crate::testkit::logs;
 const DT: f32 = 1.0 / 60.0;
 
 /// The test skeleton, `h` meters tall: a pelvis root, a spine with head and arms, and legs.
-pub(super) fn humanoid(mesh: &str, h: f32) -> Skeleton {
+pub(crate) fn humanoid(mesh: &str, h: f32) -> Skeleton {
     let bones: [(&str, Option<u16>, [f32; 3]); 14] = [
         ("pelvis", None, [0.0, 0.53, 0.0]),
         ("spine", Some(0), [0.0, 0.15, 0.0]),

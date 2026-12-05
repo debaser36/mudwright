@@ -2,15 +2,13 @@
 //! which voice-over voices get the four reserved real voices, and where each voice is in its
 //! sound (ENG-AUD, Playback and voices; Voice-over).
 
-use std::sync::Arc;
-
 use mudwright_core::HandleAllocator;
 
 use crate::bus::Bus;
 use crate::command::{
     Command, Placement, Play, VOICE_OVER_VOICES, VoiceClass, VoiceHandle, VoiceTag,
 };
-use crate::sound::Sound;
+use crate::sound::SoundSource;
 use crate::spatial::{Listener, OCCLUSION_SECONDS, Occlusion, approach};
 
 /// The real voices sound events compete for.
@@ -36,9 +34,11 @@ pub(crate) enum State {
 /// One voice as the main thread knows it.
 #[derive(Debug)]
 pub(crate) struct Entry {
-    pub(crate) sound: Sound,
+    pub(crate) sound: SoundSource,
     pub(crate) play: Play,
     pub(crate) state: State,
+    /// Whether it can start: a streamed voice once the detail part it starts in is held.
+    pub(crate) ready: bool,
     /// Where it is in its sound, in seconds: as last reported while real, advanced by real
     /// time while virtual.
     pub(crate) time: f64,
@@ -56,6 +56,14 @@ pub(crate) struct Entry {
     pub(crate) occluded: bool,
     /// A waiting voice-over voice that a real voice-over voice is stopping for.
     claimed: bool,
+}
+
+impl Entry {
+    /// Whether it plays a streamed sound, which is never made virtual: it holds no detail
+    /// parts unless it plays (ENG-AUD, Playback and voices).
+    pub(crate) fn is_streamed(&self) -> bool {
+        matches!(self.sound, SoundSource::Streamed(..))
+    }
 }
 
 /// The listener and bus volumes, which decide audible volume.
@@ -131,13 +139,19 @@ impl Voices {
         }
     }
 
-    pub(crate) fn add(&mut self, sound: Sound, play: Play, event: Option<usize>) -> VoiceHandle {
+    pub(crate) fn add(
+        &mut self,
+        sound: SoundSource,
+        play: Play,
+        event: Option<usize>,
+    ) -> VoiceHandle {
         let voice = self.handles.allocate();
         let index = voice.index() as usize;
         if self.entries.len() <= index {
             self.entries.resize_with(index + 1, || None);
         }
         self.entries[index] = Some(Entry {
+            ready: matches!(sound, SoundSource::Resident(_)),
             sound,
             play,
             state: State::Waiting,
@@ -245,8 +259,9 @@ impl Voices {
     /// Decides the frame's real and virtual voices, and writes the commands that make it so:
     /// plays of music and beds always; voice-over by the rule of [`Self::schedule_voice_over`];
     /// sound event voices ranked by priority, audible volume, and age, the best 56 audible
-    /// ones real and the next 512 virtual, the rest dropped. A voice gets a real one only once
-    /// the mixer has one free; a play that would take the queue past `room` is dropped if new,
+    /// ones real and the next 512 virtual, the rest dropped; a streamed one that isn't real is
+    /// stopped or dropped instead of made virtual. A voice gets a real one only once the mixer
+    /// has one free, and a streamed one only once it is ready; a play that would take the queue past `room` is dropped if new,
     /// and stays virtual if not. Returns the number of new plays dropped for room.
     pub(crate) fn schedule(
         &mut self,
@@ -266,6 +281,7 @@ impl Voices {
             }
             if e.play.class != VoiceClass::Event {
                 if e.state == State::Waiting
+                    && e.ready
                     && let Some(voice) = self.handles.live_at(index as u32)
                 {
                     *room = room.saturating_sub(1);
@@ -306,7 +322,7 @@ impl Voices {
             };
             if r.audible > 0.0 && real_left > 0 {
                 real_left -= 1;
-                if matches!(e.state, State::Waiting | State::Virtual) && free > 0 {
+                if matches!(e.state, State::Waiting | State::Virtual) && e.ready && free > 0 {
                     if *room > 0 {
                         *room -= 1;
                         free -= 1;
@@ -317,7 +333,7 @@ impl Voices {
                         self.free(voice);
                     }
                 }
-            } else if virtual_left > 0 {
+            } else if virtual_left > 0 && !e.is_streamed() {
                 virtual_left -= 1;
                 match e.state {
                     State::Real => {
@@ -355,6 +371,7 @@ impl Voices {
                 continue;
             };
             match e.state {
+                State::Waiting if !e.ready => {}
                 State::Waiting => {
                     claimed += usize::from(e.claimed);
                     self.waiting.push((e.order, index as u32));
@@ -445,7 +462,7 @@ impl Voices {
 fn play_command(voice: VoiceHandle, e: &Entry) -> Command {
     Command::Play {
         voice,
-        sound: Arc::clone(&e.sound),
+        sound: e.sound.clone(),
         play: e.play,
         start: e.time,
         paused: e.paused,

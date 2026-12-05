@@ -1,7 +1,8 @@
 //! The main thread's half of the audio crate: voice handles, sound events, real and virtual
 //! voices, and the command queue's overflow rule (ENG-AUD, Output and mixer; Playback and
-//! voices).
+//! voices; Sound asset kind).
 
+use mudwright_assets::Assets;
 use mudwright_core::math::Vec3;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
@@ -10,8 +11,9 @@ use crate::command::{Command, Placement, Play, Status, VoiceClass, VoiceHandle};
 use crate::event::{Events, LimitMode, SoundEvent};
 use crate::mixer::{MixConfig, Mixer};
 use crate::reverb::ReverbPreset;
-use crate::sound::Sound;
+use crate::sound::SoundSource;
 use crate::spatial::Listener;
+use crate::stream::Streams;
 use crate::voices::{Hearing, State, Voices};
 
 /// Commands the command queue holds.
@@ -24,12 +26,14 @@ pub const STATUS_CAPACITY: usize = 4096;
 /// command queue, and reads the audio thread's reports.
 ///
 /// Commands wait until [`Audio::flush`], in step 6 of the frame sequence, which decides the
-/// frame's real and virtual voices and sends what fits.
+/// frame's real and virtual voices and sends what fits. Streamed sounds play only while
+/// [`Audio::stream`] runs before each flush.
 pub struct Audio {
     commands: Producer<Command>,
     status: Consumer<Status>,
     voices: Voices,
     events: Events,
+    streams: Streams,
     hearing: Hearing,
     /// Commands about real voices, the listener, and buses, in the order they were made.
     pending: Vec<Command>,
@@ -47,6 +51,7 @@ impl Audio {
             status,
             voices: Voices::new(),
             events: Events::new(),
+            streams: Streams::default(),
             hearing: Hearing::new(config.occlusion),
             pending: Vec::new(),
             outgoing: Vec::new(),
@@ -55,9 +60,21 @@ impl Audio {
     }
 
     /// Plays `sound`. The handle turns invalid if the play is dropped at the flush, or when
-    /// the voice ends.
-    pub fn play(&mut self, sound: Sound, play: Play) -> VoiceHandle {
-        self.voices.add(sound, play, None)
+    /// the voice ends. A streamed sound starts once the detail part it starts in has loaded.
+    pub fn play(&mut self, sound: impl Into<SoundSource>, play: Play) -> VoiceHandle {
+        self.add(sound.into(), play, None)
+    }
+
+    fn add(&mut self, sound: SoundSource, play: Play, event: Option<usize>) -> VoiceHandle {
+        let streamed = match &sound {
+            SoundSource::Streamed(id, asset) => Some((*id, asset.clone())),
+            SoundSource::Resident(_) => None,
+        };
+        let voice = self.voices.add(sound, play, event);
+        if let Some((id, asset)) = streamed {
+            self.streams.add(voice, id, asset);
+        }
+        voice
     }
 
     /// Adds a sound event under its entry ID, or replaces the one of that ID.
@@ -98,7 +115,7 @@ impl Audio {
             placement,
             priority: event.priority,
         };
-        self.voices.add(draw.sound, play, Some(index))
+        self.add(draw.sound, play, Some(index))
     }
 
     /// Stops a voice, fading it out over the ramp time if it is real.
@@ -200,7 +217,7 @@ impl Audio {
 
     /// The sound a voice plays.
     #[cfg(test)]
-    pub(crate) fn sound_of(&self, voice: VoiceHandle) -> Option<&Sound> {
+    pub(crate) fn sound_of(&self, voice: VoiceHandle) -> Option<&SoundSource> {
         self.voices.get(voice).map(|e| &e.sound)
     }
 
@@ -209,13 +226,22 @@ impl Audio {
         self.voices.live_count()
     }
 
+    /// Loads the detail parts streamed voices play, in step 6 before [`Self::flush`]: each
+    /// holds its next 2.5 s, asked for on an urgent wish list, and a waiting one starts once
+    /// the part it starts in is held (ENG-AUD, Sound asset kind).
+    pub fn stream(&mut self, assets: &mut Assets) {
+        self.poll();
+        self.streams.update(&mut self.voices, assets);
+    }
+
     /// Sends the frame's commands, `elapsed` seconds of real time after the last flush.
     ///
     /// It advances virtual voices by `elapsed`, then decides which sound event voices are
     /// real (ENG-AUD, Playback and voices). Plays of music, beds, and voice-over are always
     /// sent; sound event plays are sent by rank while the queue is under three quarters full,
     /// and new ones beyond that are dropped with one warning. Then come the other commands in
-    /// the order they were made, which the last quarter is kept for.
+    /// the order they were made, and the blocks of streamed voices, which the last quarter is
+    /// kept for.
     pub fn flush(&mut self, elapsed: f64) {
         self.poll();
         self.voices.advance(elapsed);
@@ -242,10 +268,17 @@ impl Audio {
             }
         }
         self.pending = pending;
+        let mut outgoing = std::mem::take(&mut self.outgoing);
+        self.streams.sync(&self.voices, &mut outgoing);
+        for command in outgoing.drain(..) {
+            self.send(command);
+        }
+        self.outgoing = outgoing;
     }
 
-    /// Reads the audio thread's reports: positions, and ended voices, whose sound buffers are
-    /// freed here. A voice that left the mixer to become virtual stays live.
+    /// Reads the audio thread's reports: positions, and ended voices and blocks let go of,
+    /// whose sound buffers are freed here. A voice that left the mixer to become virtual stays
+    /// live.
     pub fn poll(&mut self) {
         while let Ok(status) = self.status.pop() {
             match status {
@@ -265,6 +298,7 @@ impl Audio {
                         _ => self.voices.free(voice),
                     }
                 }
+                Status::Released(block) => drop(block),
             }
         }
     }

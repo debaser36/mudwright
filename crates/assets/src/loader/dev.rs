@@ -272,11 +272,12 @@ impl Assets {
             }
             Err(e) => {
                 // A failed cook: requested assets of the file fail; a reload keeps the
-                // previous version.
-                log::error!("{e}");
-                if !reload {
-                    let failed: Vec<AssetId> = self
-                        .slots
+                // previous version. The error is logged once: by a failing asset that reports
+                // it, else here.
+                let failed: Vec<AssetId> = if reload {
+                    Vec::new()
+                } else {
+                    self.slots
                         .iter()
                         .filter(|(_, s)| s.cooked.is_none() && s.entry.is_none())
                         .filter(|(_, s)| {
@@ -286,10 +287,18 @@ impl Assets {
                                 .is_some_and(|f| f == file)
                         })
                         .map(|(id, _)| *id)
-                        .collect();
-                    for id in failed {
-                        self.fail(id, 0, e.clone());
-                    }
+                        .collect()
+                };
+                let reported = failed.iter().any(|id| {
+                    self.slots
+                        .get(id)
+                        .is_some_and(|s| !s.placeholder || !self.reported.contains(id))
+                });
+                if !reported {
+                    log::error!("{e}");
+                }
+                for id in failed {
+                    self.fail(id, 0, e.clone());
                 }
                 return;
             }

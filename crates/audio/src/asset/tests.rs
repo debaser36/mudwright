@@ -1,74 +1,14 @@
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use mudwright_assets::{Cooker, KindRegistry};
 
 use super::*;
-
-/// A 16-bit PCM WAV file.
-fn wav(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
-    let data = u32::try_from(samples.len() * 2).unwrap();
-    let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&(36 + data).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&channels.to_le_bytes());
-    out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
-    out.extend_from_slice(&(channels * 2).to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data.to_le_bytes());
-    for s in samples {
-        out.extend_from_slice(&s.to_le_bytes());
-    }
-    out
-}
-
-/// A sine at `hz`, at half scale, `seconds` long, with the same signal in every channel.
-fn tone(rate: u32, channels: u16, hz: f32, seconds: f32) -> Vec<i16> {
-    let frames = (rate as f32 * seconds) as usize;
-    (0..frames)
-        .flat_map(|i| {
-            let s = (i as f32 * hz * std::f32::consts::TAU / rate as f32).sin();
-            std::iter::repeat_n((s * 16_384.0) as i16, usize::from(channels))
-        })
-        .collect()
-}
+use crate::testing::{Dir, pcm, wav};
 
 fn load(parts: &[Vec<u8>]) -> (SoundAsset, Vec<SoundData>) {
     let base = SoundAsset::decode(&parts[0]).unwrap();
     let details = parts[1..].iter().map(|p| decode_part(p).unwrap()).collect();
     (base, details)
-}
-
-/// A source directory that removes itself.
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "mudwright-sound-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn write(&self, file: &str, bytes: &[u8]) {
-        let path = self.0.join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn cooked_form(kinds: &KindRegistry, dir: &Path, file: &str) -> SoundForm {
@@ -92,11 +32,11 @@ fn sources_cook_resident_up_to_ten_seconds_and_streamed_above_unless_a_rule_says
     let src = Dir::new();
     src.write(
         "sfx/short.wav",
-        &wav(48_000, 1, &tone(48_000, 1, 440.0, 5.0)),
+        &wav(48_000, 1, &pcm(48_000, 1, 440.0, 5.0)),
     );
     src.write(
         "music/long.wav",
-        &wav(48_000, 1, &tone(48_000, 1, 440.0, 60.0)),
+        &wav(48_000, 1, &pcm(48_000, 1, 440.0, 60.0)),
     );
     assert_eq!(
         cooked_form(&kinds, &src.0, "sfx/short.wav"),
@@ -127,8 +67,8 @@ fn sources_cook_resident_up_to_ten_seconds_and_streamed_above_unless_a_rule_says
 
 #[test]
 fn the_threshold_is_inclusive() {
-    let at = tone(1_000, 1, 50.0, 10.0);
-    let above = tone(1_000, 1, 50.0, 10.001);
+    let at = pcm(1_000, 1, 50.0, 10.0);
+    let above = pcm(1_000, 1, 50.0, 10.001);
     let parts = cook_sound(&wav(1_000, 1, &at), Some("wav"), None).unwrap();
     assert_eq!(load(&parts).0.form(), SoundForm::Resident);
     let parts = cook_sound(&wav(1_000, 1, &above), Some("wav"), None).unwrap();
@@ -137,7 +77,7 @@ fn the_threshold_is_inclusive() {
 
 #[test]
 fn a_resident_sound_keeps_its_samples_rate_and_channels_exactly() {
-    let samples = tone(44_100, 2, 1_000.0, 0.5);
+    let samples = pcm(44_100, 2, 1_000.0, 0.5);
     let parts = cook_sound(&wav(44_100, 2, &samples), Some("wav"), None).unwrap();
     assert_eq!(parts.len(), 1);
     let (asset, _) = load(&parts);
@@ -158,7 +98,7 @@ fn a_resident_sound_keeps_its_samples_rate_and_channels_exactly() {
 
 #[test]
 fn a_streamed_sound_splits_into_parts_of_about_two_seconds_that_decode_on_their_own() {
-    let samples = tone(48_000, 2, 440.0, 11.3);
+    let samples = pcm(48_000, 2, 440.0, 11.3);
     let parts = cook_sound(&wav(48_000, 2, &samples), Some("wav"), None).unwrap();
     let (asset, blocks) = load(&parts);
     assert_eq!(asset.form(), SoundForm::Streamed);
@@ -211,7 +151,7 @@ fn a_streamed_sound_splits_into_parts_of_about_two_seconds_that_decode_on_their_
 
 #[test]
 fn an_ogg_vorbis_source_cooks_like_any_other() {
-    let samples = tone(22_050, 1, 300.0, 1.0);
+    let samples = pcm(22_050, 1, 300.0, 1.0);
     let planar: Vec<f32> = samples.iter().map(|&s| f32::from(s) / 32_768.0).collect();
     let mut encoder = EncoderBuilder::new(
         NonZeroU32::new(22_050).unwrap(),
@@ -236,7 +176,7 @@ fn an_ogg_vorbis_source_cooks_like_any_other() {
 
 #[test]
 fn the_same_source_cooks_to_the_same_bytes() {
-    let source = wav(16_000, 1, &tone(16_000, 1, 200.0, 4.5));
+    let source = wav(16_000, 1, &pcm(16_000, 1, 200.0, 4.5));
     let a = cook_sound(&source, Some("wav"), Some(SoundForm::Streamed)).unwrap();
     let b = cook_sound(&source, Some("wav"), Some(SoundForm::Streamed)).unwrap();
     assert_eq!(a, b);
@@ -244,13 +184,13 @@ fn the_same_source_cooks_to_the_same_bytes() {
 
 #[test]
 fn broken_sources_fail_to_cook_with_a_reason() {
-    let whole = wav(48_000, 1, &tone(48_000, 1, 440.0, 1.0));
+    let whole = wav(48_000, 1, &pcm(48_000, 1, 440.0, 1.0));
     // Truncated (ENG-GOAL-032): its header promises more than the file holds.
     let error = cook_sound(&whole[..whole.len() / 2], Some("wav"), None).unwrap_err();
     assert!(error.contains("ends early"), "{error}");
     let error = cook_sound(b"not audio at all", Some("wav"), None).unwrap_err();
     assert!(error.contains("can't be decoded"), "{error}");
-    let surround = wav(48_000, 6, &tone(48_000, 6, 440.0, 0.1));
+    let surround = wav(48_000, 6, &pcm(48_000, 6, 440.0, 0.1));
     let error = cook_sound(&surround, Some("wav"), None).unwrap_err();
     assert!(error.contains("6 channels"), "{error}");
     let empty = wav(48_000, 1, &[]);
@@ -270,7 +210,7 @@ fn an_unknown_form_setting_is_reported() {
     let mut kinds = KindRegistry::new();
     kinds.register(sound_kind());
     let src = Dir::new();
-    src.write("a.wav", &wav(8_000, 1, &tone(8_000, 1, 100.0, 0.1)));
+    src.write("a.wav", &wav(8_000, 1, &pcm(8_000, 1, 100.0, 0.1)));
     src.write(
         "import-rules.toml",
         b"[[rule]]\nfiles = \"*\"\nform = \"zipped\"\n",

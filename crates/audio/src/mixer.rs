@@ -5,6 +5,8 @@
 //! ducking into the output, adds the reverb, and posts positions and ended voices. It allocates nothing, takes no lock, and never waits: every buffer it needs
 //! is made when it is created, and the queues are lock-free (ENG-AUD-003).
 
+use std::sync::Arc;
+
 use mudwright_platform::audio::{AudioSource, OutputFormat};
 use rtrb::{Consumer, Producer, PushError};
 
@@ -13,8 +15,9 @@ use crate::command::{Command, Placement, Play, Status, VoiceClass, VoiceHandle};
 use crate::front::{COMMAND_CAPACITY, STATUS_CAPACITY};
 use crate::layout::{ChannelLayout, FRONT_LEFT, FRONT_RIGHT, Gains, MAX_CHANNELS};
 use crate::reverb::Reverb;
-use crate::sound::Sound;
+use crate::sound::SoundSource;
 use crate::spatial::{Listener, OCCLUSION_SECONDS, Occlusion, approach};
+use crate::stream::{Block, RING};
 
 /// The number of voices the mixer renders: 56 for sound events, and 8 reserved for music,
 /// ambience beds, and voice-over (ENG-AUD, Playback and voices).
@@ -22,6 +25,10 @@ pub const REAL_VOICES: usize = 64;
 
 /// Frames rendered at a time; a longer call renders several blocks.
 const BLOCK: usize = 512;
+
+/// The most reports that must not be lost one call's voices can make: each voice's end, and
+/// each of its blocks handed back.
+const ENDING: usize = REAL_VOICES * (RING + 1);
 
 /// Starts, stops, and volume changes ramp over this long, so they never click.
 const RAMP_SECONDS: f32 = 0.005;
@@ -101,7 +108,13 @@ impl<const N: usize> Ramp<N> {
 #[derive(Debug)]
 struct Voice {
     id: Option<VoiceHandle>,
-    sound: Option<Sound>,
+    sound: Option<SoundSource>,
+    /// A streamed sound's decoded blocks, in no order.
+    blocks: [Option<Arc<Block>>; RING],
+    /// The block it last read from.
+    at: usize,
+    /// Its length in frames: its sound's, or less once a detail part failed.
+    end: u64,
     play: Play,
     /// Where it is in its sound, in source frames.
     position: f64,
@@ -122,6 +135,9 @@ impl Voice {
         Self {
             id: None,
             sound: None,
+            blocks: [const { None }; RING],
+            at: 0,
+            end: 0,
             play: Play {
                 class: VoiceClass::Event,
                 bus: Bus::Effects,
@@ -140,6 +156,29 @@ impl Voice {
             occluded: false,
             lowpass: 0.0,
         }
+    }
+
+    /// The frame at `index` as left and right. A streamed sound reads it from the block that
+    /// holds it, and a frame whose block hasn't arrived is silence: playback keeps its time.
+    fn frame(&mut self, index: u64) -> (f32, f32) {
+        if let Some(SoundSource::Resident(sound)) = &self.sound {
+            return sound.frame(index as usize);
+        }
+        let holds = |b: &Option<Arc<Block>>| b.as_ref().is_some_and(|b| b.contains(index));
+        if !holds(&self.blocks[self.at]) {
+            match self.blocks.iter().position(holds) {
+                Some(at) => self.at = at,
+                None => return (0.0, 0.0),
+            }
+        }
+        self.blocks[self.at]
+            .as_ref()
+            .map_or((0.0, 0.0), |b| b.pcm.frame((index - b.first) as usize))
+    }
+
+    /// Takes its blocks out, to hand back.
+    fn take_blocks(&mut self) -> [Option<Arc<Block>>; RING] {
+        std::mem::replace(&mut self.blocks, [const { None }; RING])
     }
 }
 
@@ -178,7 +217,8 @@ pub struct Mixer {
     scratch: Vec<f32>,
     /// One mono block per bus: what its world sounds send to the reverb.
     sends: Vec<f32>,
-    /// Ended reports the status queue had no room for, posted again on the next call.
+    /// Ended and released reports the status queue had no room for, posted again on the next
+    /// call.
     backlog: Vec<Status>,
 }
 
@@ -202,7 +242,7 @@ impl Mixer {
             reverb: Reverb::new(config.rate),
             scratch: vec![0.0; Bus::COUNT * BLOCK * MAX_CHANNELS],
             sends: vec![0.0; Bus::COUNT * BLOCK],
-            backlog: Vec::with_capacity(COMMAND_CAPACITY + REAL_VOICES),
+            backlog: Vec::with_capacity(COMMAND_CAPACITY + ENDING),
         }
     }
 
@@ -246,8 +286,8 @@ impl Mixer {
     }
 
     fn take_commands(&mut self) {
-        // Keep room in the backlog for every voice ending in this call.
-        while self.backlog.len() + REAL_VOICES < self.backlog.capacity() {
+        // Keep room in the backlog for every voice ending in this call, and its blocks.
+        while self.backlog.len() + ENDING < self.backlog.capacity() {
             let Ok(command) = self.commands.pop() else {
                 break;
             };
@@ -298,6 +338,32 @@ impl Mixer {
                     v.occluded = occluded;
                 }
             }
+            Command::Block(voice, block) => {
+                let slot = self
+                    .find(voice)
+                    .and_then(|v| v.blocks.iter_mut().find(|b| b.is_none()));
+                match slot {
+                    Some(slot) => *slot = Some(block),
+                    None => self.release(Status::Released(block)),
+                }
+            }
+            Command::Unblock(voice, first) => {
+                let block = self.find(voice).and_then(|v| {
+                    v.blocks
+                        .iter_mut()
+                        .find(|b| b.as_ref().is_some_and(|b| b.first == first))
+                        .and_then(Option::take)
+                });
+                if let Some(block) = block {
+                    self.release(Status::Released(block));
+                }
+            }
+            Command::End(voice, end) => {
+                if let Some(v) = self.find(voice) {
+                    v.end = v.end.min(end);
+                    v.play.looping = false;
+                }
+            }
             Command::Listener(listener) => self.listener = listener,
             Command::Reverb(preset, scale) => self.reverb.set(preset, scale),
             Command::BusVolume(bus, volume) => {
@@ -320,12 +386,13 @@ impl Mixer {
     fn start(
         &mut self,
         voice: VoiceHandle,
-        sound: Sound,
+        sound: SoundSource,
         play: Play,
         start: f64,
         paused: bool,
     ) -> Option<&mut Voice> {
-        let len = sound.frames() as f64;
+        let end = sound.frames();
+        let len = end as f64;
         let mut position = start.max(0.0) * f64::from(sound.rate());
         if play.looping && len > 0.0 {
             position %= len;
@@ -340,6 +407,7 @@ impl Mixer {
                 *v = Voice {
                     id: Some(voice),
                     sound: Some(sound),
+                    end,
                     play,
                     position,
                     paused,
@@ -450,7 +518,11 @@ impl Mixer {
             if render_voice(v, buf, world, channels, step, stereo) {
                 let voice = v.id.take();
                 let sound = v.sound.take();
+                let blocks = v.take_blocks();
                 *v = Voice::free();
+                for block in blocks.into_iter().flatten() {
+                    self.release(Status::Released(block));
+                }
                 if let (Some(voice), Some(sound)) = (voice, sound) {
                     self.release(Status::Ended { voice, sound });
                 }
@@ -530,21 +602,21 @@ fn render_voice(
     let Some(sound) = v.sound.as_ref() else {
         return true;
     };
-    let len = sound.frames();
     let mono = sound.channels() == 1;
+    let len = v.end;
     for (f, frame) in buf.chunks_exact_mut(channels).enumerate() {
         if v.gains.silent() && v.send.silent() && (v.stopping || v.paused) {
             return v.stopping;
         }
-        let i = v.position as usize;
+        let i = v.position as u64;
         let frac = (v.position - i as f64) as f32;
         let next = if i + 1 < len || !v.play.looping {
             i + 1
         } else {
             0
         };
-        let (l0, r0) = sound.frame(i);
-        let (l1, r1) = sound.frame(next);
+        let (l0, r0) = v.frame(i);
+        let (l1, r1) = v.frame(next);
         let l = l0 + (l1 - l0) * frac;
         let r = r0 + (r1 - r0) * frac;
         v.gains.advance();

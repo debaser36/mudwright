@@ -615,6 +615,8 @@ fn a_failed_detail_part_leaves_the_detail_already_loaded() {
         "the next lower level stays"
     );
     assert!(w.assets.detail(id, 3).is_none());
+    assert!(w.assets.detail_failed(id, 3));
+    assert!(!w.assets.detail_failed(id, 2));
     assert_eq!(w.assets.state(id), AssetState::Ready);
 }
 

@@ -2,6 +2,8 @@
 
 use std::cell::RefCell;
 use std::f64::consts::TAU;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Once};
 
 use log::{Level, Log, Metadata, Record};
@@ -21,6 +23,68 @@ pub(crate) fn tone(freq: f64, seconds: f64) -> Sound {
         .map(|i| ((TAU * freq * i as f64 / f64::from(RATE)).sin() * 32_767.0).round() as i16)
         .collect();
     Arc::new(SoundData::new(RATE, 1, samples).unwrap())
+}
+
+/// Interleaved 16-bit samples of a sine at `hz`, at half scale, `seconds` long, with the same
+/// signal in every channel.
+pub(crate) fn pcm(rate: u32, channels: u16, hz: f32, seconds: f32) -> Vec<i16> {
+    let frames = (rate as f32 * seconds) as usize;
+    (0..frames)
+        .flat_map(|i| {
+            let s = (i as f32 * hz * std::f32::consts::TAU / rate as f32).sin();
+            std::iter::repeat_n((s * 16_384.0) as i16, usize::from(channels))
+        })
+        .collect()
+}
+
+/// A 16-bit PCM WAV file.
+pub(crate) fn wav(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {
+    let data = u32::try_from(samples.len() * 2).unwrap();
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+    out.extend_from_slice(&(channels * 2).to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+/// A directory under the system's temporary one that removes itself.
+pub(crate) struct Dir(pub(crate) PathBuf);
+
+impl Dir {
+    pub(crate) fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "mudwright-audio-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    /// Writes `bytes` to `file` under it.
+    pub(crate) fn write(&self, file: &str, bytes: &[u8]) {
+        let path = self.0.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Level in dB, where a full-scale sine is 0 dB: twice the mean square summed over channels.
@@ -71,8 +135,13 @@ pub(crate) struct Rig {
 
 impl Rig {
     pub(crate) fn new(layout: ChannelLayout) -> Self {
+        Self::at_rate(layout, RATE)
+    }
+
+    /// A rig whose output runs at `rate`.
+    pub(crate) fn at_rate(layout: ChannelLayout, rate: u32) -> Self {
         let (audio, mixer) = Audio::open(MixConfig {
-            rate: RATE,
+            rate,
             layout,
             ..MixConfig::default()
         });
@@ -88,7 +157,7 @@ impl Rig {
     pub(crate) fn run(&mut self, seconds: f64) -> Vec<f32> {
         self.audio.flush(self.since_flush);
         self.since_flush = seconds;
-        let frames = (seconds * f64::from(RATE)).round() as usize;
+        let frames = (seconds * f64::from(self.mixer.config().rate)).round() as usize;
         let mut out = vec![0.0; frames * self.channels];
         for chunk in out.chunks_mut(CALLBACK * self.channels) {
             self.mixer.mix(chunk);
@@ -109,7 +178,7 @@ impl Rig {
 
     /// The last `seconds` of `out`.
     pub(crate) fn tail<'a>(&self, out: &'a [f32], seconds: f64) -> &'a [f32] {
-        let n = (seconds * f64::from(RATE)).round() as usize * self.channels;
+        let n = (seconds * f64::from(self.mixer.config().rate)).round() as usize * self.channels;
         &out[out.len() - n..]
     }
 }

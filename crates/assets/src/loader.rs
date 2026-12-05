@@ -852,6 +852,14 @@ impl Assets {
         }
     }
 
+    /// Whether a detail part failed to read or load. It stays failed, and a wish for it reads
+    /// nothing, until the asset reloads or the part is released.
+    pub fn detail_failed(&self, id: AssetId, part: usize) -> bool {
+        self.slots
+            .get(&id)
+            .is_some_and(|s| matches!(s.details.get(&part), Some(Part::Failed(_))))
+    }
+
     /// Releases a detail part; the asset and its base part stay loaded (ENG-ASSET-019).
     pub fn release_detail(&mut self, id: AssetId, part: usize) {
         if let Some(slot) = self.slots.get_mut(&id) {

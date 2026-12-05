@@ -1,12 +1,15 @@
 //! What the main thread and the audio thread send each other (ENG-AUD, Output and mixer).
 
+use std::sync::Arc;
+
 use mudwright_core::Handle;
 use mudwright_core::math::Vec3;
 
 use crate::bus::Bus;
 use crate::reverb::ReverbPreset;
-use crate::sound::Sound;
+use crate::sound::SoundSource;
 use crate::spatial::{Distances, Listener};
+use crate::stream::Block;
 use crate::voices::EVENT_VOICES;
 
 /// Tag type of voice handles.
@@ -112,7 +115,7 @@ pub(crate) enum Command {
     /// that moves toward 1 if `occluded`, else toward 0.
     Play {
         voice: VoiceHandle,
-        sound: Sound,
+        sound: SoundSource,
         play: Play,
         start: f64,
         paused: bool,
@@ -130,6 +133,13 @@ pub(crate) enum Command {
     Reverb(ReverbPreset, f32),
     /// `None` is the master bus.
     BusVolume(Option<Bus>, f32),
+    /// A decoded block of a streamed voice's sound, for it to hold until told to let go.
+    Block(VoiceHandle, Arc<Block>),
+    /// Hands back the streamed voice's block that starts at this frame.
+    Unblock(VoiceHandle, u64),
+    /// The streamed voice ends at this frame, which a failed detail part makes the end of
+    /// its last good block, even if it loops.
+    End(VoiceHandle, u64),
 }
 
 impl Command {
@@ -141,7 +151,10 @@ impl Command {
             | Self::Pause(voice, _)
             | Self::Volume(voice, _)
             | Self::Move(voice, _)
-            | Self::Occlude(voice, _) => Some(*voice),
+            | Self::Occlude(voice, _)
+            | Self::Block(voice, _)
+            | Self::Unblock(voice, _)
+            | Self::End(voice, _) => Some(*voice),
             Self::Listener(_) | Self::Reverb(..) | Self::BusVolume(..) => None,
         }
     }
@@ -153,6 +166,11 @@ pub(crate) enum Status {
     /// Where a voice is in its sound, in seconds.
     Position { voice: VoiceHandle, seconds: f64 },
     /// The voice ended, was stopped, or never got a real voice, and the audio thread released
-    /// its sound buffer, which this report carries back.
-    Ended { voice: VoiceHandle, sound: Sound },
+    /// its sound, which this report carries back after the blocks it held.
+    Ended {
+        voice: VoiceHandle,
+        sound: SoundSource,
+    },
+    /// A block of a streamed voice that the audio thread let go of.
+    Released(Arc<Block>),
 }

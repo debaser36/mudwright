@@ -1,6 +1,11 @@
-//! Decoded sound data a voice plays (ENG-AUD, Sound asset kind).
+//! Decoded sound data a voice plays, and what a voice plays: resident PCM or a streamed sound
+//! asset (ENG-AUD, Sound asset kind).
 
 use std::sync::Arc;
+
+use mudwright_assets::{AssetId, AssetState, Assets};
+
+use crate::asset::SoundAsset;
 
 /// Interleaved 16-bit PCM, mono or stereo: the resident form of a sound.
 ///
@@ -61,6 +66,17 @@ impl SoundData {
         self.frames() as f64 / f64::from(self.rate)
     }
 
+    /// The interleaved sample at `index`; silence past the end.
+    #[cfg(test)]
+    pub(crate) fn sample(&self, index: usize) -> i16 {
+        self.samples.get(index).copied().unwrap_or(0)
+    }
+
+    /// The memory its samples hold, in bytes.
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.samples)
+    }
+
     /// The frame at `index` as left and right, or the mono sample twice; silence past the end.
     pub(crate) fn frame(&self, index: usize) -> (f32, f32) {
         const SCALE: f32 = 1.0 / 32_768.0;
@@ -77,6 +93,74 @@ impl SoundData {
                 _ => (0.0, 0.0),
             }
         }
+    }
+}
+
+/// What a voice plays: resident PCM, or a streamed sound asset, whose detail parts
+/// [`crate::Audio::stream`] loads while it plays (ENG-AUD, Sound asset kind).
+#[derive(Clone, Debug)]
+pub enum SoundSource {
+    /// Resident PCM.
+    Resident(Sound),
+    /// A streamed sound asset, by ID, with its base part.
+    Streamed(AssetId, Arc<SoundAsset>),
+}
+
+impl From<Sound> for SoundSource {
+    fn from(sound: Sound) -> Self {
+        Self::Resident(sound)
+    }
+}
+
+impl SoundSource {
+    /// A loaded sound asset: its PCM if it is resident, else the asset to stream.
+    pub fn from_asset(id: AssetId, asset: Arc<SoundAsset>) -> Self {
+        match asset.resident() {
+            Some(sound) => Self::Resident(Arc::clone(sound)),
+            None => Self::Streamed(id, asset),
+        }
+    }
+
+    /// A sound asset as the assets crate holds it: `None` while it loads, and the
+    /// placeholder, silence of zero length, once it failed (ENG-ASSET, Failure handling).
+    pub fn of_asset(assets: &Assets, id: AssetId) -> Option<Self> {
+        if assets.state(id) == AssetState::Loading {
+            return None;
+        }
+        let asset = assets
+            .value(id)
+            .and_then(|v| v.downcast::<SoundAsset>().ok())
+            .unwrap_or_else(|| Arc::new(SoundAsset::silence()));
+        Some(Self::from_asset(id, asset))
+    }
+
+    /// Sample rate in Hz.
+    pub fn rate(&self) -> u32 {
+        match self {
+            Self::Resident(sound) => sound.rate(),
+            Self::Streamed(_, asset) => asset.rate(),
+        }
+    }
+
+    /// 1 for mono, 2 for stereo.
+    pub fn channels(&self) -> u16 {
+        match self {
+            Self::Resident(sound) => sound.channels(),
+            Self::Streamed(_, asset) => asset.channels(),
+        }
+    }
+
+    /// Length in frames.
+    pub fn frames(&self) -> u64 {
+        match self {
+            Self::Resident(sound) => sound.frames() as u64,
+            Self::Streamed(_, asset) => asset.frames(),
+        }
+    }
+
+    /// Length in seconds.
+    pub fn seconds(&self) -> f64 {
+        self.frames() as f64 / f64::from(self.rate())
     }
 }
 

@@ -504,6 +504,21 @@ fn decode_part(bytes: &[u8]) -> Result<SoundData, String> {
     SoundData::new(rate, channels, samples).ok_or_else(|| "a bad sound part".to_owned())
 }
 
+/// A streamed sound's cooked parts decoded and joined, as one resident sound that plays the same.
+#[cfg(test)]
+pub(crate) fn join_parts(parts: &[Vec<u8>]) -> Result<Sound, String> {
+    let base = SoundAsset::decode(parts.first().ok_or("no base part")?)?;
+    let mut samples = Vec::new();
+    for (span, bytes) in base.stream_parts().iter().zip(&parts[1..]) {
+        let block = decode_part(bytes)?;
+        let n = span.frames as usize * usize::from(base.channels());
+        samples.extend((0..n).map(|i| block.sample(i)));
+    }
+    SoundData::new(base.rate(), base.channels(), samples)
+        .map(Arc::new)
+        .ok_or_else(|| "a bad sound".to_owned())
+}
+
 /// Reads little-endian fields, failing on truncated bytes.
 struct Reader<'a>(&'a [u8]);
 

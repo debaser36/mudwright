@@ -4,22 +4,25 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::bus::Bus;
-use crate::sound::Sound;
+use crate::sound::SoundSource;
 use crate::spatial::Distances;
 
 /// One sound of a sound event.
 #[derive(Clone, Debug)]
 pub struct EventSound {
     /// The sound; a failed one is the placeholder, silence of zero length.
-    pub sound: Sound,
+    pub sound: SoundSource,
     /// Its chance against the event's other sounds.
     pub weight: f32,
 }
 
 impl EventSound {
     /// A sound of weight 1.
-    pub fn new(sound: Sound) -> Self {
-        Self { sound, weight: 1.0 }
+    pub fn new(sound: impl Into<SoundSource>) -> Self {
+        Self {
+            sound: sound.into(),
+            weight: 1.0,
+        }
     }
 }
 
@@ -136,7 +139,7 @@ pub(crate) struct Defined {
 
 /// One play's draw from a sound event.
 pub(crate) struct Draw {
-    pub(crate) sound: Sound,
+    pub(crate) sound: SoundSource,
     pub(crate) volume: f32,
     pub(crate) pitch: f32,
 }

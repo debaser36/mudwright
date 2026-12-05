@@ -4,7 +4,7 @@ use super::Events;
 use crate::testing::{Rig, capture_warnings, take_warnings, tone};
 use crate::{
     Audio, ChannelLayout, EventSound, Limit, LimitMode, MixConfig, Sound, SoundData, SoundEvent,
-    Vary,
+    SoundSource, Vary,
 };
 
 fn sounds(n: usize) -> Vec<Sound> {
@@ -19,7 +19,7 @@ fn event(sounds: &[Sound], weights: &[f32]) -> SoundEvent {
             .iter()
             .zip(weights)
             .map(|(sound, &weight)| EventSound {
-                sound: Arc::clone(sound),
+                sound: Arc::clone(sound).into(),
                 weight,
             })
             .collect(),
@@ -32,7 +32,9 @@ fn picks(audio: &mut Audio, id: &str, sounds: &[Sound], plays: usize) -> Vec<usi
     (0..plays)
         .map(|_| {
             let voice = audio.play_event(id, None);
-            let sound = audio.sound_of(voice).unwrap();
+            let SoundSource::Resident(sound) = audio.sound_of(voice).unwrap() else {
+                panic!("a resident sound");
+            };
             let pick = sounds.iter().position(|s| Arc::ptr_eq(s, sound)).unwrap();
             audio.stop(voice);
             pick

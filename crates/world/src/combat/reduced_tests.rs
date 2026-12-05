@@ -167,6 +167,8 @@ fn crowd() -> (Arena, Entity, Vec<Entity>) {
         None,
         CombatSettings::default(),
     );
+    // Lowered from the default 50 on purpose: the Accepts ask for a full budget, not a size,
+    // and 20 fills with fewer NPCs to keep clear of the line to the target.
     a.s.f.world.resource_mut::<SimSettings>().budget = 20;
     a.s.ticks(16);
     let t = a.dummy("t");

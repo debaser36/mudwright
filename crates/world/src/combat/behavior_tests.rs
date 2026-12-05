@@ -7,7 +7,7 @@ use mudwright_core::math::{Quat, Vec3};
 use mudwright_ecs::{Entity, Transform};
 use mudwright_physics::{NavAgent, PhysicsWorld, TileCoord};
 
-use super::{draw, start_chance};
+use super::start_chance;
 use crate::combat::attack::tests::{
     Arena, PLAYER, Stagger, TICK, arena, arena_cast, arena_with, block, placed_as,
 };
@@ -86,9 +86,21 @@ fn starts(a: &mut Arena, e: Entity, ticks: usize) -> Vec<(usize, String)> {
 /// An NPC at `gap` from the player between capsule surfaces, in front of it and facing it,
 /// hostile to it and Fighting it; `character` places it.
 fn facing_player(character: &str, gap: f32) -> (Arena, Entity) {
+    facing_player_in("", character, gap, |_| {})
+}
+
+/// [`facing_player`], with the content `extra`, and `before` run on the yard before the NPC
+/// turns hostile.
+fn facing_player_in(
+    extra: &str,
+    character: &str,
+    gap: f32,
+    before: impl FnOnce(&mut Arena),
+) -> (Arena, Entity) {
     let at = Vec3::new(0.0, 0.0, -(gap + 2.0 * RADIUS));
-    let mut a = arena_cast(
-        &[("f", character, at)],
+    let mut a = arena_with(
+        extra,
+        &[placed_as("f", character, at, "")],
         false,
         |_| {},
         None,
@@ -97,23 +109,41 @@ fn facing_player(character: &str, gap: f32) -> (Arena, Entity) {
     let f = a.dummy("f");
     a.arm(f);
     face(&mut a, f, PI);
+    before(&mut a);
     hostility(&mut a, |_, to| to == PLAYER);
     fighting(&mut a, f);
     (a, f)
 }
 
+/// A test character with the engine's default aggression, 0.5, and a punch.
+const SPARRER: &str = r#"
+[[character]]
+id = "sparrer"
+name = "Sparrer"
+body = "bodies/dummy"
+attacks = ["punch"]
+combat_style = "brawler"
+"#;
+
 // req: ENG-CMB-049
 #[test]
 fn with_aggression_one_half_half_of_runs_start_an_attack_within_a_second() {
-    let chance = start_chance(0.5, TICK);
-    let runs = 1000;
+    // Tick 0 is the first tick after the NPC turns Fighting with its punch in range:
+    // aggression 1 starts the punch in it.
+    let (mut a, f) = facing_player("brute", 0.5);
+    assert_eq!(attacking(&a, f), None);
+    assert_eq!(starts(&mut a, f, 1), vec![(0, "punch".to_string())]);
+    let runs: u64 = 1000;
     let started = (0..runs)
         .filter(|&seed| {
-            let mut rng = SimRandom::seeded(seed);
-            (0..60).any(|_| draw(&mut rng, chance, &[1.0]).is_some())
+            let reseed = |a: &mut Arena| {
+                a.s.f.world.insert_resource(SimRandom::seeded(seed));
+            };
+            let (mut a, f) = facing_player_in(SPARRER, "sparrer", 0.5, reseed);
+            !starts(&mut a, f, 60).is_empty()
         })
         .count();
-    let share = started as f64 / f64::from(runs as u32);
+    let share = started as f64 / runs as f64;
     assert!((0.45..=0.55).contains(&share), "{share}");
     // Aggression 1 starts in the first tick, and 0 never.
     assert_eq!(start_chance(1.0, TICK), 1.0);
@@ -246,20 +276,25 @@ fn an_npc_whose_opponent_steps_back_while_it_approaches_still_comes_within_range
 // req: ENG-CMB-024
 #[test]
 fn a_fleeing_npc_moves_away_from_its_opponent_and_starts_no_attack() {
-    let (mut a, f) = facing_player("brute", 0.5);
-    navmesh(&mut a);
-    a.s.f
-        .world
-        .insert_resource(SightCheck(Box::new(|_, _, to| to == PLAYER)));
+    let yard = || {
+        let (mut a, f) = facing_player("brute", 0.5);
+        navmesh(&mut a);
+        a.s.f
+            .world
+            .insert_resource(SightCheck(Box::new(|_, _, to| to == PLAYER)));
+        (a, f)
+    };
+    // Without the flee check, it punches.
+    let (mut a, f) = yard();
+    assert!(!starts(&mut a, f, 60).is_empty(), "it punches");
+    let (mut a, f) = yard();
     a.s.f
         .world
         .insert_resource(FleeCheck(Box::new(|_, _, _| true)));
     let mut last = gap(&a, f);
     for second in 0..10 {
-        for _ in 0..60 {
-            a.s.tick();
-            assert!(attacking(&a, f).is_none() || second == 0);
-        }
+        let started = starts(&mut a, f, 60);
+        assert!(started.is_empty(), "{started:?} in second {second}");
         let d = gap(&a, f);
         assert!(d > last, "{d} m after {last} m in second {second}");
         last = d;

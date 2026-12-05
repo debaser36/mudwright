@@ -19,12 +19,16 @@ use crate::npc::{SimSettings, engage};
 const RADIUS: f32 = 0.3;
 
 /// The distance a knockback of `speed` moves a character by a tick-by-tick integration of its
-/// decay: the midpoint rule over each tick.
+/// decay, linear over the spec's 0.3 s: the midpoint rule over each tick. That is exact for a
+/// linear decay, so it must come to the area under it, half of `speed` times 0.3 s.
 fn predicted(speed: f32) -> f32 {
-    let ticks = (KNOCKBACK_TIME / TICK).round() as usize;
-    (0..ticks)
-        .map(|k| speed * (1.0 - (k as f32 + 0.5) * TICK / KNOCKBACK_TIME) * TICK)
-        .sum()
+    let time = 0.3;
+    let ticks = (time / TICK).round() as usize;
+    let sum: f32 = (0..ticks)
+        .map(|k| speed * (1.0 - (k as f32 + 0.5) * TICK / time) * TICK)
+        .sum();
+    assert!((sum - 0.5 * speed * time).abs() < 1.0e-4, "{sum}");
+    sum
 }
 
 /// The external velocity of `e`'s movement intent.

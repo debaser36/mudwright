@@ -96,26 +96,28 @@ fn fight() -> (Arena, Entity, Entity, Rc<Cell<bool>>) {
 // req: ENG-CMB-016
 #[test]
 fn an_npc_sees_a_target_only_inside_its_cone_and_distance_with_a_clear_line() {
-    let wall = |p: &mut _| block(p, Vec3::new(-6.0, 0.0, 3.0), Vec3::new(-3.0, 3.0, 4.0));
-    let mut a = arena(
-        &[
-            ("w", Vec3::new(0.0, 0.0, 10.0)),
-            ("t", Vec3::new(PARK, 0.0, 20.0)),
-        ],
-        wall,
-    );
-    let (w, t) = (a.dummy("w"), a.dummy("t"));
-    let tid = a.id(t);
-    hostility(&mut a, move |_, to| to == tid);
-    a.s.ticks(8);
-    assert!(!seen(&a, w).contains(&tid), "behind it");
-    // The dummy's sight distance is 20 m and its view cone the engine's 120°.
+    // The dummy's sight distance is 20 m and its view cone the engine's 120°. Each case
+    // starts in a fresh yard, the target parked out of sight.
     for (x, z, sees, case) in [
         (2.0, 0.0, true, "inside the cone and distance in the open"),
         (8.0, 12.0, false, "outside the cone"),
         (0.0, -15.0, false, "beyond the distance"),
         (-7.0, 0.0, false, "behind a wall"),
     ] {
+        let wall = |p: &mut _| block(p, Vec3::new(-6.0, 0.0, 3.0), Vec3::new(-3.0, 3.0, 4.0));
+        let mut a = arena(
+            &[
+                ("w", Vec3::new(0.0, 0.0, 10.0)),
+                ("t", Vec3::new(PARK, 0.0, 20.0)),
+            ],
+            wall,
+        );
+        let (w, t) = (a.dummy("w"), a.dummy("t"));
+        let tid = a.id(t);
+        hostility(&mut a, move |_, to| to == tid);
+        a.s.ticks(8);
+        assert!(!seen(&a, w).contains(&tid), "parked: {case}");
+        assert!(known(&a, w).is_empty(), "parked: {case}");
         a.put(t, x, z);
         let ticks = if sees { 4 } else { 8 };
         let saw = (0..ticks).any(|_| {

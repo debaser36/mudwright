@@ -162,8 +162,11 @@ fn the_test_region_reaches_the_bound_and_a_walk_beside_it_fires_no_bound_rule() 
     let edge = tables["frontier"].areas["edge"].bounds.unwrap();
     assert!(edge.max.x >= BOUND - 10.0, "{edge:?}");
     // A 100 m walk along the bound, 5 m inside it, fires no bound rule. Where it ends is
-    // compared with the same walk at the region's origin, offset by the same distance; the
-    // 5 mm bound on that is deferred (impl/deferred.toml).
+    // compared with the same walk at the region's origin, offset by the same distance. The
+    // Accept's bound on that is 5 mm; the character controller's ground snap misses it by a
+    // few millimeters, at the origin as at the bound (impl/deferred.toml), so until that is
+    // fixed this holds the walk to 10 mm.
+    const APART: f32 = 0.010;
     let offset = Vec3::new(BOUND - 5.0, 0.0, 0.0);
     let start = Vec3::new(0.0, 0.01, 50.0);
     let at_origin = walk_from(start);
@@ -173,5 +176,5 @@ fn the_test_region_reaches_the_bound_and_a_walk_beside_it_fires_no_bound_rule() 
         assert!((walked - 100.0).abs() < 0.1, "walked {walked} m");
     }
     let apart = (at_bound - offset).distance(at_origin);
-    eprintln!("the walk at the bound ends {apart} m from the one at the origin");
+    assert!(apart <= APART, "the walk at the bound ends {apart} m away");
 }

@@ -194,8 +194,11 @@ fn a_layer_whose_base_color_failed_shows_the_checkerboard_on_its_ground() {
     scene.terrain_textures = textures;
     noon(&mut scene);
     // Weight points 0 to 7 along X, from -16 m to -2 m, are layer 0; the rest, from 0 m on, are
-    // layer 1.
-    let terrain = painted(|x, _| if x < 8 { 0 } else { 1 });
+    // layer 1. Layer 1 tiles every 16 m, so a square of the checkerboard is 2 m, about 12
+    // pixels from 25 m up: at the 1 m default it would be a fraction of a pixel, sampled from a
+    // mip level where its squares blend, and the black ones show nowhere on some CPUs.
+    let mut terrain = painted(|x, _| if x < 8 { 0 } else { 1 });
+    terrain.layers[1].tiling = 16.0;
     let ground = terrain.sample_height(0, 0).unwrap();
     scene.terrain = Some(Arc::new(terrain));
     let eye = Vec3::new(0.0, ground + 25.0, 0.0);

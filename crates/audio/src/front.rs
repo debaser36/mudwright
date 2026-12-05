@@ -9,6 +9,7 @@ use crate::bus::Bus;
 use crate::command::{Command, Placement, Play, Status, VoiceClass, VoiceHandle};
 use crate::event::{Events, LimitMode, SoundEvent};
 use crate::mixer::{MixConfig, Mixer};
+use crate::reverb::ReverbPreset;
 use crate::sound::Sound;
 use crate::spatial::Listener;
 use crate::voices::{Hearing, State, Voices};
@@ -46,7 +47,7 @@ impl Audio {
             status,
             voices: Voices::new(),
             events: Events::new(),
-            hearing: Hearing::new(),
+            hearing: Hearing::new(config.occlusion),
             pending: Vec::new(),
             outgoing: Vec::new(),
         };
@@ -141,6 +142,24 @@ impl Audio {
             *at = to;
             self.control(Command::Move(voice, to));
         }
+    }
+
+    /// Says whether geometry lies between a voice and the listener, as a ray from the world
+    /// layer found: its occlusion value moves toward 1 or 0 over 0.2 s. Only world sounds
+    /// are occluded: positional voices other than conversation lines (ENG-AUD, Spatial sound).
+    pub fn set_occluded(&mut self, voice: VoiceHandle, occluded: bool) {
+        if let Some(e) = self.voices.get_mut(voice)
+            && e.occluded != occluded
+        {
+            e.occluded = occluded;
+            self.control(Command::Occlude(voice, occluded));
+        }
+    }
+
+    /// Sets the listener's reverb preset, its wet level scaled by `wet_scale`; the old
+    /// preset fades into the new one (ENG-AUD, Reverb).
+    pub fn set_reverb(&mut self, preset: ReverbPreset, wet_scale: f32) {
+        self.pending.push(Command::Reverb(preset, wet_scale));
     }
 
     /// Moves the listener.

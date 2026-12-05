@@ -65,6 +65,52 @@ impl Distances {
     }
 }
 
+/// Seconds an occlusion value takes to move from 0 to 1 or back when a ray flips.
+pub(crate) const OCCLUSION_SECONDS: f32 = 0.2;
+
+/// What full occlusion does to a world sound; game settings (ENG-AUD, Spatial sound).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Occlusion {
+    /// How much quieter, in dB.
+    pub depth_db: f32,
+    /// The low-pass filter's cutoff, in Hz.
+    pub cutoff_hz: f32,
+}
+
+impl Default for Occlusion {
+    fn default() -> Self {
+        Self {
+            depth_db: 9.0,
+            cutoff_hz: 1_000.0,
+        }
+    }
+}
+
+impl Occlusion {
+    /// The gain at an occlusion value from 0 to 1, linear in dB.
+    pub(crate) fn gain(self, occlusion: f32) -> f32 {
+        if occlusion <= 0.0 {
+            return 1.0;
+        }
+        10f32.powf(-self.depth_db.max(0.0) * occlusion.min(1.0) / 20.0)
+    }
+
+    /// The one-pole low-pass coefficient at `rate` Hz.
+    pub(crate) fn lowpass(self, rate: u32) -> f32 {
+        let w = std::f32::consts::TAU * self.cutoff_hz.max(1.0) / rate.max(1) as f32;
+        1.0 - (-w).exp()
+    }
+}
+
+/// Moves an occlusion value `step` toward 1 if `occluded`, else toward 0.
+pub(crate) fn approach(value: f32, occluded: bool, step: f32) -> f32 {
+    if occluded {
+        (value + step).min(1.0)
+    } else {
+        (value - step).max(0.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,8 +1,8 @@
 //! The mixer the audio thread runs (ENG-AUD, Output and mixer).
 //!
 //! Each call of [`Mixer::mix`] takes the waiting commands, renders every real voice into its
-//! bus, sums the buses with their volumes and ducking into the output, and posts positions and
-//! ended voices. It allocates nothing, takes no lock, and never waits: every buffer it needs
+//! bus, occluding and sending world sounds to the reverb, sums the buses with their volumes and
+//! ducking into the output, adds the reverb, and posts positions and ended voices. It allocates nothing, takes no lock, and never waits: every buffer it needs
 //! is made when it is created, and the queues are lock-free (ENG-AUD-003).
 
 use mudwright_platform::audio::{AudioSource, OutputFormat};
@@ -12,8 +12,9 @@ use crate::bus::{Bus, Duck, Ducking};
 use crate::command::{Command, Placement, Play, Status, VoiceClass, VoiceHandle};
 use crate::front::{COMMAND_CAPACITY, STATUS_CAPACITY};
 use crate::layout::{ChannelLayout, FRONT_LEFT, FRONT_RIGHT, Gains, MAX_CHANNELS};
+use crate::reverb::Reverb;
 use crate::sound::Sound;
-use crate::spatial::Listener;
+use crate::spatial::{Listener, OCCLUSION_SECONDS, Occlusion, approach};
 
 /// The number of voices the mixer renders: 56 for sound events, and 8 reserved for music,
 /// ambience beds, and voice-over (ENG-AUD, Playback and voices).
@@ -34,6 +35,8 @@ pub struct MixConfig {
     pub layout: ChannelLayout,
     /// How voice-over ducks music and ambience.
     pub ducking: Ducking,
+    /// What full occlusion does to a world sound.
+    pub occlusion: Occlusion,
 }
 
 impl Default for MixConfig {
@@ -42,6 +45,7 @@ impl Default for MixConfig {
             rate: 48_000,
             layout: ChannelLayout::Stereo,
             ducking: Ducking::default(),
+            occlusion: Occlusion::default(),
         }
     }
 }
@@ -104,6 +108,13 @@ struct Voice {
     paused: bool,
     stopping: bool,
     gains: Ramp<MAX_CHANNELS>,
+    /// The gain of its reverb send.
+    send: Ramp<1>,
+    /// From 0, clear, to 1, fully occluded; it moves toward `occluded` over 0.2 s.
+    occlusion: f32,
+    occluded: bool,
+    /// The occlusion low-pass filter's state.
+    lowpass: f32,
 }
 
 impl Voice {
@@ -124,6 +135,28 @@ impl Voice {
             paused: false,
             stopping: false,
             gains: Ramp::at([0.0; MAX_CHANNELS]),
+            send: Ramp::at([0.0]),
+            occlusion: 0.0,
+            occluded: false,
+            lowpass: 0.0,
+        }
+    }
+}
+
+/// How world sounds are occluded at the output's rate.
+#[derive(Clone, Copy, Debug)]
+struct Filter {
+    /// The one-pole low-pass coefficient.
+    lowpass: f32,
+    /// How far an occlusion value moves per frame.
+    step: f32,
+}
+
+impl Filter {
+    fn new(config: &MixConfig) -> Self {
+        Self {
+            lowpass: config.occlusion.lowpass(config.rate),
+            step: 1.0 / (OCCLUSION_SECONDS * config.rate.max(1) as f32),
         }
     }
 }
@@ -139,8 +172,12 @@ pub struct Mixer {
     buses: [Ramp<1>; Bus::COUNT],
     master: Ramp<1>,
     duck: Duck,
+    filter: Filter,
+    reverb: Reverb,
     /// One block per bus, interleaved like the output.
     scratch: Vec<f32>,
+    /// One mono block per bus: what its world sounds send to the reverb.
+    sends: Vec<f32>,
     /// Ended reports the status queue had no room for, posted again on the next call.
     backlog: Vec<Status>,
 }
@@ -161,7 +198,10 @@ impl Mixer {
             buses: [Ramp::at([1.0]); Bus::COUNT],
             master: Ramp::at([1.0]),
             duck: Duck::new(),
+            filter: Filter::new(&config),
+            reverb: Reverb::new(config.rate),
             scratch: vec![0.0; Bus::COUNT * BLOCK * MAX_CHANNELS],
+            sends: vec![0.0; Bus::COUNT * BLOCK],
             backlog: Vec::with_capacity(COMMAND_CAPACITY + REAL_VOICES),
         }
     }
@@ -196,6 +236,8 @@ impl Mixer {
         self.config.rate = rate.max(1);
         self.config.layout = layout;
         self.ramp_frames = ramp_frames(self.config.rate);
+        self.filter = Filter::new(&self.config);
+        self.reverb.reformat(self.config.rate);
     }
 
     /// The number of voices playing, paused ones included.
@@ -221,7 +263,14 @@ impl Mixer {
                 play,
                 start,
                 paused,
-            } => self.start(voice, sound, play, start, paused),
+                occlusion,
+                occluded,
+            } => {
+                if let Some(v) = self.start(voice, sound, play, start, paused) {
+                    v.occlusion = occlusion.clamp(0.0, 1.0);
+                    v.occluded = occluded;
+                }
+            }
             Command::Stop(voice) => {
                 if let Some(v) = self.find(voice) {
                     v.stopping = true;
@@ -244,7 +293,13 @@ impl Mixer {
                     *at = to;
                 }
             }
+            Command::Occlude(voice, occluded) => {
+                if let Some(v) = self.find(voice) {
+                    v.occluded = occluded;
+                }
+            }
             Command::Listener(listener) => self.listener = listener,
+            Command::Reverb(preset, scale) => self.reverb.set(preset, scale),
             Command::BusVolume(bus, volume) => {
                 let ramp = match bus {
                     Some(bus) => &mut self.buses[bus.index()],
@@ -259,20 +314,30 @@ impl Mixer {
         self.voices.iter_mut().find(|v| v.id == Some(voice))
     }
 
-    /// Starts a play `start` seconds into its sound, in a free slot of its class; with none,
-    /// with an empty sound, or with a one-shot started past its end, it ends at once.
-    fn start(&mut self, voice: VoiceHandle, sound: Sound, play: Play, start: f64, paused: bool) {
+    /// Starts a play `start` seconds into its sound, in a free slot of its class, and returns
+    /// the slot; with none, with an empty sound, or with a one-shot started past its end, it
+    /// ends at once.
+    fn start(
+        &mut self,
+        voice: VoiceHandle,
+        sound: Sound,
+        play: Play,
+        start: f64,
+        paused: bool,
+    ) -> Option<&mut Voice> {
         let len = sound.frames() as f64;
         let mut position = start.max(0.0) * f64::from(sound.rate());
         if play.looping && len > 0.0 {
             position %= len;
         }
-        let free = self.voices[play.class.slots()]
-            .iter_mut()
-            .find(|v| v.id.is_none());
+        let free = play
+            .class
+            .slots()
+            .find(|&slot| self.voices[slot].id.is_none());
         match free {
             Some(slot) if position < len => {
-                *slot = Voice {
+                let v = &mut self.voices[slot];
+                *v = Voice {
                     id: Some(voice),
                     sound: Some(sound),
                     play,
@@ -280,8 +345,12 @@ impl Mixer {
                     paused,
                     ..Voice::free()
                 };
+                Some(v)
             }
-            _ => self.release(Status::Ended { voice, sound }),
+            _ => {
+                self.release(Status::Ended { voice, sound });
+                None
+            }
         }
     }
 
@@ -316,11 +385,13 @@ impl Mixer {
         }
     }
 
-    /// The gains a voice moves toward, and whether it is audible for ducking: playing,
-    /// unpaused, and within its maximum distance (ENG-AUD, Mixer and buses).
-    fn target(&self, v: &Voice, stereo: bool) -> (Gains, bool) {
+    /// The gains a voice moves toward, its reverb send, and whether it is audible for ducking:
+    /// playing, unpaused, and within its maximum distance (ENG-AUD, Mixer and buses). A world
+    /// sound is quieter by its occlusion and sends its gain to the reverb; a conversation line
+    /// is panned by half its angle (ENG-AUD, Voice-over).
+    fn target(&self, v: &Voice, stereo: bool) -> (Gains, f32, bool) {
         if v.paused || v.stopping {
-            return ([0.0; MAX_CHANNELS], false);
+            return ([0.0; MAX_CHANNELS], 0.0, false);
         }
         let volume = v.play.volume;
         let layout = self.config.layout;
@@ -329,13 +400,21 @@ impl Mixer {
                 let mut gains = [0.0; MAX_CHANNELS];
                 gains[FRONT_LEFT] = volume;
                 gains[FRONT_RIGHT] = volume;
-                (gains, true)
+                (gains, 0.0, true)
             }
-            Placement::Flat => (layout.flat().map(|g| g * volume), true),
+            Placement::Flat => (layout.flat().map(|g| g * volume), 0.0, true),
             Placement::At(at, distances) => {
-                let gain = volume * distances.attenuation(self.listener.position.distance(at));
-                let pan = layout.pan(self.listener.azimuth(at));
-                (pan.map(|g| g * gain), gain > 0.0)
+                let mut gain = volume * distances.attenuation(self.listener.position.distance(at));
+                let mut azimuth = self.listener.azimuth(at);
+                let send = if v.play.is_world_sound() {
+                    gain *= self.config.occlusion.gain(v.occlusion);
+                    gain
+                } else {
+                    azimuth *= 0.5;
+                    0.0
+                };
+                let pan = layout.pan(azimuth);
+                (pan.map(|g| g * gain), send, gain > 0.0)
             }
         }
     }
@@ -346,7 +425,9 @@ impl Mixer {
         let stride = BLOCK * MAX_CHANNELS;
         for bus in 0..Bus::COUNT {
             self.scratch[bus * stride..bus * stride + size].fill(0.0);
+            self.sends[bus * BLOCK..bus * BLOCK + frames].fill(0.0);
         }
+        self.reverb.prepare(frames);
         let mut ducking = false;
         let device_rate = f64::from(self.config.rate);
         for slot in 0..REAL_VOICES {
@@ -357,13 +438,16 @@ impl Mixer {
                 sound.channels() == 2 && self.voices[slot].play.placement == Placement::Flat;
             let step = f64::from(sound.rate()) / device_rate
                 * f64::from(self.voices[slot].play.pitch.max(0.0));
-            let (target, audible) = self.target(&self.voices[slot], stereo);
-            ducking |= audible && self.voices[slot].play.class == VoiceClass::VoiceOver;
+            let (target, send, audible) = self.target(&self.voices[slot], stereo);
+            ducking |= audible && self.voices[slot].play.class.is_voice_over();
             let v = &mut self.voices[slot];
             v.gains.set(target, self.ramp_frames);
+            v.send.set([send], self.ramp_frames);
             let bus = v.play.bus.index();
             let buf = &mut self.scratch[bus * stride..bus * stride + size];
-            if render_voice(v, buf, channels, step, stereo) {
+            let sends = &mut self.sends[bus * BLOCK..bus * BLOCK + frames];
+            let world = v.play.is_world_sound().then_some((sends, self.filter));
+            if render_voice(v, buf, world, channels, step, stereo) {
                 let voice = v.id.take();
                 let sound = v.sound.take();
                 *v = Voice::free();
@@ -373,22 +457,35 @@ impl Mixer {
             }
         }
         let rate = self.config.rate as f32;
+        let layout = self.config.layout;
+        let (lefts, rights) = (layout.left_channels(), layout.right_channels());
+        let spread = (lefts.len() as f32).sqrt().recip();
         for f in 0..frames {
             self.master.advance();
+            let master = self.master.current[0];
             let duck = self.duck.step(&self.config.ducking, ducking, rate);
             let frame = &mut out[f * channels..(f + 1) * channels];
             frame.fill(0.0);
+            let mut wet = 0.0;
             for bus in Bus::ALL {
                 let ramp = &mut self.buses[bus.index()];
                 ramp.advance();
-                let mut gain = ramp.current[0] * self.master.current[0];
+                let mut gain = ramp.current[0];
                 if bus.ducked() {
                     gain *= duck;
                 }
+                wet += self.sends[bus.index() * BLOCK + f] * gain;
+                let gain = gain * master;
                 let at = bus.index() * stride + f * channels;
                 for (o, s) in frame.iter_mut().zip(&self.scratch[at..at + channels]) {
                     *o += s * gain;
                 }
+            }
+            let (l, r) = self.reverb.process(wet);
+            let (l, r) = (l * master * spread, r * master * spread);
+            for (&left, &right) in lefts.iter().zip(rights) {
+                frame[left] += l;
+                frame[right] += r;
             }
         }
     }
@@ -419,16 +516,24 @@ fn ramp_frames(rate: u32) -> u32 {
     (rate as f32 * RAMP_SECONDS).round().max(1.0) as u32
 }
 
-/// Renders `frames` of one voice into `buf`, adding to it. Returns whether the voice ended:
-/// a one-shot past its end, or a stopped voice whose ramp reached silence.
-fn render_voice(v: &mut Voice, buf: &mut [f32], channels: usize, step: f64, stereo: bool) -> bool {
+/// Renders `frames` of one voice into `buf`, adding to it. A world sound also gets its
+/// occlusion filter, and adds its reverb send to `world`'s sends. Returns whether the voice
+/// ended: a one-shot past its end, or a stopped voice whose ramp reached silence.
+fn render_voice(
+    v: &mut Voice,
+    buf: &mut [f32],
+    mut world: Option<(&mut [f32], Filter)>,
+    channels: usize,
+    step: f64,
+    stereo: bool,
+) -> bool {
     let Some(sound) = v.sound.as_ref() else {
         return true;
     };
     let len = sound.frames();
     let mono = sound.channels() == 1;
-    for frame in buf.chunks_exact_mut(channels) {
-        if v.gains.silent() && (v.stopping || v.paused) {
+    for (f, frame) in buf.chunks_exact_mut(channels).enumerate() {
+        if v.gains.silent() && v.send.silent() && (v.stopping || v.paused) {
             return v.stopping;
         }
         let i = v.position as usize;
@@ -443,12 +548,20 @@ fn render_voice(v: &mut Voice, buf: &mut [f32], channels: usize, step: f64, ster
         let l = l0 + (l1 - l0) * frac;
         let r = r0 + (r1 - r0) * frac;
         v.gains.advance();
+        v.send.advance();
         let g = &v.gains.current;
         if stereo {
             frame[FRONT_LEFT] += l * g[FRONT_LEFT];
             frame[FRONT_RIGHT] += r * g[FRONT_RIGHT];
         } else {
-            let m = if mono { l } else { 0.5 * (l + r) };
+            let mut m = if mono { l } else { 0.5 * (l + r) };
+            if let Some((sends, filter)) = &mut world {
+                // Occluded, it blends into the low-passed signal.
+                v.lowpass += filter.lowpass * (m - v.lowpass);
+                v.occlusion = approach(v.occlusion, v.occluded, filter.step);
+                m += v.occlusion * (v.lowpass - m);
+                sends[f] += m * v.send.current[0];
+            }
             for (o, g) in frame.iter_mut().zip(g) {
                 *o += m * g;
             }
@@ -466,3 +579,6 @@ fn render_voice(v: &mut Voice, buf: &mut [f32], channels: usize, step: f64, ster
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod spatial_tests;

@@ -4,6 +4,7 @@ use mudwright_core::Handle;
 use mudwright_core::math::Vec3;
 
 use crate::bus::Bus;
+use crate::reverb::ReverbPreset;
 use crate::sound::Sound;
 use crate::spatial::{Distances, Listener};
 use crate::voices::EVENT_VOICES;
@@ -26,10 +27,16 @@ pub enum VoiceClass {
     Music,
     /// An ambience bed.
     Bed,
-    /// A voice-over clip: a conversation line or a bark. Ducks music and ambience while
-    /// audible.
-    VoiceOver,
+    /// A conversation line's voice clip: never occluded, no reverb send, and half the
+    /// normal panning (ENG-AUD, Voice-over). It always gets a voice-over voice.
+    Line,
+    /// A bark's voice clip: positional like any world sound. Beyond the four voice-over
+    /// voices, it replaces the farthest bark if that one is farther, or is dropped.
+    Bark,
 }
+
+/// The real voices reserved for voice-over, lines and barks together.
+pub(crate) const VOICE_OVER_VOICES: usize = 4;
 
 impl VoiceClass {
     /// The real voices of this class, as a range of mixer slots.
@@ -38,8 +45,13 @@ impl VoiceClass {
             Self::Event => 0..EVENT_VOICES,
             Self::Music => EVENT_VOICES..EVENT_VOICES + 2,
             Self::Bed => EVENT_VOICES + 2..EVENT_VOICES + 4,
-            Self::VoiceOver => EVENT_VOICES + 4..EVENT_VOICES + 8,
+            Self::Line | Self::Bark => EVENT_VOICES + 4..EVENT_VOICES + 4 + VOICE_OVER_VOICES,
         }
+    }
+
+    /// Whether it is voice-over, which ducks music and ambience while audible.
+    pub(crate) const fn is_voice_over(self) -> bool {
+        matches!(self, Self::Line | Self::Bark)
     }
 }
 
@@ -71,6 +83,14 @@ pub struct Play {
     pub priority: u8,
 }
 
+impl Play {
+    /// Whether occlusion applies and it sends to the reverb: a positional voice that isn't a
+    /// conversation line (ENG-AUD, Spatial sound; Voice-over).
+    pub(crate) fn is_world_sound(&self) -> bool {
+        matches!(self.placement, Placement::At(..)) && self.class != VoiceClass::Line
+    }
+}
+
 impl Default for Play {
     fn default() -> Self {
         Self {
@@ -88,19 +108,26 @@ impl Default for Play {
 /// A command for the audio thread.
 #[derive(Debug)]
 pub(crate) enum Command {
-    /// Starts a voice `start` seconds into its sound, paused or not.
+    /// Starts a voice `start` seconds into its sound, paused or not, at an occlusion value
+    /// that moves toward 1 if `occluded`, else toward 0.
     Play {
         voice: VoiceHandle,
         sound: Sound,
         play: Play,
         start: f64,
         paused: bool,
+        occlusion: f32,
+        occluded: bool,
     },
     Stop(VoiceHandle),
     Pause(VoiceHandle, bool),
     Volume(VoiceHandle, f32),
     Move(VoiceHandle, Vec3),
+    /// Whether geometry lies between the voice and the listener.
+    Occlude(VoiceHandle, bool),
     Listener(Listener),
+    /// The listener's reverb preset, and a linear scale of its wet level.
+    Reverb(ReverbPreset, f32),
     /// `None` is the master bus.
     BusVolume(Option<Bus>, f32),
 }
@@ -113,8 +140,9 @@ impl Command {
             | Self::Stop(voice)
             | Self::Pause(voice, _)
             | Self::Volume(voice, _)
-            | Self::Move(voice, _) => Some(*voice),
-            Self::Listener(_) | Self::BusVolume(..) => None,
+            | Self::Move(voice, _)
+            | Self::Occlude(voice, _) => Some(*voice),
+            Self::Listener(_) | Self::Reverb(..) | Self::BusVolume(..) => None,
         }
     }
 }

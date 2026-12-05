@@ -142,7 +142,7 @@ const BUS_TONES: [(Bus, VoiceClass, f64); 5] = [
     (Bus::Music, VoiceClass::Music, 200.0),
     (Bus::Ambience, VoiceClass::Bed, 300.0),
     (Bus::Effects, VoiceClass::Event, 500.0),
-    (Bus::Voice, VoiceClass::VoiceOver, 700.0),
+    (Bus::Voice, VoiceClass::Bark, 700.0),
     (Bus::Ui, VoiceClass::Event, 1_100.0),
 ];
 
@@ -202,8 +202,12 @@ fn music_and_line() -> (Rig, f64) {
 }
 
 fn line(placement: Placement, seconds: f64) -> (Sound, Play) {
+    let class = match placement {
+        Placement::Flat => VoiceClass::Line,
+        Placement::At(..) => VoiceClass::Bark,
+    };
     let play = Play {
-        class: VoiceClass::VoiceOver,
+        class,
         bus: Bus::Voice,
         placement,
         ..Play::default()

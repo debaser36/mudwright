@@ -81,7 +81,7 @@ fn music_beds_and_voice_over_are_sent_even_when_plays_are_dropped() {
             ..Play::default()
         },
     );
-    let reserved = [VoiceClass::Music, VoiceClass::Bed, VoiceClass::VoiceOver].map(|class| {
+    let reserved = [VoiceClass::Music, VoiceClass::Bed, VoiceClass::Bark].map(|class| {
         rig.audio.play(
             Arc::clone(&t),
             Play {
@@ -156,10 +156,10 @@ fn buffers_released_while_the_main_thread_stalls_are_freed_once_it_ends() {
         (VoiceClass::Music, Bus::Music),
         (VoiceClass::Bed, Bus::Ambience),
         (VoiceClass::Bed, Bus::Ambience),
-        (VoiceClass::VoiceOver, Bus::Voice),
-        (VoiceClass::VoiceOver, Bus::Voice),
-        (VoiceClass::VoiceOver, Bus::Voice),
-        (VoiceClass::VoiceOver, Bus::Voice),
+        (VoiceClass::Bark, Bus::Voice),
+        (VoiceClass::Bark, Bus::Voice),
+        (VoiceClass::Bark, Bus::Voice),
+        (VoiceClass::Bark, Bus::Voice),
     ] {
         let sound = tone(300.0, 2.0);
         held.push((

@@ -64,6 +64,16 @@ impl ChannelLayout {
         }
     }
 
+    /// The channels on the listener's right, each matching the left channel at its index in
+    /// [`Self::left_channels`].
+    pub const fn right_channels(self) -> &'static [usize] {
+        match self {
+            Self::Stereo => &[1],
+            Self::Surround51 => &[1, 5],
+            Self::Surround71 => &[1, 5, 7],
+        }
+    }
+
     /// Speakers as (angle in degrees from the front, left positive, in 0..360; channel),
     /// sorted by angle.
     fn speakers(self) -> &'static [(f32, usize)] {

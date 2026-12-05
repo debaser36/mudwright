@@ -80,7 +80,7 @@ fn the_mixer_makes_no_allocator_call_on_the_audio_thread() {
     for (class, bus, n) in [
         (VoiceClass::Music, Bus::Music, 2),
         (VoiceClass::Bed, Bus::Ambience, 2),
-        (VoiceClass::VoiceOver, Bus::Voice, 4),
+        (VoiceClass::Bark, Bus::Voice, 4),
     ] {
         for i in 0..n {
             let placement = if i == 0 {

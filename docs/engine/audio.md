@@ -127,7 +127,7 @@ The listener follows the active camera's position and orientation. Occlusion is 
 
 Every positional voice sends part of its signal to one shared reverb, whose preset depends on where the listener is (ADR-0027). An interior volume can name a **reverb preset**, such as a small room, a hall, or a cave; outside every volume, the region entry's default applies. When the listener moves between them, the old preset fades into the new one.
 
-Presets are a fixed set built into the engine, chosen by name, with a wet level that the volume can scale. An unknown preset name is invalid content.
+Presets are a fixed set built into the engine, chosen by name, with a wet level that the volume can scale. The wet level is the energy of the reverb's tail relative to the voice's direct sound. An unknown preset name is invalid content.
 
 | Preset | Decay time | Default wet level |
 | --- | --- | --- |
@@ -215,7 +215,7 @@ The dialogue runtime plays a line's voice clip, found by line tag and current la
 - **Conversation lines** play from the speaker's position, with a short attenuation range and reduced panning, so speakers in a multi-person conversation sound placed but every line stays clear. They get no occlusion and no reverb send, so a camera swinging behind a pillar never muffles a line.
 - **Barks** are positional like any world sound, with occlusion and reverb, on the voice bus, with their own minimum and maximum distance. A bark beyond its maximum distance keeps its playback time but is silent, so it neither ducks nor needs a slot to stay in sync.
 
-Voice clips aren't sound events, so the game settings below give them what a sound event would: the voice bus, their distances, and the four reserved voice-over slots instead of a priority. A conversation line always takes a slot, cutting off a bark if all four are in use: the bark farthest from the listener. A new bark with all four slots in use replaces the farthest bark if that one is farther than the new one, and is otherwise dropped. A bark that is cut off or dropped still paces by its clip's length (ENG-DLG, Barks), so its subtitle doesn't change.
+Voice clips aren't sound events, so the game settings below give them what a sound event would: the voice bus, their distances, and the four reserved voice-over slots instead of a priority. A conversation line always takes a slot, cutting off a bark if all four are in use: the bark farthest from the listener, or the oldest line if all four hold lines. Its clip then starts in the next frame, once the cut-off voice has faded out, as a sound event's does. A new bark with all four slots in use replaces the farthest bark if that one is farther than the new one, and is otherwise dropped. A bark that is cut off or dropped still paces by its clip's length (ENG-DLG, Barks), so its subtitle doesn't change.
 
 **Line start**: the dialogue runtime requests a line's clip when it reaches the element before the line, so a streamed clip's base part and first detail part are usually loaded when the line starts. If the clip isn't ready then, the line and its clip start together once it is, waiting up to 200 ms; after that, the line is paced by its reading time, and the clip doesn't play. The 50 ms between a line's end and its clip's end (ENG-AUD-047) is measured at the output buffer.
 

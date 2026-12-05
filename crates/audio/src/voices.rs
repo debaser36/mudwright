@@ -1,14 +1,17 @@
 //! The main thread's table of voices: which sound event voices are real and which virtual,
-//! and where each voice is in its sound (ENG-AUD, Playback and voices).
+//! which voice-over voices get the four reserved real voices, and where each voice is in its
+//! sound (ENG-AUD, Playback and voices; Voice-over).
 
 use std::sync::Arc;
 
 use mudwright_core::HandleAllocator;
 
 use crate::bus::Bus;
-use crate::command::{Command, Placement, Play, VoiceClass, VoiceHandle, VoiceTag};
+use crate::command::{
+    Command, Placement, Play, VOICE_OVER_VOICES, VoiceClass, VoiceHandle, VoiceTag,
+};
 use crate::sound::Sound;
-use crate::spatial::Listener;
+use crate::spatial::{Listener, OCCLUSION_SECONDS, Occlusion, approach};
 
 /// The real voices sound events compete for.
 pub const EVENT_VOICES: usize = 56;
@@ -46,6 +49,13 @@ pub(crate) struct Entry {
     order: u64,
     /// The sound event it is an instance of.
     pub(crate) event: Option<usize>,
+    /// From 0, clear, to 1, fully occluded: as the mixer moves it while real; kept while
+    /// virtual, since no ray is cast for a virtual voice.
+    pub(crate) occlusion: f32,
+    /// Whether geometry lies between it and the listener, as the world layer last said.
+    pub(crate) occluded: bool,
+    /// A waiting voice-over voice that a real voice-over voice is stopping for.
+    claimed: bool,
 }
 
 /// The listener and bus volumes, which decide audible volume.
@@ -54,26 +64,38 @@ pub(crate) struct Hearing {
     pub(crate) listener: Listener,
     pub(crate) buses: [f32; Bus::COUNT],
     pub(crate) master: f32,
+    pub(crate) occlusion: Occlusion,
 }
 
 impl Hearing {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(occlusion: Occlusion) -> Self {
         Self {
             listener: Listener::default(),
             buses: [1.0; Bus::COUNT],
             master: 1.0,
+            occlusion,
         }
     }
 
-    /// A voice's gain after its volume, attenuation, and bus volumes; occlusion isn't in
-    /// yet. A voice beyond its maximum distance has none.
-    fn audible(&self, play: &Play) -> f32 {
-        let gain = play.volume * self.buses[play.bus.index()] * self.master;
+    /// A voice's audible volume: its gain after its volume, attenuation, occlusion, and bus
+    /// volumes. A voice beyond its maximum distance has none.
+    fn audible(&self, e: &Entry) -> f32 {
+        let play = &e.play;
+        let mut gain = play.volume * self.buses[play.bus.index()] * self.master;
+        if play.is_world_sound() {
+            gain *= self.occlusion.gain(e.occlusion);
+        }
         match play.placement {
             Placement::Flat => gain,
-            Placement::At(at, distances) => {
-                gain * distances.attenuation(self.listener.position.distance(at))
-            }
+            Placement::At(_, distances) => gain * distances.attenuation(self.distance(play)),
+        }
+    }
+
+    /// How far a voice is from the listener; a voice without a position is at it.
+    fn distance(&self, play: &Play) -> f32 {
+        match play.placement {
+            Placement::Flat => 0.0,
+            Placement::At(at, _) => self.listener.position.distance(at),
         }
     }
 }
@@ -94,6 +116,8 @@ pub(crate) struct Voices {
     entries: Vec<Option<Entry>>,
     next_order: u64,
     ranked: Vec<Ranked>,
+    /// Waiting voice-over voices as (play order, index), kept to reuse its memory.
+    waiting: Vec<(u64, u32)>,
 }
 
 impl Voices {
@@ -103,6 +127,7 @@ impl Voices {
             entries: Vec::new(),
             next_order: 0,
             ranked: Vec::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -121,6 +146,9 @@ impl Voices {
             stopping: false,
             order: self.next_order,
             event,
+            occlusion: 0.0,
+            occluded: false,
+            claimed: false,
         });
         self.next_order += 1;
         voice
@@ -182,13 +210,18 @@ impl Voices {
         self.handles.live_at(index as u32)
     }
 
-    /// Advances virtual voices by `elapsed` seconds of real time, times their pitch. A virtual
-    /// one-shot that reaches its end is gone.
+    /// Advances virtual voices by `elapsed` seconds of real time, times their pitch, and the
+    /// others' occlusion values as the mixer moves them. A virtual one-shot that reaches its
+    /// end is gone.
     pub(crate) fn advance(&mut self, elapsed: f64) {
+        let step = (elapsed / f64::from(OCCLUSION_SECONDS)) as f32;
         for index in 0..self.entries.len() {
             let Some(e) = self.entries[index].as_mut() else {
                 continue;
             };
+            if matches!(e.state, State::Real | State::Waiting) && e.play.is_world_sound() {
+                e.occlusion = approach(e.occlusion, e.occluded, step);
+            }
             if !matches!(e.state, State::Virtual | State::Leaving) {
                 continue;
             }
@@ -210,23 +243,27 @@ impl Voices {
     }
 
     /// Decides the frame's real and virtual voices, and writes the commands that make it so:
-    /// plays of music, beds, and voice-over always; sound event voices ranked by priority,
-    /// audible volume, and age, the best 56 audible ones real and the next 512 virtual, the
-    /// rest dropped. A voice gets a real one only once the mixer has one free; a play that
-    /// would take the queue past `room` is dropped if new, and stays virtual if not. Returns
-    /// the number of new plays dropped for room.
+    /// plays of music and beds always; voice-over by the rule of [`Self::schedule_voice_over`];
+    /// sound event voices ranked by priority, audible volume, and age, the best 56 audible
+    /// ones real and the next 512 virtual, the rest dropped. A voice gets a real one only once
+    /// the mixer has one free; a play that would take the queue past `room` is dropped if new,
+    /// and stays virtual if not. Returns the number of new plays dropped for room.
     pub(crate) fn schedule(
         &mut self,
         hearing: &Hearing,
         room: &mut usize,
         out: &mut Vec<Command>,
     ) -> usize {
+        self.schedule_voice_over(hearing, room, out);
         let mut occupied = 0;
         self.ranked.clear();
         for index in 0..self.entries.len() {
             let Some(e) = self.entries[index].as_mut() else {
                 continue;
             };
+            if e.play.class.is_voice_over() {
+                continue;
+            }
             if e.play.class != VoiceClass::Event {
                 if e.state == State::Waiting
                     && let Some(voice) = self.handles.live_at(index as u32)
@@ -244,7 +281,7 @@ impl Voices {
                 self.ranked.push(Ranked {
                     index: index as u32,
                     priority: e.play.priority,
-                    audible: hearing.audible(&e.play),
+                    audible: hearing.audible(e),
                     order: e.order,
                 });
             }
@@ -304,9 +341,107 @@ impl Voices {
         self.ranked = ranked;
         dropped
     }
+
+    /// Gives voice-over plays the four reserved real voices, oldest play first. With all four
+    /// in use, a conversation line stops the bark farthest from the listener, or the oldest
+    /// line if there is no bark, and a bark stops the farthest bark if that one is farther
+    /// than itself, or is dropped (ENG-AUD, Voice-over). A play waits for the voice it stopped
+    /// to fade out, and starts in the frame after.
+    fn schedule_voice_over(&mut self, hearing: &Hearing, room: &mut usize, out: &mut Vec<Command>) {
+        let (mut occupied, mut freeing, mut claimed) = (0, 0, 0);
+        self.waiting.clear();
+        for (index, e) in self.entries.iter().enumerate() {
+            let Some(e) = e.as_ref().filter(|e| e.play.class.is_voice_over()) else {
+                continue;
+            };
+            match e.state {
+                State::Waiting => {
+                    claimed += usize::from(e.claimed);
+                    self.waiting.push((e.order, index as u32));
+                }
+                State::Real | State::Leaving => {
+                    occupied += 1;
+                    freeing += usize::from(e.stopping);
+                }
+                State::Virtual => {}
+            }
+        }
+        self.waiting.sort_unstable();
+        let mut free = VOICE_OVER_VOICES.saturating_sub(occupied);
+        let mut unclaimed = freeing.saturating_sub(claimed);
+        let waiting = std::mem::take(&mut self.waiting);
+        for &(_, index) in &waiting {
+            let Some(voice) = self.handles.live_at(index) else {
+                continue;
+            };
+            let Some(e) = self.entries[index as usize].as_mut() else {
+                continue;
+            };
+            if free > 0 {
+                free -= 1;
+                *room = room.saturating_sub(1);
+                out.push(play_command(voice, e));
+                e.state = State::Real;
+                e.claimed = false;
+                continue;
+            }
+            if e.claimed {
+                continue;
+            }
+            if unclaimed > 0 {
+                unclaimed -= 1;
+                e.claimed = true;
+                continue;
+            }
+            let (class, distance) = (e.play.class, hearing.distance(&e.play));
+            match self.voice_over_to_stop(hearing, class, distance) {
+                Some(victim) => {
+                    out.push(Command::Stop(victim));
+                    if let Some(v) = self.get_mut(victim) {
+                        v.stopping = true;
+                    }
+                    if let Some(e) = self.entries[index as usize].as_mut() {
+                        e.claimed = true;
+                    }
+                }
+                None if class == VoiceClass::Bark => self.free(voice),
+                None => {}
+            }
+        }
+        self.waiting = waiting;
+    }
+
+    /// The real voice-over voice a new play of `class` at `distance` stops, if any.
+    fn voice_over_to_stop(
+        &self,
+        hearing: &Hearing,
+        class: VoiceClass,
+        distance: f32,
+    ) -> Option<VoiceHandle> {
+        let playing = || {
+            self.entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| e.as_ref().map(|e| (i, e)))
+                .filter(|(_, e)| {
+                    e.play.class.is_voice_over() && e.state == State::Real && !e.stopping
+                })
+        };
+        let farthest_bark = playing()
+            .filter(|(_, e)| e.play.class == VoiceClass::Bark)
+            .map(|(i, e)| (i, hearing.distance(&e.play)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let index = match (class, farthest_bark) {
+            (VoiceClass::Bark, Some((i, farthest))) if farthest > distance => i,
+            (VoiceClass::Bark, _) => return None,
+            (_, Some((i, _))) => i,
+            (_, None) => playing().min_by_key(|(_, e)| e.order)?.0,
+        };
+        self.handles.live_at(index as u32)
+    }
 }
 
-/// The command that starts a voice in the mixer where its time is.
+/// The command that starts a voice in the mixer where its time and occlusion are.
 fn play_command(voice: VoiceHandle, e: &Entry) -> Command {
     Command::Play {
         voice,
@@ -314,6 +449,8 @@ fn play_command(voice: VoiceHandle, e: &Entry) -> Command {
         play: e.play,
         start: e.time,
         paused: e.paused,
+        occlusion: e.occlusion,
+        occluded: e.occluded,
     }
 }
 

@@ -69,7 +69,7 @@ fn sound_events_get_56_real_voices_ranked_by_priority() {
         .play(tone(400.0, 2.0), reserved(VoiceClass::Bed, 0.5));
     let line = rig
         .audio
-        .play(tone(500.0, 2.0), reserved(VoiceClass::VoiceOver, 0.5));
+        .play(tone(500.0, 2.0), reserved(VoiceClass::Bark, 0.5));
     rig.run(0.1);
     let shot = tone(1_000.0, 1.0);
     let shots: Vec<VoiceHandle> = (0..100u8)
@@ -203,7 +203,7 @@ fn music_and_voice_over_are_never_made_virtual() {
         .play(tone(200.0, 3.0), reserved(VoiceClass::Music, 0.5));
     let line = rig
         .audio
-        .play(tone(500.0, 3.0), reserved(VoiceClass::VoiceOver, 0.5));
+        .play(tone(500.0, 3.0), reserved(VoiceClass::Bark, 0.5));
     let before = rig.frames(0.5);
     let tail = rig.tail(&before, 0.01);
     let levels = [
@@ -251,10 +251,10 @@ fn music_beds_and_voice_over_have_reserved_real_voices() {
         (VoiceClass::Music, 200.0, 0.6),
         (VoiceClass::Music, 300.0, 0.3),
         (VoiceClass::Bed, 400.0, 0.4),
-        (VoiceClass::VoiceOver, 500.0, 0.2),
-        (VoiceClass::VoiceOver, 600.0, 0.2),
-        (VoiceClass::VoiceOver, 700.0, 0.2),
-        (VoiceClass::VoiceOver, 800.0, 0.2),
+        (VoiceClass::Bark, 500.0, 0.2),
+        (VoiceClass::Bark, 600.0, 0.2),
+        (VoiceClass::Bark, 700.0, 0.2),
+        (VoiceClass::Bark, 800.0, 0.2),
     ];
     for (class, freq, volume) in reserved_plays {
         rig.audio.play(tone(freq, 3.0), reserved(class, volume));
@@ -334,4 +334,109 @@ fn a_virtual_one_shot_that_ends_while_virtual_is_gone() {
     assert!((rig.audio.position(voice).unwrap() - 0.3).abs() < 0.02);
     rig.frames(0.3);
     assert!(!rig.audio.is_live(voice));
+}
+
+#[test]
+fn an_occluded_voice_ranks_below_a_clear_one_and_keeps_its_occlusion_while_virtual() {
+    let mut rig = Rig::new(ChannelLayout::Stereo);
+    let shot = tone(1_000.0, 2.0);
+    let at = |z: f32| Play {
+        looping: true,
+        placement: Placement::At(vec3(0.0, 0.0, -z), RANGE),
+        ..Play::default()
+    };
+    // 56 voices at 2 m; the nearest one is walled off.
+    let near = rig.audio.play(Arc::clone(&shot), at(1.5));
+    let others: Vec<_> = (0..55)
+        .map(|_| rig.audio.play(Arc::clone(&shot), at(2.0)))
+        .collect();
+    rig.frames(0.1);
+    rig.audio.set_occluded(near, true);
+    rig.frames(0.3);
+    assert!(rig.audio.is_real(near));
+    // A 57th at 2 m is louder than the occluded one at 1.5 m: 9 dB down is more than the
+    // 2.5 dB nearer.
+    let late = rig.audio.play(shot, at(2.0));
+    rig.frames(0.1);
+    assert!(rig.audio.is_real(late));
+    assert!(!rig.audio.is_real(near) && rig.audio.is_live(near));
+    assert!(others.iter().all(|&v| rig.audio.is_real(v)));
+    // While virtual, no ray is cast and it stays occluded, so it stays virtual.
+    rig.frames(0.5);
+    assert!(!rig.audio.is_real(near));
+}
+
+/// A long bark or line, `metres` in front of the listener.
+fn voice_over(class: VoiceClass, metres: f32) -> (Sound, Play) {
+    let distances = match class {
+        VoiceClass::Line => Distances {
+            min: 2.0,
+            max: 20.0,
+        },
+        _ => Distances {
+            min: 3.0,
+            max: 30.0,
+        },
+    };
+    let play = Play {
+        class,
+        bus: Bus::Voice,
+        placement: Placement::At(vec3(0.0, 0.0, -metres), distances),
+        ..Play::default()
+    };
+    (tone(300.0, 10.0), play)
+}
+
+// req: ENG-AUD-050
+#[test]
+fn a_line_cuts_off_the_farthest_bark_and_a_bark_replaces_only_a_farther_one() {
+    let mut rig = Rig::new(ChannelLayout::Stereo);
+    let bark = |rig: &mut Rig, metres: f32| {
+        let (sound, play) = voice_over(VoiceClass::Bark, metres);
+        rig.audio.play(sound, play)
+    };
+    let barks: Vec<_> = [5.0, 10.0, 15.0, 20.0]
+        .into_iter()
+        .map(|m| bark(&mut rig, m))
+        .collect();
+    rig.frames(0.1);
+    assert!(barks.iter().all(|&b| rig.audio.is_real(b)));
+
+    // The line takes the 20 m bark's voice, and starts in the frame after it faded out.
+    let (sound, play) = voice_over(VoiceClass::Line, 3.0);
+    let line = rig.audio.play(sound, play);
+    rig.frames(1.0 / 60.0);
+    assert!(!rig.audio.is_live(barks[3]), "the 20 m bark is cut off");
+    rig.frames(1.0 / 60.0);
+    assert!(rig.audio.is_real(line));
+    assert!(barks[..3].iter().all(|&b| rig.audio.is_real(b)));
+
+    // A bark at 8 m replaces the 15 m one; the line is never replaced by a bark.
+    let at_8 = bark(&mut rig, 8.0);
+    rig.frames(2.0 / 60.0);
+    assert!(!rig.audio.is_live(barks[2]), "the 15 m bark is cut off");
+    assert!(rig.audio.is_real(at_8));
+
+    // A bark at 25 m is farther than every playing bark, so it is dropped.
+    let at_25 = bark(&mut rig, 25.0);
+    rig.frames(2.0 / 60.0);
+    assert!(!rig.audio.is_live(at_25));
+    for voice in [line, barks[0], barks[1], at_8] {
+        assert!(rig.audio.is_real(voice));
+    }
+}
+
+#[test]
+fn a_line_with_four_lines_playing_cuts_off_the_oldest_line() {
+    let mut rig = Rig::new(ChannelLayout::Stereo);
+    let lines: Vec<_> = (0..5)
+        .map(|i| {
+            let (sound, play) = voice_over(VoiceClass::Line, 2.0 + i as f32);
+            let voice = rig.audio.play(sound, play);
+            rig.frames(2.0 / 60.0);
+            voice
+        })
+        .collect();
+    assert!(!rig.audio.is_live(lines[0]));
+    assert!(lines[1..].iter().all(|&l| rig.audio.is_real(l)));
 }

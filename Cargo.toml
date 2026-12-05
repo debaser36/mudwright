@@ -45,6 +45,11 @@ trybuild = "=1.0.122"
 # The audio crate's command and status queues: lock-free, wait-free, and allocation-free after
 # creation (ENG-AUD, Output and mixer).
 rtrb = "=0.4.1"
+# The sound cooker's decoders, and the decoder of streamed sounds' Vorbis (ENG-AUD, Sound asset
+# kind). Only the source formats the cooker reads.
+symphonia = { version = "=0.6.1", default-features = false, features = ["wav", "pcm", "flac", "ogg", "vorbis"] }
+# The sound cooker's Vorbis encoder for streamed sounds: pure Rust, the same bytes on every CPU.
+vorbis-enc = "=0.1.1"
 
 # Every profile that builds a runnable game aborts on panic (ENG-ARCH-011); test profiles
 # unwind, as Cargo requires.

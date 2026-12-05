@@ -29,6 +29,18 @@ impl SoundData {
         })
     }
 
+    /// The rate of [`Self::empty`].
+    pub(crate) const EMPTY_RATE: u32 = 48_000;
+
+    /// Mono silence of zero length.
+    pub(crate) fn empty() -> Self {
+        Self {
+            rate: Self::EMPTY_RATE,
+            channels: 1,
+            samples: Box::new([]),
+        }
+    }
+
     /// Sample rate in Hz.
     pub fn rate(&self) -> u32 {
         self.rate

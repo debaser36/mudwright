@@ -14,6 +14,9 @@ mudwright-core.workspace = true
 mudwright-platform.workspace = true
 log.workspace = true
 rtrb.workspace = true
+mudwright-assets.workspace = true
+symphonia.workspace = true
+vorbis-enc.workspace = true
 
 [lints]
 workspace = true

@@ -5,8 +5,13 @@
 //! listener, but not entities, and doesn't depend on the ECS (ENG-ARCH, Crate layering). The
 //! world layer casts the occlusion rays and picks the reverb preset. The main thread's
 //! [`Audio`] and the audio thread's [`Mixer`] talk only through lock-free queues (ENG-ARCH,
-//! Threading). It mixes in its own code (ADR-0028).
+//! Threading). It mixes in its own code (ADR-0028). The sound asset kind cooks WAV, FLAC, and
+//! Ogg Vorbis sources to resident PCM or streamed Vorbis. It registers an importer, so `unwrap`
+//! and `expect` are denied outside tests (ENG-ARCH-043).
 
+#![forbid(clippy::unwrap_used, clippy::expect_used)]
+
+mod asset;
 mod bus;
 mod command;
 mod event;
@@ -21,6 +26,10 @@ mod voices;
 #[cfg(test)]
 mod testing;
 
+pub use asset::{
+    FORM_SETTING, RESIDENT_THRESHOLD, SOUND_COOK_VERSION, SOUND_KIND, STREAM_PART_SECONDS,
+    SoundAsset, SoundForm, StreamPart, sound_kind,
+};
 pub use bus::{Bus, Ducking};
 pub use command::{Placement, Play, VoiceClass, VoiceHandle, VoiceTag};
 pub use event::{EventSound, Limit, LimitMode, SoundEvent, Vary};

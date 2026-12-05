@@ -103,7 +103,7 @@ pub(super) fn request(world: &World, e: Entity, request: Request) {
 /// A clip of `length` seconds with one track per bone `bones` names: each sample's rotation and
 /// translation at normalized time `u` from `sample`, which gives no translation for a bone
 /// whose translation the clip doesn't play.
-pub(super) fn clip(
+pub(crate) fn clip(
     name: &str,
     length: f32,
     bones: &[&str],

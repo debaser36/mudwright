@@ -477,6 +477,59 @@ pub(crate) fn arena_built(
     settings: CombatSettings,
     systems: impl FnOnce(&mut World, &mut ScheduleBuilder),
 ) -> Arena {
+    let ground = move |p: &mut PhysicsWorld| {
+        if terrain {
+            flat_terrain(p);
+        } else {
+            block(p, Vec3::new(-30.0, -0.2, -30.0), Vec3::new(30.0, 0.0, 30.0));
+        }
+        scene(p);
+    };
+    let yard = Yard {
+        state,
+        settings,
+        rendered: false,
+    };
+    arena_in(extra, entities, ground, yard, systems)
+}
+
+/// The yard with the content `extra` and `entities`, over render's asset kinds and scene, so
+/// render-extract can draw it: its only ground is what `scene` builds, and `systems` registers
+/// further systems after combat's.
+pub(crate) fn arena_drawn(
+    extra: &str,
+    entities: &[String],
+    scene: impl FnOnce(&mut PhysicsWorld),
+    systems: impl FnOnce(&mut World, &mut ScheduleBuilder),
+) -> Arena {
+    let yard = Yard {
+        state: None,
+        settings: CombatSettings::default(),
+        rendered: true,
+    };
+    arena_in(extra, entities, scene, yard, systems)
+}
+
+/// How a yard is set up: the save it loads, if any, combat's settings, and whether it has
+/// render's asset kinds and scene.
+struct Yard<'a> {
+    state: Option<&'a WorldState>,
+    settings: CombatSettings,
+    rendered: bool,
+}
+
+/// The yard on the scenery `scene` builds, as [`Yard`] says.
+fn arena_in(
+    extra: &str,
+    entities: &[String],
+    scene: impl FnOnce(&mut PhysicsWorld),
+    Yard {
+        state,
+        settings,
+        rendered,
+    }: Yard<'_>,
+    systems: impl FnOnce(&mut World, &mut ScheduleBuilder),
+) -> Arena {
     let content = format!(
         "{CONTENT}{extra}{}",
         place(
@@ -487,17 +540,8 @@ pub(crate) fn arena_built(
             "tex/other"
         )
     );
-    let mut s = Sim::with(&content, |w, b| {
+    let build = |w: &mut World, b: &mut ScheduleBuilder| {
         let mut p = PhysicsWorld::new(Layers::new(), TICK);
-        if terrain {
-            flat_terrain(&mut p);
-        } else {
-            block(
-                &mut p,
-                Vec3::new(-30.0, -0.2, -30.0),
-                Vec3::new(30.0, 0.0, 30.0),
-            );
-        }
         scene(&mut p);
         register_physics(w, b, p);
         register_animation(w, b);
@@ -533,7 +577,8 @@ pub(crate) fn arena_built(
         })
         .after(ATTACK_CUES)
         .before(PLAYBACK);
-    });
+    };
+    let mut s = Sim::packaged(&content, build, Vec::new(), rendered);
     if let Some(state) = state {
         let table = s.f.tables["vale"].clone();
         let warnings = install(state, &mut s.f.world, &mut s.f.streaming, &table);

@@ -248,4 +248,4 @@ fn aim_point(world: &World, player: Entity) -> Option<Vec3> {
 
 #[cfg(test)]
 #[path = "player_tests.rs"]
-mod tests;
+pub(super) mod tests;

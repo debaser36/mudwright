@@ -58,6 +58,8 @@ pub use clip_loads::ClipLoads;
 pub use playback::{Animator, MAX_CUES, MissingCues, PlaybackEvent, PlayingCue, Priority, Request};
 pub use procedural::{CONVERSATION_LOOK_AT, LookAt, LookTarget};
 pub use props::{ActivityProps, HeldProp, PROPS};
+#[cfg(test)]
+pub(crate) use rate::rate_of;
 pub use rate::{HALF_RATE_DISTANCE, NEAR_DISTANCE, UpdateRate};
 pub use skeleton_check::check_skeletons;
 pub(crate) use systems::register_animation_components;

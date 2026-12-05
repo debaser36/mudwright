@@ -27,6 +27,8 @@ mod tracking;
 mod weapons;
 
 #[cfg(test)]
+mod fight_tests;
+#[cfg(test)]
 mod reload_tests;
 #[cfg(test)]
 mod save_tests;

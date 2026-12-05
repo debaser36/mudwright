@@ -228,6 +228,21 @@ fn a_fighting_npc_with_no_attack_keeps_its_preferred_distance_and_never_attacks(
     assert!(there, "it came to its preferred distance");
 }
 
+#[test]
+fn an_npc_whose_opponent_steps_back_while_it_approaches_still_comes_within_range() {
+    let (mut a, f) = facing_player("brute", 4.0);
+    navmesh(&mut a);
+    while gap(&a, f) > 2.0 {
+        a.s.tick();
+    }
+    // The player steps back by less than the distance at which its target moves, so the
+    // target it walks to lies outside its punch's range.
+    let p = a.player;
+    a.put(p, 0.0, 0.4);
+    let started = starts(&mut a, f, 3 * 60);
+    assert_eq!(started.first().map(|s| s.1.as_str()), Some("punch"));
+}
+
 // req: ENG-CMB-024
 #[test]
 fn a_fleeing_npc_moves_away_from_its_opponent_and_starts_no_attack() {

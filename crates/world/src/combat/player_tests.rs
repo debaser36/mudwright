@@ -90,7 +90,7 @@ struct Pad {
     actions: AttackActions,
 }
 
-fn actions() -> (ActionRegistry, AttackActions) {
+pub(crate) fn actions() -> (ActionRegistry, AttackActions) {
     let mut r = ActionRegistry::new();
     let set = r.add_set("combat");
     let mut button = |name| r.add_action(set, name, ValueType::Button, false);
@@ -123,7 +123,7 @@ fn pad(scene: impl FnOnce(&mut PhysicsWorld)) -> Pad {
     }
 }
 
-fn button(press: bool, down: bool) -> ActionValue {
+pub(crate) fn button(press: bool, down: bool) -> ActionValue {
     ActionValue::Button(ButtonState {
         down: down || press,
         presses: u32::from(press),

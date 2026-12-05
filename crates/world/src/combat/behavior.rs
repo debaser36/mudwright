@@ -505,8 +505,11 @@ fn steer(
         Goal::Distance(d, tolerance) => {
             let wanted = foe.at.with_y(at.y) + out_dir * center(d);
             let here = (out.length() - center(d)).abs() <= tolerance;
+            // A target it has reached is replaced, so one the opponent's movement left short of
+            // the distance doesn't hold it there.
+            let reached = |p: Vec3| p.with_y(0.0).distance(at.with_y(0.0)) <= KEEP;
             match previous {
-                Some(p) if p.distance(wanted) <= RETARGET => Some(p),
+                Some(p) if p.distance(wanted) <= RETARGET && !reached(p) => Some(p),
                 _ if here => None,
                 _ => Some(wanted),
             }

@@ -189,6 +189,6 @@ pub(super) fn step(
 
 /// The rate of an animator's last pose sent, for tests.
 #[cfg(test)]
-pub(super) fn rate_of(world: &World, e: Entity) -> Option<UpdateRate> {
+pub(crate) fn rate_of(world: &World, e: Entity) -> Option<UpdateRate> {
     world.get::<PoseState>(e).map(|s| s.rate)
 }

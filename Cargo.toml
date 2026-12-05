@@ -23,6 +23,7 @@ mudwright-physics = { path = "crates/physics" }
 mudwright-gltf = { path = "crates/gltf" }
 mudwright-navigation = { path = "crates/navigation" }
 mudwright-terrain = { path = "crates/terrain" }
+mudwright-audio = { path = "crates/audio" }
 glam = "=0.34.1"
 # Pinned exactly, and upgraded only on purpose (ADR-0019). The parallel feature stays off:
 # the solver runs on the main thread (ENG-PHYS, Determinism and saves).
@@ -41,6 +42,9 @@ sdl3-sys = "=0.7.2"
 serde_json = "=1.0.154"
 toml = "=1.2.1"
 trybuild = "=1.0.122"
+# The audio crate's command and status queues: lock-free, wait-free, and allocation-free after
+# creation (ENG-AUD, Output and mixer).
+rtrb = "=0.4.1"
 
 # Every profile that builds a runnable game aborts on panic (ENG-ARCH-011); test profiles
 # unwind, as Cargo requires.

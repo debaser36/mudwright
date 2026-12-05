@@ -1,0 +1,417 @@
+//! The mixer the audio thread runs (ENG-AUD, Output and mixer).
+//!
+//! Each call of [`Mixer::mix`] takes the waiting commands, renders every real voice into its
+//! bus, sums the buses with their volumes and ducking into the output, and posts positions and
+//! ended voices. It allocates nothing, takes no lock, and never waits: every buffer it needs
+//! is made when it is created, and the queues are lock-free (ENG-AUD-003).
+
+use rtrb::{Consumer, Producer, PushError};
+
+use crate::bus::{Bus, Duck, Ducking};
+use crate::command::{Command, Placement, Play, Status, VoiceClass, VoiceHandle};
+use crate::front::{COMMAND_CAPACITY, STATUS_CAPACITY};
+use crate::layout::{ChannelLayout, FRONT_LEFT, FRONT_RIGHT, Gains, MAX_CHANNELS};
+use crate::sound::Sound;
+use crate::spatial::Listener;
+
+/// The number of voices the mixer renders: 56 for sound events, and 8 reserved for music,
+/// ambience beds, and voice-over (ENG-AUD, Playback and voices).
+pub const REAL_VOICES: usize = 64;
+
+/// Frames rendered at a time; a longer call renders several blocks.
+const BLOCK: usize = 512;
+
+/// Starts, stops, and volume changes ramp over this long, so they never click.
+const RAMP_SECONDS: f32 = 0.005;
+
+/// What the mixer outputs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MixConfig {
+    /// The device's sample rate in Hz.
+    pub rate: u32,
+    /// The channel layout to pan into.
+    pub layout: ChannelLayout,
+    /// How voice-over ducks music and ambience.
+    pub ducking: Ducking,
+}
+
+impl Default for MixConfig {
+    fn default() -> Self {
+        Self {
+            rate: 48_000,
+            layout: ChannelLayout::Stereo,
+            ducking: Ducking::default(),
+        }
+    }
+}
+
+/// Gains that move linearly to their target over the ramp time.
+#[derive(Clone, Copy, Debug)]
+struct Ramp<const N: usize> {
+    current: [f32; N],
+    target: [f32; N],
+    step: [f32; N],
+    left: u32,
+}
+
+impl<const N: usize> Ramp<N> {
+    const fn at(value: [f32; N]) -> Self {
+        Self {
+            current: value,
+            target: value,
+            step: [0.0; N],
+            left: 0,
+        }
+    }
+
+    fn set(&mut self, target: [f32; N], frames: u32) {
+        if target != self.target {
+            self.target = target;
+            self.left = frames;
+            for ((step, target), current) in self.step.iter_mut().zip(target).zip(self.current) {
+                *step = (target - current) / frames as f32;
+            }
+        }
+    }
+
+    fn advance(&mut self) {
+        if self.left > 0 {
+            self.left -= 1;
+            if self.left == 0 {
+                self.current = self.target;
+            } else {
+                for (current, step) in self.current.iter_mut().zip(self.step) {
+                    *current += step;
+                }
+            }
+        }
+    }
+
+    fn silent(&self) -> bool {
+        self.left == 0 && self.current.iter().all(|&g| g == 0.0)
+    }
+}
+
+/// One real voice slot.
+#[derive(Debug)]
+struct Voice {
+    id: Option<VoiceHandle>,
+    sound: Option<Sound>,
+    play: Play,
+    /// Where it is in its sound, in source frames.
+    position: f64,
+    paused: bool,
+    stopping: bool,
+    gains: Ramp<MAX_CHANNELS>,
+}
+
+impl Voice {
+    const fn free() -> Self {
+        Self {
+            id: None,
+            sound: None,
+            play: Play {
+                class: VoiceClass::Event,
+                bus: Bus::Effects,
+                volume: 0.0,
+                pitch: 1.0,
+                looping: false,
+                placement: Placement::Flat,
+                priority: 0,
+            },
+            position: 0.0,
+            paused: false,
+            stopping: false,
+            gains: Ramp::at([0.0; MAX_CHANNELS]),
+        }
+    }
+}
+
+/// The audio thread's half: mixes voices into the output. Made by [`crate::Audio::open`].
+pub struct Mixer {
+    commands: Consumer<Command>,
+    status: Producer<Status>,
+    config: MixConfig,
+    ramp_frames: u32,
+    listener: Listener,
+    voices: Vec<Voice>,
+    buses: [Ramp<1>; Bus::COUNT],
+    master: Ramp<1>,
+    duck: Duck,
+    /// One block per bus, interleaved like the output.
+    scratch: Vec<f32>,
+    /// Ended reports the status queue had no room for, posted again on the next call.
+    backlog: Vec<Status>,
+}
+
+impl Mixer {
+    pub(crate) fn new(
+        commands: Consumer<Command>,
+        status: Producer<Status>,
+        config: MixConfig,
+    ) -> Self {
+        let ramp = (config.rate as f32 * RAMP_SECONDS).round().max(1.0) as u32;
+        Self {
+            commands,
+            status,
+            config,
+            ramp_frames: ramp,
+            listener: Listener::default(),
+            voices: (0..REAL_VOICES).map(|_| Voice::free()).collect(),
+            buses: [Ramp::at([1.0]); Bus::COUNT],
+            master: Ramp::at([1.0]),
+            duck: Duck::new(),
+            scratch: vec![0.0; Bus::COUNT * BLOCK * MAX_CHANNELS],
+            backlog: Vec::with_capacity(COMMAND_CAPACITY + REAL_VOICES),
+        }
+    }
+
+    /// The output's configuration.
+    pub fn config(&self) -> MixConfig {
+        self.config
+    }
+
+    /// Fills `out`, interleaved in the layout's channel order, with the next frames of the mix.
+    pub fn mix(&mut self, out: &mut [f32]) {
+        self.post_backlog();
+        self.take_commands();
+        let channels = self.config.layout.channels();
+        for block in out.chunks_mut(BLOCK * channels) {
+            let frames = block.len() / channels;
+            let (whole, rest) = block.split_at_mut(frames * channels);
+            self.render(whole, frames);
+            rest.fill(0.0);
+        }
+        self.post_positions();
+    }
+
+    /// The number of voices playing, paused ones included.
+    pub fn playing(&self) -> usize {
+        self.voices.iter().filter(|v| v.id.is_some()).count()
+    }
+
+    fn take_commands(&mut self) {
+        // Keep room in the backlog for every voice ending in this call.
+        while self.backlog.len() + REAL_VOICES < self.backlog.capacity() {
+            let Ok(command) = self.commands.pop() else {
+                break;
+            };
+            self.apply(command);
+        }
+    }
+
+    fn apply(&mut self, command: Command) {
+        match command {
+            Command::Play { voice, sound, play } => self.start(voice, sound, play),
+            Command::Stop(voice) => {
+                if let Some(v) = self.find(voice) {
+                    v.stopping = true;
+                }
+            }
+            Command::Pause(voice, paused) => {
+                if let Some(v) = self.find(voice) {
+                    v.paused = paused;
+                }
+            }
+            Command::Volume(voice, volume) => {
+                if let Some(v) = self.find(voice) {
+                    v.play.volume = volume;
+                }
+            }
+            Command::Move(voice, to) => {
+                if let Some(v) = self.find(voice)
+                    && let Placement::At(at, _) = &mut v.play.placement
+                {
+                    *at = to;
+                }
+            }
+            Command::Listener(listener) => self.listener = listener,
+            Command::BusVolume(bus, volume) => {
+                let ramp = match bus {
+                    Some(bus) => &mut self.buses[bus.index()],
+                    None => &mut self.master,
+                };
+                ramp.set([volume], self.ramp_frames);
+            }
+        }
+    }
+
+    fn find(&mut self, voice: VoiceHandle) -> Option<&mut Voice> {
+        self.voices.iter_mut().find(|v| v.id == Some(voice))
+    }
+
+    /// Starts a play in a free slot of its class; with none, or with an empty sound, it ends
+    /// at once.
+    fn start(&mut self, voice: VoiceHandle, sound: Sound, play: Play) {
+        let free = self.voices[play.class.slots()]
+            .iter_mut()
+            .find(|v| v.id.is_none());
+        match free {
+            Some(slot) if sound.frames() > 0 => {
+                *slot = Voice {
+                    id: Some(voice),
+                    sound: Some(sound),
+                    play,
+                    ..Voice::free()
+                };
+            }
+            _ => self.release(Status::Ended { voice, sound }),
+        }
+    }
+
+    /// Posts a report that must not be lost, keeping it for the next call if the queue is full.
+    fn release(&mut self, status: Status) {
+        if let Err(PushError::Full(status)) = self.status.push(status) {
+            debug_assert!(self.backlog.len() < self.backlog.capacity());
+            self.backlog.push(status);
+        }
+    }
+
+    fn post_backlog(&mut self) {
+        while let Some(status) = self.backlog.pop() {
+            if let Err(PushError::Full(status)) = self.status.push(status) {
+                self.backlog.push(status);
+                break;
+            }
+        }
+    }
+
+    /// Posts each voice's position while the status queue is under three quarters full, so
+    /// ended reports always have room.
+    fn post_positions(&mut self) {
+        for v in &self.voices {
+            if self.status.slots() * 4 <= STATUS_CAPACITY {
+                break;
+            }
+            if let (Some(voice), Some(sound)) = (v.id, &v.sound) {
+                let seconds = v.position / f64::from(sound.rate());
+                let _ = self.status.push(Status::Position { voice, seconds });
+            }
+        }
+    }
+
+    /// The gains a voice moves toward, and whether it is audible for ducking: playing,
+    /// unpaused, and within its maximum distance (ENG-AUD, Mixer and buses).
+    fn target(&self, v: &Voice, stereo: bool) -> (Gains, bool) {
+        if v.paused || v.stopping {
+            return ([0.0; MAX_CHANNELS], false);
+        }
+        let volume = v.play.volume;
+        let layout = self.config.layout;
+        match v.play.placement {
+            Placement::Flat if stereo => {
+                let mut gains = [0.0; MAX_CHANNELS];
+                gains[FRONT_LEFT] = volume;
+                gains[FRONT_RIGHT] = volume;
+                (gains, true)
+            }
+            Placement::Flat => (layout.flat().map(|g| g * volume), true),
+            Placement::At(at, distances) => {
+                let gain = volume * distances.attenuation(self.listener.position.distance(at));
+                let pan = layout.pan(self.listener.azimuth(at));
+                (pan.map(|g| g * gain), gain > 0.0)
+            }
+        }
+    }
+
+    fn render(&mut self, out: &mut [f32], frames: usize) {
+        let channels = self.config.layout.channels();
+        let size = frames * channels;
+        let stride = BLOCK * MAX_CHANNELS;
+        for bus in 0..Bus::COUNT {
+            self.scratch[bus * stride..bus * stride + size].fill(0.0);
+        }
+        let mut ducking = false;
+        let device_rate = f64::from(self.config.rate);
+        for slot in 0..REAL_VOICES {
+            let Some(sound) = self.voices[slot].sound.as_ref() else {
+                continue;
+            };
+            let stereo =
+                sound.channels() == 2 && self.voices[slot].play.placement == Placement::Flat;
+            let step = f64::from(sound.rate()) / device_rate
+                * f64::from(self.voices[slot].play.pitch.max(0.0));
+            let (target, audible) = self.target(&self.voices[slot], stereo);
+            ducking |= audible && self.voices[slot].play.class == VoiceClass::VoiceOver;
+            let v = &mut self.voices[slot];
+            v.gains.set(target, self.ramp_frames);
+            let bus = v.play.bus.index();
+            let buf = &mut self.scratch[bus * stride..bus * stride + size];
+            if render_voice(v, buf, channels, step, stereo) {
+                let voice = v.id.take();
+                let sound = v.sound.take();
+                *v = Voice::free();
+                if let (Some(voice), Some(sound)) = (voice, sound) {
+                    self.release(Status::Ended { voice, sound });
+                }
+            }
+        }
+        let rate = self.config.rate as f32;
+        for f in 0..frames {
+            self.master.advance();
+            let duck = self.duck.step(&self.config.ducking, ducking, rate);
+            let frame = &mut out[f * channels..(f + 1) * channels];
+            frame.fill(0.0);
+            for bus in Bus::ALL {
+                let ramp = &mut self.buses[bus.index()];
+                ramp.advance();
+                let mut gain = ramp.current[0] * self.master.current[0];
+                if bus.ducked() {
+                    gain *= duck;
+                }
+                let at = bus.index() * stride + f * channels;
+                for (o, s) in frame.iter_mut().zip(&self.scratch[at..at + channels]) {
+                    *o += s * gain;
+                }
+            }
+        }
+    }
+}
+
+/// Renders `frames` of one voice into `buf`, adding to it. Returns whether the voice ended:
+/// a one-shot past its end, or a stopped voice whose ramp reached silence.
+fn render_voice(v: &mut Voice, buf: &mut [f32], channels: usize, step: f64, stereo: bool) -> bool {
+    let Some(sound) = v.sound.as_ref() else {
+        return true;
+    };
+    let len = sound.frames();
+    let mono = sound.channels() == 1;
+    for frame in buf.chunks_exact_mut(channels) {
+        if v.gains.silent() && (v.stopping || v.paused) {
+            return v.stopping;
+        }
+        let i = v.position as usize;
+        let frac = (v.position - i as f64) as f32;
+        let next = if i + 1 < len || !v.play.looping {
+            i + 1
+        } else {
+            0
+        };
+        let (l0, r0) = sound.frame(i);
+        let (l1, r1) = sound.frame(next);
+        let l = l0 + (l1 - l0) * frac;
+        let r = r0 + (r1 - r0) * frac;
+        v.gains.advance();
+        let g = &v.gains.current;
+        if stereo {
+            frame[FRONT_LEFT] += l * g[FRONT_LEFT];
+            frame[FRONT_RIGHT] += r * g[FRONT_RIGHT];
+        } else {
+            let m = if mono { l } else { 0.5 * (l + r) };
+            for (o, g) in frame.iter_mut().zip(g) {
+                *o += m * g;
+            }
+        }
+        v.position += step;
+        if v.position >= len as f64 {
+            if !v.play.looping {
+                return true;
+            }
+            v.position %= len as f64;
+        }
+    }
+    v.stopping && v.gains.silent()
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,21 @@
+[package]
+name = "mudwright-audio"
+description = "The audio crate: voices, spatial sound, buses, and the mixer the audio thread runs (ENG-AUD)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+layer = 2
+
+[dependencies]
+mudwright-core.workspace = true
+log.workspace = true
+rtrb.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+mudwright-platform.workspace = true

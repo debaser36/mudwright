@@ -152,7 +152,7 @@ Every voice plays on one of a fixed set of engine buses, all under a master bus:
 
 Each bus, and the master bus, has a player volume setting, which the settings screens show (UI spec). A sound event names its bus. Games can't add buses; a game that wants finer control tunes its sound events.
 
-**Ducking**: while a voice-over voice is audible, the music and ambience buses are lowered, and they return when none is. A paused voice, or a bark beyond its maximum distance, is not audible and doesn't duck.
+**Ducking**: while a voice-over voice is audible, the music and ambience buses are lowered, and they return when none is. A paused voice, or a bark beyond its maximum distance, is not audible and doesn't duck. Bus volumes don't count here, so a player volume setting changes only its own bus's level.
 
 Ducking lowers music and ambience by 6 dB, with a 0.3 s attack and a 1 s release, each a linear ramp in decibels that is complete after its time; both times are game settings. Conversation lines and barks duck alike. Effects aren't ducked, so combat stays audible under a bark. Volume settings are stored in the player's settings, not in saves.
 
@@ -308,7 +308,7 @@ The audio thread and memory figures are targets that ENG-AUD-040 and ENG-AUD-041
 - **ENG-AUD-011** (MUST): A sound event's instance limit caps how many of its voices play at once.
   - Accept: A test sound event with a limit of 3 that drops new plays, played 20 times in one frame, has 3 voices. With replace instead, 20 plays one frame apart leave the 3 newest playing.
 - **ENG-AUD-012** (MUST): A positional voice plays at full level within its minimum distance, falls off continuously, and is silent from its maximum distance on.
-  - Accept: With reverb send and occlusion off, a test tone directly in front of the listener at half its minimum distance measures within 0.5 dB of the same tone played without a position; at its maximum distance it measures below −90 dBFS; and moving it from minimum to maximum distance in 1 cm steps changes its level by at most 0.5 dB per step wherever the level is above −60 dBFS.
+  - Accept: With reverb send and occlusion off, a full-scale test tone with a minimum distance of 1 m and a maximum distance of 40 m, directly in front of the listener at half its minimum distance, measures within 0.5 dB of the same tone played without a position; at its maximum distance it measures below −90 dBFS; and moving it from minimum to maximum distance in 1 cm steps changes its level by at most 0.5 dB per step wherever the level is above −60 dBFS.
 - **ENG-AUD-013** (MUST): The mixer pans positional voices into the device's channel layout: stereo, 5.1, or 7.1.
   - Accept: For each layout, on a virtual device, a test tone 90° to the listener's left puts at least 90% of its energy into the left channels (front left, side left, and rear left, as the layout has them), and none into center or LFE.
 - **ENG-AUD-014** (MUST): A positional voice with geometry between it and the listener is quieter and muffled, and the change is gradual.

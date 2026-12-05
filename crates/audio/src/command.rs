@@ -6,6 +6,7 @@ use mudwright_core::math::Vec3;
 use crate::bus::Bus;
 use crate::sound::Sound;
 use crate::spatial::{Distances, Listener};
+use crate::voices::EVENT_VOICES;
 
 /// Tag type of voice handles.
 #[derive(Debug)]
@@ -34,10 +35,10 @@ impl VoiceClass {
     /// The real voices of this class, as a range of mixer slots.
     pub(crate) const fn slots(self) -> std::ops::Range<usize> {
         match self {
-            Self::Event => 0..56,
-            Self::Music => 56..58,
-            Self::Bed => 58..60,
-            Self::VoiceOver => 60..64,
+            Self::Event => 0..EVENT_VOICES,
+            Self::Music => EVENT_VOICES..EVENT_VOICES + 2,
+            Self::Bed => EVENT_VOICES + 2..EVENT_VOICES + 4,
+            Self::VoiceOver => EVENT_VOICES + 4..EVENT_VOICES + 8,
         }
     }
 }
@@ -87,10 +88,13 @@ impl Default for Play {
 /// A command for the audio thread.
 #[derive(Debug)]
 pub(crate) enum Command {
+    /// Starts a voice `start` seconds into its sound, paused or not.
     Play {
         voice: VoiceHandle,
         sound: Sound,
         play: Play,
+        start: f64,
+        paused: bool,
     },
     Stop(VoiceHandle),
     Pause(VoiceHandle, bool),
@@ -120,7 +124,7 @@ impl Command {
 pub(crate) enum Status {
     /// Where a voice is in its sound, in seconds.
     Position { voice: VoiceHandle, seconds: f64 },
-    /// The voice ended, or never got a real voice, and the audio thread released its sound
-    /// buffer, which this report carries back.
+    /// The voice ended, was stopped, or never got a real voice, and the audio thread released
+    /// its sound buffer, which this report carries back.
     Ended { voice: VoiceHandle, sound: Sound },
 }

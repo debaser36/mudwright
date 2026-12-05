@@ -144,7 +144,7 @@ fn the_mixer_makes_no_allocator_call_on_the_audio_thread() {
             });
             audio.set_bus_volume(Bus::ALL[frame % Bus::COUNT], rng.unit());
             audio.set_master_volume(0.5 + rng.unit() * 0.5);
-            audio.flush();
+            audio.flush(3_528.0 / 48_000.0);
         }
         for frames in [480, 2_048, 1_000] {
             go.send(frames).unwrap();

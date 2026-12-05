@@ -24,19 +24,20 @@ fn a_queue_three_quarters_full_drops_new_plays_but_keeps_stops() {
     for i in 0..COMMAND_CAPACITY * 3 / 4 {
         rig.audio.set_volume(voices[i % voices.len()], 0.5);
     }
-    rig.audio.flush();
+    rig.audio.flush(0.0);
     assert!(take_warnings().is_empty());
-    let dropped: Vec<_> = (0..200)
+    // Plays for the six free real voices.
+    let dropped: Vec<_> = (0..6)
         .map(|_| rig.audio.play(Arc::clone(&t), Play::default()))
         .collect();
     for &voice in &voices {
         rig.audio.stop(voice);
     }
-    rig.audio.flush();
+    rig.audio.flush(0.0);
     let warnings = take_warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
-        warnings[0].contains("200 sound plays dropped"),
+        warnings[0].contains("6 sound plays dropped"),
         "{}",
         warnings[0]
     );
@@ -46,7 +47,7 @@ fn a_queue_three_quarters_full_drops_new_plays_but_keeps_stops() {
     rig.audio.stop(dropped[0]);
     rig.audio.set_volume(dropped[1], 0.1);
     rig.audio.set_paused(dropped[2], true);
-    rig.audio.flush();
+    rig.audio.flush(0.0);
     assert!(take_warnings().is_empty());
 
     // The stall ends: every stop takes effect.
@@ -72,7 +73,7 @@ fn music_beds_and_voice_over_are_sent_even_when_plays_are_dropped() {
     for _ in 0..COMMAND_CAPACITY * 3 / 4 {
         rig.audio.set_volume(filler, 0.5);
     }
-    rig.audio.flush();
+    rig.audio.flush(0.0);
     let event = rig.audio.play(
         Arc::clone(&t),
         Play {
@@ -90,7 +91,7 @@ fn music_beds_and_voice_over_are_sent_even_when_plays_are_dropped() {
             },
         )
     });
-    rig.audio.flush();
+    rig.audio.flush(0.0);
     assert_eq!(take_warnings().len(), 1);
     assert!(!rig.audio.is_live(event));
     rig.run(0.01);
@@ -114,7 +115,7 @@ fn plays_beyond_the_room_are_ranked_by_priority() {
     for _ in 0..COMMAND_CAPACITY * 3 / 4 - 2 {
         rig.audio.set_volume(filler, 0.5);
     }
-    rig.audio.flush();
+    rig.audio.flush(0.0);
     let plays: Vec<_> = [10, 200, 30, 250]
         .map(|priority| {
             rig.audio.play(
@@ -126,7 +127,7 @@ fn plays_beyond_the_room_are_ranked_by_priority() {
             )
         })
         .into();
-    rig.audio.flush();
+    rig.audio.flush(0.0);
     let live: Vec<bool> = plays.iter().map(|&v| rig.audio.is_live(v)).collect();
     assert_eq!(
         live,
@@ -174,13 +175,13 @@ fn buffers_released_while_the_main_thread_stalls_are_freed_once_it_ends() {
             ),
         ));
     }
-    // 300 one-shots find no free real voice and come straight back.
+    // 300 one-shots find no free real voice and wait as virtual voices.
     for _ in 0..300 {
         let sound = tone(700.0, 0.1);
         released.push(Arc::downgrade(&sound));
         rig.audio.play(sound, Play::default());
     }
-    rig.audio.flush();
+    rig.audio.flush(0.0);
 
     // The main thread stalls for 1 s: the audio thread mixes, nobody reads its reports.
     let mut out = vec![0.0; CALLBACK * 2];
@@ -195,9 +196,12 @@ fn buffers_released_while_the_main_thread_stalls_are_freed_once_it_ends() {
 
     rig.audio.poll();
     assert!(
-        released.iter().all(|w| w.upgrade().is_none()),
+        released[..56].iter().all(|w| w.upgrade().is_none()),
         "every released buffer is freed"
     );
+    // The virtual one-shots ended while virtual, 1 s later.
+    rig.audio.flush(1.0);
+    assert!(released.iter().all(|w| w.upgrade().is_none()));
     assert!(
         held.iter()
             .all(|(w, v)| w.upgrade().is_some() && rig.audio.is_live(*v))

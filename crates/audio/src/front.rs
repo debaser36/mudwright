@@ -1,17 +1,17 @@
-//! The main thread's half of the audio crate: voice handles, and the command queue's
-//! overflow rule (ENG-AUD, Output and mixer).
+//! The main thread's half of the audio crate: voice handles, sound events, real and virtual
+//! voices, and the command queue's overflow rule (ENG-AUD, Output and mixer; Playback and
+//! voices).
 
-use std::cmp::Reverse;
-
-use mudwright_core::HandleAllocator;
 use mudwright_core::math::Vec3;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::bus::Bus;
-use crate::command::{Command, Play, Status, VoiceClass, VoiceHandle, VoiceTag};
+use crate::command::{Command, Placement, Play, Status, VoiceClass, VoiceHandle};
+use crate::event::{Events, LimitMode, SoundEvent};
 use crate::mixer::{MixConfig, Mixer};
 use crate::sound::Sound;
 use crate::spatial::Listener;
+use crate::voices::{Hearing, State, Voices};
 
 /// Commands the command queue holds.
 pub const COMMAND_CAPACITY: usize = 1024;
@@ -19,27 +19,21 @@ pub const COMMAND_CAPACITY: usize = 1024;
 /// Reports the status queue holds.
 pub const STATUS_CAPACITY: usize = 4096;
 
-/// A play waiting for [`Audio::flush`].
-#[derive(Debug)]
-struct Pending {
-    voice: VoiceHandle,
-    sound: Sound,
-    play: Play,
-}
-
-/// The main thread's half: plays sounds and controls voices through the command queue, and
-/// reads the audio thread's reports.
+/// The main thread's half: plays sounds and sound events, controls voices through the
+/// command queue, and reads the audio thread's reports.
 ///
-/// Commands wait until [`Audio::flush`], in step 6 of the frame sequence, which ranks the
-/// frame's sound event plays and sends what fits.
+/// Commands wait until [`Audio::flush`], in step 6 of the frame sequence, which decides the
+/// frame's real and virtual voices and sends what fits.
 pub struct Audio {
     commands: Producer<Command>,
     status: Consumer<Status>,
-    voices: HandleAllocator<VoiceTag>,
-    /// Each voice's last reported position in seconds, by handle index.
-    positions: Vec<f64>,
-    plays: Vec<Pending>,
+    voices: Voices,
+    events: Events,
+    hearing: Hearing,
+    /// Commands about real voices, the listener, and buses, in the order they were made.
     pending: Vec<Command>,
+    /// The flush's plays and stops, kept to reuse its memory.
+    outgoing: Vec<Command>,
 }
 
 impl Audio {
@@ -50,10 +44,11 @@ impl Audio {
         let audio = Self {
             commands,
             status,
-            voices: HandleAllocator::new(),
-            positions: Vec::new(),
-            plays: Vec::new(),
+            voices: Voices::new(),
+            events: Events::new(),
+            hearing: Hearing::new(),
             pending: Vec::new(),
+            outgoing: Vec::new(),
         };
         (audio, Mixer::new(from_main, to_main, config))
     }
@@ -61,88 +56,160 @@ impl Audio {
     /// Plays `sound`. The handle turns invalid if the play is dropped at the flush, or when
     /// the voice ends.
     pub fn play(&mut self, sound: Sound, play: Play) -> VoiceHandle {
-        let voice = self.voices.allocate();
-        let index = voice.index() as usize;
-        if self.positions.len() <= index {
-            self.positions.resize(index + 1, 0.0);
-        }
-        self.positions[index] = 0.0;
-        self.plays.push(Pending { voice, sound, play });
-        voice
+        self.voices.add(sound, play, None)
     }
 
-    /// Stops a voice, fading it out over the ramp time.
+    /// Adds a sound event under its entry ID, or replaces the one of that ID.
+    pub fn define_event(&mut self, id: impl Into<String>, event: SoundEvent) {
+        self.events.define(id.into(), event);
+    }
+
+    /// Plays a sound event: at `at` if it is positional and `at` is given, else without a
+    /// position. An unknown ID plays nothing and logs one error per ID; a play beyond the
+    /// event's instance limit replaces its oldest instance or plays nothing, as the event
+    /// says. A handle of a play that plays nothing is invalid.
+    pub fn play_event(&mut self, id: &str, at: Option<Vec3>) -> VoiceHandle {
+        let Some(index) = self.events.find(id) else {
+            return self.voices.invalid();
+        };
+        if let Some(limit) = self.events.get(index).limit {
+            while self.voices.instances(index) >= limit.count.max(1) as usize {
+                match (limit.mode, self.voices.oldest(index)) {
+                    (LimitMode::ReplaceOldest, Some(oldest)) => self.stop(oldest),
+                    _ => return self.voices.invalid(),
+                }
+            }
+        }
+        let Some(draw) = self.events.draw(index) else {
+            return self.voices.invalid();
+        };
+        let event = self.events.get(index);
+        let placement = match (event.spatial, at) {
+            (Some(distances), Some(at)) => Placement::At(at, distances),
+            _ => Placement::Flat,
+        };
+        let play = Play {
+            class: VoiceClass::Event,
+            bus: event.bus,
+            volume: draw.volume,
+            pitch: draw.pitch,
+            looping: event.looping,
+            placement,
+            priority: event.priority,
+        };
+        self.voices.add(draw.sound, play, Some(index))
+    }
+
+    /// Stops a voice, fading it out over the ramp time if it is real.
     pub fn stop(&mut self, voice: VoiceHandle) {
-        self.control(Command::Stop(voice));
+        let Some(e) = self.voices.get_mut(voice) else {
+            return;
+        };
+        match e.state {
+            State::Real => {
+                if !e.stopping {
+                    e.stopping = true;
+                    self.pending.push(Command::Stop(voice));
+                }
+            }
+            State::Leaving => e.stopping = true,
+            State::Waiting | State::Virtual => self.voices.free(voice),
+        }
     }
 
     /// Pauses or resumes a voice; it resumes where it stopped.
     pub fn set_paused(&mut self, voice: VoiceHandle, paused: bool) {
-        self.control(Command::Pause(voice, paused));
+        if let Some(e) = self.voices.get_mut(voice) {
+            e.paused = paused;
+            self.control(Command::Pause(voice, paused));
+        }
     }
 
     /// Sets a voice's linear gain.
     pub fn set_volume(&mut self, voice: VoiceHandle, volume: f32) {
-        self.control(Command::Volume(voice, volume));
+        if let Some(e) = self.voices.get_mut(voice) {
+            e.play.volume = volume;
+            self.control(Command::Volume(voice, volume));
+        }
     }
 
     /// Moves a positional voice.
-    pub fn set_position(&mut self, voice: VoiceHandle, at: Vec3) {
-        self.control(Command::Move(voice, at));
+    pub fn set_position(&mut self, voice: VoiceHandle, to: Vec3) {
+        if let Some(e) = self.voices.get_mut(voice)
+            && let Placement::At(at, _) = &mut e.play.placement
+        {
+            *at = to;
+            self.control(Command::Move(voice, to));
+        }
     }
 
     /// Moves the listener.
     pub fn set_listener(&mut self, listener: Listener) {
+        self.hearing.listener = listener;
         self.pending.push(Command::Listener(listener));
     }
 
     /// Sets a bus's player volume, a linear gain.
     pub fn set_bus_volume(&mut self, bus: Bus, volume: f32) {
+        self.hearing.buses[bus.index()] = volume;
         self.pending.push(Command::BusVolume(Some(bus), volume));
     }
 
     /// Sets the master bus's player volume, a linear gain.
     pub fn set_master_volume(&mut self, volume: f32) {
+        self.hearing.master = volume;
         self.pending.push(Command::BusVolume(None, volume));
     }
 
-    /// Whether the voice is waiting to play or playing.
+    /// Whether the voice is playing, real or virtual, or waiting to.
     pub fn is_live(&self, voice: VoiceHandle) -> bool {
         self.voices.is_live(voice)
     }
 
-    /// The voice's last reported position in its sound, in seconds.
-    pub fn position(&self, voice: VoiceHandle) -> Option<f64> {
-        self.is_live(voice)
-            .then(|| self.positions[voice.index() as usize])
+    /// Whether the voice is real: sent to the mixer, neither virtual nor waiting.
+    pub fn is_real(&self, voice: VoiceHandle) -> bool {
+        self.voices
+            .get(voice)
+            .is_some_and(|e| e.state == State::Real)
     }
 
-    /// The number of live voices.
+    /// Where the voice is in its sound, in seconds: as last reported while real, advanced by
+    /// real time while virtual.
+    pub fn position(&self, voice: VoiceHandle) -> Option<f64> {
+        self.voices.get(voice).map(|e| e.time)
+    }
+
+    /// The sound a voice plays.
+    #[cfg(test)]
+    pub(crate) fn sound_of(&self, voice: VoiceHandle) -> Option<&Sound> {
+        self.voices.get(voice).map(|e| &e.sound)
+    }
+
+    /// The number of live voices, real and virtual.
     pub fn live_voices(&self) -> usize {
         self.voices.live_count()
     }
 
-    /// Sends the frame's commands: plays of music, beds, and voice-over always, then sound
-    /// event plays by priority while the queue is under three quarters full, dropping the rest
-    /// with one warning, then the other commands in the order they were made, which the last
-    /// quarter is kept for.
-    pub fn flush(&mut self) {
+    /// Sends the frame's commands, `elapsed` seconds of real time after the last flush.
+    ///
+    /// It advances virtual voices by `elapsed`, then decides which sound event voices are
+    /// real (ENG-AUD, Playback and voices). Plays of music, beds, and voice-over are always
+    /// sent; sound event plays are sent by rank while the queue is under three quarters full,
+    /// and new ones beyond that are dropped with one warning. Then come the other commands in
+    /// the order they were made, which the last quarter is kept for.
+    pub fn flush(&mut self, elapsed: f64) {
         self.poll();
+        self.voices.advance(elapsed);
         let used = COMMAND_CAPACITY - self.commands.slots();
         let mut room = (COMMAND_CAPACITY * 3 / 4).saturating_sub(used);
-        let mut plays = std::mem::take(&mut self.plays);
-        plays.sort_by_key(|p| (p.play.class == VoiceClass::Event, Reverse(p.play.priority)));
-        let mut dropped = 0;
-        for Pending { voice, sound, play } in plays.drain(..) {
-            if play.class == VoiceClass::Event && room == 0 {
-                self.voices.free(voice);
-                dropped += 1;
-                continue;
-            }
-            room = room.saturating_sub(1);
-            self.send(Command::Play { voice, sound, play });
+        let mut outgoing = std::mem::take(&mut self.outgoing);
+        let dropped = self
+            .voices
+            .schedule(&self.hearing, &mut room, &mut outgoing);
+        for command in outgoing.drain(..) {
+            self.send(command);
         }
-        self.plays = plays;
+        self.outgoing = outgoing;
         if dropped > 0 {
             log::warn!(
                 "{dropped} sound plays dropped: the audio command queue is three quarters full"
@@ -150,7 +217,8 @@ impl Audio {
         }
         let mut pending = std::mem::take(&mut self.pending);
         for command in pending.drain(..) {
-            if command.voice().is_none_or(|v| self.voices.is_live(v)) {
+            let real = |v| self.voices.get(v).is_some_and(|e| e.state == State::Real);
+            if command.voice().is_none_or(real) {
                 self.send(command);
             }
         }
@@ -158,26 +226,38 @@ impl Audio {
     }
 
     /// Reads the audio thread's reports: positions, and ended voices, whose sound buffers are
-    /// freed here.
+    /// freed here. A voice that left the mixer to become virtual stays live.
     pub fn poll(&mut self) {
         while let Ok(status) = self.status.pop() {
             match status {
                 Status::Position { voice, seconds } => {
-                    if self.voices.is_live(voice) {
-                        self.positions[voice.index() as usize] = seconds;
+                    if let Some(e) = self.voices.get_mut(voice)
+                        && e.state == State::Real
+                    {
+                        e.time = seconds;
                     }
                 }
                 Status::Ended { voice, sound } => {
-                    self.voices.free(voice);
                     drop(sound);
+                    match self.voices.get_mut(voice) {
+                        Some(e) if e.state == State::Leaving && !e.stopping => {
+                            e.state = State::Virtual;
+                        }
+                        _ => self.voices.free(voice),
+                    }
                 }
             }
         }
     }
 
-    /// Queues a command about a voice; one about an invalid handle does nothing.
+    /// Queues a command about a real voice; the voice table already holds its effect for the
+    /// others.
     fn control(&mut self, command: Command) {
-        if command.voice().is_some_and(|v| self.voices.is_live(v)) {
+        let real = command
+            .voice()
+            .and_then(|v| self.voices.get(v))
+            .is_some_and(|e| e.state == State::Real);
+        if real {
             self.pending.push(command);
         }
     }

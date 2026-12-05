@@ -202,7 +202,13 @@ impl Mixer {
 
     fn apply(&mut self, command: Command) {
         match command {
-            Command::Play { voice, sound, play } => self.start(voice, sound, play),
+            Command::Play {
+                voice,
+                sound,
+                play,
+                start,
+                paused,
+            } => self.start(voice, sound, play, start, paused),
             Command::Stop(voice) => {
                 if let Some(v) = self.find(voice) {
                     v.stopping = true;
@@ -240,18 +246,25 @@ impl Mixer {
         self.voices.iter_mut().find(|v| v.id == Some(voice))
     }
 
-    /// Starts a play in a free slot of its class; with none, or with an empty sound, it ends
-    /// at once.
-    fn start(&mut self, voice: VoiceHandle, sound: Sound, play: Play) {
+    /// Starts a play `start` seconds into its sound, in a free slot of its class; with none,
+    /// with an empty sound, or with a one-shot started past its end, it ends at once.
+    fn start(&mut self, voice: VoiceHandle, sound: Sound, play: Play, start: f64, paused: bool) {
+        let len = sound.frames() as f64;
+        let mut position = start.max(0.0) * f64::from(sound.rate());
+        if play.looping && len > 0.0 {
+            position %= len;
+        }
         let free = self.voices[play.class.slots()]
             .iter_mut()
             .find(|v| v.id.is_none());
         match free {
-            Some(slot) if sound.frames() > 0 => {
+            Some(slot) if position < len => {
                 *slot = Voice {
                     id: Some(voice),
                     sound: Some(sound),
                     play,
+                    position,
+                    paused,
                     ..Voice::free()
                 };
             }

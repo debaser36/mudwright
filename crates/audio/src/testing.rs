@@ -65,6 +65,8 @@ pub(crate) struct Rig {
     pub(crate) audio: Audio,
     pub(crate) mixer: Mixer,
     pub(crate) channels: usize,
+    /// Seconds mixed since the last flush.
+    since_flush: f64,
 }
 
 impl Rig {
@@ -78,17 +80,29 @@ impl Rig {
             audio,
             mixer,
             channels: layout.channels(),
+            since_flush: 0.0,
         }
     }
 
     /// Flushes, then mixes `seconds` of output and returns it.
     pub(crate) fn run(&mut self, seconds: f64) -> Vec<f32> {
-        self.audio.flush();
+        self.audio.flush(self.since_flush);
+        self.since_flush = seconds;
         let frames = (seconds * f64::from(RATE)).round() as usize;
         let mut out = vec![0.0; frames * self.channels];
         for chunk in out.chunks_mut(CALLBACK * self.channels) {
             self.mixer.mix(chunk);
             self.audio.poll();
+        }
+        out
+    }
+
+    /// Runs `seconds` in frames of 1/60 s, flushing before each, and returns the output.
+    pub(crate) fn frames(&mut self, seconds: f64) -> Vec<f32> {
+        let frames = (seconds * 60.0).round() as usize;
+        let mut out = Vec::with_capacity(frames * 800 * self.channels);
+        for _ in 0..frames {
+            out.extend(self.run(1.0 / 60.0));
         }
         out
     }

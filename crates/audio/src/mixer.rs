@@ -5,6 +5,7 @@
 //! ended voices. It allocates nothing, takes no lock, and never waits: every buffer it needs
 //! is made when it is created, and the queues are lock-free (ENG-AUD-003).
 
+use mudwright_platform::audio::{AudioSource, OutputFormat};
 use rtrb::{Consumer, Producer, PushError};
 
 use crate::bus::{Bus, Duck, Ducking};
@@ -150,12 +151,11 @@ impl Mixer {
         status: Producer<Status>,
         config: MixConfig,
     ) -> Self {
-        let ramp = (config.rate as f32 * RAMP_SECONDS).round().max(1.0) as u32;
         Self {
             commands,
             status,
             config,
-            ramp_frames: ramp,
+            ramp_frames: ramp_frames(config.rate),
             listener: Listener::default(),
             voices: (0..REAL_VOICES).map(|_| Voice::free()).collect(),
             buses: [Ramp::at([1.0]); Bus::COUNT],
@@ -183,6 +183,19 @@ impl Mixer {
             rest.fill(0.0);
         }
         self.post_positions();
+    }
+
+    /// Takes a new output format: the device's rate, and the layout for its channels. Each
+    /// voice fades in again over the ramp time, panned for the new layout.
+    fn reformat(&mut self, rate: u32, layout: ChannelLayout) {
+        if layout != self.config.layout {
+            for v in &mut self.voices {
+                v.gains = Ramp::at([0.0; MAX_CHANNELS]);
+            }
+        }
+        self.config.rate = rate.max(1);
+        self.config.layout = layout;
+        self.ramp_frames = ramp_frames(self.config.rate);
     }
 
     /// The number of voices playing, paused ones included.
@@ -379,6 +392,31 @@ impl Mixer {
             }
         }
     }
+}
+
+/// The output's SDL wrapper calls the mixer on the audio thread: it mixes at the device's
+/// rate into stereo, 5.1, or 7.1, and adapts when the device changes (ENG-AUD, Output
+/// devices).
+impl AudioSource for Mixer {
+    fn format(&self, device: OutputFormat) -> OutputFormat {
+        let layout = ChannelLayout::for_device(usize::from(device.channels));
+        OutputFormat {
+            rate: device.rate,
+            channels: layout.channels() as u16,
+        }
+    }
+
+    fn fill(&mut self, format: OutputFormat, out: &mut [f32]) {
+        let layout = ChannelLayout::for_device(usize::from(format.channels));
+        if format.rate != self.config.rate || layout != self.config.layout {
+            self.reformat(format.rate, layout);
+        }
+        self.mix(out);
+    }
+}
+
+fn ramp_frames(rate: u32) -> u32 {
+    (rate as f32 * RAMP_SECONDS).round().max(1.0) as u32
 }
 
 /// Renders `frames` of one voice into `buf`, adding to it. Returns whether the voice ended:

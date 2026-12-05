@@ -247,9 +247,9 @@ A collision asset has one surface tag; per-triangle tags from glTF materials are
 
 ### Output devices
 
-By default the game plays on the operating system's default output device and follows it when it changes, such as when a headset is plugged in, without a restart. A player setting can pin a specific device; if that device disappears, playback moves to the default and moves back when it returns.
+By default the game plays on the operating system's default output device and follows it when it changes, such as when a headset is plugged in, without a restart. A player setting can pin a specific device, by name; if that device disappears, playback moves to the default and moves back when it returns. The main loop checks for device changes once a frame, and SDL reports them as they happen.
 
-When no output device exists, or the device fails, the audio thread keeps running on a silent output, so voices start, play, and end on time, and the game keeps running. Since nothing in the simulation reads playback, world state is the same with or without sound (see Overview).
+When no output device exists, or the device fails, the audio thread keeps running on a silent output, so voices start, play, and end on time, and the game keeps running. A device that fails while open is SDL's to handle: it keeps calling the mix function at the device's pace, and moves a default device's stream to the new default. When no device opens at startup, the log gets one warning, and a thread of the platform crate takes the device thread's place: it calls the mix function at real-time pace, in 48 kHz stereo, until a device appears. Since nothing in the simulation reads playback, world state is the same with or without sound (see Overview).
 
 The device's own sample rate and channel layout are used, and the mixer adapts when they change. The default buffer aims at about 20 ms of latency.
 

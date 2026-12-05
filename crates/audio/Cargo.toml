@@ -11,11 +11,9 @@ layer = 2
 
 [dependencies]
 mudwright-core.workspace = true
+mudwright-platform.workspace = true
 log.workspace = true
 rtrb.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-mudwright-platform.workspace = true

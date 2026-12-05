@@ -1,6 +1,7 @@
 //! The SDL back end: SDL's lifetime, the one window, and step 1's event pump (ENG-PLAT,
 //! Windowing and input library; Window and display; OS events). This module and its
-//! children hold the engine's SDL `unsafe` code; no SDL type leaves them.
+//! children, and the audio output, hold the engine's SDL `unsafe` code; no SDL type leaves
+//! them.
 
 use std::ffi::{CStr, CString, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -186,7 +187,7 @@ pub fn sleep_until(deadline: Instant) {
     }
 }
 
-fn set_hint(name: *const std::ffi::c_char, value: &str) {
+pub(crate) fn set_hint(name: *const std::ffi::c_char, value: &str) {
     let value = cstring(value);
     // SAFETY: `name` is one of SDL's static hint names and `value` lives for the call;
     // SDL copies it.

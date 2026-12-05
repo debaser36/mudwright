@@ -1,8 +1,10 @@
 //! The platform crate: the engine's only contact with the OS's windowing and input
 //! facilities, input bindings and their mapping to actions, frame pacing, file system paths
-//! (ENG-PLAT), and a count of the RAM the process allocates.
+//! (ENG-PLAT), the audio output SDL's audio subsystem gives the audio crate (ADR-0028), and a
+//! count of the RAM the process allocates.
 
 pub mod action;
+pub mod audio;
 pub mod binding;
 pub mod device;
 pub mod error;
@@ -19,6 +21,9 @@ pub mod snapshot;
 pub mod window;
 
 pub use action::{ActionId, ActionRegistry, ActionSetId, AxisRange, ValueType};
+pub use audio::{
+    AudioOut, AudioSource, OutputConfig, OutputDevice, OutputFormat, OutputStats, SILENT_FORMAT,
+};
 pub use binding::{
     ActionBindings, Binding, BindingError, Bindings, Curve, Input, KeyMatch, Slot, Source,
 };

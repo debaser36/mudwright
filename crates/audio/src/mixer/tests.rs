@@ -339,3 +339,61 @@ fn a_full_class_and_an_empty_sound_end_the_play_at_once() {
         "the empty sound came back and was released"
     );
 }
+
+// req: ENG-AUD-031
+#[test]
+fn the_mixer_adapts_to_a_new_device_format_and_keeps_playing() {
+    use mudwright_platform::audio::{AudioSource, OutputFormat};
+
+    let mut rig = Rig::new(ChannelLayout::Stereo);
+    let voice = rig.audio.play(tone(1_000.0, 1.0), looping(Placement::Flat));
+    let out = rig.run(0.1);
+    let before = level_db(rig.tail(&out, 0.05), rig.channels);
+
+    // A 7.1 headset at 44.1 kHz becomes the default device.
+    let headset = OutputFormat {
+        rate: 44_100,
+        channels: 8,
+    };
+    let format = rig.mixer.format(headset);
+    assert_eq!(format, headset);
+    let mut out = vec![0.0; 4_410 * 8];
+    for chunk in out.chunks_mut(441 * 8) {
+        rig.mixer.fill(format, chunk);
+        rig.audio.poll();
+    }
+    let tail = &out[out.len() - 2_205 * 8..];
+    let after = level_db(tail, 8);
+    assert!(
+        (after - before).abs() <= 0.5,
+        "{after} dB in 7.1 vs {before} dB in stereo"
+    );
+    let energy = channel_energy(tail, 8);
+    assert!(
+        energy[2..].iter().all(|&e| e < 1e-9),
+        "a flat voice stays on the front pair: {energy:?}"
+    );
+    // 50 cycles of 1 kHz in 50 ms at the new rate cross zero about 100 times.
+    let crossings = tail
+        .iter()
+        .step_by(8)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .filter(|w| (*w[0] < 0.0) != (*w[1] < 0.0))
+        .count();
+    assert!(
+        (98..=102).contains(&crossings),
+        "{crossings} zero crossings"
+    );
+    assert!(rig.audio.is_live(voice));
+
+    let mono = OutputFormat {
+        rate: 48_000,
+        channels: 1,
+    };
+    assert_eq!(
+        rig.mixer.format(mono).channels,
+        2,
+        "mono gets the stereo mix"
+    );
+}

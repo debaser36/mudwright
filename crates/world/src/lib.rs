@@ -24,6 +24,7 @@ pub mod inventory;
 pub mod item_use;
 pub mod items;
 pub mod models;
+pub mod music;
 pub mod nav_link;
 pub mod npc;
 pub mod physics;

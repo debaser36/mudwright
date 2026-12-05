@@ -18,6 +18,7 @@ mudwright-render = { workspace = true, features = ["testkit"] }
 
 [dependencies]
 mudwright-assets.workspace = true
+mudwright-audio.workspace = true
 mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-ecs.workspace = true

@@ -166,6 +166,16 @@ Conditions cover the usual cases through existing query functions: the active re
 
 Music tracks stream from detail parts at urgent priority (ENG-ASSET, Asset parts), so they keep playing during Hold. Each track has a fade time, default 2 s, and a linger time, default 5 s. Ties in priority are broken by entry ID order, so mod load order doesn't change which track wins. The conditions are evaluated at 4 Hz, not every tick.
 
+A music track, and an ambience bed (see Ambience), has these fields. It plays looped, without a position, from the start of its sound.
+
+| Field | Meaning |
+| --- | --- |
+| `sound` | The sound asset. Required. |
+| `condition` | When it may play. Without one, it always may. |
+| `priority` | An integer, higher wins. Default 0. |
+| `fade` | Seconds it takes to fade in or out, at least 0. Default 2. |
+| `linger` | Seconds its condition must have been false before a lower-priority entry takes over, at least 0. Default 5. |
+
 ### Ambience
 
 Ambient sound comes from two sources (ADR-0027):

@@ -53,7 +53,8 @@ fn fits(s: &Streaming, npc: u64, weapon: &Weapon, d: f32) -> bool {
 
 /// Runs weapon choice: armed NPCs that are Calm again stow their weapons, in persistent ID
 /// order, and then each fully simulated Fighting NPC that isn't inert chooses its weapon.
-pub(super) fn choose_weapons(world: &mut World) {
+/// Returns how many NPCs it ran for.
+pub(super) fn choose_weapons(world: &mut World) -> usize {
     let mut calm: Vec<(u64, Entity)> = world
         .query::<(Entity, &Persistent, &Combatant)>()
         .filter(|(e, _, c)| c.armed && c.state() == CombatState::Calm && !world.has::<Inert>(*e))
@@ -69,7 +70,9 @@ pub(super) fn choose_weapons(world: &mut World) {
         });
         change(world, e, |c| c.armed = false);
     }
-    for (id, e) in perceivers(world) {
+    let npcs = perceivers(world);
+    let ran = npcs.len();
+    for (id, e) in npcs {
         let state = world.get::<Combatant>(e).map(|c| (c.state(), c.switch));
         match state {
             Some((CombatState::Fighting, _)) => arm(world, id, e),
@@ -80,6 +83,7 @@ pub(super) fn choose_weapons(world: &mut World) {
             _ => {}
         }
     }
+    ran
 }
 
 /// The equipped weapons an NPC wields.

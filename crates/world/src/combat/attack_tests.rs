@@ -489,6 +489,7 @@ pub(crate) fn arena_built(
         state,
         settings,
         rendered: false,
+        origin: 0.0,
     };
     arena_in(extra, entities, ground, yard, systems)
 }
@@ -506,16 +507,36 @@ pub(crate) fn arena_drawn(
         state: None,
         settings: CombatSettings::default(),
         rendered: true,
+        origin: 0.0,
     };
     arena_in(extra, entities, scene, yard, systems)
 }
 
-/// How a yard is set up: the save it loads, if any, combat's settings, and whether it has
-/// render's asset kinds and scene.
+/// [`arena_built`] around the point `origin` m along X instead of the origin: the yard's place,
+/// and the player there; its only ground is what `scene` builds. The test gives `entities`
+/// their positions there.
+pub(crate) fn arena_at(
+    origin: f32,
+    entities: &[String],
+    scene: impl FnOnce(&mut PhysicsWorld),
+    systems: impl FnOnce(&mut World, &mut ScheduleBuilder),
+) -> Arena {
+    let yard = Yard {
+        state: None,
+        settings: CombatSettings::default(),
+        rendered: false,
+        origin,
+    };
+    arena_in("", entities, scene, yard, systems)
+}
+
+/// How a yard is set up: the save it loads, if any, combat's settings, whether it has
+/// render's asset kinds and scene, and how far along X it lies.
 struct Yard<'a> {
     state: Option<&'a WorldState>,
     settings: CombatSettings,
     rendered: bool,
+    origin: f32,
 }
 
 /// The yard on the scenery `scene` builds, as [`Yard`] says.
@@ -527,6 +548,7 @@ fn arena_in(
         state,
         settings,
         rendered,
+        origin,
     }: Yard<'_>,
     systems: impl FnOnce(&mut World, &mut ScheduleBuilder),
 ) -> Arena {
@@ -534,7 +556,7 @@ fn arena_in(
         "{CONTENT}{extra}{}",
         place(
             "yard",
-            0.0,
+            origin,
             "load_distance = 50\n",
             &entities.join(", "),
             "tex/other"
@@ -584,12 +606,12 @@ fn arena_in(
         let warnings = install(state, &mut s.f.world, &mut s.f.streaming, &table);
         assert!(warnings.is_empty(), "{warnings:?}");
     }
-    s.f.update(0.0);
+    s.f.update(origin);
     s.f.settle();
     s.f.streaming.set_counter(1_000_000);
     let player = match state {
         Some(_) => s.f.streaming.player_entity().unwrap(),
-        None => s.player(Vec3::ZERO),
+        None => s.player(Vec3::new(origin, 0.0, 0.0)),
     };
     s.f.world.insert(player, Carrier {});
     if !s.f.world.has::<Animator>(player) {

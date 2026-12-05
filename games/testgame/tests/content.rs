@@ -72,15 +72,81 @@ fn a_mod_patches_jumps_gamepad_binding_of_the_test_games_on_foot_entry() {
     }
 }
 
+/// A walk of 100 m along -Z by the engine's player-movement system and physics, at walking
+/// speed, starting at `start` on a floor 9 m wide around it whose top is at height 0, with
+/// the bound rules checked after every tick. Returns where it ends.
+fn walk_from(start: mudwright_core::math::Vec3) -> mudwright_core::math::Vec3 {
+    use mudwright_core::math::{Vec2, Vec3};
+    use mudwright_ecs::{Phase, ScheduleBuilder, Transform, World};
+    use mudwright_physics::{
+        BodyDesc, BodyKind, Layer as BodyLayer, Layers, Owner, PhysicsWorld, Pose, Shape,
+    };
+    use mudwright_platform::{ActionValue, InputSnapshot};
+    use mudwright_world::{
+        AreaTable, BoundCheck, CharacterMotion, MovementMode, Player, Streaming, TickInput,
+        register_components, register_physics, register_player_movement,
+    };
+
+    const TICK: f32 = 1.0 / 60.0;
+    let r = registry();
+    let actions = testgame::player_actions(&r).unwrap();
+    let mut physics = PhysicsWorld::new(Layers::new(), TICK);
+    let floor = BodyDesc::new(
+        BodyKind::Static,
+        Pose::at(Vec3::new(start.x, -0.1, start.z - 50.0)),
+        Shape::Box {
+            half_extents: Vec3::new(4.5, 0.1, 60.0),
+        },
+        BodyLayer::WORLD,
+        Owner::Terrain,
+    );
+    physics.add_body(floor).unwrap();
+    let mut world = World::new();
+    let mut b = ScheduleBuilder::new();
+    register_components(&mut world);
+    register_player_movement(&mut b, actions);
+    register_physics(&mut world, &mut b, physics);
+    world.end_startup();
+    let mut schedule = b.build(&mut world);
+    let mut streaming = Streaming::new(AreaTable::default(), Default::default());
+    let player = streaming.spawn_player(&mut world, 1, Transform::from_translation(start));
+    world.insert(player, Player);
+    let mut bound = BoundCheck::new();
+    let mut tick = |world: &mut World, forward: f32| {
+        let mut input = InputSnapshot::at_rest(&r);
+        input.set(
+            actions.movement,
+            ActionValue::Axis2(Vec2::new(0.0, forward)),
+        );
+        world.insert_resource(TickInput(input));
+        for phase in [Phase::PreTick, Phase::Tick, Phase::PostTick] {
+            schedule.run_phase(world, phase);
+        }
+        let fired = bound.check(world, &mut streaming, player);
+        assert!(fired.is_empty(), "{fired:?}");
+    };
+    // It settles on the floor, walks 100 m at 1.4 m/s, and stops.
+    for _ in 0..30 {
+        tick(&mut world, 0.0);
+    }
+    for _ in 0..(100.0 / 1.4 / TICK).round() as usize {
+        tick(&mut world, 1.0);
+    }
+    for _ in 0..30 {
+        tick(&mut world, 0.0);
+    }
+    let grounded = world
+        .get::<CharacterMotion>(player)
+        .is_some_and(|m| m.mode() == MovementMode::Grounded);
+    assert!(grounded, "the character left the ground");
+    world.get::<Transform>(player).unwrap().translation
+}
+
 // req: ENG-WORLD-007
 #[test]
 fn the_test_region_reaches_the_bound_and_a_walk_beside_it_fires_no_bound_rule() {
     use mudwright_core::math::Vec3;
-    use mudwright_ecs::{Transform, World};
-    use mudwright_world::{
-        AreaTable, BOUND, BoundCheck, NoBounds, Streaming, area_tables, register_components,
-        register_world_kinds,
-    };
+    use mudwright_world::{BOUND, NoBounds, area_tables, register_world_kinds};
 
     let r = registry();
     let mut kinds = KindRegistry::with_engine_kinds();
@@ -95,21 +161,17 @@ fn the_test_region_reaches_the_bound_and_a_walk_beside_it_fires_no_bound_rule() 
     let tables = area_tables(report.content.entries.values(), &NoBounds);
     let edge = tables["frontier"].areas["edge"].bounds.unwrap();
     assert!(edge.max.x >= BOUND - 10.0, "{edge:?}");
-    // A 100 m walk along the bound, 5 m inside it, at 1.5 m/s and 60 ticks a second.
-    let mut world = World::new();
-    register_components(&mut world);
-    world.end_startup();
-    let mut streaming = Streaming::new(AreaTable::default(), Default::default());
-    let player = streaming.spawn_player(
-        &mut world,
-        1,
-        Transform::from_translation(Vec3::new(BOUND - 5.0, 0.0, -50.0)),
-    );
-    let mut bound = BoundCheck::new();
-    let step = Vec3::new(0.0, 0.0, 1.5 / 60.0);
-    for _ in 0..(100.0 / step.z) as usize {
-        let p = world.get::<Transform>(player).unwrap().translation + step;
-        world.get_mut::<Transform>(player).unwrap().translation = p;
-        assert!(bound.check(&mut world, &mut streaming, player).is_empty());
+    // A 100 m walk along the bound, 5 m inside it, fires no bound rule. Where it ends is
+    // compared with the same walk at the region's origin, offset by the same distance; the
+    // 5 mm bound on that is deferred (impl/deferred.toml).
+    let offset = Vec3::new(BOUND - 5.0, 0.0, 0.0);
+    let start = Vec3::new(0.0, 0.01, 50.0);
+    let at_origin = walk_from(start);
+    let at_bound = walk_from(start + offset);
+    for end in [at_origin, at_bound - offset] {
+        let walked = start.z - end.z;
+        assert!((walked - 100.0).abs() < 0.1, "walked {walked} m");
     }
+    let apart = (at_bound - offset).distance(at_origin);
+    eprintln!("the walk at the bound ends {apart} m from the one at the origin");
 }

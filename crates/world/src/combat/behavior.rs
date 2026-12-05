@@ -165,9 +165,11 @@ enum Goal {
 /// Runs combat behavior for each fully simulated NPC that isn't inert, in persistent ID order:
 /// a Fighting NPC fights, one that gained a known opponent while Calm or Alerted reacts, an
 /// Alerted or Searching one searches, and one that is Calm again gives back its movement.
-pub(super) fn behave(world: &mut World) {
+/// Returns how many NPCs it ran for.
+pub(super) fn behave(world: &mut World) -> usize {
     prune(world);
     let npcs = perceivers(world);
+    let ran = npcs.len();
     let stale: Vec<Entity> = world
         .query::<(Entity, &Fight)>()
         .map(|(e, _)| e)
@@ -191,6 +193,7 @@ pub(super) fn behave(world: &mut World) {
             None => {}
         }
     }
+    ran
 }
 
 /// What combat makes an NPC do: none while it is Calm and knows no opponent.

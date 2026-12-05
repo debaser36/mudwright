@@ -147,8 +147,8 @@ fn sees(
 
 /// Fills each perceiving NPC's [`Perceived`]: sight every [`SIGHT_INTERVAL`] ticks, the
 /// attackers that hit it, and the noises sent since the last run, so in this tick and the
-/// last (ENG-CMB, Perception).
-pub(super) fn perceive(world: &mut World, cx: &mut Context<'_>) {
+/// last (ENG-CMB, Perception). Returns how many NPCs it perceived for.
+pub(super) fn perceive(world: &mut World, cx: &mut Context<'_>) -> usize {
     let noises: Vec<NoiseEvent> = cx.read_events(world).iter().cloned().collect();
     let hits: Vec<(u64, u64)> = cx
         .read_events::<HitEvent>(world)
@@ -171,7 +171,7 @@ pub(super) fn perceive(world: &mut World, cx: &mut Context<'_>) {
     let mut out = Vec::new();
     {
         let Some(physics) = world.try_resource::<Physics>() else {
-            return;
+            return 0;
         };
         let bodies = seeable(world, &physics);
         let game_sight = world.try_resource::<SightCheck>();
@@ -211,9 +211,11 @@ pub(super) fn perceive(world: &mut World, cx: &mut Context<'_>) {
             out.push((e, p));
         }
     }
+    let perceived = out.len();
     for (e, p) in out {
         world.insert(e, p);
     }
+    perceived
 }
 
 /// The live entity with persistent ID `id`.

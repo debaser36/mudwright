@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use mudwright_core::BudgetRow;
 use mudwright_core::math::{Quat, Vec3};
-use mudwright_ecs::{Entity, Phase, ScheduleBuilder, World};
+use mudwright_ecs::{Context, Entity, Phase, ScheduleBuilder, World};
 use mudwright_physics::{Layer as BodyLayer, LayerMask, QueryFilter};
 use mudwright_platform::ActionId;
 
@@ -52,24 +52,30 @@ pub struct AimCamera {
 pub fn register_player_attack(schedule: &mut ScheduleBuilder, actions: AttackActions) {
     // Each player's buffered input: the last attack input pressed during an attack.
     let mut buffered: Vec<(Entity, AttackInput)> = Vec::new();
-    schedule
-        .add(Phase::Tick, PLAYER_ATTACK, move |world, _| {
-            let Some(pressed) = read(world, &actions) else {
-                return;
-            };
-            let players: Vec<Entity> = world.query::<(Entity, &Player)>().map(|(e, _)| e).collect();
-            buffered.retain(|(e, _)| players.contains(e));
-            for e in players {
-                let mut buffer = buffered
-                    .iter()
-                    .position(|(b, _)| *b == e)
-                    .map(|i| buffered.swap_remove(i).1);
-                play(world, e, pressed, &mut buffer);
-                if let Some(input) = buffer {
-                    buffered.push((e, input));
-                }
+    let system = move |world: &mut World, _: &mut Context<'_>| {
+        let Some(pressed) = read(world, &actions) else {
+            return 0;
+        };
+        let players: Vec<Entity> = world.query::<(Entity, &Player)>().map(|(e, _)| e).collect();
+        buffered.retain(|(e, _)| players.contains(e));
+        for e in players {
+            let mut buffer = buffered
+                .iter()
+                .position(|(b, _)| *b == e)
+                .map(|i| buffered.swap_remove(i).1);
+            play(world, e, pressed, &mut buffer);
+            if let Some(input) = buffer {
+                buffered.push((e, input));
             }
-        })
+        }
+        0
+    };
+    schedule
+        .add(
+            Phase::Tick,
+            PLAYER_ATTACK,
+            super::timed(|t| &mut t.hits, system),
+        )
         .before(super::ATTACK_CUES)
         .counts_toward(BudgetRow::Ai);
 }

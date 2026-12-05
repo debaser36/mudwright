@@ -8,6 +8,7 @@ use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Teleported, Transform};
 use super::*;
 use crate::access::lend;
 use crate::clock::{register_clock, register_clock_logic, set_clock_rate_hook};
+use crate::combat::Combat;
 use crate::effects::{Effect, WorldVars, apply_ui, install_effects};
 use crate::ids::placed_id;
 use crate::sim::tests::{GUARD, ROLES, region};
@@ -278,6 +279,13 @@ impl Sim {
         }
     }
 
+    /// The time each budget row's systems took since the last call, which resets them.
+    pub(crate) fn take_row_times(
+        &mut self,
+    ) -> Vec<(mudwright_core::BudgetRow, std::time::Duration)> {
+        self.schedule.take_row_times().collect()
+    }
+
     pub(crate) fn set_time(&mut self, hours: u64, minutes: u64) {
         let mut c = self.f.world.resource_mut::<Clock>();
         c.ms = (hours * 60 + minutes) * crate::clock::MS_PER_MINUTE;
@@ -539,6 +547,37 @@ fn entity(id: u64) -> RunValue {
     RunValue::Entity(id)
 }
 
+/// Physics with its crowd avoidance, animation, and combat with its AI systems, over a floor
+/// from the home to past the player's spot 300 m away.
+fn physical(w: &mut mudwright_ecs::World, b: &mut ScheduleBuilder) {
+    use mudwright_physics::{BodyDesc, BodyKind, Layer, Layers, Owner, PhysicsWorld, Pose, Shape};
+    let mut p = PhysicsWorld::new(Layers::new(), 1.0 / 60.0);
+    let floor = BodyDesc::new(
+        BodyKind::Static,
+        Pose::at(Vec3::new(0.0, -0.1, 150.0)),
+        Shape::Box {
+            half_extents: Vec3::new(200.0, 0.1, 200.0),
+        },
+        Layer::WORLD,
+        Owner::Terrain,
+    );
+    p.add_body(floor).unwrap();
+    crate::physics::register_physics(w, b, p);
+    crate::animation::register_animation(w, b);
+    crate::combat::register_combat(w, b, crate::combat::CombatSettings::default());
+}
+
+/// [`at_home`], with the systems [`physical`] registers.
+fn at_home_physical(content: &str) -> Sim {
+    let mut s = Sim::with(content, physical);
+    s.set_time(6, 0);
+    s.f.update(0.0);
+    s.f.settle();
+    let e = s.live(guard_id());
+    s.f.world.remove::<Teleported>(e);
+    s
+}
+
 // req: ENG-SIM-017, ENG-SIM-018
 #[test]
 fn a_reduced_npc_follows_its_route_at_its_pace() {
@@ -551,10 +590,12 @@ fn a_reduced_npc_follows_its_route_at_its_pace() {
         } else {
             region(GUARD, ROLES, "")
         };
-        let mut s = at_home(&content, 6, 0);
+        // With physics, whose crowd avoidance steers fully simulated NPCs, and combat AI.
+        let mut s = at_home_physical(&content);
         // The player is far away, so the guard is at reduced simulation.
         s.player(Vec3::new(0.0, 0.0, 300.0));
         let e = s.live(guard_id());
+        let _ = s.f.world.resource_mut::<Combat>().take_times();
         let mut path = vec![s.at(guard_id())];
         for _ in 0..600 {
             s.tick();
@@ -568,6 +609,13 @@ fn a_reduced_npc_follows_its_route_at_its_pace() {
         let updates = s.f.world.resource::<SimState>().reduced_updates;
         let npcs = if others { 2 } else { 1 };
         assert!(updates <= npcs * (600 / 15 + 2), "{updates} updates");
+        // Combat's timer ran in every tick and timed no AI system running for an NPC.
+        let times = s.f.world.resource_mut::<Combat>().take_times();
+        assert!(
+            !times.perception.is_zero() && !times.ai.is_zero(),
+            "{times:?}"
+        );
+        assert_eq!(times.npc_runs, 0, "{times:?}");
         let state = s.f.world.get::<RoutineState>(e).unwrap();
         assert!(!state.at_rest && state.activity.is_none());
         path
@@ -578,6 +626,16 @@ fn a_reduced_npc_follows_its_route_at_its_pace() {
     assert!((end.x - 14.0).abs() < 1.0 && end.z.abs() < 0.2, "{end:?}");
     // A second reduced NPC on its route doesn't change its path.
     assert_eq!(walk(true), alone);
+    // The same timer counts the AI systems running for the guard once it is fully simulated:
+    // the three combat AI systems, and perception once it has a capsule.
+    let mut s = at_home_physical(&region(GUARD, ROLES, ""));
+    s.player(Vec3::new(0.0, 0.0, 10.0));
+    s.ticks(60);
+    assert!(s.f.world.has::<FullySimulated>(s.live(guard_id())));
+    let _ = s.f.world.resource_mut::<Combat>().take_times();
+    s.ticks(60);
+    let runs = s.f.world.resource_mut::<Combat>().take_times().npc_runs;
+    assert!(runs >= 3 * 60, "{runs} runs");
 }
 
 // req: ENG-SIM-011

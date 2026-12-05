@@ -7,9 +7,10 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mudwright_core::BudgetRow;
-use mudwright_ecs::{Phase, ScheduleBuilder, World};
+use mudwright_ecs::{Context, Phase, ScheduleBuilder, World};
 
 mod area;
 mod attack;
@@ -27,9 +28,13 @@ mod tracking;
 mod weapons;
 
 #[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
 mod fight_tests;
 #[cfg(test)]
 mod reload_tests;
+#[cfg(test)]
+mod replace_tests;
 #[cfg(test)]
 mod save_tests;
 
@@ -127,6 +132,74 @@ pub struct Combat {
     removed: BTreeSet<String>,
     /// The release counter, which orders projectiles; transient, so it restarts after a load.
     released: u64,
+    /// The time combat's systems took since the last [`Combat::take_times`].
+    times: CombatTimes,
+}
+
+impl Combat {
+    /// The time each part of combat's budget took since the last call, which resets them.
+    pub fn take_times(&mut self) -> CombatTimes {
+        std::mem::take(&mut self.times)
+    }
+}
+
+/// The time combat's systems took, by part of its budget table (ENG-CMB, Budget), and the
+/// NPCs perception and the combat AI systems ran for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CombatTimes {
+    /// Perception: sight checks and noise.
+    pub perception: Duration,
+    /// Combat AI: opponent tracking, weapon choice, and combat behavior.
+    pub ai: Duration,
+    /// Hit tests, projectiles, area hits, and the player-attack system, with attack cues and
+    /// knockback.
+    pub hits: Duration,
+    /// How many NPCs perception and the combat AI systems ran for, each system counting each
+    /// NPC once per tick; an NPC outside full simulation adds none (ENG-SIM-018).
+    pub npc_runs: u64,
+}
+
+impl CombatTimes {
+    /// Each part's share of combat's 0.9 ms per tick.
+    pub const BUDGET: Self = Self {
+        perception: Duration::from_micros(400),
+        ai: Duration::from_micros(300),
+        hits: Duration::from_micros(200),
+        npc_runs: 0,
+    };
+
+    /// The parts with their names in the budget table.
+    pub fn parts(&self) -> [(&'static str, Duration); 3] {
+        [
+            ("perception", self.perception),
+            ("combat AI", self.ai),
+            (
+                "hit tests, projectiles, area hits, and player attacks",
+                self.hits,
+            ),
+        ]
+    }
+
+    /// The time of all parts.
+    pub fn total(&self) -> Duration {
+        self.parts().iter().map(|(_, d)| *d).sum()
+    }
+}
+
+/// `system`, adding the time it takes to the part `part` picks, and the NPCs it returns that
+/// it ran for to [`CombatTimes::npc_runs`].
+pub(crate) fn timed(
+    part: fn(&mut CombatTimes) -> &mut Duration,
+    mut system: impl FnMut(&mut World, &mut Context<'_>) -> usize + 'static,
+) -> impl FnMut(&mut World, &mut Context<'_>) + 'static {
+    move |world, cx| {
+        let start = Instant::now();
+        let ran = system(world, cx);
+        if let Some(mut c) = world.try_resource_mut::<Combat>() {
+            *part(&mut c.times) += start.elapsed();
+            c.times.npc_runs += ran as u64;
+        }
+    }
 }
 
 /// Registers combat's components and events.
@@ -146,7 +219,10 @@ pub(crate) fn register_combat_components(world: &mut World) {
 /// Puts combat's resources in the world and registers [`WEAPON_CHOICE`], [`COMBAT_BEHAVIOR`],
 /// [`ATTACK_CUES`], [`KNOCKBACK`], [`HITS`], [`PERCEPTION`], and [`OPPONENT_TRACKING`].
 /// Register it with [`crate::register_animation`] and [`crate::register_physics`], whose
-/// systems these are ordered against.
+/// systems these are ordered against. A game may remove any of the three combat AI systems,
+/// [`OPPONENT_TRACKING`], [`COMBAT_BEHAVIOR`], and [`WEAPON_CHOICE`] (ENG-CMB, Rust API): no
+/// other system is placed relative to them. Each system adds its time to [`Combat`]'s
+/// [`CombatTimes`].
 pub fn register_combat(
     world: &mut World,
     schedule: &mut ScheduleBuilder,
@@ -156,40 +232,80 @@ pub fn register_combat(
     world.insert_resource(Combat::default());
     world.insert_resource(AttackSlots::default());
     world.insert_resource(reduced::ReducedGrid::default());
+    // Weapon choice goes before combat behavior by registration order, both before the
+    // attack cues, so each can be removed alone.
     schedule
-        .add(Phase::Tick, WEAPON_CHOICE, |world, _| {
-            weapons::choose_weapons(world)
-        })
-        .before(COMBAT_BEHAVIOR)
-        .counts_toward(BudgetRow::Ai);
-    schedule
-        .add(Phase::Tick, COMBAT_BEHAVIOR, |world, _| {
-            behavior::behave(world)
-        })
+        .add(
+            Phase::Tick,
+            WEAPON_CHOICE,
+            timed(|t| &mut t.ai, |world, _| weapons::choose_weapons(world)),
+        )
         .before(ATTACK_CUES)
         .counts_toward(BudgetRow::Ai);
     schedule
-        .add(Phase::Tick, ATTACK_CUES, |world, _| {
-            attack::attack_cues(world)
-        })
+        .add(
+            Phase::Tick,
+            COMBAT_BEHAVIOR,
+            timed(|t| &mut t.ai, |world, _| behavior::behave(world)),
+        )
+        .before(ATTACK_CUES)
+        .counts_toward(BudgetRow::Ai);
+    schedule
+        .add(
+            Phase::Tick,
+            ATTACK_CUES,
+            timed(
+                |t| &mut t.hits,
+                |world, _| {
+                    attack::attack_cues(world);
+                    0
+                },
+            ),
+        )
         .before(crate::animation::LOCOMOTION)
         .counts_toward(BudgetRow::Ai);
     schedule
-        .add(Phase::Tick, KNOCKBACK, |world, _| knockback::knock(world))
+        .add(
+            Phase::Tick,
+            KNOCKBACK,
+            timed(
+                |t| &mut t.hits,
+                |world, _| {
+                    knockback::knock(world);
+                    0
+                },
+            ),
+        )
         .before(crate::physics::SYNC_IN)
         .counts_toward(BudgetRow::Ai);
     schedule
-        .add(Phase::Tick, HITS, attack::hits)
+        .add(
+            Phase::Tick,
+            HITS,
+            timed(
+                |t| &mut t.hits,
+                |world, cx| {
+                    attack::hits(world, cx);
+                    0
+                },
+            ),
+        )
         .after(crate::animation::WORN)
         .counts_toward(BudgetRow::Ai);
     schedule
-        .add(Phase::Tick, PERCEPTION, perception::perceive)
+        .add(
+            Phase::Tick,
+            PERCEPTION,
+            timed(|t| &mut t.perception, perception::perceive),
+        )
         .after(HITS)
         .counts_toward(BudgetRow::Ai);
     schedule
-        .add(Phase::Tick, OPPONENT_TRACKING, |world, _| {
-            tracking::track(world)
-        })
+        .add(
+            Phase::Tick,
+            OPPONENT_TRACKING,
+            timed(|t| &mut t.ai, |world, _| tracking::track(world)),
+        )
         .after(PERCEPTION)
         .counts_toward(BudgetRow::Ai);
 }

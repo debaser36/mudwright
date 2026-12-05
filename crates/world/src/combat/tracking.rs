@@ -308,10 +308,12 @@ fn valid(world: &World, npc: u64, id: u64) -> bool {
 }
 
 /// Applies each perceiving NPC's [`Perceived`] to its known opponents and combat state, in
-/// persistent ID order (ENG-CMB, Combat AI).
-pub(super) fn track(world: &mut World) {
+/// persistent ID order (ENG-CMB, Combat AI). Returns how many NPCs it ran for.
+pub(super) fn track(world: &mut World) -> usize {
     let ticks = ticks_of(world);
-    for (id, e) in perceivers(world) {
+    let npcs = perceivers(world);
+    let ran = npcs.len();
+    for (id, e) in npcs {
         let perceived = world
             .get::<Perceived>(e)
             .map(|p| p.clone())
@@ -321,6 +323,7 @@ pub(super) fn track(world: &mut World) {
         step(world, id, &perceived, &style, &ticks, &mut c);
         store(world, e, c);
     }
+    ran
 }
 
 /// One NPC's tick of opponent tracking: the tick passes for its timers and opponents, then

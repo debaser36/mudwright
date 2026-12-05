@@ -736,3 +736,72 @@ fn an_npc_that_unloads_with_its_area_is_stored_calm_with_no_known_opponents() {
     assert_eq!(stored.state(), CombatState::Calm);
     assert!(stored.opponents.is_empty());
 }
+
+// req: ENG-WORLD-007
+#[test]
+fn a_scripted_fight_within_10_m_of_the_bound_never_fires_the_bound_rules() {
+    use crate::bound::BoundCheck;
+    use crate::bounds::BOUND;
+    use crate::combat::attack::tests::arena_at;
+
+    // Four brutes around the player, who stands 5 m inside the bound, on a floor that ends
+    // half a meter inside it.
+    let origin = BOUND - 5.0;
+    let names = ["b0", "b1", "b2", "b3"];
+    let yaw = |i: usize| i as f32 * 0.5 * PI;
+    let entities: Vec<String> = (0..names.len())
+        .map(|i| {
+            let at = Vec3::new(origin, 0.0, 0.0)
+                + Quat::from_rotation_y(yaw(i)) * Vec3::new(0.0, 0.0, -3.6);
+            placed_as(names[i], "brute", at, "")
+        })
+        .collect();
+    let floor = move |p: &mut PhysicsWorld| {
+        block(
+            p,
+            Vec3::new(origin - 30.0, -0.2, -30.0),
+            Vec3::new(BOUND - 0.5, 0.0, 30.0),
+        );
+    };
+    let mut a = arena_at(origin, &entities, floor, |_, _| {});
+    let brutes: Vec<Entity> = names.iter().map(|n| a.dummy(n)).collect();
+    for (i, &b) in brutes.iter().enumerate() {
+        a.arm(b);
+        face(&mut a, b, yaw(i) + PI);
+    }
+    hostility(&mut a, |_, to| to == PLAYER);
+    a.s.tick();
+    {
+        let mut p = a.s.f.world.resource_mut::<Physics>();
+        let (min, max) = (
+            Vec3::new(origin - 15.0, -1.0, -15.0),
+            Vec3::new(BOUND, 1.0, 15.0),
+        );
+        for c in TileCoord::under(min, max) {
+            let input = p.world.tile_input(c, NavAgent::default());
+            p.world.insert_tile(input.build().unwrap()).unwrap();
+        }
+    }
+    // 30 s of the fight, the player swinging every 40 ticks, with the bound rules checked
+    // after every tick.
+    let mut bound = BoundCheck::new();
+    for tick in 0..30 * 60 {
+        if tick % 40 == 0 && a.window(a.player).is_none() {
+            a.start(a.player, "bash").unwrap();
+        }
+        a.s.tick();
+        let fired = bound.check(&mut a.s.f.world, &mut a.s.f.streaming, a.player);
+        assert!(fired.is_empty(), "{fired:?} at tick {tick}");
+        let x = a.feet(a.player).x;
+        assert!((BOUND - 10.0..BOUND).contains(&x), "the player at x = {x}");
+    }
+    for &b in &brutes {
+        assert_eq!(combat_state(&a.s.f.world, b), CombatState::Fighting);
+    }
+    let hits = a.hits();
+    assert!(a.targets().contains(&PLAYER), "no brute hit the player");
+    assert!(
+        hits.iter().any(|h| h.attacker == PLAYER),
+        "the player never hit"
+    );
+}

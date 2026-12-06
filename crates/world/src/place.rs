@@ -81,6 +81,7 @@ fn place_schema() -> Schema {
     scenery.extend([
         Field::optional("asset", FieldType::AssetPath),
         Field::optional("draw_distance", FieldType::Float),
+        Field::optional("sound", FieldType::Table(crate::emitter::emitter_schema())),
     ]);
     let mut entity = transform_fields();
     entity.extend([
@@ -253,6 +254,22 @@ fn check_place(entry: &Entry, source: &dyn BoundsSource) -> Vec<(usize, String)>
                     .and_then(|c| c.get(crate::trigger::TRIGGER_COMPONENT))
             {
                 problems.extend(crate::trigger::check_trigger(&what, trigger));
+            }
+            if let Some(sound) = item.get("sound") {
+                if item.get("asset").is_some() {
+                    problems.push((
+                        sound.span.start,
+                        format!("{what} has both an `asset` and a `sound`; a scenery item is one or the other"),
+                    ));
+                }
+                problems.extend(crate::emitter::check_emitter(&what, sound));
+            }
+            if field == "entities"
+                && let Some(emitter) = item
+                    .get("components")
+                    .and_then(|c| c.get(crate::emitter::SOUND_EMITTER_COMPONENT))
+            {
+                problems.extend(crate::emitter::check_emitter(&what, emitter));
             }
             if field == "entities"
                 && let Some(water) = item
@@ -438,6 +455,7 @@ pub fn register_world_kinds_with(
     kinds.register(place_kind(Arc::clone(&source)));
     kinds.register(crate::music::music_track_kind());
     kinds.register(crate::music::ambience_bed_kind());
+    kinds.register(crate::sound_event::sound_event_kind());
     let assets = Arc::clone(&source);
     kinds.register_check_kinds(Arc::new(move |entries| {
         crate::animation::check_skeletons(entries, assets.as_ref())
@@ -448,6 +466,10 @@ pub fn register_world_kinds_with(
     kinds.register_component_logic(
         crate::trigger::TRIGGER_COMPONENT,
         crate::trigger::trigger_logic(),
+    );
+    kinds.register_component_logic(
+        crate::emitter::SOUND_EMITTER_COMPONENT,
+        crate::emitter::emitter_logic(),
     );
     kinds.register_check_across(
         PLACE_KIND,

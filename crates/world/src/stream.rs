@@ -32,6 +32,7 @@ pub fn register_components(world: &mut World) {
     crate::equipment::register_equipment(world);
     crate::npc::register_npc_components(world);
     crate::physics::register_physics_components(world);
+    crate::emitter::register_emitter_components(world);
     crate::animation::register_animation_components(world);
     crate::combat::register_combat_components(world);
     crate::timeskip::register_time_skip_event(world);
@@ -64,7 +65,8 @@ type EntryResults = Rc<RefCell<HashMap<String, (u64, Result<ReadPlace, String>)>
 /// A place entry as a job reads it: its entities and its scenery.
 type ReadPlace = (Vec<Placed>, Arc<[SceneryItem]>);
 
-/// One scenery item of a place entry: a mesh at a transform (ENG-WORLD, Place content kind).
+/// One scenery item of a place entry: a mesh or a sound emitter at a transform (ENG-WORLD,
+/// Place content kind).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SceneryItem {
     pub(crate) transform: Transform,
@@ -72,6 +74,8 @@ pub(crate) struct SceneryItem {
     pub(crate) asset: Option<AssetRef>,
     /// Its own maximum draw distance in meters.
     pub(crate) draw_distance: Option<f32>,
+    /// The sound emitter it is (ENG-AUD, Ambience).
+    pub(crate) sound: Option<crate::emitter::Emitter>,
 }
 
 /// The scenery items of a place entry, in their order. Items whose transform or asset is
@@ -90,6 +94,9 @@ pub(crate) fn scenery_items(entry: &Checked) -> Arc<[SceneryItem]> {
                     None => None,
                 },
                 draw_distance: item.get("draw_distance").map(number),
+                sound: item
+                    .get("sound")
+                    .and_then(crate::emitter::Emitter::of_content),
             })
         })
         .collect()

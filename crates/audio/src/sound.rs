@@ -113,6 +113,12 @@ impl From<Sound> for SoundSource {
 }
 
 impl SoundSource {
+    /// The placeholder of a sound that failed: silence of zero length (ENG-ASSET, Failure
+    /// handling).
+    pub fn silence() -> Self {
+        Self::Resident(Arc::new(SoundData::empty()))
+    }
+
     /// A loaded sound asset: its PCM if it is resident, else the asset to stream.
     pub fn from_asset(id: AssetId, asset: Arc<SoundAsset>) -> Self {
         match asset.resident() {

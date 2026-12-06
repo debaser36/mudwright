@@ -15,6 +15,7 @@ pub mod define;
 pub mod dialogue;
 pub mod door;
 pub mod effects;
+pub mod emitter;
 pub mod entity_logic;
 pub mod equipment;
 pub mod extract;
@@ -39,6 +40,7 @@ pub mod routine;
 pub mod savefile;
 pub mod sim;
 pub mod slots;
+pub mod sound_event;
 pub mod state;
 pub mod stream;
 pub mod terrain;
@@ -96,6 +98,9 @@ pub use effects::{
     EffectTypes, REFRESH_EFFECT, RefreshRequested, SavedEffect, condition_holds,
     register_world_effects,
 };
+pub use emitter::{
+    Emitter, EmitterMode, Emitters, SOUND_EMITTER_COMPONENT, SoundEmitter, emitter_logic,
+};
 pub use entity_logic::{register_entity_logic, with_streaming};
 pub use equipment::{EquipChanged, Equipped, register_equipment};
 pub use extract::{
@@ -145,6 +150,7 @@ pub use sim::{
     StraightRoutes, derive, derive_on_plan,
 };
 pub use slots::{DEFAULT_AUTOSAVES, Playthrough, SaveEntry, SaveStore, Slot, new_playthrough};
+pub use sound_event::{SOUND_EVENT_KIND, define_sound_events, sound_event, sound_event_kind};
 pub use state::{
     COMPONENT_DECODES, Captured, EntityRecord, Held, RawRecord, SectionKey, WorldState, capture,
     capture_shared, decode_body, decode_body_with, encode_body, install, match_to_build, schema_of,

@@ -196,7 +196,8 @@ pub struct KindRegistry {
 /// names they bind (ADR-0013), such as a trigger's entering entity.
 #[derive(Debug, Clone, Default)]
 pub struct ComponentLogic {
-    /// The fields that hold logic, typed [`FieldType::Condition`] or [`FieldType::Effects`].
+    /// The fields that hold logic, typed [`FieldType::Condition`] or [`FieldType::Effects`], and
+    /// entry references, typed [`FieldType::EntryRef`], which are checked like the entry's own.
     pub fields: Schema,
     /// The names its logic binds, besides those the entry's kind binds.
     pub names: Vec<(String, crate::logic::Type)>,

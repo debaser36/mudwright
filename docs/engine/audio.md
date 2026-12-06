@@ -91,6 +91,8 @@ A sound event has these fields:
 | `limit` | Optional: at most this many instances at once, and whether a new play replaces the oldest or is dropped. |
 | `loop` | Whether it loops until stopped. A sound emitter's mode overrides it (see Ambience). |
 
+In a TOML entry, `sounds` is a list of tables, each with `sound`, an asset path, and an optional `weight`, 1 by default. `volume` and `pitch` are linear and 1 by default; the random ranges are `volume_spread` and `pitch_spread`, and each play draws evenly from that far below the base to that far above it. `bus` names a bus in lowercase, `effects` by default. `spatial` is a table of `min` and `max` in meters; without it, the event isn't positional. `limit` is a table of `count` and `mode`, which is `replace_oldest`, the default, or `drop`. `loop` is false by default.
+
 **Pick rule**: each play picks one sound at random, by the weights of the sounds other than the one played last, and from all of them on the first play or when there is only one. So an event of two sounds alternates whatever their weights, and weights matter from three sounds on. Sounds that failed to load are left out while another is available.
 
 The cooker checks every sound event reference in content: in clip sets, effects, surface sounds, and sound emitters. Code names sound events by ID at run time, so an unknown ID there plays nothing and logs one error per ID.
@@ -191,9 +193,11 @@ A sound emitter, and the emitter component below, has these fields:
 | Mode | `loop`, which plays the sound event looped, or `interval`, which plays it as one-shots. The mode overrides the sound event's `loop` field. |
 | Interval | For `interval`: the minimum and maximum seconds between one-shots, picked at random each time. |
 
-A looping emitter that comes into range starts at a random point in its sound, so neighboring emitters of one sound event don't play in step. An interval emitter waits a random interval first.
+In a place entry, a sound emitter is a scenery item with a `sound` table of `event`, `mode`, `loop` by default, and `interval = [min, max]`. The emitter component is registered as `sound_emitter`, with the same fields.
 
-An ambient sound that must change at run time, such as a fountain a quest turns off, is an entity with an **emitter component**. Despawning the entity or removing the component stops the sound; changing a field restarts it with the new fields.
+A looping emitter that comes into range starts at a random point in its sound, so neighboring emitters of one sound event don't play in step, and stops when the listener leaves the range. An interval emitter waits a random interval first, and each interval runs from the end of one one-shot to the start of the next; waits don't run while world sounds are held (see Application states). An emitter whose sound event isn't positional has no maximum distance, so it plays while its area is loaded.
+
+An ambient sound that must change at run time, such as a fountain a quest turns off, is an entity with an **emitter component**. It plays like a sound emitter, at its entity's position, which its voice follows. Despawning the entity or removing the component stops the sound; changing a field restarts it with the new fields.
 
 One bed plays at a time, as with music. Several layers at once, such as wind plus birds, are one bed asset or local emitters. Random intervals and start points use the audio random source, not the simulation's.
 

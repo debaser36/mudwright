@@ -189,6 +189,16 @@ impl Events {
         &self.defined[index].event
     }
 
+    /// The event of this ID, without logging an unknown one.
+    pub(crate) fn lookup(&self, id: &str) -> Option<&SoundEvent> {
+        self.ids.get(id).map(|&i| &self.defined[i].event)
+    }
+
+    /// A number in `[0, 1)` from the audio random source.
+    pub(crate) fn unit(&mut self) -> f64 {
+        self.random.unit()
+    }
+
     /// Picks the sound, volume, and pitch of one play; `None` for an event without sounds.
     pub(crate) fn draw(&mut self, index: usize) -> Option<Draw> {
         let defined = &mut self.defined[index];

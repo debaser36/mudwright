@@ -130,6 +130,18 @@ impl Default for AudioMode {
     }
 }
 
+/// How [`crate::Audio::play_event_with`] plays a sound event, beyond the event's own fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EventPlay {
+    /// Where it plays, if the event is positional; without it, it plays without a position.
+    pub at: Option<Vec3>,
+    /// Overrides the event's `loop` field, as a sound emitter's mode does.
+    pub looping: Option<bool>,
+    /// Starts at a random point of the picked sound instead of its beginning, as a looping
+    /// sound emitter does (ENG-AUD, Ambience).
+    pub random_start: bool,
+}
+
 impl Default for Play {
     fn default() -> Self {
         Self {

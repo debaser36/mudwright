@@ -7,7 +7,9 @@ use mudwright_core::math::Vec3;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::bus::Bus;
-use crate::command::{AudioMode, Command, Placement, Play, Status, VoiceClass, VoiceHandle};
+use crate::command::{
+    AudioMode, Command, EventPlay, Placement, Play, Status, VoiceClass, VoiceHandle,
+};
 use crate::event::{Events, LimitMode, SoundEvent};
 use crate::mixer::{MixConfig, Mixer};
 use crate::reverb::ReverbPreset;
@@ -93,6 +95,19 @@ impl Audio {
     /// event's instance limit replaces its oldest instance or plays nothing, as the event
     /// says. A handle of a play that plays nothing is invalid.
     pub fn play_event(&mut self, id: &str, at: Option<Vec3>) -> VoiceHandle {
+        self.play_event_with(
+            id,
+            EventPlay {
+                at,
+                ..EventPlay::default()
+            },
+        )
+    }
+
+    /// Plays a sound event as [`Self::play_event`] does, with `how`'s loop override and
+    /// start point.
+    pub fn play_event_with(&mut self, id: &str, how: EventPlay) -> VoiceHandle {
+        let at = how.at;
         let Some(index) = self.events.find(id) else {
             return self.voices.invalid();
         };
@@ -117,11 +132,32 @@ impl Audio {
             bus: event.bus,
             volume: draw.volume,
             pitch: draw.pitch,
-            looping: event.looping,
+            looping: how.looping.unwrap_or(event.looping),
             placement,
             priority: event.priority,
         };
-        self.add(draw.sound, play, Some(index))
+        let seconds = draw.sound.seconds();
+        let voice = self.add(draw.sound, play, Some(index));
+        if how.random_start {
+            let start = self.events.unit() * seconds;
+            if let Some(e) = self.voices.get_mut(voice) {
+                e.time = start;
+            }
+        }
+        voice
+    }
+
+    /// The sound event of this entry ID, if one is defined. Unlike a play, an unknown ID logs
+    /// nothing.
+    pub fn event(&self, id: &str) -> Option<&SoundEvent> {
+        self.events.lookup(id)
+    }
+
+    /// A number in `[0, 1)` from the audio random source, which is separate from the
+    /// simulation's, for what the world layer varies at random, such as a sound emitter's
+    /// intervals (ENG-AUD, Naming sounds; Ambience).
+    pub fn random(&mut self) -> f64 {
+        self.events.unit()
     }
 
     /// Stops a voice, fading it out over the ramp time if it is real.

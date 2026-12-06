@@ -65,8 +65,8 @@ type EntryResults = Rc<RefCell<HashMap<String, (u64, Result<ReadPlace, String>)>
 /// A place entry as a job reads it: its entities and its scenery.
 type ReadPlace = (Vec<Placed>, Arc<[SceneryItem]>);
 
-/// One scenery item of a place entry: a mesh or a sound emitter at a transform (ENG-WORLD,
-/// Place content kind).
+/// One scenery item of a place entry: a mesh, a sound emitter, or an interior volume at a
+/// transform (ENG-WORLD, Place content kind).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SceneryItem {
     pub(crate) transform: Transform,
@@ -76,6 +76,8 @@ pub(crate) struct SceneryItem {
     pub(crate) draw_distance: Option<f32>,
     /// The sound emitter it is (ENG-AUD, Ambience).
     pub(crate) sound: Option<crate::emitter::Emitter>,
+    /// The interior volume it is (ENG-REN, Lighting; ENG-AUD, Reverb).
+    pub(crate) volume: Option<crate::volume::Volume>,
 }
 
 /// The scenery items of a place entry, in their order. Items whose transform or asset is
@@ -97,6 +99,9 @@ pub(crate) fn scenery_items(entry: &Checked) -> Arc<[SceneryItem]> {
                 sound: item
                     .get("sound")
                     .and_then(crate::emitter::Emitter::of_content),
+                volume: item
+                    .get("volume")
+                    .and_then(crate::volume::Volume::of_content),
             })
         })
         .collect()

@@ -140,6 +140,20 @@ pub struct EventPlay {
     /// Starts at a random point of the picked sound instead of its beginning, as a looping
     /// sound emitter does (ENG-AUD, Ambience).
     pub random_start: bool,
+    /// The entity it plays from, by the bits of its handle: the world layer leaves its
+    /// colliders out of the voice's occlusion ray (ENG-AUD, Spatial sound).
+    pub owner: Option<u64>,
+}
+
+/// A world sound as the world layer's occlusion rays see it ([`crate::Audio::world_sounds`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldSound {
+    /// The voice.
+    pub voice: VoiceHandle,
+    /// Where it plays.
+    pub at: Vec3,
+    /// The entity it plays from, by the bits of its handle.
+    pub owner: Option<u64>,
 }
 
 impl Default for Play {

@@ -169,6 +169,8 @@ pub(crate) fn check_emitter(what: &str, table: &Value) -> Vec<(usize, String)> {
 struct Running {
     emitter: Emitter,
     at: Vec3,
+    /// The entity it plays from, whose colliders its occlusion ray leaves out.
+    owner: Option<Entity>,
     voice: Option<VoiceHandle>,
     /// For an interval emitter in range and silent: seconds left until its next one-shot.
     wait: Option<f64>,
@@ -177,10 +179,11 @@ struct Running {
 }
 
 impl Running {
-    fn new(emitter: Emitter, at: Vec3) -> Self {
+    fn new(emitter: Emitter, at: Vec3, owner: Option<Entity>) -> Self {
         Self {
             emitter,
             at,
+            owner,
             voice: None,
             wait: None,
             logged: false,
@@ -220,6 +223,7 @@ impl Running {
                     at: Some(self.at),
                     looping: Some(looping),
                     random_start: looping,
+                    owner: self.owner.map(Entity::to_bits),
                 },
             )
         };
@@ -340,7 +344,13 @@ impl Emitters {
             if !self.areas.contains_key(id) {
                 let running = items
                     .iter()
-                    .filter_map(|i| Some(Running::new(i.sound.clone()?, i.transform.translation)))
+                    .filter_map(|i| {
+                        Some(Running::new(
+                            i.sound.clone()?,
+                            i.transform.translation,
+                            None,
+                        ))
+                    })
                     .collect();
                 let items = Arc::clone(items);
                 self.areas
@@ -370,7 +380,7 @@ impl Emitters {
             };
             let entry = self.entities.entry(e).or_insert_with(|| EntityEmitter {
                 component: component.clone(),
-                running: Emitter::of_component(&component).map(|m| Running::new(m, at)),
+                running: Emitter::of_component(&component).map(|m| Running::new(m, at, Some(e))),
                 seen: frame,
             });
             entry.seen = frame;
@@ -380,7 +390,8 @@ impl Emitters {
                     r.stop(audio);
                 }
                 entry.component = component.clone();
-                entry.running = Emitter::of_component(&component).map(|m| Running::new(m, at));
+                entry.running =
+                    Emitter::of_component(&component).map(|m| Running::new(m, at, Some(e)));
             }
             if let Some(r) = entry.running.as_mut() {
                 r.move_to(at, audio);

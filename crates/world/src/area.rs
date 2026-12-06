@@ -125,6 +125,8 @@ pub struct AreaTable {
     /// The region's terrain asset, from its region entry, or `None` for a region without
     /// terrain (ENG-WORLD, Terrain).
     pub terrain: Option<String>,
+    /// The region's default reverb preset, outside every interior volume (ENG-AUD, Reverb).
+    pub reverb: mudwright_audio::ReverbPreset,
     /// The region's route graph, in memory with the table while the region is active
     /// (ENG-PHYS, Route graph); `None` for a table cooked with straight routes.
     pub route_graph: Option<std::sync::Arc<mudwright_physics::RouteGraph>>,
@@ -393,6 +395,11 @@ fn area_tables_plain<'a>(
                     .and_then(|e| e.fields.get("terrain"))
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                reverb: region_entry(&all, region)
+                    .and_then(|e| e.fields.get("reverb"))
+                    .and_then(Value::as_str)
+                    .and_then(mudwright_audio::ReverbPreset::from_name)
+                    .unwrap_or_default(),
             });
         for (name, item) in entity_items(c) {
             let carrier = crate::ids::placed_id(&e.id, name);

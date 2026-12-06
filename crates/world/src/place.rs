@@ -82,6 +82,7 @@ fn place_schema() -> Schema {
         Field::optional("asset", FieldType::AssetPath),
         Field::optional("draw_distance", FieldType::Float),
         Field::optional("sound", FieldType::Table(crate::emitter::emitter_schema())),
+        Field::optional("volume", FieldType::Table(crate::volume::volume_schema())),
     ]);
     let mut entity = transform_fields();
     entity.extend([
@@ -120,7 +121,7 @@ fn number(v: &Value) -> Option<f32> {
     }
 }
 
-fn vec3(v: &Value) -> Option<Vec3> {
+pub(crate) fn vec3(v: &Value) -> Option<Vec3> {
     let ValueKind::Array(items) = &v.kind else {
         return None;
     };
@@ -255,14 +256,21 @@ fn check_place(entry: &Entry, source: &dyn BoundsSource) -> Vec<(usize, String)>
             {
                 problems.extend(crate::trigger::check_trigger(&what, trigger));
             }
+            let kinds: Vec<&Value> = ["asset", "sound", "volume"]
+                .iter()
+                .filter_map(|k| item.get(k))
+                .collect();
+            if let [_, second, ..] = kinds.as_slice() {
+                problems.push((
+                    second.span.start,
+                    format!("{what} is a scenery item of more than one kind; it is one of an `asset`, a `sound`, or a `volume`"),
+                ));
+            }
             if let Some(sound) = item.get("sound") {
-                if item.get("asset").is_some() {
-                    problems.push((
-                        sound.span.start,
-                        format!("{what} has both an `asset` and a `sound`; a scenery item is one or the other"),
-                    ));
-                }
                 problems.extend(crate::emitter::check_emitter(&what, sound));
+            }
+            if let Some(volume) = item.get("volume") {
+                problems.extend(crate::volume::check_volume(&what, volume));
             }
             if field == "entities"
                 && let Some(emitter) = item
@@ -343,22 +351,29 @@ pub fn region_kind() -> ContentKind {
         schema: Schema::new(vec![
             Field::optional("terrain", FieldType::AssetPath),
             Field::optional("view_distance", FieldType::Float),
+            Field::optional("reverb", FieldType::Text),
         ]),
         cook_version: 1,
         check: Some(Arc::new(|entry| {
-            let Some(v) = entry.fields.get("view_distance") else {
-                return Vec::new();
-            };
-            match number(v) {
-                Some(d) if d > 0.0 && d <= BOUND => Vec::new(),
-                _ => vec![(
+            let mut out = Vec::new();
+            if let Some(v) = entry.fields.get("view_distance")
+                && !number(v).is_some_and(|d| d > 0.0 && d <= BOUND)
+            {
+                out.push((
                     v.span.start,
                     format!(
                         "the region `{}` has a view distance that isn't above 0 m and at most {BOUND} m",
                         entry.id
                     ),
-                )],
+                ));
             }
+            if let Some(v) = entry.fields.get("reverb") {
+                out.extend(crate::volume::check_preset(
+                    &format!("the region `{}`", entry.id),
+                    v,
+                ));
+            }
+            out
         })),
     }
 }

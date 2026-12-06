@@ -837,7 +837,7 @@ impl Models {
     }
 
     /// An area's scenery block: each item's made mesh at its transform, in spatial clusters,
-    /// and the lights the meshes define (ENG-REN-050).
+    /// the lights the meshes define (ENG-REN-050), and the interior volumes.
     fn block(&self, assets: &Assets, area: &str, items: &[SceneryItem]) -> SceneryBlock {
         let name: Arc<str> = Arc::from(area);
         let mut data: HashMap<AssetId, Option<Arc<MeshData>>> = HashMap::new();
@@ -880,9 +880,14 @@ impl Models {
                     .collect()
             })
             .collect();
+        let volumes = (0u32..)
+            .zip(items)
+            .filter_map(|(i, item)| Some(item.volume.as_ref()?.interior(&item.transform, &name, i)))
+            .collect();
         SceneryBlock {
             clusters,
             lights,
+            volumes,
             ..SceneryBlock::default()
         }
     }

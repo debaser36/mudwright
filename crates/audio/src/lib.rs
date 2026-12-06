@@ -33,7 +33,9 @@ pub use asset::{
     SoundAsset, SoundForm, StreamPart, sound_kind,
 };
 pub use bus::{Bus, Ducking};
-pub use command::{AudioMode, EventPlay, Placement, Play, VoiceClass, VoiceHandle, VoiceTag};
+pub use command::{
+    AudioMode, EventPlay, Placement, Play, VoiceClass, VoiceHandle, VoiceTag, WorldSound,
+};
 pub use event::{EventSound, Limit, LimitMode, SoundEvent, Vary};
 pub use front::{Audio, COMMAND_CAPACITY, STATUS_CAPACITY};
 pub use layout::{CENTER, ChannelLayout, FRONT_LEFT, FRONT_RIGHT, LFE, MAX_CHANNELS};

@@ -54,6 +54,9 @@ pub(crate) struct Entry {
     pub(crate) occlusion: f32,
     /// Whether geometry lies between it and the listener, as the world layer last said.
     pub(crate) occluded: bool,
+    /// The entity it plays from, by the bits of its handle, which its occlusion ray leaves
+    /// out.
+    pub(crate) owner: Option<u64>,
     /// A waiting voice-over voice that a real voice-over voice is stopping for.
     claimed: bool,
 }
@@ -162,6 +165,7 @@ impl Voices {
             event,
             occlusion: 0.0,
             occluded: false,
+            owner: None,
             claimed: false,
         });
         self.next_order += 1;

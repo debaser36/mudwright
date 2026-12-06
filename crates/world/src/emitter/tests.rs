@@ -407,7 +407,7 @@ fn a_sound_emitter_needs_an_event_a_known_mode_and_an_interval_for_one_shots() {
         ),
         (
             place("asset = \"tex/shared\", sound = { event = \"bird\" }"),
-            "both an `asset` and a `sound`",
+            "a scenery item of more than one kind",
         ),
         (entity("mode = \"loop\""), "names no `event`"),
         (

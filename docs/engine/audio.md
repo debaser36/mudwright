@@ -123,7 +123,7 @@ Positional sounds have three effects, all computed per voice from the listener a
 
 Occlusion uses physics ray queries (ENG-PHYS, Collision layers and queries), issued by the world layer and passed to the audio crate as a per-voice occlusion value, so the audio crate stays free of physics. The ray tests only the World layer: terrain, scenery, and static and kinematic entities such as doors. Characters, loose objects, and water don't occlude, and the emitter's own entity is excluded from the ray. A ray is blocked or clear, and the voice's occlusion value moves toward 1 or 0 over 0.2 s, so it doesn't click when a ray flips. Fully occluded means 9 dB quieter and a low-pass at 1 kHz.
 
-The listener follows the active camera's position and orientation. Occlusion is one ray per real positional voice, re-tested at 10 Hz, spread across frames. The 9 dB and 1 kHz are game settings. Several walls occlude no more than one; thickness isn't measured.
+The listener follows the active camera's position and orientation. Occlusion is one ray per real positional voice, re-tested at 10 Hz, spread across frames. A new voice's first ray is cast before it plays, and the voice starts at that ray's result instead of moving to it; a voice that turns real again after being virtual gets its ray at once. The 9 dB and 1 kHz are game settings. Several walls occlude no more than one; thickness isn't measured.
 
 #### Reverb
 
@@ -138,7 +138,7 @@ Presets are a fixed set built into the engine, chosen by name, with a wet level 
 | `hall` | 1.8 s | −8 dB |
 | `cave` | 3.5 s | −6 dB |
 
-A region entry without a default reverb uses `none`. The innermost volume containing the listener wins where volumes overlap, matching the rule for lighting (ENG-REN, Lighting). Reverb follows the listener only: a sound inside a hall heard from the street outside gets the street's reverb, muffled by occlusion.
+In a place entry, an interior volume's `volume` table (ENG-WORLD, Place content kind) names its preset in `reverb` and scales its wet level by `reverb_wet`, a linear factor of at least 0, 1 by default. A region entry names its default in `reverb`; without one, it uses `none`. The innermost volume containing the listener that names a preset wins where volumes overlap, matching the rule for lighting (ENG-REN, Lighting); a volume without a preset leaves reverb to the volumes it lies in, or to the region's default. Reverb follows the listener only: a sound inside a hall heard from the street outside gets the street's reverb, muffled by occlusion.
 
 ### Mixer and buses
 

@@ -24,6 +24,7 @@ pub mod ids;
 pub mod inventory;
 pub mod item_use;
 pub mod items;
+pub mod listening;
 pub mod models;
 pub mod music;
 pub mod nav_link;
@@ -50,6 +51,7 @@ pub mod timeskip;
 pub mod tracked;
 pub mod trigger;
 pub mod ui_commands;
+mod volume;
 pub mod water;
 pub use door::{
     AnimatedDoors, DOOR_CLOSED_POSE, DOOR_COMPONENT, DOORWAY_MARGIN, Door, DoorClosedPose,
@@ -65,6 +67,7 @@ pub use trigger::{
     TRIGGER_COMPONENT, TRIGGER_DISABLED, Trigger, TriggerDisabled, register_trigger_logic,
     trigger_logic,
 };
+pub use volume::Reverb;
 pub use water::{WATER_COMPONENT, Water};
 pub mod writer;
 
@@ -114,6 +117,7 @@ pub use item_use::{ItemUsed, use_item};
 pub use items::{
     Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
 };
+pub use listening::{Listening, OCCLUSION_PERIOD, blocked, reverb_at};
 pub use models::{MODEL_PRIORITY, ModelAsset, Models, USER_CHECKS};
 pub use mudwright_physics::{MovementIntent, MovementMode};
 pub use nav_link::{

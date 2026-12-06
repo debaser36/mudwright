@@ -8,7 +8,7 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::bus::Bus;
 use crate::command::{
-    AudioMode, Command, EventPlay, Placement, Play, Status, VoiceClass, VoiceHandle,
+    AudioMode, Command, EventPlay, Placement, Play, Status, VoiceClass, VoiceHandle, WorldSound,
 };
 use crate::event::{Events, LimitMode, SoundEvent};
 use crate::mixer::{MixConfig, Mixer};
@@ -138,9 +138,10 @@ impl Audio {
         };
         let seconds = draw.sound.seconds();
         let voice = self.add(draw.sound, play, Some(index));
-        if how.random_start {
-            let start = self.events.unit() * seconds;
-            if let Some(e) = self.voices.get_mut(voice) {
+        let start = how.random_start.then(|| self.events.unit() * seconds);
+        if let Some(e) = self.voices.get_mut(voice) {
+            e.owner = how.owner;
+            if let Some(start) = start {
                 e.time = start;
             }
         }
@@ -204,15 +205,45 @@ impl Audio {
     }
 
     /// Says whether geometry lies between a voice and the listener, as a ray from the world
-    /// layer found: its occlusion value moves toward 1 or 0 over 0.2 s. Only world sounds
-    /// are occluded: positional voices other than conversation lines (ENG-AUD, Spatial sound).
+    /// layer found: its occlusion value moves toward 1 or 0 over 0.2 s, or, for a voice that
+    /// hasn't started yet, starts there. Only world sounds are occluded: positional voices
+    /// other than conversation lines (ENG-AUD, Spatial sound).
     pub fn set_occluded(&mut self, voice: VoiceHandle, occluded: bool) {
-        if let Some(e) = self.voices.get_mut(voice)
-            && e.occluded != occluded
-        {
+        let Some(e) = self.voices.get_mut(voice) else {
+            return;
+        };
+        if e.state == State::Waiting {
+            e.occlusion = if occluded { 1.0 } else { 0.0 };
+        }
+        if e.occluded != occluded {
             e.occluded = occluded;
             self.control(Command::Occlude(voice, occluded));
         }
+    }
+
+    /// The world sounds the world layer casts occlusion rays for: positional voices other
+    /// than conversation lines that are real or about to start, and not stopping.
+    pub fn world_sounds(&self) -> impl Iterator<Item = WorldSound> + '_ {
+        self.voices.live().into_iter().filter_map(|voice| {
+            let e = self.voices.get(voice)?;
+            let Placement::At(at, _) = e.play.placement else {
+                return None;
+            };
+            (e.play.is_world_sound()
+                && matches!(e.state, State::Real | State::Waiting)
+                && !e.stopping)
+                .then_some(WorldSound {
+                    voice,
+                    at,
+                    owner: e.owner,
+                })
+        })
+    }
+
+    /// A voice's occlusion value, from 0, clear, to 1, fully occluded, as the main thread
+    /// last knew it.
+    pub fn occlusion(&self, voice: VoiceHandle) -> Option<f32> {
+        self.voices.get(voice).map(|e| e.occlusion)
     }
 
     /// Sets the listener's reverb preset, its wet level scaled by `wet_scale`; the old

@@ -7,8 +7,8 @@ use mudwright_core::math::{Quat, Vec3, Vec4};
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, add_transform_propagation};
 use mudwright_render::{
-    GraphicsSettings, MaterialAsset, MeshInstance, Preset, TextureFormat, TextureLevel,
-    TextureUploads, base_level, level_count, level_side,
+    GraphicsSettings, InteriorVolume, MaterialAsset, MeshInstance, Preset, TextureFormat,
+    TextureLevel, TextureUploads, base_level, level_count, level_side,
 };
 
 use super::*;
@@ -1425,4 +1425,34 @@ fn a_terrain_whose_color_map_fails_shows_the_checkerboard_for_it_and_play_goes_o
     assert!(errors[0].contains(map), "{}", errors[0]);
     // The game keeps running.
     k.frame();
+}
+
+#[test]
+fn an_interior_volume_scenery_item_takes_effect_while_its_area_is_loaded() {
+    let volume = "{ position = [3, 2, 0], rotation = [0, 90, 0], scale = 2, volume = { size = [4, 3, 5], ambient_color = [0.5, 0.4, 0.3], ambient_intensity = 30, exposure_bias = -1.5, directional_off = true, reverb = \"cave\" } }";
+    let scenery = [rock_at(0.0, 0.0, "granite"), volume.to_owned()];
+    let mut k = Kit::new(&quarry(&scenery, ""), rock("granite"));
+    k.f.update(0.0);
+    k.settle();
+    assert_eq!(k.f.stage("quarry"), Some(AreaStage::Loaded));
+    let volumes: Vec<InteriorVolume> = k.f.world.resource::<Scene>().volumes().cloned().collect();
+    assert_eq!(volumes.len(), 1);
+    let v = &volumes[0];
+    assert_eq!(v.position, Vec3::new(3.0, 2.0, 0.0));
+    assert!(
+        v.rotation
+            .angle_between(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+            < 1e-3
+    );
+    assert_eq!(v.size, Vec3::new(8.0, 6.0, 10.0));
+    assert_eq!(v.ambient_color, Vec3::new(0.5, 0.4, 0.3));
+    assert_eq!(
+        (v.ambient_intensity, v.exposure_bias, v.directional_off),
+        (30.0, -1.5, true)
+    );
+    assert_eq!((&*v.entry, v.index), ("quarry", 1));
+    // Unloaded, it is gone.
+    k.f.update(1000.0);
+    k.settle();
+    assert_eq!(k.f.world.resource::<Scene>().volumes().count(), 0);
 }

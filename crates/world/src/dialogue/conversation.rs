@@ -13,7 +13,7 @@ use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Transform, World};
 
 use super::DIALOGUE_KIND;
-use super::voice::{LineVoice, Wanter, line_start, send, want};
+use super::voice::{Cue, LineVoice, Wanter, line_start, send, want};
 use crate::effects::{Effect, LogicFns, SharedLogic, WorldEnv, content_effects_bound};
 use crate::npc::{Inert, disengage, engage};
 use crate::stream::{Resolved, Streaming};
@@ -348,6 +348,9 @@ pub struct ConversationUi {
     line: Option<LineTime>,
     /// How long the runtime has waited at a line whose clip is loading.
     waited: Option<std::time::Duration>,
+    /// Whether the shown line is frozen, and its clip paused, since the last frame whose time
+    /// counts for it.
+    frozen: bool,
     /// What the screen shows.
     pub shown: Shown,
     /// What each shown choice or menu topic leads to, by index.
@@ -370,9 +373,13 @@ pub fn skip_line(world: &World) {
 
 /// Real time that counts for the shown line, measured by the platform's monotonic clock:
 /// the caller passes it in frames that run ticks, and in other frames outside Hold while
-/// the dialogue screen is the top screen.
+/// the dialogue screen is the top screen. A line that [`freeze_line`] froze runs again, and
+/// its clip resumes.
 pub fn pass_line_time(world: &World, dt: std::time::Duration) {
     if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        if std::mem::take(&mut ui.frozen) {
+            cue_clip(world, &ui, Cue::Resume);
+        }
         if let Some(line) = ui.line.as_mut() {
             line.elapsed += dt;
         }
@@ -381,6 +388,41 @@ pub fn pass_line_time(world: &World, dt: std::time::Duration) {
         }
     }
     super::bark::pass_bark_time(world, dt);
+}
+
+/// A frame whose time doesn't count for the shown line, in place of [`pass_line_time`]: one
+/// in Hold, or in another state without ticks while a screen is over the dialogue screen,
+/// such as a pause menu. The line freezes, and its clip pauses until time passes again, so
+/// the two stay in sync (ENG-DLG, Running a conversation).
+pub fn freeze_line(world: &World) {
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>()
+        && !ui.frozen
+    {
+        ui.frozen = true;
+        cue_clip(world, &ui, Cue::Pause);
+    }
+}
+
+/// Sends a cue for the shown line's clip, if it has one that is still playing.
+fn cue_clip(world: &World, ui: &ConversationUi, cue: Cue) {
+    let playing = ui
+        .line
+        .is_some_and(|t| t.clip.is_some_and(|clip| t.elapsed < clip));
+    let tag = world
+        .try_resource::<Conversation>()
+        .filter(|c| c.active && !c.tag.is_empty())
+        .map(|c| c.tag.clone());
+    if playing && let Some(tag) = tag {
+        send(
+            world,
+            LineVoice {
+                tag,
+                cue,
+                by: None,
+                bark: false,
+            },
+        );
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -645,7 +687,7 @@ pub fn end_conversation(world: &World, apply: &mut dyn FnMut(Change)) {
                 world,
                 LineVoice {
                     tag,
-                    play: false,
+                    cue: Cue::Stop,
                     by: None,
                     bark: false,
                 },
@@ -849,7 +891,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     if !c.active {
         return Vec::new();
     }
-    let (pick, advance, skip, end, picks, line, waited) =
+    let (pick, advance, skip, end, picks, line, waited, frozen) =
         match world.try_resource_mut::<ConversationUi>() {
             Some(mut ui) => (
                 ui.pick.take(),
@@ -859,6 +901,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                 ui.picks.clone(),
                 ui.line,
                 ui.waited,
+                ui.frozen,
             ),
             None => return Vec::new(),
         };
@@ -1014,15 +1057,23 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     Vec::new(),
                 ));
                 if let (Some(tag), Some(_)) = (&element.tag, clip) {
-                    send(
-                        world,
-                        LineVoice {
-                            tag: tag.clone(),
-                            play: true,
-                            by,
-                            bark: false,
-                        },
-                    );
+                    // A line that starts frozen starts its clip paused.
+                    let cues = if frozen {
+                        &[Cue::Play, Cue::Pause][..]
+                    } else {
+                        &[Cue::Play]
+                    };
+                    for &cue in cues {
+                        send(
+                            world,
+                            LineVoice {
+                                tag: tag.clone(),
+                                cue,
+                                by,
+                                bark: false,
+                            },
+                        );
+                    }
                 }
                 wants = Some(element.tag.iter().cloned().chain(next).collect());
                 new_line = Some(LineTime {
@@ -1053,7 +1104,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                             world,
                             LineVoice {
                                 tag: tag.clone(),
-                                play: false,
+                                cue: Cue::Stop,
                                 by: None,
                                 bark: false,
                             },

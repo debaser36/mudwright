@@ -1,17 +1,24 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use mudwright_assets::{KindRegistry, PackageStack, step2};
-use mudwright_audio::{Listener, MixConfig, Mixer, sound_kind};
+use mudwright_audio::{AudioMode, Listener, MixConfig, Mixer, SoundData, sound_kind};
 use mudwright_content::RunValue;
 use mudwright_core::WorkerPool;
+use mudwright_core::math::Quat;
+use mudwright_physics::{BodyDesc, BodyKind, Layer, Layers, Owner, PhysicsWorld, Pose, Shape};
 
 use super::*;
+use crate::access::lend;
 use crate::dialogue::{
-    DialogueSettings, LineAdvance, Shown, advance_line, pass_line_time, pick_choice, shown,
-    skip_line,
+    DialogueSettings, LineAdvance, Shown, advance_line, barks, freeze_line, pass_line_time,
+    pick_choice, shown, skip_line, step_conversation_ui,
 };
 use crate::ids::placed_id;
+use crate::listening::{Listening, blocked};
 use crate::npc::tests::Sim;
+use crate::physics::Physics;
 use crate::testkit::{Dir, logs, place};
 
 const RATE: u32 = 48_000;
@@ -47,6 +54,11 @@ id = "smith"
 name = "Smith"
 body = "bodies/smith"
 
+[[character]]
+id = "guard"
+name = "Guard"
+body = "bodies/guard"
+
 [[vars]]
 id = "world"
 vars = { asked = false }
@@ -69,11 +81,22 @@ struct Kit {
     vo: VoiceOver,
     /// Whether an output device mixes; without one, nothing does.
     device: bool,
+    /// The camera, which [`Self::listening`] moves the listener to each frame.
+    listener: Listener,
+    /// The listener's step-6 work, if the test runs it.
+    listening: Option<Listening>,
+    /// How many frames each NPC's bark subtitle has shown, by persistent ID.
+    bark_frames: BTreeMap<u64, usize>,
 }
 
 impl Kit {
     /// `clips` are source files by line tag.
     fn new(dialogue: &str, clips: &[(&str, Vec<u8>)]) -> Self {
+        Self::with_people(dialogue, clips, "")
+    }
+
+    /// As [`Self::new`], with more placed entities after the smith, each starting with `, `.
+    fn with_people(dialogue: &str, clips: &[(&str, Vec<u8>)], more: &str) -> Self {
         let src = Dir::new();
         for (tag, bytes) in clips {
             let path = src.0.join(format!("voice/en/game/{tag}.wav"));
@@ -94,7 +117,7 @@ impl Kit {
             "home",
             0.0,
             "",
-            "{ id = \"s\", position = [1, 0, 0], defines = \"smith\" }",
+            &format!("{{ id = \"s\", position = [1, 0, 0], defines = \"smith\" }}{more}"),
             "tex/other",
         );
         let mut s = Sim::new(&format!("{SMITH}{people}\n#!dlg\n{dialogue}"));
@@ -117,6 +140,9 @@ impl Kit {
             mixer,
             vo,
             device: true,
+            listener: Listener::default(),
+            listening: None,
+            bark_frames: BTreeMap::new(),
         }
     }
 
@@ -139,9 +165,32 @@ impl Kit {
     /// output, left and right summed.
     fn frame(&mut self, dt: f64) -> Vec<f32> {
         self.settle();
-        let d = Duration::from_secs_f64(dt);
-        pass_line_time(&self.s.f.world, d);
+        pass_line_time(&self.s.f.world, Duration::from_secs_f64(dt));
         self.s.tick();
+        self.step6(dt)
+    }
+
+    /// One frame of `dt` in Paused with a pause menu over the dialogue screen, or in Hold:
+    /// no tick runs and the line's time doesn't count; the runtime steps at the end of the UI
+    /// update, then step 6 runs as in [`Self::frame`].
+    fn frozen_frame(&mut self, dt: f64) -> Vec<f32> {
+        self.settle();
+        freeze_line(&self.s.f.world);
+        lend(
+            &mut self.s.f.world,
+            &mut self.s.f.streaming,
+            step_conversation_ui,
+        );
+        self.step6(dt)
+    }
+
+    /// Step 6 of a frame of `dt`: voice-over, the listener's work if the test runs it, the
+    /// flush, and the mix; and the bark subtitles shown in the frame are counted.
+    fn step6(&mut self, dt: f64) -> Vec<f32> {
+        for (npc, _, _) in barks(&self.s.f.world) {
+            *self.bark_frames.entry(npc).or_default() += 1;
+        }
+        let d = Duration::from_secs_f64(dt);
         self.vo.update(
             &self.s.f.world,
             &self.s.f.streaming,
@@ -150,6 +199,15 @@ impl Kit {
             &mut self.assets,
             &mut self.audio,
         );
+        if let Some(listening) = self.listening.as_mut() {
+            listening.update(
+                &self.s.f.world,
+                &self.s.f.streaming,
+                self.listener,
+                &mut self.audio,
+                dt,
+            );
+        }
         self.audio.stream(&mut self.assets);
         self.audio.flush(dt);
         if !self.device {
@@ -437,4 +495,327 @@ fn a_clip_read_150_ms_late_starts_with_its_line_and_one_300_ms_late_doesnt_play(
         out.iter().chain(&more).all(|&s| !audible(s)),
         "no clip plays"
     );
+}
+
+/// The level in dB of stereo output summed to mono, from its mean square.
+fn level_db(out: &[f32]) -> f64 {
+    let sum: f64 = out.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    10.0 * (sum / out.len() as f64).log10()
+}
+
+/// Output samples in 0.1 s, 20 cycles of the music's 200 Hz.
+const WINDOW: usize = 4_800;
+
+/// The level in dB of the 200 Hz component of the output's last 0.1 s. A clip's constant
+/// samples add nothing to it, since the window holds whole cycles.
+fn music_db(out: &[f32]) -> f64 {
+    let window = &out[out.len() - WINDOW..];
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, &s) in window.iter().enumerate() {
+        let w = TAU * 200.0 * i as f64 / f64::from(RATE);
+        re += f64::from(s) * w.cos();
+        im += f64::from(s) * w.sin();
+    }
+    20.0 * ((re * re + im * im).sqrt() / WINDOW as f64).log10()
+}
+
+/// Frames of 1/60 s for `seconds`, with their output.
+fn run(kit: &mut Kit, seconds: f64) -> Vec<f32> {
+    let mut out = Vec::new();
+    for _ in 0..(seconds / DT).round() as usize {
+        out.extend(kit.frame(DT));
+    }
+    out
+}
+
+/// Frozen frames of 1/60 s for `seconds`, with their output.
+fn frozen(kit: &mut Kit, seconds: f64) -> Vec<f32> {
+    let mut out = Vec::new();
+    for _ in 0..(seconds / DT).round() as usize {
+        out.extend(kit.frozen_frame(DT));
+    }
+    out
+}
+
+/// Opens or closes a pause menu: the audio crate holds world sounds, which a line's clip
+/// isn't, while the menu is open.
+fn pause_menu(kit: &mut Kit, open: bool) {
+    kit.audio.set_mode(AudioMode {
+        hold_world: open,
+        ..AudioMode::default()
+    });
+}
+
+/// Where the smith speaks from: 1.6 m above its origin, since its body has no skeleton.
+const SMITH_SPEAKS: Vec3 = Vec3::new(1.0, HEAD_HEIGHT, 0.0);
+
+// req: ENG-AUD-029
+#[test]
+fn a_voiced_line_measures_within_0_5_db_with_and_without_a_wall_between_the_camera_and_the_speaker()
+{
+    // A camera 4 m behind the speaker, and a scenery-like wall on the World layer 0.3 m thick
+    // halfway between them.
+    let camera = Listener {
+        position: Vec3::new(-3.0, 1.6, 0.0),
+        rotation: Quat::IDENTITY,
+    };
+    let level = |wall: bool| {
+        let mut kit = Kit::new(VOICED, &[("vvvvv1", wav(4.0, LEVEL))]);
+        let mut physics = Physics::new(PhysicsWorld::new(Layers::new(), DT as f32));
+        if wall {
+            let slab = Shape::Box {
+                half_extents: Vec3::new(0.15, 2.0, 2.0),
+            };
+            let at = Pose::at(Vec3::new(-1.0, 2.0, 0.0));
+            let desc = BodyDesc::new(BodyKind::Static, at, slab, Layer::WORLD, Owner::Entity(0));
+            physics.world.add_body(desc).unwrap();
+        }
+        assert_eq!(
+            blocked(&physics.world, camera.position, SMITH_SPEAKS, None),
+            wall
+        );
+        kit.s.f.world.insert_resource(physics);
+        kit.listener = camera;
+        kit.listening = Some(Listening::new());
+        kit.talk("Speak");
+        kit.until_next(30);
+        assert_eq!(line(&kit), "A voiced line.");
+        let out = run(&mut kit, 1.0);
+        // The clip plays from its speaker.
+        let lines: Vec<&Playing> = kit.vo.playing.iter().filter(|p| !p.bark).collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].at.distance(SMITH_SPEAKS) < 1e-4, "{}", lines[0].at);
+        level_db(&out[out.len() - WINDOW..])
+    };
+    let clear = level(false);
+    let walled = level(true);
+    assert!(clear > -40.0, "the line is heard: {clear} dB");
+    assert!(
+        (clear - walled).abs() <= 0.5,
+        "{clear} dB without the wall, {walled} dB with it"
+    );
+}
+
+// req: ENG-AUD-021
+#[test]
+fn a_pause_menu_2_s_into_a_4_s_voiced_line_freezes_it_and_its_clip_until_it_closes() {
+    let mut kit = Kit::new(VOICED, &[("vvvvv1", wav(4.0, LEVEL))]);
+    kit.talk("Speak");
+    let (_, out) = kit.until_next(30);
+    assert_eq!(line(&kit), "A voiced line.");
+    let mut heard = out.iter().filter(|&&s| audible(s)).count();
+    // 2 s of the line.
+    let out = run(&mut kit, 2.0);
+    assert!(out.iter().all(|&s| audible(s)), "the clip plays");
+    heard += out.len();
+
+    // A pause menu for 10 s: no tick runs, the line holds, and its clip pauses, fading out
+    // within the first frame.
+    pause_menu(&mut kit, true);
+    let first = kit.frozen_frame(DT);
+    heard += first.iter().filter(|&&s| audible(s)).count();
+    assert!(!audible(*first.last().unwrap()));
+    let out = frozen(&mut kit, 10.0 - DT);
+    assert!(out.iter().all(|&s| !audible(s)), "the clip is paused");
+    assert_eq!(line(&kit), "A voiced line.");
+    assert_eq!(kit.vo.playing().len(), 1, "the clip waits, paused");
+    // The clip stopped 2 s in, give or take the frame it started in before its line's time
+    // counts.
+    let at = kit.audio.position(kit.vo.playing()[0]).unwrap();
+    assert!((at - 2.0).abs() <= DT + 0.005, "the clip paused {at} s in");
+
+    // Closing it: the line advances 2 s ± one tick later, and its clip plays its rest.
+    pause_menu(&mut kit, false);
+    let (frames, out) = kit.until_next(400);
+    assert_eq!(line(&kit), "After it.");
+    assert!(
+        (119..=121).contains(&frames),
+        "{frames} frames after closing"
+    );
+    let rest = out.iter().filter(|&&s| audible(s)).count();
+    let rest_s = rest as f64 / f64::from(RATE);
+    assert!(
+        (rest_s - (4.0 - at)).abs() <= 0.005,
+        "{rest_s} s after closing, from {at} s in"
+    );
+    heard += rest;
+    let total = heard as f64 / f64::from(RATE);
+    assert!((total - 4.0).abs() <= 0.01, "{total} s of the clip in all");
+}
+
+/// A voiced line, and a node a bark plays with a voiced line.
+const VOICED_BARK: &str = r#"dialogue v
+topic speak for smith
+  menu "Speak"
+  speaker: A voiced line. #line:vvvvv1
+  speaker: After it. #line:vvvvv2
+node shout
+  speaker: Over here! #line:bark01
+"#;
+
+fn say(kit: &mut Kit, npc: u64) {
+    kit.s.effect(
+        "say",
+        vec![
+            RunValue::Entity(npc),
+            RunValue::SubEntry("dialogue".into(), "v".into(), "shout".into()),
+        ],
+    );
+}
+
+/// A looping 200 Hz music voice at a quarter of full scale.
+fn play_music(kit: &mut Kit) {
+    let samples = (0..RATE)
+        .map(|i| {
+            let s = 0.25 * (TAU * 200.0 * f64::from(i) / f64::from(RATE)).sin();
+            (s * 32_767.0).round() as i16
+        })
+        .collect();
+    let music = Arc::new(SoundData::new(RATE, 1, samples).unwrap());
+    kit.audio.play(
+        music,
+        Play {
+            class: VoiceClass::Music,
+            bus: Bus::Music,
+            looping: true,
+            ..Play::default()
+        },
+    );
+}
+
+// req: ENG-AUD-017
+#[test]
+fn a_voiced_line_ducks_music_by_6_db_until_it_ends_and_not_while_paused_or_from_a_far_bark() {
+    let mut kit = Kit::new(VOICED_BARK, &[("vvvvv1", wav(4.0, LEVEL))]);
+    play_music(&mut kit);
+    let before = music_db(&run(&mut kit, 0.5));
+
+    // During the line, 0.5 s in.
+    kit.talk("Speak");
+    kit.until_next(30);
+    assert_eq!(line(&kit), "A voiced line.");
+    let ducked = music_db(&run(&mut kit, 0.5));
+    let depth = before - ducked;
+    assert!((depth - 6.0).abs() <= 0.5, "ducked by {depth} dB");
+
+    // Paused with its line, the clip doesn't duck.
+    pause_menu(&mut kit, true);
+    let paused = music_db(&frozen(&mut kit, 1.1));
+    assert!(
+        (paused - before).abs() <= 0.5,
+        "{paused} dB paused, {before} dB before"
+    );
+    pause_menu(&mut kit, false);
+    let ducked = music_db(&run(&mut kit, 0.5));
+    assert!(before - ducked > 5.5, "ducked again: {ducked} dB");
+
+    // Within 1.1 s of the line's end, the music is back.
+    kit.until_next(400);
+    assert_eq!(line(&kit), "After it.");
+    let after = music_db(&run(&mut kit, 1.1));
+    assert!(
+        (after - before).abs() <= 0.5,
+        "{after} dB 1.1 s after the line, {before} dB before"
+    );
+
+    // A bark 36 m away, beyond its 30 m maximum distance, keeps its time but doesn't duck.
+    let mut kit = Kit::new(VOICED_BARK, &[("bark01", wav(3.0, LEVEL))]);
+    play_music(&mut kit);
+    kit.audio.set_listener(Listener {
+        position: SMITH_SPEAKS + Vec3::new(0.0, 0.0, 36.0),
+        rotation: Quat::IDENTITY,
+    });
+    let before = music_db(&run(&mut kit, 0.5));
+    say(&mut kit, smith());
+    let mut barked = 0;
+    let mut out = Vec::new();
+    for _ in 0..240 {
+        out.extend(kit.frame(DT));
+        if kit.vo.playing.iter().any(|p| p.bark) {
+            barked += 1;
+            // Each 0.1 s window of the bark: six frames.
+            if barked % 6 == 0 {
+                let db = music_db(&out);
+                assert!((db - before).abs() <= 0.5, "{db} dB during the far bark");
+            }
+        }
+    }
+    assert!(
+        (179..=181).contains(&barked),
+        "the bark played {barked} frames"
+    );
+}
+
+/// The guards' distances from the listener, in meters, which their IDs name.
+const GUARDS: [u32; 6] = [5, 10, 15, 20, 8, 25];
+
+fn guard(metres: u32) -> u64 {
+    placed_id("home", &format!("g{metres}"))
+}
+
+/// The guards whose bark clips have a real voice.
+fn real_barks(kit: &Kit) -> BTreeSet<u64> {
+    kit.vo
+        .playing
+        .iter()
+        .filter(|p| p.bark && kit.audio.is_real(p.voice))
+        .filter_map(|p| p.by)
+        .collect()
+}
+
+fn guards(metres: &[u32]) -> BTreeSet<u64> {
+    metres.iter().map(|&m| guard(m)).collect()
+}
+
+// req: ENG-AUD-050
+#[test]
+fn a_line_cuts_off_the_farthest_of_four_barks_and_cut_off_or_dropped_barks_keep_their_subtitles() {
+    let more: String = GUARDS
+        .iter()
+        .map(|m| format!(", {{ id = \"g{m}\", position = [0, 0, -{m}], defines = \"guard\" }}"))
+        .collect();
+    let mut kit = Kit::with_people(
+        VOICED_BARK,
+        &[("vvvvv1", wav(4.0, LEVEL)), ("bark01", wav(6.0, LEVEL))],
+        &more,
+    );
+    // The listener at the guards' head height, so each bark is as far as its guard.
+    kit.audio.set_listener(Listener {
+        position: Vec3::new(0.0, HEAD_HEIGHT, 0.0),
+        rotation: Quat::IDENTITY,
+    });
+    for m in [5, 10, 15, 20] {
+        say(&mut kit, guard(m));
+    }
+    run(&mut kit, 0.25);
+    assert_eq!(real_barks(&kit), guards(&[5, 10, 15, 20]));
+
+    // The line takes the 20 m bark's slot and plays from the next frame.
+    kit.talk("Speak");
+    kit.until_next(30);
+    assert_eq!(line(&kit), "A voiced line.");
+    kit.frame(DT);
+    let line_voice = kit.vo.playing.iter().find(|p| !p.bark).unwrap().voice;
+    assert!(kit.audio.is_real(line_voice));
+    assert_eq!(real_barks(&kit), guards(&[5, 10, 15]));
+
+    // A bark at 8 m replaces the 15 m one; one at 25 m, farther than all, is dropped.
+    say(&mut kit, guard(8));
+    run(&mut kit, 0.1);
+    assert_eq!(real_barks(&kit), guards(&[5, 8, 10]));
+    say(&mut kit, guard(25));
+    run(&mut kit, 0.1);
+    assert_eq!(real_barks(&kit), guards(&[5, 8, 10]));
+    assert!(kit.audio.is_real(line_voice));
+
+    // Every bark's subtitle shows for its clip's 6 s ± one tick, cut off, dropped, or not.
+    run(&mut kit, 7.0);
+    assert!(barks(&kit.s.f.world).is_empty());
+    for m in GUARDS {
+        let frames = kit.bark_frames.get(&guard(m)).copied().unwrap_or(0);
+        assert!(
+            (359..=361).contains(&frames),
+            "the {m} m bark showed {frames} frames"
+        );
+    }
 }

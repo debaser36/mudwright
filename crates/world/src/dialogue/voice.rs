@@ -12,7 +12,7 @@ use mudwright_ecs::World;
 /// its reading time and the clip doesn't play (ENG-AUD, Voice-over).
 pub const CLIP_WAIT: Duration = Duration::from_millis(200);
 
-/// The most voice starts and stops the resource holds between two audio updates; it drops
+/// The most voice cues the resource holds between two audio updates; it drops
 /// those beyond them.
 const QUEUED_VOICES: usize = 256;
 
@@ -27,14 +27,27 @@ pub enum Clip {
     Missing,
 }
 
-/// A voice clip to start or stop: sent when a line with a clip starts, and when a skip, a
-/// cut-off bark, or the conversation's end stops it early (ENG-DLG, Running a conversation).
+/// What happens to a line's voice clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cue {
+    /// It starts, as its line does.
+    Play,
+    /// It stops early: a skip, a cut-off bark, or the conversation's end.
+    Stop,
+    /// It pauses where it is, as its line freezes.
+    Pause,
+    /// It resumes where it paused, as its line's time passes again.
+    Resume,
+}
+
+/// A voice clip to start, stop, pause, or resume, sent by the dialogue runtime (ENG-DLG,
+/// Running a conversation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineVoice {
     /// The line's tag.
     pub tag: String,
-    /// Whether the clip starts; `false` when it stops.
-    pub play: bool,
+    /// What happens to it.
+    pub cue: Cue,
     /// The speaker, by persistent ID, if it is known.
     pub by: Option<u64>,
     /// Whether it is a bark's clip, which plays as a world sound; else a conversation line's.
@@ -111,7 +124,7 @@ impl VoiceClips {
         self.known.remove(tag);
     }
 
-    /// The clips started and stopped since the last call, oldest first.
+    /// The clips started, stopped, paused, and resumed since the last call, oldest first.
     pub fn take_voices(&mut self) -> Vec<LineVoice> {
         std::mem::take(&mut self.voices)
     }
@@ -144,7 +157,7 @@ pub(super) fn line_start(
     }
 }
 
-/// Sends a clip's start or stop to the audio layer.
+/// Sends a clip's cue to the audio layer.
 pub(super) fn send(world: &World, voice: LineVoice) {
     if let Some(mut clips) = world.try_resource_mut::<VoiceClips>()
         && clips.voices.len() < QUEUED_VOICES

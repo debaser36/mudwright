@@ -3,7 +3,7 @@ use mudwright_core::math::Vec3;
 use mudwright_ecs::Transform;
 
 use super::*;
-use crate::dialogue::voice::{LineVoice, VoiceClips};
+use crate::dialogue::voice::{Cue, LineVoice, VoiceClips};
 use crate::effects::WorldVars;
 use crate::ids::placed_id;
 use crate::npc::tests::Sim;
@@ -913,7 +913,7 @@ fn a_voiced_line_lasts_its_clip_then_waits_or_advances() {
             voices(&s),
             [LineVoice {
                 tag: "vvvvv1".into(),
-                play: true,
+                cue: Cue::Play,
                 by: Some(smith()),
                 bark: false,
             }]
@@ -962,7 +962,7 @@ fn the_skip_command_ends_the_line_at_once_and_stops_its_clip() {
         voices(&s).last(),
         Some(&LineVoice {
             tag: "vvvvv1".into(),
-            play: false,
+            cue: Cue::Stop,
             by: None,
             bark: false,
         })
@@ -982,11 +982,64 @@ fn the_skip_command_ends_the_line_at_once_and_stops_its_clip() {
         voices(&s).last(),
         Some(&LineVoice {
             tag: "vvvvv1".into(),
-            play: false,
+            cue: Cue::Stop,
             by: None,
             bark: false,
         })
     );
+}
+
+/// The cues sent so far, including those not yet read by a tick.
+fn cues(s: &Sim) -> Vec<Cue> {
+    let pending = s.f.world.resource_mut::<VoiceClips>().take_voices();
+    s.f.world.resource_mut::<Voices>().0.extend(pending);
+    voices(s).iter().map(|v| v.cue).collect()
+}
+
+/// A frame whose time doesn't count for the line, as under a pause menu: the runtime steps
+/// at the end of the UI update.
+fn frozen_frame(s: &mut Sim) {
+    freeze_line(&s.f.world);
+    crate::access::lend(
+        &mut s.f.world,
+        &mut s.f.streaming,
+        super::super::step_conversation_ui,
+    );
+}
+
+// req: ENG-AUD-021
+#[test]
+fn a_frozen_line_pauses_its_clip_once_and_time_passing_again_resumes_it() {
+    let mut s = voiced(LineAdvance::Wait);
+    start(&mut s, smith());
+    s.tick();
+    pick(&mut s, "Speak");
+    assert_eq!(line(&s), "Twenty characters ok");
+    // A line without a clip freezes without a cue.
+    frozen_frame(&mut s);
+    assert_eq!(cues(&s), []);
+    // A voiced line that starts frozen starts its clip paused.
+    advance_line(&s.f.world);
+    frozen_frame(&mut s);
+    assert_eq!(line(&s), "A voiced line.");
+    frozen_frame(&mut s);
+    assert_eq!(cues(&s), [Cue::Play, Cue::Pause]);
+    frame(&mut s);
+    // Each freeze pauses it once, and each frame that counts after one resumes it.
+    for _ in 0..3 {
+        frozen_frame(&mut s);
+    }
+    frame(&mut s);
+    frame(&mut s);
+    assert_eq!(
+        cues(&s),
+        [Cue::Play, Cue::Pause, Cue::Resume, Cue::Pause, Cue::Resume]
+    );
+    // Ended while frozen, the clip stops, and nothing resumes.
+    frozen_frame(&mut s);
+    end_conversation_now(&mut s.f.world);
+    frame(&mut s);
+    assert_eq!(cues(&s)[5..], [Cue::Pause, Cue::Stop]);
 }
 
 const BARKS: &str = r#"dialogue bk

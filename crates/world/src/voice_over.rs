@@ -15,7 +15,7 @@ use mudwright_core::math::Vec3;
 use mudwright_ecs::{Entity, Transform, World};
 
 use crate::animation::{Animation, socket_transform};
-use crate::dialogue::{Clip, LineVoice, VoiceClips};
+use crate::dialogue::{Clip, Cue, LineVoice, VoiceClips};
 use crate::stream::{Resolved, Streaming};
 
 /// The root name of the game's content root, under which its clips lie (ENG-LOC, Voice clips
@@ -110,7 +110,8 @@ impl VoiceOver {
     }
 
     /// Requests the clips the runtime wants, at urgent priority, and answers each one's state;
-    /// starts and stops the clips the runtime sent; and moves playing clips to their speakers.
+    /// starts, stops, pauses, and resumes the clips the runtime cued; and moves playing clips
+    /// to their speakers.
     /// `factor` is the frame's interpolation factor, and `dt` its real time.
     pub fn update(
         &mut self,
@@ -167,15 +168,20 @@ impl VoiceOver {
         drop(clips);
         self.follow(world, factor, audio);
         for voice in voices {
-            if voice.play {
+            if voice.cue == Cue::Play {
                 self.start(world, streaming, factor, voice, assets, audio);
-            } else {
-                for p in &self.playing {
-                    if p.tag == voice.tag
-                        && p.bark == voice.bark
-                        && voice.by.is_none_or(|by| p.by == Some(by))
-                    {
-                        audio.stop(p.voice);
+                continue;
+            }
+            for p in &self.playing {
+                if p.tag == voice.tag
+                    && p.bark == voice.bark
+                    && voice.by.is_none_or(|by| p.by == Some(by))
+                {
+                    match voice.cue {
+                        Cue::Stop => audio.stop(p.voice),
+                        Cue::Pause => audio.set_paused(p.voice, true),
+                        Cue::Resume => audio.set_paused(p.voice, false),
+                        Cue::Play => {}
                     }
                 }
             }

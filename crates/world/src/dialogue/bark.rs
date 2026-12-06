@@ -11,7 +11,7 @@ use super::DIALOGUE_KIND;
 use super::conversation::{
     Change, Conversation, Dialogues, Element, Kind, LineTime, after, fns, inside, live, settings,
 };
-use super::voice::{LineVoice, Wanter, line_start, send, want};
+use super::voice::{Cue, LineVoice, Wanter, line_start, send, want};
 use crate::effects::WorldEnv;
 use crate::npc::Inert;
 use crate::stream::{Resolved, Streaming};
@@ -179,7 +179,7 @@ pub(super) fn cut(world: &World, e: Entity, apply: &mut dyn FnMut(Change)) {
             world,
             LineVoice {
                 tag: tag.clone(),
-                play: false,
+                cue: Cue::Stop,
                 by,
                 bark: true,
             },
@@ -267,7 +267,7 @@ pub(super) fn step_barks(world: &World, apply: &mut dyn FnMut(Change)) {
                             world,
                             LineVoice {
                                 tag: tag.clone(),
-                                play: true,
+                                cue: Cue::Play,
                                 by: Some(npc),
                                 bark: true,
                             },

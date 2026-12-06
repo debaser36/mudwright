@@ -3,6 +3,7 @@ use mudwright_core::math::Vec3;
 use mudwright_ecs::Transform;
 
 use super::*;
+use crate::dialogue::voice::{LineVoice, VoiceClips};
 use crate::effects::WorldVars;
 use crate::ids::placed_id;
 use crate::npc::tests::Sim;
@@ -837,9 +838,11 @@ fn voiced(advance: LineAdvance) -> Sim {
         &format!("{CHARACTERS}{}\n#!dlg\n{VOICED}", people()),
         |w, b| {
             w.insert_resource(Voices::default());
-            b.add(mudwright_ecs::Phase::PostTick, "voices", |world, cx| {
-                let got: Vec<LineVoice> =
-                    cx.read_events::<LineVoice>(world).iter().cloned().collect();
+            b.add(mudwright_ecs::Phase::PostTick, "voices", |world, _| {
+                let got = world
+                    .try_resource_mut::<VoiceClips>()
+                    .map(|mut v| v.take_voices())
+                    .unwrap_or_default();
                 world.resource_mut::<Voices>().0.extend(got);
             });
         },
@@ -848,9 +851,10 @@ fn voiced(advance: LineAdvance) -> Sim {
     s.f.settle();
     s.player(Vec3::ZERO);
     s.f.world.resource_mut::<DialogueSettings>().advance = advance;
-    s.f.world.insert_resource(VoiceClips(Box::new(|tag| {
-        (tag == "vvvvv1").then(|| std::time::Duration::from_secs(4))
-    })));
+    s.f.world
+        .insert_resource(VoiceClips::from_lengths(Box::new(|tag| {
+            (tag == "vvvvv1").then(|| std::time::Duration::from_secs(4))
+        })));
     s
 }
 
@@ -909,7 +913,9 @@ fn a_voiced_line_lasts_its_clip_then_waits_or_advances() {
             voices(&s),
             [LineVoice {
                 tag: "vvvvv1".into(),
-                play: true
+                play: true,
+                by: Some(smith()),
+                bark: false,
             }]
         );
         match advance {
@@ -956,7 +962,9 @@ fn the_skip_command_ends_the_line_at_once_and_stops_its_clip() {
         voices(&s).last(),
         Some(&LineVoice {
             tag: "vvvvv1".into(),
-            play: false
+            play: false,
+            by: None,
+            bark: false,
         })
     );
 
@@ -974,7 +982,9 @@ fn the_skip_command_ends_the_line_at_once_and_stops_its_clip() {
         voices(&s).last(),
         Some(&LineVoice {
             tag: "vvvvv1".into(),
-            play: false
+            play: false,
+            by: None,
+            bark: false,
         })
     );
 }

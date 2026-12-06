@@ -221,6 +221,15 @@ impl Audio {
         }
     }
 
+    /// Sets the entity a voice plays from, by the bits of its handle, whose colliders the
+    /// world layer leaves out of the voice's occlusion ray, as [`EventPlay::owner`] does for a
+    /// sound event.
+    pub fn set_owner(&mut self, voice: VoiceHandle, owner: Option<u64>) {
+        if let Some(e) = self.voices.get_mut(voice) {
+            e.owner = owner;
+        }
+    }
+
     /// The world sounds the world layer casts occlusion rays for: positional voices other
     /// than conversation lines that are real or about to start, and not stopping.
     pub fn world_sounds(&self) -> impl Iterator<Item = WorldSound> + '_ {

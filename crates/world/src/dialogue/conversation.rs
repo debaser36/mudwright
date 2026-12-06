@@ -13,6 +13,7 @@ use mudwright_core::serial_struct;
 use mudwright_ecs::{Entity, Transform, World};
 
 use super::DIALOGUE_KIND;
+use super::voice::{LineVoice, Wanter, line_start, send, want};
 use crate::effects::{Effect, LogicFns, SharedLogic, WorldEnv, content_effects_bound};
 use crate::npc::{Inert, disengage, engage};
 use crate::stream::{Resolved, Streaming};
@@ -345,6 +346,8 @@ pub struct ConversationUi {
     /// The shown line's time: how long it has shown, its clip's length if it has one, and
     /// its reading time.
     line: Option<LineTime>,
+    /// How long the runtime has waited at a line whose clip is loading.
+    waited: Option<std::time::Duration>,
     /// What the screen shows.
     pub shown: Shown,
     /// What each shown choice or menu topic leads to, by index.
@@ -358,23 +361,6 @@ pub(super) struct LineTime {
     pub(super) reading: std::time::Duration,
 }
 
-/// The voice clip of a line, for the audio layer: sent when a line with a clip starts, and
-/// when a skip or the conversation's end stops it early (ENG-DLG, Running a conversation).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LineVoice {
-    /// The line's tag.
-    pub tag: String,
-    /// Whether the clip starts; `false` when it stops.
-    pub play: bool,
-}
-
-/// A voice clip's length in the current language, by line tag, if the line has one.
-pub type ClipLength = Box<dyn Fn(&str) -> Option<std::time::Duration>>;
-
-/// The lengths of voice clips in the current language, by line tag: the audio layer's
-/// answer, or none.
-pub struct VoiceClips(pub ClipLength);
-
 /// The UI command that skips the shown line: it ends at once, and its clip stops.
 pub fn skip_line(world: &World) {
     if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
@@ -386,10 +372,13 @@ pub fn skip_line(world: &World) {
 /// the caller passes it in frames that run ticks, and in other frames outside Hold while
 /// the dialogue screen is the top screen.
 pub fn pass_line_time(world: &World, dt: std::time::Duration) {
-    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>()
-        && let Some(line) = ui.line.as_mut()
-    {
-        line.elapsed += dt;
+    if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
+        if let Some(line) = ui.line.as_mut() {
+            line.elapsed += dt;
+        }
+        if let Some(waited) = ui.waited.as_mut() {
+            *waited += dt;
+        }
     }
     super::bark::pass_bark_time(world, dt);
 }
@@ -652,9 +641,18 @@ pub fn end_conversation(world: &World, apply: &mut dyn FnMut(Change)) {
         *ui = ConversationUi::default();
         drop(ui);
         if playing && !tag.is_empty() {
-            world.send_event(LineVoice { tag, play: false });
+            send(
+                world,
+                LineVoice {
+                    tag,
+                    play: false,
+                    by: None,
+                    bark: false,
+                },
+            );
         }
     }
+    want(world, Wanter::Conversation, Vec::new());
     for id in participants {
         if let Some(e) = live(world, id) {
             apply(Box::new(move |world| {
@@ -851,17 +849,19 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     if !c.active {
         return Vec::new();
     }
-    let (pick, advance, skip, end, picks, line) = match world.try_resource_mut::<ConversationUi>() {
-        Some(mut ui) => (
-            ui.pick.take(),
-            std::mem::take(&mut ui.advance),
-            std::mem::take(&mut ui.skip),
-            std::mem::take(&mut ui.end),
-            ui.picks.clone(),
-            ui.line,
-        ),
-        None => return Vec::new(),
-    };
+    let (pick, advance, skip, end, picks, line, waited) =
+        match world.try_resource_mut::<ConversationUi>() {
+            Some(mut ui) => (
+                ui.pick.take(),
+                std::mem::take(&mut ui.advance),
+                std::mem::take(&mut ui.skip),
+                std::mem::take(&mut ui.end),
+                ui.picks.clone(),
+                ui.line,
+                ui.waited,
+            ),
+            None => return Vec::new(),
+        };
     let settings = settings(world);
     // A participant that stopped being live, became inert, or stands beyond the
     // conversation distance plus 1 m ends it.
@@ -898,6 +898,10 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     let mut ended = false;
     let mut new_line: Option<LineTime> = None;
     let mut line_ended = false;
+    let mut new_wait = None;
+    // The clips of lines the runtime may reach from the wait point it stops at, which the
+    // audio layer loads ahead (ENG-AUD, Voice-over).
+    let mut wants: Option<Vec<String>> = None;
     let topic_of = |c: &Conversation| table.topic(&c.entry, &c.topic).cloned();
     for _ in 0..MOST_ELEMENTS {
         // At the topic menu.
@@ -911,6 +915,12 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     .map(|t| Pick::Topic(t.entry.clone(), t.id.clone()))
                     .collect();
                 picks.push(Pick::Leave);
+                wants = Some(
+                    offered
+                        .iter()
+                        .filter_map(|t| line_tag(&t.body, Some(0)))
+                        .collect(),
+                );
                 shown = Some((Shown::Menu(items, leave), picks));
                 c.waiting = true;
                 break;
@@ -983,6 +993,17 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                         .and_then(|t| t.with.iter().find(|(_, l)| l == label).cloned())
                         .and_then(|(s, _)| speaker_id(world, &s)),
                 };
+                let next = line_tag(&body, after(&body, i));
+                c.tag = element.tag.clone().unwrap_or_default();
+                c.fingerprint = fingerprint(&body);
+                // A line whose clip is loading waits for it, then starts with it.
+                let Some(clip) =
+                    line_start(world, element.tag.as_deref(), waited.unwrap_or_default())
+                else {
+                    new_wait = Some(waited.unwrap_or_default());
+                    wants = Some(element.tag.iter().cloned().chain(next).collect());
+                    break;
+                };
                 shown = Some((
                     Shown::Line {
                         label: element.label.clone(),
@@ -992,16 +1013,18 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     },
                     Vec::new(),
                 ));
-                let clip = element
-                    .tag
-                    .as_deref()
-                    .and_then(|tag| world.try_resource::<VoiceClips>().and_then(|v| (v.0)(tag)));
                 if let (Some(tag), Some(_)) = (&element.tag, clip) {
-                    world.send_event(LineVoice {
-                        tag: tag.clone(),
-                        play: true,
-                    });
+                    send(
+                        world,
+                        LineVoice {
+                            tag: tag.clone(),
+                            play: true,
+                            by,
+                            bark: false,
+                        },
+                    );
                 }
+                wants = Some(element.tag.iter().cloned().chain(next).collect());
                 new_line = Some(LineTime {
                     elapsed: std::time::Duration::ZERO,
                     clip,
@@ -1010,8 +1033,6 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                             + settings.reading_per_char * element.text.chars().count() as f32,
                     ),
                 });
-                c.tag = element.tag.clone().unwrap_or_default();
-                c.fingerprint = fingerprint(&body);
                 c.waiting = true;
                 break;
             }
@@ -1028,10 +1049,15 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     && time.elapsed >= time.clip.unwrap_or(time.reading);
                 if skip {
                     if !clip_done && let Some(tag) = &element.tag {
-                        world.send_event(LineVoice {
-                            tag: tag.clone(),
-                            play: false,
-                        });
+                        send(
+                            world,
+                            LineVoice {
+                                tag: tag.clone(),
+                                play: false,
+                                by: None,
+                                bark: false,
+                            },
+                        );
                     }
                 } else if !(advance && clip_done || auto) {
                     break;
@@ -1055,6 +1081,12 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     go(&mut c, after(&body, i));
                     continue;
                 }
+                wants = Some(
+                    group(&body, i)
+                        .into_iter()
+                        .filter_map(|g| line_tag(&body, inside(&body, g)))
+                        .collect(),
+                );
                 shown = Some((Shown::Choices(items), targets));
                 c.tag = element.tag.clone().unwrap_or_default();
                 c.fingerprint = fingerprint(&body);
@@ -1102,6 +1134,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     tell(world, &t, owner, apply);
                 }
                 go(&mut c, after(&body, j - 1));
+                wants = Some(line_tag(&body, after(&body, j - 1)).into_iter().collect());
                 // Saved here, it resumes after the effects; its next element's tag finds
                 // its place if the body changes.
                 c.tag =
@@ -1135,16 +1168,27 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     if let Some(mut stored) = world.try_resource_mut::<Conversation>() {
         *stored = c;
     }
+    if let Some(tags) = wants {
+        want(world, Wanter::Conversation, tags);
+    }
     if let Some(mut ui) = world.try_resource_mut::<ConversationUi>() {
         if new_line.is_some() || line_ended {
             ui.line = new_line;
         }
+        ui.waited = new_wait;
         if let Some((s, p)) = shown {
             ui.shown = s;
             ui.picks = p;
         }
     }
     effects
+}
+
+/// The tag of the element at `i` of `body`, if it is a line with one.
+fn line_tag(body: &[Element], i: Option<usize>) -> Option<String> {
+    i.and_then(|i| body.get(i))
+        .filter(|e| e.kind == Kind::Line)
+        .and_then(|e| e.tag.clone())
 }
 
 fn element_holds(

@@ -53,6 +53,7 @@ pub mod timeskip;
 pub mod tracked;
 pub mod trigger;
 pub mod ui_commands;
+pub mod voice_over;
 mod volume;
 pub mod water;
 pub use door::{
@@ -69,6 +70,7 @@ pub use trigger::{
     TRIGGER_COMPONENT, TRIGGER_DISABLED, Trigger, TriggerDisabled, register_trigger_logic,
     trigger_logic,
 };
+pub use voice_over::{GAME_ROOT, HEAD_HEIGHT, HEAD_SOCKET, VoiceOver, VoiceSettings, clip_path};
 pub use volume::Reverb;
 pub use water::{WATER_COMPONENT, Water};
 pub mod writer;

@@ -9,9 +9,9 @@ use mudwright_ecs::{Entity, World};
 
 use super::DIALOGUE_KIND;
 use super::conversation::{
-    Change, Conversation, Dialogues, Element, Kind, LineTime, LineVoice, VoiceClips, after, fns,
-    inside, live, settings,
+    Change, Conversation, Dialogues, Element, Kind, LineTime, after, fns, inside, live, settings,
 };
+use super::voice::{LineVoice, Wanter, line_start, send, want};
 use crate::effects::WorldEnv;
 use crate::npc::Inert;
 use crate::stream::{Resolved, Streaming};
@@ -23,6 +23,8 @@ pub struct Barking {
     node: String,
     at: Option<usize>,
     line: Option<(LineTime, String, Option<String>)>,
+    /// How long it has waited at a line whose clip is loading.
+    waited: Option<Duration>,
 }
 
 /// Why an element can't be in a bark, if it can't: a node that a `say` names has only
@@ -156,6 +158,7 @@ pub fn say(
         node: node.to_owned(),
         at: Some(0),
         line: None,
+        waited: None,
     };
     apply(Box::new(move |world| {
         world.insert(e, bark);
@@ -171,10 +174,16 @@ pub(super) fn cut(world: &World, e: Entity, apply: &mut dyn FnMut(Change)) {
     if let Some((time, _, Some(tag))) = &bark.line
         && time.clip.is_some_and(|c| time.elapsed < c)
     {
-        world.send_event(LineVoice {
-            tag: tag.clone(),
-            play: false,
-        });
+        let by = world.get::<crate::stream::Persistent>(e).map(|p| p.0);
+        send(
+            world,
+            LineVoice {
+                tag: tag.clone(),
+                play: false,
+                by,
+                bark: true,
+            },
+        );
     }
     apply(Box::new(move |world| {
         world.remove::<Barking>(e);
@@ -188,10 +197,13 @@ pub(super) fn pass_bark_time(world: &World, dt: Duration) {
         .map(|(e, _)| e)
         .collect();
     for e in barking {
-        if let Some(mut b) = world.get_mut::<Barking>(e)
-            && let Some((time, _, _)) = b.line.as_mut()
-        {
-            time.elapsed += dt;
+        if let Some(mut b) = world.get_mut::<Barking>(e) {
+            if let Some((time, _, _)) = b.line.as_mut() {
+                time.elapsed += dt;
+            }
+            if let Some(waited) = b.waited.as_mut() {
+                *waited += dt;
+            }
         }
     }
 }
@@ -210,6 +222,9 @@ pub(super) fn step_barks(world: &World, apply: &mut dyn FnMut(Change)) {
         .query::<(Entity, &Barking, &crate::stream::Persistent)>()
         .map(|(e, _, p)| (e, p.0))
         .collect();
+    // The clips of every bark's shown or waiting line and of its next line, which the audio
+    // layer loads ahead.
+    let mut wants = Vec::new();
     for (e, npc) in barking {
         let Some(mut bark) = world.get::<Barking>(e).map(|b| b.clone()) else {
             continue;
@@ -225,8 +240,10 @@ pub(super) fn step_barks(world: &World, apply: &mut dyn FnMut(Change)) {
             mudwright_content::RunValue::Entity(npc),
         )];
         // A bark always advances on its own.
-        if let Some((time, _, _)) = &bark.line {
+        if let Some((time, _, tag)) = &bark.line {
             if time.elapsed < time.clip.unwrap_or(time.reading) {
+                wants.extend(tag.iter().cloned());
+                wants.extend(bark.at.and_then(|i| next_line(&body, i)));
                 continue;
             }
             bark.line = None;
@@ -236,15 +253,25 @@ pub(super) fn step_barks(world: &World, apply: &mut dyn FnMut(Change)) {
             let element: &Element = &body[i];
             match element.kind {
                 Kind::Line => {
-                    let clip = element
-                        .tag
-                        .as_deref()
-                        .and_then(|t| world.try_resource::<VoiceClips>().and_then(|v| (v.0)(t)));
+                    wants.extend(element.tag.iter().cloned());
+                    wants.extend(next_line(&body, i));
+                    // A line whose clip is loading waits for it, then starts with it.
+                    let waited = bark.waited.unwrap_or_default();
+                    let Some(clip) = line_start(world, element.tag.as_deref(), waited) else {
+                        bark.waited = Some(waited);
+                        break;
+                    };
+                    bark.waited = None;
                     if let (Some(tag), Some(_)) = (&element.tag, clip) {
-                        world.send_event(LineVoice {
-                            tag: tag.clone(),
-                            play: true,
-                        });
+                        send(
+                            world,
+                            LineVoice {
+                                tag: tag.clone(),
+                                play: true,
+                                by: Some(npc),
+                                bark: true,
+                            },
+                        );
                     }
                     let reading = Duration::from_secs_f32(
                         settings.reading_base
@@ -292,6 +319,15 @@ pub(super) fn step_barks(world: &World, apply: &mut dyn FnMut(Change)) {
             *stored = bark;
         }
     }
+    want(world, Wanter::Barks, wants);
+}
+
+/// The tag of the line after the element at `i`, if the next element is a line with one.
+fn next_line(body: &[Element], i: usize) -> Option<String> {
+    after(body, i)
+        .and_then(|n| body.get(n))
+        .filter(|e| e.kind == Kind::Line)
+        .and_then(|e| e.tag.clone())
 }
 
 /// The barks being shown: each NPC's persistent ID, its line's text, and its tag, for

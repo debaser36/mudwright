@@ -154,8 +154,8 @@ fn a_set_that_extends_another_plays_its_own_cues_and_the_base_sets_others() {
 
 #[test]
 fn a_clip_sets_fields_compile_and_an_extending_set_overrides_them_by_name() {
-    let base = "[[clip_set]]\nid = \"base\"\nmesh = \"bodies/human.glb\"\ncues = { idle = { clip = \"a.glb#idle\" }, sit_down = { clip = \"a.glb#sit\", loop = false, root_motion = true, steer_rate = 30, crossfade = 0.3, events = [{ name = \"seat\", time = 0.8 }, { name = \"bend\", time = 0.2 }] } }\nmasks = { upper_body = [\"spine\"] }\nsockets = [{ name = \"hand_r\", bone = \"hand_r\", offset = [0, 0.1, 0] }, { name = \"hip\", bone = \"pelvis\" }]\nlook_at = [{ bone = \"spine\", share = 0.3 }, { bone = \"head\" }]\nfeet = { pelvis = \"pelvis\", feet = [\"foot_l\", \"foot_r\"] }\neffects = [{ event = \"seat\", effect = \"dust\", socket = \"hip\" }]\n\n[[visual_effect]]\nid = \"dust\"\n\n[[visual_effect]]\nid = \"thud\"\n\n";
-    let top = "[[clip_set]]\nid = \"top\"\nextends = \"base\"\nmesh = \"bodies/tall.glb\"\nmasks = { additive = [\"head\"] }\nsockets = [{ name = \"hip\", bone = \"spine\", offset = [0, 0, 0.2] }]\neffects = [{ event = \"seat\", effect = \"thud\" }]\n\n";
+    let base = "[[clip_set]]\nid = \"base\"\nmesh = \"bodies/human.glb\"\ncues = { idle = { clip = \"a.glb#idle\" }, sit_down = { clip = \"a.glb#sit\", loop = false, root_motion = true, steer_rate = 30, crossfade = 0.3, events = [{ name = \"seat\", time = 0.8 }, { name = \"bend\", time = 0.2 }] } }\nmasks = { upper_body = [\"spine\"] }\nsockets = [{ name = \"hand_r\", bone = \"hand_r\", offset = [0, 0.1, 0] }, { name = \"hip\", bone = \"pelvis\" }]\nlook_at = [{ bone = \"spine\", share = 0.3 }, { bone = \"head\" }]\nfeet = { pelvis = \"pelvis\", feet = [\"foot_l\", \"foot_r\"] }\neffects = [{ event = \"seat\", effect = \"dust\", socket = \"hip\" }]\nsounds = [{ event = \"seat\", sound = \"creak\", socket = \"hip\" }, { event = \"bend\", sound = \"rustle\" }]\n\n[[visual_effect]]\nid = \"dust\"\n\n[[visual_effect]]\nid = \"thud\"\n\n[[sound_event]]\nid = \"creak\"\nsounds = [{ sound = \"a.wav\" }]\n\n[[sound_event]]\nid = \"rustle\"\nsounds = [{ sound = \"a.wav\" }]\n\n[[sound_event]]\nid = \"thump\"\nsounds = [{ sound = \"a.wav\" }]\n\n";
+    let top = "[[clip_set]]\nid = \"top\"\nextends = \"base\"\nmesh = \"bodies/tall.glb\"\nmasks = { additive = [\"head\"] }\nsockets = [{ name = \"hip\", bone = \"spine\", offset = [0, 0, 0.2] }]\neffects = [{ event = \"seat\", effect = \"thud\" }]\nsounds = [{ event = \"seat\", sound = \"thump\" }]\n\n";
     let (v, defs) = validate(&[base, top].concat());
     assert!(v.errors.is_empty(), "{:?}", errors(&v));
     let base = defs.clip_set("base").unwrap();
@@ -183,6 +183,37 @@ fn a_clip_sets_fields_compile_and_an_extending_set_overrides_them_by_name() {
     assert_eq!(
         (&*top.effects[0].effect, top.effects[0].socket.is_none()),
         ("thud", true)
+    );
+    let sounds = |set: &ClipSetDef| -> Vec<(String, String, Option<String>)> {
+        let mut out: Vec<_> = set
+            .sounds
+            .iter()
+            .map(|b| {
+                let socket = b.socket.as_deref().map(str::to_owned);
+                (b.event.to_string(), b.sound.to_string(), socket)
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let own = |event: &str, sound: &str, socket: Option<&str>| {
+        (
+            event.to_owned(),
+            sound.to_owned(),
+            socket.map(str::to_owned),
+        )
+    };
+    assert_eq!(
+        sounds(base),
+        [
+            own("bend", "rustle", None),
+            own("seat", "creak", Some("hip"))
+        ]
+    );
+    // The top set's own binding of `seat` replaces the base's; `bend`'s stays.
+    assert_eq!(
+        sounds(top),
+        [own("bend", "rustle", None), own("seat", "thump", None)]
     );
     assert_eq!(top.look_at, base.look_at);
     assert_eq!(top.feet.as_ref().unwrap().feet, ["foot_l", "foot_r"]);

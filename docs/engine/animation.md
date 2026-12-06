@@ -68,10 +68,11 @@ A clip set's fields:
 | `look_at` | Look-at's chain (see Procedural adjustments): a list of `{ bone, share }`, lowest first, with `share` 1 by default. Optional; without it, look-at doesn't run. |
 | `feet` | Foot placement's bones (see Procedural adjustments): a table `{ pelvis, feet }`, with `feet` a list of bone names. Optional; without it, foot placement doesn't run. |
 | `effects` | Clip events bound to visual effects (see Clip events): a list of `{ event, effect, socket }`, with `socket` optional. Optional. |
+| `sounds` | Clip events bound to sound events (ENG-AUD, Sounds from animation, surfaces, and effects): a list of `{ event, sound, socket }`, with `socket` optional. Optional. |
 
 A cue's fields are `clip`, the clip's asset path with its sub-asset; `loop`, whether it loops (on by default); `root_motion`, whether it moves the character (off by default; see Root motion); `speed`, the speed a locomotion clip was authored at, in meters per second (optional); `steer_rate`, in degrees per second (0 by default); `crossfade`, the crossfade into the cue when its request gives none, in seconds (0.2 by default); and `events`, its clip events, a list of `{ name, time }` with `time` in seconds into the clip (optional).
 
-A set that extends another has the base set's cues, layer masks, sockets, effect bindings, look-at chain, and foot bones, except those it gives itself: a cue by its name, a layer's mask, a socket by its name, the bindings of an event by the event's name, the chain, or the foot bones. The base set may extend another in turn, and the cooker rejects a set that extends itself through any chain of sets.
+A set that extends another has the base set's cues, layer masks, sockets, effect and sound bindings, look-at chain, and foot bones, except those it gives itself: a cue by its name, a layer's mask, a socket by its name, an event's effect bindings or its sound bindings by the event's name, the chain, or the foot bones. The base set may extend another in turn, and the cooker rejects a set that extends itself through any chain of sets.
 
 #### Requests
 

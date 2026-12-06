@@ -14,10 +14,11 @@ use mudwright_render::Socket;
 
 use super::{
     Activity, Clip, ClipEvent, ClipSet, CueClip, DEFAULT_CROSSFADE, EffectBinding, FootBones,
-    Layer, LookAtBones, VISUAL_EFFECT_KIND,
+    Layer, LookAtBones, SoundBinding, VISUAL_EFFECT_KIND,
 };
 use crate::define::CHARACTER_KIND;
 use crate::routine::ACTIVITY_KIND;
+use crate::sound_event::SOUND_EVENT_KIND;
 
 /// The kind's name.
 pub const CLIP_SET_KIND: &str = "clip_set";
@@ -74,6 +75,11 @@ pub fn clip_set_kind() -> ContentKind {
         Field::required("effect", T::EntryRef(VISUAL_EFFECT_KIND.to_owned())),
         Field::optional("socket", T::Text),
     ]);
+    let sound = Schema::new(vec![
+        Field::required("event", T::Text),
+        Field::required("sound", T::EntryRef(SOUND_EVENT_KIND.to_owned())),
+        Field::optional("socket", T::Text),
+    ]);
     ContentKind {
         name: CLIP_SET_KIND.to_owned(),
         schema: Schema::new(vec![
@@ -85,6 +91,7 @@ pub fn clip_set_kind() -> ContentKind {
             Field::optional("look_at", T::List(Box::new(T::Table(look)))),
             Field::optional("feet", T::Table(feet)),
             Field::optional("effects", T::List(Box::new(T::Table(binding)))),
+            Field::optional("sounds", T::List(Box::new(T::Table(sound)))),
         ]),
         cook_version: 1,
         check: Some(Arc::new(check_clip_set)),
@@ -251,6 +258,8 @@ pub struct ClipSetDef {
     pub sockets: Vec<Socket>,
     /// Its clip events bound to visual effects.
     pub effects: Vec<EffectBinding>,
+    /// Its clip events bound to sound events.
+    pub sounds: Vec<SoundBinding>,
 }
 
 /// A clip set entry's own parts, before the set it extends fills in the rest.
@@ -316,6 +325,16 @@ impl Own {
                 })
             })
             .collect();
+        let sounds = list(f.get("sounds"))
+            .iter()
+            .filter_map(|b| {
+                Some(SoundBinding {
+                    event: text(b, "event")?,
+                    sound: text(b, "sound")?,
+                    socket: text(b, "socket"),
+                })
+            })
+            .collect();
         let mesh = text(f, "mesh");
         Self {
             extends: f
@@ -333,6 +352,7 @@ impl Own {
                 feet,
                 sockets,
                 effects,
+                sounds,
             },
             mesh,
         }
@@ -355,6 +375,9 @@ impl Own {
         def.effects
             .retain(|b| !own.effects.iter().any(|o| o.event == b.event));
         def.effects.extend(own.effects.iter().cloned());
+        def.sounds
+            .retain(|b| !own.sounds.iter().any(|o| o.event == b.event));
+        def.sounds.extend(own.sounds.iter().cloned());
         if self.look_at {
             def.look_at = own.look_at.clone();
         }
@@ -448,6 +471,7 @@ impl ClipSetDef {
             feet: self.feet.clone(),
             sockets: self.sockets.clone(),
             effects: self.effects.clone(),
+            sounds: self.sounds.clone(),
         }
     }
 }

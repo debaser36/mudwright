@@ -199,6 +199,8 @@ pub struct ClipSet {
     pub sockets: Vec<Socket>,
     /// Its clip events bound to visual effects.
     pub effects: Vec<EffectBinding>,
+    /// Its clip events bound to sound events.
+    pub sounds: Vec<SoundBinding>,
 }
 
 /// A clip event bound to a visual effect (ENG-ANIM, Clip events).
@@ -209,6 +211,18 @@ pub struct EffectBinding {
     /// The visual effect entry.
     pub effect: Arc<str>,
     /// The socket it plays at; without one, at the entity.
+    pub socket: Option<Arc<str>>,
+}
+
+/// A clip event bound to a sound event (ENG-AUD, Sounds from animation, surfaces, and
+/// effects).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundBinding {
+    /// The clip event's name.
+    pub event: Arc<str>,
+    /// The sound event entry.
+    pub sound: Arc<str>,
+    /// The socket it plays at, which its voice follows; without one, at the entity.
     pub socket: Option<Arc<str>>,
 }
 
@@ -224,6 +238,7 @@ impl ClipSet {
             feet: None,
             sockets: Vec::new(),
             effects: Vec::new(),
+            sounds: Vec::new(),
         }
     }
 
@@ -239,6 +254,16 @@ impl ClipSet {
         self.effects.push(EffectBinding {
             event: event.into(),
             effect: effect.into(),
+            socket: socket.map(Arc::from),
+        });
+        self
+    }
+
+    /// Binds a clip event to a sound event, at a socket or the entity's origin.
+    pub fn with_sound(mut self, event: &str, sound: &str, socket: Option<&str>) -> Self {
+        self.sounds.push(SoundBinding {
+            event: event.into(),
+            sound: sound.into(),
             socket: socket.map(Arc::from),
         });
         self

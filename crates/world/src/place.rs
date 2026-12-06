@@ -471,6 +471,7 @@ pub fn register_world_kinds_with(
     kinds.register(crate::music::music_track_kind());
     kinds.register(crate::music::ambience_bed_kind());
     kinds.register(crate::sound_event::sound_event_kind());
+    kinds.register(crate::surface_sound::surface_sound_kind());
     let assets = Arc::clone(&source);
     kinds.register_check_kinds(Arc::new(move |entries| {
         crate::animation::check_skeletons(entries, assets.as_ref())

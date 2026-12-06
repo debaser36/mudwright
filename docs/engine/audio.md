@@ -243,9 +243,9 @@ The speaker's position is its `head` socket if the skeleton has one, else 1.6 m 
 
 Three paths turn events into sound events without game code:
 
-- **Clip-event bindings**: a clip set can bind a clip event to a sound event at a socket, as it binds one to a visual effect (ENG-ANIM, Clip events): `swing` plays `sword_swing` at the right hand.
+- **Clip-event bindings**: a clip set can bind a clip event to a sound event at a socket, in its `sounds` field, as it binds one to a visual effect (ENG-ANIM, Animation logic; Clip events): `swing` plays `sword_swing` at the right hand, and the voice follows the socket.
 - **Footsteps**: an engine footstep system handles the `foot_left` and `foot_right` clip events. It casts a short ray down from the skeleton's `foot_l` or `foot_r` socket, or from the character's position on a skeleton without it, and plays at the ray's hit point, reads the surface of the hit, and plays the matching sound event from the `footstep` surface sound entry (see below). Landings use the same path on the `land` clip event, with the `landing` entry.
-- **Effects**: a `play_sound` effect type plays a sound event at an entity or a placed marker, or without a position, so dialogue, quests, and other content can trigger sounds (ADR-0003).
+- **Effects**: two effect types let dialogue, quests, and other content trigger sounds (ADR-0003): `play_sound(sound_event)` plays a sound event without a position, and `play_sound_at(sound_event, entity)` at an entity, such as a placed entity used as a marker, whose voice follows it. An entity that isn't spawned plays nothing, with a warning.
 
 A **surface tag** names what a surface is made of, such as `grass`, `wood`, or `stone`. Collision assets get one through an import setting (ENG-ASSET, Import settings), so one import rule can tag a whole asset pack; a terrain layer table gets an optional `surface` field (ENG-TER, Source files). A query hit already carries the collision asset or the terrain layer (ENG-PHYS, Collision layers and queries; ENG-TER, Collision), so finding the tag is a lookup:
 
@@ -257,7 +257,7 @@ A **surface tag** names what a surface is made of, such as `grass`, `wood`, or `
 | Water (ENG-PHYS, Water and swimming) | `water`, always. |
 | Anything without a tag | None, so the entry's default applies. |
 
-A **surface sound** is an entry of the engine's `surface_sound` content kind: a table from surface tag to sound event, plus a default for untagged or unknown surfaces. The engine reserves two entry IDs, `footstep` and `landing`; if a game defines neither, its characters play no footsteps, and a warning is logged once at Boot. A game names its own entries, such as `body_fall` or `arrow_impact`, and plays them at a hit. A mod adds a surface by tagging its assets and adding rows.
+A **surface sound** is an entry of the engine's `surface_sound` content kind: a table from surface tag to sound event, plus a default for untagged or unknown surfaces. In a TOML entry, `surfaces` is a table from surface tag to sound event ID, and `default`, required, names the default's sound event. The engine reserves two entry IDs, `footstep` and `landing`; if a game defines neither, its characters play no footsteps, and a warning is logged once at Boot. A game names its own entries, such as `body_fall` or `arrow_impact`, and plays them at a hit. A mod adds a surface by tagging its assets and adding rows.
 
 A collision asset has one surface tag; per-triangle tags from glTF materials are left for later. Footsteps are played only for characters in full simulation within the largest maximum distance of the `footstep` entry's sound events, so NPCs far away cost no rays. Footstep rays go through the world layer's physics queries, like occlusion rays.
 
@@ -355,8 +355,8 @@ The audio thread and memory figures are targets that ENG-AUD-040 and ENG-AUD-041
   - Accept: A clip set binding `swing` to a test sound event at the right hand plays it once per swing, positioned within 0.1 m of the socket.
 - **ENG-AUD-027** (MUST): Footsteps play the surface sound entry's sound event for the surface under the foot, or its default for an untagged or unknown surface.
   - Accept: A character walking over a collision asset tagged `wood`, a terrain layer tagged `grass`, and an untagged asset plays the `footstep` entry's wood, grass, and default sound events in turn.
-- **ENG-AUD-028** (MUST): The `play_sound` effect plays a sound event at an entity, at a placed marker, or without a position.
-  - Accept: A test dialogue whose `do` runs `play_sound` once each way starts three voices, two positioned within 0.1 m of their targets.
+- **ENG-AUD-028** (MUST): The `play_sound` and `play_sound_at` effects play a sound event without a position, at an entity, or at a placed marker.
+  - Accept: A test dialogue whose `do` runs `play_sound` once, and `play_sound_at` at its speaker and at a placed marker, starts three voices, two positioned within 0.1 m of their targets.
 - **ENG-AUD-029** (MUST): A conversation line's voice clip plays from the speaker without occlusion or reverb.
   - Accept: A voiced test line measures within 0.5 dB with and without a wall between the camera and the speaker.
 - **ENG-AUD-030** (MUST): Each playing voice clip's playback position is reported to the world layer every frame.

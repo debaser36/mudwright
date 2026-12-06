@@ -47,7 +47,7 @@ pub use adjust::{FOOT_FADE, FOOT_REACH, LOOK_EASE, LOOK_LIMITS, LOOK_SPEED};
 pub use bind::{BindError, Bound, root_scale};
 pub use clip::{
     CLIP_PLACEHOLDER_LENGTH, Clip, ClipEvent, ClipSet, CueClip, DEFAULT_CROSSFADE, EffectBinding,
-    FootBones, Layer, LookAtBones, SAMPLE_RATE, Track,
+    FootBones, Layer, LookAtBones, SAMPLE_RATE, SoundBinding, Track,
 };
 pub use clip_asset::{CLIP_KIND, clip_kind, loaded_clip};
 pub use clip_def::{
@@ -103,6 +103,8 @@ mod skeleton_check_tests;
 mod skin_gpu_tests;
 #[cfg(test)]
 mod skin_tests;
+#[cfg(test)]
+mod sound_tests;
 #[cfg(test)]
 pub(crate) mod system_tests;
 #[cfg(test)]

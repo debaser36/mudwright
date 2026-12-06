@@ -42,8 +42,10 @@ pub mod savefile;
 pub mod sim;
 pub mod slots;
 pub mod sound_event;
+pub mod sounds;
 pub mod state;
 pub mod stream;
+pub mod surface_sound;
 pub mod terrain;
 #[cfg(test)]
 mod testkit;
@@ -155,6 +157,7 @@ pub use sim::{
 };
 pub use slots::{DEFAULT_AUTOSAVES, Playthrough, SaveEntry, SaveStore, Slot, new_playthrough};
 pub use sound_event::{SOUND_EVENT_KIND, define_sound_events, sound_event, sound_event_kind};
+pub use sounds::{QUEUED_PLAYS, SoundPlace, SoundPlay, SoundQueue, Sounds, queue_sound};
 pub use state::{
     COMPONENT_DECODES, Captured, EntityRecord, Held, RawRecord, SectionKey, WorldState, capture,
     capture_shared, decode_body, decode_body_with, encode_body, install, match_to_build, schema_of,
@@ -163,6 +166,7 @@ pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, StoredExtra,
     Streaming, register_components,
 };
+pub use surface_sound::{SURFACE_SOUND_KIND, SurfaceSound, surface_sound_kind};
 pub use terrain::{
     COLOR_MAP_NAME, TERRAIN_EXTENSION, TERRAIN_KIND, TerrainJob, TerrainJobKind, TerrainStage,
     terrain_kind,

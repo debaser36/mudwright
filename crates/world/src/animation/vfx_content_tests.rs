@@ -93,7 +93,7 @@ fn footed() -> Skeleton {
 
 /// Where the carrier's socket `name` is in the world in its current tick pose, computed from
 /// all of its skeleton's bones.
-fn socket_at(world: &World, carrier: Entity, name: &str) -> Vec3 {
+pub(super) fn socket_at(world: &World, carrier: Entity, name: &str) -> Vec3 {
     let skeleton = &world.get::<AnimatedSkeleton>(carrier).unwrap().0;
     let pose = world.get::<TickPose>(carrier).unwrap().0.current.clone();
     let socket = skeleton.sockets.iter().find(|s| s.name == name).unwrap();

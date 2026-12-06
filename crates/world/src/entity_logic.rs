@@ -384,6 +384,7 @@ pub fn register_entity_logic(logic: &mut LogicRegistry, fns: &mut LogicFns, defi
     );
     register_wield_logic(logic, fns);
     register_visual_effect_logic(logic, fns);
+    register_sound_logic(logic, fns);
 }
 
 /// Registers ENG-ANIM's `play_visual_effect(visual_effect, entity)` and
@@ -431,6 +432,52 @@ fn register_visual_effect_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
             });
         }));
     }
+}
+
+/// Registers ENG-AUD's `play_sound(sound_event)` and `play_sound_at(sound_event, entity)`
+/// (ENG-AUD, Sounds from animation, surfaces, and effects), which queue the play for step 6.
+/// `play_sound_at` on an entity that isn't spawned plays nothing and warns.
+fn register_sound_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
+    use crate::sound_event::SOUND_EVENT_KIND;
+    use crate::sounds::{SoundPlace, queue_sound};
+    logic.effect("play_sound", vec![Type::Entry(SOUND_EVENT_KIND.to_owned())]);
+    fns.effects.push(Rc::new(|args, cx| {
+        let Some(event) = entry_id(args.first()) else {
+            return;
+        };
+        cx.commands
+            .run(move |world| queue_sound(world, event.into(), SoundPlace::Flat));
+    }));
+    logic.effect(
+        "play_sound_at",
+        vec![Type::Entry(SOUND_EVENT_KIND.to_owned()), Type::Entity],
+    );
+    fns.effects.push(Rc::new(|args, cx| {
+        let event = entry_id(args.first());
+        let target = args.get(1).and_then(id_of);
+        let entry = cx.entry().to_owned();
+        cx.commands.run(move |world| {
+            let found = reading(world, Err("no world is loaded".to_owned()), |s| {
+                let (Some(event), Some(target)) = (event, target) else {
+                    return Err("no sound event or entity".to_owned());
+                };
+                match s.resolve(target) {
+                    Resolved::Live(entity) => Ok((event, entity)),
+                    _ => Err(format!("the entity {target:#x} isn't spawned")),
+                }
+            });
+            match found {
+                Ok((event, entity)) => {
+                    let place = SoundPlace::Entity {
+                        entity,
+                        socket: None,
+                    };
+                    queue_sound(world, event.into(), place);
+                }
+                Err(e) => log::warn!("`play_sound_at` in `{entry}` did nothing: {e}"),
+            }
+        });
+    }));
 }
 
 /// Registers ENG-ANIM's `is_wielded(stack)`, `wield(stack)`, and `stow(stack)` (ENG-ANIM,

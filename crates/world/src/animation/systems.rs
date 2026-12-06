@@ -14,7 +14,7 @@ use mudwright_physics::{MovementIntent, MovementMode};
 use mudwright_render::{BonePose, Scene, Skeleton, TickPoses};
 
 use super::bind::{Bound, wrap_angle};
-use super::clip::{ClipSet, EffectBinding, Layer};
+use super::clip::{ClipSet, EffectBinding, Layer, SoundBinding};
 use super::playback::{Animator, MissingCues, PlaybackEvent, Priority, Request};
 use super::procedural::{
     Adjusted, CONVERSATION_LOOK_AT, Inputs, LookAt, LookTarget, adjust, conversation_look_at,
@@ -25,6 +25,7 @@ use super::vfx::{EffectPlace, VisualEffects};
 use crate::extract::Extracted;
 use crate::npc::{Npc, reduced_update};
 use crate::physics::{CharacterMotion, Physics, Player, SYNC_IN, SYNC_OUT};
+use crate::sounds::{SoundPlace, SoundPlay, SoundQueue};
 use crate::stream::Streaming;
 
 /// The locomotion system, which requests the engine's locomotion cues on each character's base
@@ -331,6 +332,7 @@ fn playback(world: &mut World) {
     let mut sent = Vec::new();
     let mut new_intents = Vec::new();
     let mut bound_effects = Vec::new();
+    let mut bound_sounds = Vec::new();
     {
         let Some(mut anim) = world.try_resource_mut::<Animation>() else {
             return;
@@ -358,6 +360,8 @@ fn playback(world: &mut World) {
                 if let PlaybackEvent::Clip { event, .. } = ev {
                     let bindings = set.effects.iter().filter(|b| b.event == *event);
                     bound_effects.extend(bindings.map(|b| (e, b.clone())));
+                    let sounds = set.sounds.iter().filter(|b| b.event == *event);
+                    bound_sounds.extend(sounds.map(|b| (e, b.clone())));
                 }
             }
             sent.extend(events.into_iter().map(|ev| (e, ev)));
@@ -377,6 +381,7 @@ fn playback(world: &mut World) {
         world.insert(e, intent);
     }
     play_bound_effects(world, bound_effects);
+    queue_bound_sounds(world, bound_sounds);
     for (entity, event) in sent {
         match event {
             PlaybackEvent::Clip { layer, cue, event } => world.send_event(ClipEventSent {
@@ -425,6 +430,26 @@ fn play_bound_effects(world: &World, plays: Vec<(Entity, EffectBinding)>) {
                 log::warn!("a clip event plays the visual effect `{effect}`, which isn't defined");
             }
         }
+    }
+}
+
+/// Queues the sound events that clip sets bind to the clip events of this tick, each at its
+/// socket or the entity's origin (ENG-AUD, Sounds from animation, surfaces, and effects).
+fn queue_bound_sounds(world: &World, plays: Vec<(Entity, SoundBinding)>) {
+    if plays.is_empty() {
+        return;
+    }
+    let Some(mut queue) = world.try_resource_mut::<SoundQueue>() else {
+        return;
+    };
+    for (entity, b) in plays {
+        queue.push(SoundPlay {
+            event: b.sound,
+            place: SoundPlace::Entity {
+                entity,
+                socket: b.socket,
+            },
+        });
     }
 }
 

@@ -92,6 +92,42 @@ impl Play {
     pub(crate) fn is_world_sound(&self) -> bool {
         matches!(self.placement, Placement::At(..)) && self.class != VoiceClass::Line
     }
+
+    /// Whether Paused and Hold pause it: a sound event off the UI bus, or a bark. Music,
+    /// ambience beds, and UI sounds play on, and a conversation line follows its line, which
+    /// the dialogue runtime pauses and resumes (ENG-AUD, Application states).
+    pub(crate) fn held_by_state(&self) -> bool {
+        match self.class {
+            VoiceClass::Event => self.bus != Bus::Ui,
+            VoiceClass::Bark => true,
+            VoiceClass::Music | VoiceClass::Bed | VoiceClass::Line => false,
+        }
+    }
+}
+
+/// What the application state and window focus let play (ENG-AUD, Application states). The
+/// facade sets it each frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AudioMode {
+    /// Whether world sounds and voice-over are paused, as in Paused and Hold: they resume
+    /// where they stopped. Which voices that is: sound events off the UI bus, and barks.
+    pub hold_world: bool,
+    /// A linear gain on the music bus, under the player's volume: lowered in Paused by a game
+    /// setting, and 0 in Edit while the editor's music toggle is off.
+    pub music: f32,
+    /// Whether all output is silent, as while the window has no focus.
+    pub muted: bool,
+}
+
+impl Default for AudioMode {
+    /// Everything plays, as in Play.
+    fn default() -> Self {
+        Self {
+            hold_world: false,
+            music: 1.0,
+            muted: false,
+        }
+    }
 }
 
 impl Default for Play {
@@ -133,6 +169,8 @@ pub(crate) enum Command {
     Reverb(ReverbPreset, f32),
     /// `None` is the master bus.
     BusVolume(Option<Bus>, f32),
+    /// What the application state and window focus let play.
+    Mode(AudioMode),
     /// A decoded block of a streamed voice's sound, for it to hold until told to let go.
     Block(VoiceHandle, Arc<Block>),
     /// Hands back the streamed voice's block that starts at this frame.
@@ -155,7 +193,7 @@ impl Command {
             | Self::Block(voice, _)
             | Self::Unblock(voice, _)
             | Self::End(voice, _) => Some(*voice),
-            Self::Listener(_) | Self::Reverb(..) | Self::BusVolume(..) => None,
+            Self::Listener(_) | Self::Reverb(..) | Self::BusVolume(..) | Self::Mode(_) => None,
         }
     }
 }

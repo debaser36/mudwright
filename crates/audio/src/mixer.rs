@@ -33,6 +33,10 @@ const ENDING: usize = REAL_VOICES * (RING + 1);
 /// Starts, stops, and volume changes ramp over this long, so they never click.
 const RAMP_SECONDS: f32 = 0.005;
 
+/// Muting, and the music gain of the application state, ramp over this long: a mute reaches
+/// silence well within 100 ms of its command (ENG-AUD-022).
+const MODE_SECONDS: f32 = 0.05;
+
 /// What the mixer outputs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MixConfig {
@@ -210,6 +214,13 @@ pub struct Mixer {
     voices: Vec<Voice>,
     buses: [Ramp<1>; Bus::COUNT],
     master: Ramp<1>,
+    /// Whether world sounds and voice-over are paused by the application state.
+    held: bool,
+    /// The focus mute's gain on the master bus.
+    mute: Ramp<1>,
+    /// The application state's gain on the music bus.
+    music: Ramp<1>,
+    mode_frames: u32,
     duck: Duck,
     filter: Filter,
     reverb: Reverb,
@@ -237,6 +248,10 @@ impl Mixer {
             voices: (0..REAL_VOICES).map(|_| Voice::free()).collect(),
             buses: [Ramp::at([1.0]); Bus::COUNT],
             master: Ramp::at([1.0]),
+            held: false,
+            mute: Ramp::at([1.0]),
+            music: Ramp::at([1.0]),
+            mode_frames: mode_frames(config.rate),
             duck: Duck::new(),
             filter: Filter::new(&config),
             reverb: Reverb::new(config.rate),
@@ -276,6 +291,7 @@ impl Mixer {
         self.config.rate = rate.max(1);
         self.config.layout = layout;
         self.ramp_frames = ramp_frames(self.config.rate);
+        self.mode_frames = mode_frames(self.config.rate);
         self.filter = Filter::new(&self.config);
         self.reverb.reformat(self.config.rate);
     }
@@ -373,6 +389,12 @@ impl Mixer {
                 };
                 ramp.set([volume], self.ramp_frames);
             }
+            Command::Mode(mode) => {
+                self.held = mode.hold_world;
+                let mute = if mode.muted { 0.0 } else { 1.0 };
+                self.mute.set([mute], self.mode_frames);
+                self.music.set([mode.music.max(0.0)], self.mode_frames);
+            }
         }
     }
 
@@ -453,12 +475,17 @@ impl Mixer {
         }
     }
 
+    /// Whether a voice is paused: by its own command, or by the application state.
+    fn paused(&self, v: &Voice) -> bool {
+        v.paused || (self.held && v.play.held_by_state())
+    }
+
     /// The gains a voice moves toward, its reverb send, and whether it is audible for ducking:
     /// playing, unpaused, and within its maximum distance (ENG-AUD, Mixer and buses). A world
     /// sound is quieter by its occlusion and sends its gain to the reverb; a conversation line
     /// is panned by half its angle (ENG-AUD, Voice-over).
     fn target(&self, v: &Voice, stereo: bool) -> (Gains, f32, bool) {
-        if v.paused || v.stopping {
+        if self.paused(v) || v.stopping {
             return ([0.0; MAX_CHANNELS], 0.0, false);
         }
         let volume = v.play.volume;
@@ -507,6 +534,7 @@ impl Mixer {
             let step = f64::from(sound.rate()) / device_rate
                 * f64::from(self.voices[slot].play.pitch.max(0.0));
             let (target, send, audible) = self.target(&self.voices[slot], stereo);
+            let paused = self.paused(&self.voices[slot]);
             ducking |= audible && self.voices[slot].play.class.is_voice_over();
             let v = &mut self.voices[slot];
             v.gains.set(target, self.ramp_frames);
@@ -515,7 +543,7 @@ impl Mixer {
             let buf = &mut self.scratch[bus * stride..bus * stride + size];
             let sends = &mut self.sends[bus * BLOCK..bus * BLOCK + frames];
             let world = v.play.is_world_sound().then_some((sends, self.filter));
-            if render_voice(v, buf, world, channels, step, stereo) {
+            if render_voice(v, buf, world, channels, step, stereo, paused) {
                 let voice = v.id.take();
                 let sound = v.sound.take();
                 let blocks = v.take_blocks();
@@ -534,7 +562,9 @@ impl Mixer {
         let spread = (lefts.len() as f32).sqrt().recip();
         for f in 0..frames {
             self.master.advance();
-            let master = self.master.current[0];
+            self.mute.advance();
+            self.music.advance();
+            let master = self.master.current[0] * self.mute.current[0];
             let duck = self.duck.step(&self.config.ducking, ducking, rate);
             let frame = &mut out[f * channels..(f + 1) * channels];
             frame.fill(0.0);
@@ -545,6 +575,9 @@ impl Mixer {
                 let mut gain = ramp.current[0];
                 if bus.ducked() {
                     gain *= duck;
+                }
+                if bus == Bus::Music {
+                    gain *= self.music.current[0];
                 }
                 wet += self.sends[bus.index() * BLOCK + f] * gain;
                 let gain = gain * master;
@@ -588,9 +621,14 @@ fn ramp_frames(rate: u32) -> u32 {
     (rate as f32 * RAMP_SECONDS).round().max(1.0) as u32
 }
 
+fn mode_frames(rate: u32) -> u32 {
+    (rate as f32 * MODE_SECONDS).round().max(1.0) as u32
+}
+
 /// Renders `frames` of one voice into `buf`, adding to it. A world sound also gets its
-/// occlusion filter, and adds its reverb send to `world`'s sends. Returns whether the voice
-/// ended: a one-shot past its end, or a stopped voice whose ramp reached silence.
+/// occlusion filter, and adds its reverb send to `world`'s sends. A paused voice keeps its
+/// place once its ramp reaches silence. Returns whether the voice ended: a one-shot past its
+/// end, or a stopped voice whose ramp reached silence.
 fn render_voice(
     v: &mut Voice,
     buf: &mut [f32],
@@ -598,6 +636,7 @@ fn render_voice(
     channels: usize,
     step: f64,
     stereo: bool,
+    paused: bool,
 ) -> bool {
     let Some(sound) = v.sound.as_ref() else {
         return true;
@@ -605,7 +644,7 @@ fn render_voice(
     let mono = sound.channels() == 1;
     let len = v.end;
     for (f, frame) in buf.chunks_exact_mut(channels).enumerate() {
-        if v.gains.silent() && v.send.silent() && (v.stopping || v.paused) {
+        if v.gains.silent() && v.send.silent() && (v.stopping || paused) {
             return v.stopping;
         }
         let i = v.position as u64;
@@ -654,3 +693,6 @@ mod tests;
 
 #[cfg(test)]
 mod spatial_tests;
+
+#[cfg(test)]
+mod state_tests;

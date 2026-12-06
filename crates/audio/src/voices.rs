@@ -203,6 +203,13 @@ impl Voices {
         self.handles.live_count()
     }
 
+    /// Every live voice.
+    pub(crate) fn live(&self) -> Vec<VoiceHandle> {
+        (0..self.entries.len() as u32)
+            .filter_map(|i| self.handles.live_at(i))
+            .collect()
+    }
+
     /// The instances of a sound event that count for its limit.
     pub(crate) fn instances(&self, event: usize) -> usize {
         self.entries
@@ -224,10 +231,10 @@ impl Voices {
         self.handles.live_at(index as u32)
     }
 
-    /// Advances virtual voices by `elapsed` seconds of real time, times their pitch, and the
-    /// others' occlusion values as the mixer moves them. A virtual one-shot that reaches its
-    /// end is gone.
-    pub(crate) fn advance(&mut self, elapsed: f64) {
+    /// Advances virtual voices by `elapsed` seconds of real time, times their pitch, unless
+    /// paused or `held` by the application state, and the others' occlusion values as the
+    /// mixer moves them. A virtual one-shot that reaches its end is gone.
+    pub(crate) fn advance(&mut self, elapsed: f64, held: bool) {
         let step = (elapsed / f64::from(OCCLUSION_SECONDS)) as f32;
         for index in 0..self.entries.len() {
             let Some(e) = self.entries[index].as_mut() else {
@@ -239,7 +246,7 @@ impl Voices {
             if !matches!(e.state, State::Virtual | State::Leaving) {
                 continue;
             }
-            if !e.paused {
+            if !e.paused && !(held && e.play.held_by_state()) {
                 e.time += elapsed * f64::from(e.play.pitch.max(0.0));
             }
             let length = e.sound.seconds();

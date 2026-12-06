@@ -6,17 +6,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mudwright_assets::{ShippedPackage, open_shipped};
+use mudwright_audio::{Audio, MixConfig};
 use mudwright_content::{KindRegistry, LogicRegistry, bindings_kind, cook_content_mode};
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
-    ActionRegistry, Bindings, Dirs, Environment, FrameCap, FramePacer, GameDir, InputMapper,
-    InstanceLock, Options, Platform, PlatformError, PlatformEvent, WindowConfig, show_error_box,
-    sleep_until,
+    ActionRegistry, AudioOut, Bindings, Dirs, Environment, FrameCap, FramePacer, GameDir,
+    InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError, PlatformEvent,
+    WindowConfig, show_error_box, sleep_until,
 };
 
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
+use crate::audio::{AudioStateSettings, audio_mode};
 use crate::content::{DevContent, content_bindings, touches_bindings};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 use crate::runner::{DEVELOPMENT, FrameSteps, Runner, TickCx};
@@ -52,6 +54,8 @@ pub struct Game {
     pub content_sources: Option<std::path::PathBuf>,
     /// The dialogue settings; the leave text has no default (ENG-DLG-057).
     pub dialogue: DialogueSettings,
+    /// What plays across application states (ENG-AUD, Application states).
+    pub audio: AudioStateSettings,
 }
 
 impl Game {
@@ -73,6 +77,7 @@ impl Game {
             logic: LogicRegistry::new(),
             content_sources: None,
             dialogue: DialogueSettings::default(),
+            audio: AudioStateSettings::default(),
         }
     }
 }
@@ -371,6 +376,11 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
     };
 
+    // The audio output runs the mixer on SDL's device thread, or silently without a device
+    // (ENG-AUD, Output devices). It is opened after the platform and dropped before it.
+    let (mut audio, mixer) = Audio::open(MixConfig::default());
+    let mut audio_out = AudioOut::open(&OutputConfig::default(), Box::new(mixer));
+
     // Boot: the shipped packages. A required one that is missing or damaged is fatal.
     let install = std::env::current_exe()
         .ok()
@@ -391,6 +401,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         Err(e) => {
             log::error!("{e}");
             show_error_box(&game.title, &e.to_string());
+            drop(audio_out);
             drop(platform);
             sink.flush();
             return 1;
@@ -450,6 +461,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         };
         let report = runner.frame(frame_time, &mut steps);
         let events = steps.events;
+        // Step 6: the audio commands, after what the state and the window's focus let play.
+        // The editor's music toggle comes with the editor, so Edit plays no music yet.
+        audio_out.update();
+        audio.set_mode(audio_mode(
+            &runner.states,
+            platform.is_focused(),
+            &game.audio,
+            false,
+        ));
+        audio.flush(frame_time.as_secs_f64());
         // A reload batch applied in step 2: kinds pick up their new content. New bindings
         // apply at the next step 1 (ENG-PLAT-017).
         if let Some(reload) = content.as_mut().and_then(DevContent::take_applied)
@@ -570,6 +591,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     };
     runner.states.run_exit_hooks();
     // The engine's on-exit work: subsystems shut down in the reverse order of creation.
+    log::info!("shutting down the audio output");
+    drop(audio_out);
+    drop(audio);
     log::info!("shutting down the platform");
     drop(platform);
     log::info!("shutting down the worker pool");

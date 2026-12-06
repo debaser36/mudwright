@@ -210,6 +210,8 @@ What plays follows the application state (ENG-LOOP, State model):
 | Boot, Loading, Main menu | None: no world is loaded | Main-menu or loading music, if a game sets one | Play |
 | Exit | Every bus fades out over 0.2 s before the device closes | | |
 
+World sounds here are every sound event off the UI bus, positional or not, so a `play_sound` effect without a position pauses too. A game's own state that runs no ticks plays like Hold.
+
 Pausing freezes a voice in place, so a bark resumes mid-sentence. The current line of a running conversation is the exception: its clip follows the line's time, which keeps running in Paused while the dialogue screen is the top screen, and the dialogue runtime pauses and resumes the clip with it (ENG-DLG, Running a conversation), so the line and its clip stay in sync. A paused voice-over voice isn't audible, so ducking releases while it is paused.
 
 Edit plays ambience so that authors hear where emitters are and how beds and reverb are tuned without a play test (ENG-ARCH, Edit mode). The editor spec defines the toggle.

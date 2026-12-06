@@ -209,6 +209,25 @@ impl Selector {
         self.next_check = self.now;
     }
 
+    /// Starts over after loading a save or restoring a snapshot, which stops every voice
+    /// (ENG-AUD, Saves and edit mode): the tracks are evaluated at the next update, and the
+    /// winner fades in from silence over its fade time. Its own voices are stopped here too;
+    /// each keeps its reserved voice until it has faded out.
+    pub fn restart(&mut self, audio: &mut Audio) {
+        for playing in [self.current.take(), self.leaving.take()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(voice) = playing.voice {
+                audio.stop(voice);
+                self.ending.push(voice);
+            }
+        }
+        self.want = None;
+        self.false_since = None;
+        self.next_check = self.now;
+    }
+
     /// The entry ID of the track playing or fading in, if any.
     pub fn current(&self) -> Option<&str> {
         self.current.as_ref().map(|p| &*p.id)

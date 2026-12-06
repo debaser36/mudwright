@@ -7,7 +7,7 @@ use mudwright_core::math::Vec3;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::bus::Bus;
-use crate::command::{Command, Placement, Play, Status, VoiceClass, VoiceHandle};
+use crate::command::{AudioMode, Command, Placement, Play, Status, VoiceClass, VoiceHandle};
 use crate::event::{Events, LimitMode, SoundEvent};
 use crate::mixer::{MixConfig, Mixer};
 use crate::reverb::ReverbPreset;
@@ -35,6 +35,10 @@ pub struct Audio {
     events: Events,
     streams: Streams,
     hearing: Hearing,
+    mode: AudioMode,
+    /// Whether the mode sent at the last flush held world sounds: it applied to the time
+    /// since.
+    held: bool,
     /// Commands about real voices, the listener, and buses, in the order they were made.
     pending: Vec<Command>,
     /// The flush's plays and stops, kept to reuse its memory.
@@ -53,6 +57,8 @@ impl Audio {
             events: Events::new(),
             streams: Streams::default(),
             hearing: Hearing::new(config.occlusion),
+            mode: AudioMode::default(),
+            held: false,
             pending: Vec::new(),
             outgoing: Vec::new(),
         };
@@ -197,6 +203,29 @@ impl Audio {
         self.pending.push(Command::BusVolume(None, volume));
     }
 
+    /// Sets what the application state and window focus let play (ENG-AUD, Application
+    /// states). Muting and the music gain ramp over 50 ms; voices that the mode holds keep
+    /// their place, virtual ones too, and resume there.
+    pub fn set_mode(&mut self, mode: AudioMode) {
+        if mode != self.mode {
+            self.mode = mode;
+            self.pending.push(Command::Mode(mode));
+        }
+    }
+
+    /// What plays now, as last set.
+    pub fn mode(&self) -> AudioMode {
+        self.mode
+    }
+
+    /// Stops every voice, as loading a save or restoring a snapshot does (ENG-AUD, Saves and
+    /// edit mode): real ones fade out over the ramp time, the others are gone at once.
+    pub fn stop_all(&mut self) {
+        for voice in self.voices.live() {
+            self.stop(voice);
+        }
+    }
+
     /// Whether the voice is playing, real or virtual, or waiting to.
     pub fn is_live(&self, voice: VoiceHandle) -> bool {
         self.voices.is_live(voice)
@@ -244,7 +273,8 @@ impl Audio {
     /// kept for.
     pub fn flush(&mut self, elapsed: f64) {
         self.poll();
-        self.voices.advance(elapsed);
+        self.voices.advance(elapsed, self.held);
+        self.held = self.mode.hold_world;
         let used = COMMAND_CAPACITY - self.commands.slots();
         let mut room = (COMMAND_CAPACITY * 3 / 4).saturating_sub(used);
         let mut outgoing = std::mem::take(&mut self.outgoing);

@@ -410,3 +410,42 @@ fn a_track_without_its_sound_plays_silence() {
     let (_, r) = rig.run_to(6.0);
     assert!(full(r));
 }
+
+// req: ENG-AUD-036
+#[test]
+fn loading_a_save_stops_every_voice_and_selects_the_music_again_fading_it_in() {
+    let mut rig = music();
+    rig.flags().engaged = true;
+    let (_, r) = rig.run_to(3.0);
+    assert!(full(r) && rig.selector.current() == Some("combat"));
+    let combat = rig.selector.current.as_ref().and_then(|p| p.voice).unwrap();
+    // A looping emitter's stand-in, at half the level in the left channel.
+    let emitter = rig.audio.play(
+        constant(true),
+        Play {
+            volume: 0.5,
+            looping: true,
+            ..Play::default()
+        },
+    );
+    let (l, r) = rig.run_to(3.5);
+    assert!((l - 0.5).abs() < 1e-3 && full(r), "{l} {r}");
+
+    // The load, into a scene without combat: every voice stops, and the music starts over.
+    rig.flags().engaged = false;
+    rig.audio.stop_all();
+    rig.selector.restart(&mut rig.audio);
+    let (l, r) = rig.step();
+    assert!(
+        l < 0.05 && silent(r),
+        "after the load's first frame, only the new track fading in: {l} {r}"
+    );
+    rig.step();
+    assert!(!rig.audio.is_live(combat) && !rig.audio.is_live(emitter));
+    assert_eq!(rig.selector.current(), Some("exploration"));
+    // It fades in rather than cuts in.
+    let (l, _) = rig.run_to(3.5 + 1.0);
+    assert!(l > 0.05 && l < 0.95, "fading in: {l}");
+    let (l, r) = rig.run_to(3.5 + 2.5);
+    assert!(full(l) && silent(r), "{l} {r}");
+}

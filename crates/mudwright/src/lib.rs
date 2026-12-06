@@ -2,6 +2,7 @@
 //! (ENG-LOOP, ENG-ARCH).
 
 pub mod app;
+pub mod audio;
 pub mod content;
 pub mod exit;
 pub mod renderer;
@@ -15,6 +16,7 @@ pub use app::{
     COOK_CONTENT, Game, RAM_BUDGET, Simulation, TAG_LINES, TEST_HOOKS, TestHooks, fatal,
     game_settings, run, run_with_args,
 };
+pub use audio::{AudioStateSettings, audio_mode};
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 pub use renderer::Renderer;

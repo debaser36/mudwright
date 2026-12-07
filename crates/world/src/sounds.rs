@@ -1,19 +1,24 @@
 //! Sounds the simulation asks for (ENG-AUD, Sounds from animation, surfaces, and effects):
-//! clip events bound to sound events in a clip set, and the `play_sound` and `play_sound_at`
-//! effect types. What runs in a tick queues its plays in the [`SoundQueue`] resource, which no
-//! world state reads (ENG-AUD-001), and [`Sounds`] plays them in step 6 of the frame
-//! sequence, moving each voice it attached to an entity to where the entity is drawn.
+//! clip events bound to sound events in a clip set, footsteps, and the `play_sound` and
+//! `play_sound_at` effect types. What runs in a tick queues its plays in the [`SoundQueue`]
+//! resource, which no world state reads (ENG-AUD-001), and [`Sounds`] plays them in step 6 of
+//! the frame sequence, moving each voice it attached to an entity to where the entity is
+//! drawn.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use mudwright_audio::{Audio, EventPlay, VoiceHandle};
+use mudwright_content::Checked;
 use mudwright_core::math::Vec3;
 use mudwright_ecs::{Entity, Transform, World};
 
 use crate::animation::{Animation, socket_transform};
+use crate::footsteps::{FOOTSTEP_ENTRY, Footstep, LANDING_ENTRY, has_socket, reach, step_on};
+use crate::surface_sound::SurfaceSound;
 
-/// The most plays the queue holds between two step 6s; it drops plays beyond them, which
-/// the voice limit would leave silent anyway.
+/// The most plays, and the most footsteps, the queue holds between two step 6s; it drops
+/// those beyond them, which the voice limit would leave silent anyway.
 pub const QUEUED_PLAYS: usize = 512;
 
 /// Where a queued sound plays.
@@ -47,6 +52,7 @@ pub struct SoundPlay {
 #[derive(Debug, Default)]
 pub struct SoundQueue {
     plays: Vec<SoundPlay>,
+    steps: Vec<Footstep>,
 }
 
 impl SoundQueue {
@@ -57,9 +63,21 @@ impl SoundQueue {
         }
     }
 
-    /// The queued plays, oldest first, which leaves the queue empty.
+    /// Queues a footstep, unless [`QUEUED_PLAYS`] are queued.
+    pub fn push_step(&mut self, step: Footstep) {
+        if self.steps.len() < QUEUED_PLAYS {
+            self.steps.push(step);
+        }
+    }
+
+    /// The queued plays, oldest first, which leaves the queue without them.
     pub fn take(&mut self) -> Vec<SoundPlay> {
         std::mem::take(&mut self.plays)
+    }
+
+    /// The queued footsteps, oldest first, which leaves the queue without them.
+    pub fn take_steps(&mut self) -> Vec<Footstep> {
+        std::mem::take(&mut self.steps)
     }
 
     /// How many plays are queued.
@@ -109,6 +127,12 @@ struct Attached {
 #[derive(Debug, Default)]
 pub struct Sounds {
     attached: Vec<Attached>,
+    /// The surface sound entries, by entry ID.
+    surfaces: BTreeMap<String, SurfaceSound>,
+    /// Whether surface sounds were defined before.
+    defined: bool,
+    /// What the last update played.
+    played: Vec<SoundPlay>,
 }
 
 impl Sounds {
@@ -117,11 +141,27 @@ impl Sounds {
         Self::default()
     }
 
+    /// Takes the surface sound entries among validated entries, as at Boot and after a hot
+    /// reload: new footsteps follow the new entries. At Boot, a game that defines neither
+    /// `footstep` nor `landing` plays no footsteps, which is logged once.
+    pub fn define_surface_sounds<'a>(&mut self, entries: impl IntoIterator<Item = &'a Checked>) {
+        self.surfaces = SurfaceSound::of_entries(entries.into_iter().map(|c| &c.entry));
+        let none = [FOOTSTEP_ENTRY, LANDING_ENTRY]
+            .iter()
+            .all(|id| !self.surfaces.contains_key(*id));
+        if !std::mem::replace(&mut self.defined, true) && none {
+            log::warn!(
+                "no `{FOOTSTEP_ENTRY}` or `{LANDING_ENTRY}` surface sound is defined, so characters play no footsteps"
+            );
+        }
+    }
+
     /// Moves the attached voices to where their entities are drawn, stopping those whose
-    /// entity is gone, then plays the queued sounds: `factor` is the frame's interpolation
-    /// factor. An unknown sound event plays nothing and logs one error per ID (ENG-AUD,
-    /// Naming sounds), and a play on an entity that is gone is dropped.
+    /// entity is gone, then plays the queued sounds and footsteps: `factor` is the frame's
+    /// interpolation factor. An unknown sound event plays nothing and logs one error per ID
+    /// (ENG-AUD, Naming sounds), and a play on an entity that is gone is dropped.
     pub fn update(&mut self, world: &World, factor: f32, audio: &mut Audio) {
+        self.played.clear();
         self.attached.retain_mut(|a| {
             if !audio.is_live(a.voice) {
                 return false;
@@ -140,12 +180,12 @@ impl Sounds {
                 }
             }
         });
-        let plays = world
+        let (plays, steps) = world
             .try_resource_mut::<SoundQueue>()
-            .map(|mut q| q.take())
+            .map(|mut q| (q.take(), q.take_steps()))
             .unwrap_or_default();
         for play in plays {
-            let (at, follow) = match play.place {
+            let (at, follow) = match play.place.clone() {
                 SoundPlace::Flat => (None, None),
                 SoundPlace::At(at) => (Some(at), None),
                 SoundPlace::Entity { entity, socket } => {
@@ -161,6 +201,7 @@ impl Sounds {
                 ..EventPlay::default()
             };
             let voice = audio.play_event_with(&play.event, how);
+            self.played.push(play);
             if let (Some((entity, socket)), Some(at)) = (follow, at)
                 && audio.is_live(voice)
             {
@@ -172,6 +213,46 @@ impl Sounds {
                 });
             }
         }
+        for step in steps {
+            self.step(world, factor, audio, step);
+        }
+    }
+
+    /// Plays a footstep: within the reach of its entry from the listener, the entry's sound
+    /// event for the surface under the foot, where the foot steps (ENG-AUD, Sounds from
+    /// animation, surfaces, and effects). Without the entry or ground, nothing plays.
+    fn step(&mut self, world: &World, factor: f32, audio: &mut Audio, step: Footstep) {
+        let Some(entry) = self.surfaces.get(&*step.entry) else {
+            return;
+        };
+        let Some(position) = attach_point(world, step.entity, None, factor) else {
+            return;
+        };
+        if position.distance(audio.listener().position) > reach(entry, audio) {
+            return;
+        }
+        let socket = step
+            .socket
+            .as_deref()
+            .filter(|s| has_socket(world, step.entity, s));
+        let foot = match socket {
+            Some(socket) => attach_point(world, step.entity, Some(socket), factor),
+            None => Some(position),
+        };
+        let Some((at, tag)) = foot.and_then(|foot| step_on(world, foot)) else {
+            return;
+        };
+        let event = Arc::clone(entry.sound_for(tag.as_deref()));
+        audio.play_event(&event, Some(at));
+        self.played.push(SoundPlay {
+            event,
+            place: SoundPlace::At(at),
+        });
+    }
+
+    /// The sound events the last update played, in order, with where.
+    pub fn played(&self) -> &[SoundPlay] {
+        &self.played
     }
 
     /// The voices attached to entities that are still playing, as of the last update.

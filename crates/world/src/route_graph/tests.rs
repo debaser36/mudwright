@@ -123,6 +123,7 @@ impl Town {
             Arc::new(CollisionAsset {
                 parts: vec![(pose, Shape::Box { half_extents: half })],
                 hull: None,
+                surface: None,
             })
         };
         let mut files: BTreeMap<String, Arc<CollisionAsset>> = BLOCKS
@@ -374,6 +375,7 @@ impl BoundsSource for Lakeside {
         Some(Arc::new(CollisionAsset {
             parts: vec![(Pose::IDENTITY, Shape::Box { half_extents: half })],
             hull: None,
+            surface: None,
         }))
     }
 }

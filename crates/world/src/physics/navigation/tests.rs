@@ -201,6 +201,7 @@ fn barricade() -> BodyCollision {
     BodyCollision {
         asset: AssetId::of("models/barricade#collision"),
         parts: Arc::from(parts),
+        surface: None,
     }
 }
 

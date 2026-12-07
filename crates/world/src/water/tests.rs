@@ -75,6 +75,7 @@ fn a_water_body_is_its_box_or_the_volume_of_its_collision_asset() {
             },
         )],
         hull: None,
+        surface: None,
     };
     let mesh = CollisionAsset {
         parts: vec![(
@@ -85,6 +86,7 @@ fn a_water_body_is_its_box_or_the_volume_of_its_collision_asset() {
             },
         )],
         hull: None,
+        surface: None,
     };
     let asset = Water {
         shape: "asset".into(),

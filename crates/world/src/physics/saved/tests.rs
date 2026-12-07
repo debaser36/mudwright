@@ -37,10 +37,12 @@ fn collision(path: &str, kind: BodyKind, half_extents: Vec3) -> BodyCollision {
     let asset = CollisionAsset {
         parts: vec![(Pose::IDENTITY, Shape::Box { half_extents })],
         hull: None,
+        surface: None,
     };
     BodyCollision {
         asset: AssetId::of(path),
         parts: asset.parts_for(kind).into(),
+        surface: None,
     }
 }
 

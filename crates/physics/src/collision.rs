@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use meshoptimizer as mo;
-use mudwright_assets::{AddsTo, AssetKind, CookOutput, CookedPart};
+use mudwright_assets::{AddsTo, AssetKind, CookOutput, CookedPart, Setting};
 use mudwright_core::math::{Mat4, Vec3};
 use mudwright_gltf::{
     CollisionPrefix, Gltf, Value, array, collision_prefix, index, load_buffers, lod_suffix, name,
@@ -24,6 +24,9 @@ use crate::world::BodyKind;
 pub const COLLISION_KIND: &str = "collision";
 /// The name of the sub-asset that holds a glTF file's collision: `<file>#collision`.
 pub const COLLISION_SUB_ASSET: &str = "collision";
+/// The import setting that gives a collision asset its surface tag (ENG-AUD, Sounds from
+/// animation, surfaces, and effects); empty, its default, for none.
+pub const SURFACE_SETTING: &str = "surface";
 /// A generated convex hull has at most this many vertices.
 pub const MAX_HULL_VERTICES: usize = 64;
 /// A generated triangle mesh lies within this distance of the render mesh, in meters.
@@ -32,7 +35,7 @@ pub const SIMPLIFY_ERROR: f32 = 0.02;
 /// How often the simplifier's target is halved before the mesh stays as it is.
 const SIMPLIFY_TRIES: usize = 4;
 /// The first word of the cooked format, with its version.
-const MAGIC: u32 = 0x4C4F_4301;
+const MAGIC: u32 = 0x4C4F_4302;
 
 /// A collision asset, as loaded.
 #[derive(Clone, PartialEq, Debug)]
@@ -41,6 +44,8 @@ pub struct CollisionAsset {
     pub parts: Vec<(Pose, Shape)>,
     /// The generated convex hull a loose object uses; `None` when the shapes are authored.
     pub hull: Option<Shape>,
+    /// The surface tag, from the [`SURFACE_SETTING`] import setting; `None` untagged.
+    pub surface: Option<Arc<str>>,
 }
 
 impl CollisionAsset {
@@ -84,6 +89,9 @@ impl CollisionAsset {
                 w.shape(hull);
             }
         }
+        let tag = self.surface.as_deref().unwrap_or("");
+        w.len(tag.len());
+        w.0.extend(tag.as_bytes());
         w.0
     }
 
@@ -109,10 +117,15 @@ impl CollisionAsset {
             1 => Some(r.shape()?),
             other => return Err(format!("unknown hull flag {other}")),
         };
+        let surface = r.text()?;
         if !r.0.is_empty() {
             return Err("trailing bytes after the collision asset".into());
         }
-        Ok(CollisionAsset { parts, hull })
+        Ok(CollisionAsset {
+            parts,
+            hull,
+            surface: (!surface.is_empty()).then(|| Arc::from(surface.as_str())),
+        })
     }
 }
 
@@ -122,10 +135,20 @@ pub fn collision_kind() -> AssetKind {
     AssetKind {
         name: COLLISION_KIND.to_owned(),
         extensions: Vec::new(),
-        cook_version: 1,
-        settings: Default::default(),
+        cook_version: 2,
+        settings: [(SURFACE_SETTING.to_owned(), Setting::String(String::new()))].into(),
         cook: Box::new(|input, read| {
-            let (asset, other_files) = cook(input.bytes, input.file, read)?;
+            let surface = match input.settings.get(SURFACE_SETTING) {
+                None => None,
+                Some(v) => {
+                    let tag = v
+                        .as_str()
+                        .ok_or("the `surface` import setting must be text")?;
+                    (!tag.is_empty()).then(|| Arc::from(tag))
+                }
+            };
+            let (mut asset, other_files) = cook(input.bytes, input.file, read)?;
+            asset.surface = surface;
             Ok(CookOutput {
                 assets: vec![CookedPart {
                     sub_asset: None,
@@ -203,6 +226,7 @@ fn cook(
         CollisionAsset {
             parts: authored,
             hull: None,
+            surface: None,
         }
     };
     Ok((asset, other_files))
@@ -382,6 +406,7 @@ fn generate(render: &Triangles) -> CollisionAsset {
         return CollisionAsset {
             parts: Vec::new(),
             hull,
+            surface: None,
         };
     }
     // The simplifier's error metric doesn't bound the distance between the meshes, so each
@@ -438,6 +463,7 @@ fn generate(render: &Triangles) -> CollisionAsset {
             },
         )],
         hull,
+        surface: None,
     }
 }
 
@@ -649,6 +675,13 @@ impl Reader<'_> {
         } else {
             Err("the collision asset holds a number that isn't finite".into())
         }
+    }
+    /// A text of a length and its UTF-8 bytes.
+    fn text(&mut self) -> Result<String, String> {
+        let n = self.len(1)?;
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        String::from_utf8(head.to_vec()).map_err(|_| "the surface tag isn't UTF-8".to_owned())
     }
     fn vec(&mut self) -> Result<Vec3, String> {
         Ok(Vec3::new(self.f32()?, self.f32()?, self.f32()?))

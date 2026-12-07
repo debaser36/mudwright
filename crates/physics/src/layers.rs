@@ -183,7 +183,7 @@ impl Layers {
     }
 
     /// The layers `layer` collides with.
-    pub(crate) fn collision_mask(&self, layer: Layer) -> LayerMask {
+    pub fn collision_mask(&self, layer: Layer) -> LayerMask {
         LayerMask(self.collides[usize::from(layer.0)])
     }
 

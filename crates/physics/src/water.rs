@@ -119,6 +119,12 @@ impl PhysicsWorld {
         self.waters.get(&rapier_handle(id)).copied()
     }
 
+    /// The surface of the water `point` lies in: the highest surface of the water bodies that
+    /// hold it below their surfaces; `None` out of water.
+    pub fn water_over(&self, point: Vec3) -> Option<f32> {
+        self.surface_at(point).filter(|&surface| surface > point.y)
+    }
+
     /// The highest surface of the water bodies whose water lies at or below `point`: the
     /// point itself, or for a point above a surface, the point just below it.
     pub(crate) fn surface_at(&self, point: Vec3) -> Option<f32> {

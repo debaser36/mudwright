@@ -338,6 +338,7 @@ fn a_counted_entity_teleported_out_or_despawning_inside_runs_exit_once() {
     let collision = crate::physics::BodyCollision {
         asset: AssetId::of("items/coin#collision"),
         parts: parts.into(),
+        surface: None,
     };
     s.f.world.insert(coin, collision);
     s.ticks(30);

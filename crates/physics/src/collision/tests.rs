@@ -151,6 +151,12 @@ fn kinds() -> KindRegistry {
 
 /// Cooks a file as `models/test.glb` and loads its collision sub-asset.
 fn cook_collision(file: &File) -> CollisionAsset {
+    cook_ruled(file, None)
+}
+
+/// Cooks a file as `models/test.glb`, under the import rules file `rules` in `models` if
+/// there is one, and loads its collision sub-asset.
+fn cook_ruled(file: &File, rules: Option<&str>) -> CollisionAsset {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir: PathBuf = std::env::temp_dir().join(format!(
         "mudwright-collision-{}-{}",
@@ -159,6 +165,9 @@ fn cook_collision(file: &File) -> CollisionAsset {
     ));
     std::fs::create_dir_all(dir.join("models")).unwrap();
     std::fs::write(dir.join("models/test.glb"), file.glb()).unwrap();
+    if let Some(rules) = rules {
+        std::fs::write(dir.join("models/import-rules.toml"), rules).unwrap();
+    }
     let kinds = kinds();
     let report = Cooker::new(&kinds, &dir).cook_all();
     let _ = std::fs::remove_dir_all(&dir);
@@ -605,6 +614,7 @@ fn the_collision_kind_has_no_placeholder_and_a_corrupted_asset_fails_to_load() {
         hull: Some(Shape::ConvexHull {
             points: cuboid(Vec3::ZERO, Vec3::ONE).0,
         }),
+        surface: Some("stone".into()),
     };
     let bytes = asset.encode();
     assert_eq!(CollisionAsset::decode(&bytes), Ok(asset));
@@ -661,4 +671,22 @@ fn a_volume_takes_the_generated_hull_or_authored_shapes_with_an_inside_never_a_t
     // A triangle mesh alone, or among other shapes: none.
     assert_eq!(cooked(&["UTM_floor"]).volume_parts(), None);
     assert_eq!(cooked(&["UCX_a", "UTM_floor"]).volume_parts(), None);
+}
+
+// req: ENG-AUD-027
+#[test]
+fn an_import_rule_tags_a_collision_asset_with_its_surface_and_a_file_without_one_is_untagged() {
+    let tagged = cook_ruled(
+        &fence(true),
+        Some("[[rule]]\nfiles = \"test.*\"\nsurface = \"wood\"\n"),
+    );
+    assert_eq!(tagged.surface.as_deref(), Some("wood"));
+    assert_eq!(tagged.parts, cook_collision(&fence(true)).parts);
+    let untagged = cook_ruled(
+        &fence(true),
+        Some("[[rule]]\nfiles = \"other.*\"\nsurface = \"wood\"\n"),
+    );
+    assert_eq!(untagged.surface, None);
+    let decoded = CollisionAsset::decode(&tagged.encode()).unwrap();
+    assert_eq!(decoded.surface.as_deref(), Some("wood"));
 }

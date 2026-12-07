@@ -385,6 +385,31 @@ fn the_terrain_counts_as_loaded_once_physics_holds_its_height_field() {
     assert!(blocks.iter().all(|j| j.kind == TerrainJobKind::Expand));
 }
 
+// req: ENG-AUD-027
+#[test]
+fn a_hit_on_the_terrain_names_the_surface_tag_of_its_layer() {
+    let mut grass = mudwright_terrain::testkit::shaped(129, 1.0, |_, _| 0.0);
+    grass.layers[0].surface = Some("grass".to_owned());
+    let vale = CookedAsset {
+        parts: vec![grass.to_bytes()],
+        ..cooked("terrain/vale", TERRAIN_KIND)
+    };
+    let mut f = Fixture::with_assets(CONTENT, vec![vale, terrain_asset("terrain/cave", 33)]);
+    f.world
+        .insert_resource(Physics::new(PhysicsWorld::new(Layers::new(), 1.0 / 60.0)));
+    let mut r = Regions::new(f.tables.clone(), "vale");
+    for _ in 0..100 {
+        frame(&mut f, &mut r, 0.0);
+        if r.streaming().terrain_stage() == Some(TerrainStage::Loaded) {
+            break;
+        }
+    }
+    let hit = ground_below(&mut f, 10.0, -20.0).unwrap();
+    assert_eq!(hit.owner, Owner::Terrain);
+    let tag = crate::surface_sound::surface_tag(&f.world, &hit);
+    assert_eq!(tag.as_deref(), Some("grass"));
+}
+
 // req: ENG-TER-031
 #[test]
 fn with_a_renderer_the_terrain_counts_as_loaded_once_its_upload_is_complete_too() {

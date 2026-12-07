@@ -19,6 +19,7 @@ pub mod emitter;
 pub mod entity_logic;
 pub mod equipment;
 pub mod extract;
+pub mod footsteps;
 pub mod holder;
 pub mod ids;
 pub mod inventory;
@@ -114,6 +115,7 @@ pub use extract::{
     EXTRACT_MODELS, Extracted, Model, PropModels, add_extract_systems, interpolate,
     register_extract,
 };
+pub use footsteps::{FOOTSTEP_ENTRY, Footstep, LANDING_ENTRY};
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, derived_id, placed_id};
 pub use inventory::{DROP_DISTANCE, Dest};
@@ -168,7 +170,9 @@ pub use stream::{
     AreaStage, EntityState, Persistent, PlaceReader, Places, Resolved, Slice, StoredExtra,
     Streaming, register_components,
 };
-pub use surface_sound::{SURFACE_SOUND_KIND, SurfaceSound, surface_sound_kind};
+pub use surface_sound::{
+    SURFACE_SOUND_KIND, SurfaceSound, WATER_SURFACE, surface_sound_kind, surface_tag,
+};
 pub use terrain::{
     COLOR_MAP_NAME, TERRAIN_EXTENSION, TERRAIN_KIND, TerrainJob, TerrainJobKind, TerrainStage,
     terrain_kind,

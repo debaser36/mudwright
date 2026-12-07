@@ -52,6 +52,9 @@ pub struct BodyCollision {
     /// Its parts for the body: dynamic for a loose object, kinematic for a door, static for a
     /// static entity.
     pub parts: Arc<[(Pose, Shape)]>,
+    /// The collision asset's surface tag (ENG-AUD, Sounds from animation, surfaces, and
+    /// effects).
+    pub surface: Option<Arc<str>>,
 }
 
 /// A body's shapes, each placed in the body's space.
@@ -206,7 +209,15 @@ pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mu
                 {
                     Some(asset) => {
                         let parts = asset.parts_for(kind).into();
-                        world.insert(e, BodyCollision { asset: id, parts });
+                        let surface = asset.surface.clone();
+                        world.insert(
+                            e,
+                            BodyCollision {
+                                asset: id,
+                                parts,
+                                surface,
+                            },
+                        );
                     }
                     None => {
                         log::warn!("`{r}` isn't a collision asset; its loose objects have no body");

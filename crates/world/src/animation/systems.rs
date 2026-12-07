@@ -23,6 +23,7 @@ use super::procedural::{
 use super::rate::{self, PoseState, UpdateRate, View};
 use super::vfx::{EffectPlace, VisualEffects};
 use crate::extract::Extracted;
+use crate::footsteps::Footstep;
 use crate::npc::{Npc, reduced_update};
 use crate::physics::{CharacterMotion, Physics, Player, SYNC_IN, SYNC_OUT};
 use crate::sounds::{SoundPlace, SoundPlay, SoundQueue};
@@ -333,6 +334,7 @@ fn playback(world: &mut World) {
     let mut new_intents = Vec::new();
     let mut bound_effects = Vec::new();
     let mut bound_sounds = Vec::new();
+    let mut steps = Vec::new();
     {
         let Some(mut anim) = world.try_resource_mut::<Animation>() else {
             return;
@@ -362,6 +364,7 @@ fn playback(world: &mut World) {
                     bound_effects.extend(bindings.map(|b| (e, b.clone())));
                     let sounds = set.sounds.iter().filter(|b| b.event == *event);
                     bound_sounds.extend(sounds.map(|b| (e, b.clone())));
+                    steps.extend(Footstep::of_event(e, event));
                 }
             }
             sent.extend(events.into_iter().map(|ev| (e, ev)));
@@ -382,6 +385,11 @@ fn playback(world: &mut World) {
     }
     play_bound_effects(world, bound_effects);
     queue_bound_sounds(world, bound_sounds);
+    if !steps.is_empty()
+        && let Some(mut queue) = world.try_resource_mut::<SoundQueue>()
+    {
+        steps.into_iter().for_each(|step| queue.push_step(step));
+    }
     for (entity, event) in sent {
         match event {
             PlaybackEvent::Clip { layer, cue, event } => world.send_event(ClipEventSent {

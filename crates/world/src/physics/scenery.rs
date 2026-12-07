@@ -77,6 +77,8 @@ struct AreaColliders {
 #[derive(Default)]
 pub(crate) struct SceneryColliders {
     areas: BTreeMap<String, AreaColliders>,
+    /// The surface tag of each tagged collision asset a collider was made from.
+    surfaces: BTreeMap<AssetId, Arc<str>>,
     /// Colliders of areas that unloaded and of replaced scenery, removed oldest first.
     removing: VecDeque<BodyId>,
 }
@@ -93,7 +95,11 @@ impl SceneryColliders {
         items: &Arc<[SceneryItem]>,
         slice: &mut ColliderSlice,
     ) -> bool {
-        let Self { areas, removing } = self;
+        let Self {
+            areas,
+            surfaces,
+            removing,
+        } = self;
         if areas.get(area).is_some_and(|a| {
             a.next.is_none()
                 && a.shown
@@ -128,7 +134,8 @@ impl SceneryColliders {
         while v.next < v.items.len() && slice.more() {
             let index = v.next;
             v.next += 1;
-            if let Some(body) = collider(physics, assets, &v.area, index, &v.items[index]) {
+            let item = &v.items[index];
+            if let Some(body) = collider(physics, assets, surfaces, &v.area, index, item) {
                 v.bodies.push(body);
                 slice.count += 1;
                 slice.spent = before + start.elapsed();
@@ -184,6 +191,7 @@ impl SceneryColliders {
     /// Makes every scenery collider made from the collision asset `asset` again, from its
     /// reloaded version (ENG-PHYS, Hot reload).
     pub(crate) fn swap(&mut self, physics: &mut PhysicsWorld, assets: &Assets, asset: AssetId) {
+        let surfaces = &mut self.surfaces;
         for a in self.areas.values_mut() {
             for v in [&mut a.shown, &mut a.next].into_iter().flatten() {
                 let mut bodies = Vec::with_capacity(v.bodies.len());
@@ -199,12 +207,17 @@ impl SceneryColliders {
                     };
                     physics.remove_body(body);
                     if let Some(i) = v.items.get(item) {
-                        bodies.extend(collider(physics, assets, &v.area, item, i));
+                        bodies.extend(collider(physics, assets, surfaces, &v.area, item, i));
                     }
                 }
                 v.bodies = bodies;
             }
         }
+    }
+
+    /// The surface tag of a collision asset that scenery colliders were made from.
+    pub(crate) fn surface(&self, asset: AssetId) -> Option<&Arc<str>> {
+        self.surfaces.get(&asset)
     }
 
     /// The areas whose scenery colliders are going in: spawning ones, and loaded ones whose
@@ -249,10 +262,12 @@ impl SceneryColliders {
 }
 
 /// The static collider of the scenery item `index` of `area`, if its file's collision asset
-/// is loaded. The group that loaded the area holds it.
+/// is loaded, with the asset's surface tag noted in `surfaces`. The group that loaded the area
+/// holds it.
 fn collider(
     physics: &mut PhysicsWorld,
     assets: &Assets,
+    surfaces: &mut BTreeMap<AssetId, Arc<str>>,
     area: &Arc<str>,
     index: usize,
     item: &SceneryItem,
@@ -262,6 +277,10 @@ fn collider(
     let id = collision.id();
     let value = assets.value(id)?;
     let asset = value.downcast_ref::<CollisionAsset>()?;
+    match &asset.surface {
+        Some(tag) => surfaces.insert(id, Arc::clone(tag)),
+        None => surfaces.remove(&id),
+    };
     let t = &item.transform;
     let desc = BodyDesc {
         kind: BodyKind::Static,

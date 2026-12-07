@@ -29,6 +29,7 @@ fn triangle_mesh() -> CollisionAsset {
             },
         )],
         hull: None,
+        surface: None,
     }
 }
 
@@ -37,6 +38,7 @@ fn hull() -> CollisionAsset {
     CollisionAsset {
         parts: vec![(Pose::IDENTITY, Shape::ConvexHull { points: corners() })],
         hull: None,
+        surface: None,
     }
 }
 

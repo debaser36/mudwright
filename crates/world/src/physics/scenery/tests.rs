@@ -77,6 +77,7 @@ pub(crate) fn shape(pose: Pose, shape: Shape) -> Vec<u8> {
     CollisionAsset {
         parts: vec![(pose, shape)],
         hull: None,
+        surface: None,
     }
     .encode()
 }

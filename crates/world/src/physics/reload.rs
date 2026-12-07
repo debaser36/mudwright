@@ -33,7 +33,15 @@ pub(crate) fn swap_collision(world: &mut World, assets: &mut Assets, loads: &mut
         for e in users {
             if let Some(kind) = body_kind(world, e) {
                 let parts = Arc::from(asset.parts_for(kind));
-                world.insert(e, BodyCollision { asset: id, parts });
+                let surface = asset.surface.clone();
+                world.insert(
+                    e,
+                    BodyCollision {
+                        asset: id,
+                        parts,
+                        surface,
+                    },
+                );
             }
         }
         let volume = loads.reload_volume(id, asset);

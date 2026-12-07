@@ -261,6 +261,11 @@ impl Audio {
         self.pending.push(Command::Reverb(preset, wet_scale));
     }
 
+    /// Where the listener is, as last set.
+    pub fn listener(&self) -> Listener {
+        self.hearing.listener
+    }
+
     /// Moves the listener.
     pub fn set_listener(&mut self, listener: Listener) {
         self.hearing.listener = listener;

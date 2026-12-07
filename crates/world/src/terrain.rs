@@ -329,6 +329,7 @@ impl RegionTerrain {
             physics.world.remove_body(body);
             physics.terrain = None;
             physics.terrain_memory = None;
+            physics.terrain_surfaces = Arc::from([]);
         }
         // What to build: the held terrain's field, then a hot reload's new version's.
         let h = self.held.as_mut();
@@ -379,6 +380,9 @@ impl RegionTerrain {
             Ok((body, field, charge)) => {
                 physics.terrain = Some((h.generation, body));
                 physics.terrain_memory = Some(charge);
+                if let Some(terrain) = &h.terrain {
+                    physics.terrain_surfaces = crate::surface_sound::layer_surfaces(terrain);
+                }
                 h.field = Some(field);
                 None
             }
@@ -496,6 +500,7 @@ impl RegionTerrain {
                     if let Some((_, previous)) = p.terrain.replace((h.generation, body)) {
                         p.world.remove_body(previous);
                     }
+                    p.terrain_surfaces = crate::surface_sound::layer_surfaces(&incoming.terrain);
                     // The old body's collider is gone with it, so the slot holds the last
                     // share of the old field.
                     replaced.charge = p.terrain_memory.replace(charge);

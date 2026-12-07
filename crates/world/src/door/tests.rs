@@ -35,6 +35,7 @@ fn leaf(width: f32) -> BodyCollision {
     BodyCollision {
         asset: AssetId::of("models/door#collision"),
         parts: parts.into(),
+        surface: None,
     }
 }
 
@@ -355,6 +356,7 @@ fn a_door_told_to_close_with_a_barrel_in_its_doorway_goes_back_to_opening_and_en
             BodyCollision {
                 asset: AssetId::of("models/barrel#collision"),
                 parts: parts.into(),
+                surface: None,
             },
         );
         s.ticks(30);

@@ -495,3 +495,19 @@ fn a_kinematic_body_in_water_doesnt_float() {
     }
     assert_eq!(w.pose(door).unwrap().position, Vec3::new(0.0, -1.0, 0.0));
 }
+
+// req: ENG-AUD-049
+#[test]
+fn a_point_lies_in_water_below_the_surface_of_a_body_that_holds_it_and_not_above_it() {
+    let mut w = world();
+    // A box 2 m high whose water fills it only up to 0.3 m.
+    water(
+        &mut w,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(4.0, 1.0, 4.0),
+        0.3,
+    );
+    assert_eq!(w.water_over(Vec3::new(2.0, 0.0, 2.0)), Some(0.3));
+    assert_eq!(w.water_over(Vec3::new(2.0, 0.5, 2.0)), None);
+    assert_eq!(w.water_over(Vec3::new(6.0, 0.0, 2.0)), None);
+}

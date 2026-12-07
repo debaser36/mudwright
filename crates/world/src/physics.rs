@@ -106,6 +106,8 @@ pub struct Physics {
     pub(crate) terrain: Option<(u64, BodyId)>,
     /// The terrain kind's count of the body's height field, which goes with the body.
     pub(crate) terrain_memory: Option<mudwright_assets::Charge>,
+    /// The surface tag of each layer of the terrain the body was built from.
+    pub(crate) terrain_surfaces: Arc<[Option<Arc<str>>]>,
 }
 
 /// An entity's body, and the transform the last sync left on the entity.
@@ -134,6 +136,7 @@ impl Physics {
             times: PhysicsTimes::default(),
             terrain: None,
             terrain_memory: None,
+            terrain_surfaces: Arc::from([]),
         }
     }
 

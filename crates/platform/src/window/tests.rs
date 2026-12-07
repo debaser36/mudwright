@@ -695,6 +695,10 @@ fn capture_gives_relative_motion_and_ends_on_focus_loss() {
     push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_LOST));
     let events = p.poll(&mut m);
     assert!(events.contains(&PlatformEvent::FocusLost));
+    assert!(
+        !p.is_focused(),
+        "step 6 mutes audio from this (ENG-AUD-022)"
+    );
     assert!(!p.is_captured());
     // SAFETY: video is initialized.
     let visible = unsafe { sdl::SDL_CursorVisible() };
@@ -704,6 +708,7 @@ fn capture_gives_relative_motion_and_ends_on_focus_loss() {
     push(window_event(&p, sdl::SDL_EVENT_WINDOW_FOCUS_GAINED));
     let events = p.poll(&mut m);
     assert!(events.contains(&PlatformEvent::FocusGained));
+    assert!(p.is_focused());
     assert!(!p.is_captured());
     // SAFETY: the window is valid.
     assert!(!unsafe { sdl::SDL_GetWindowRelativeMouseMode(p.window) });

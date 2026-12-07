@@ -56,7 +56,7 @@ The mixer pans to stereo, 5.1, and 7.1, matching the device's layout; stereo als
 
 The crate's own code on the audio thread never allocates, locks, or waits: sound data reaches it as shared, immutable buffers that the main thread keeps alive until the audio thread reports it has released them. SDL's internal locking around the stream it calls back from is outside the crate's control and outside this rule.
 
-**Queue overflow**: the command queue holds 1024 commands. In step 6, the world layer ranks the frame's pending sound event plays by priority and enqueues only those that fit below three quarters of the queue, dropping the rest with one warning per frame. Plays of music, ambience beds, and voice-over, and stop, pause, volume, and move commands, are never dropped and may use the last quarter. A dropped play returns an invalid voice handle, and every operation on one does nothing. Filling the whole queue is a bug: a debug assertion in development builds, an error in the log in release builds.
+**Queue overflow**: the command queue holds 1024 commands. In step 6, the world layer ranks the frame's pending sound event plays by priority and enqueues only those that fit below three quarters of the queue, dropping the rest with one warning per frame. Only a play that would take a real voice needs the queue: one that starts virtual (see Playback and voices) sends no command and is never dropped. Plays of music, ambience beds, and voice-over, and stop, pause, volume, and move commands, are never dropped and may use the last quarter. A dropped play returns an invalid voice handle, and every operation on one does nothing. Filling the whole queue is a bug: a debug assertion in development builds, an error in the log in release builds.
 
 The status queue holds 4096 reports. Position reports are dropped while it is three quarters full; reports that a voice ended or that a sound buffer was released use the last quarter and are never dropped, so the main thread always learns when it may free a buffer.
 
@@ -164,7 +164,7 @@ Music is chosen by the engine from content. A **music track** is an entry of the
 
 **Linger**: a higher-priority track takes over as soon as its condition holds. A lower-priority one takes over only after the playing track's condition has been false for that track's linger time, so combat music starts at once but doesn't drop out between two fights. If the condition holds again during the linger, the track keeps playing.
 
-Conditions cover the usual cases through existing query functions: the active region or area, whether the player is in an interior, whether any NPC is engaged in combat with the player (ADR-0025), the in-game time (ENG-SIM), and world-state variables. A game adds query functions for anything else, and may replace the selection with its own Rust code.
+Conditions cover the usual cases through existing query functions: the active region or area, whether the player is in an interior, whether any NPC is engaged in combat with the player (`player_in_combat`, ENG-CMB, Content interface), the in-game time (ENG-SIM), and world-state variables. A game adds query functions for anything else, and may replace the selection with its own Rust code.
 
 Music tracks stream from detail parts at urgent priority (ENG-ASSET, Asset parts), so they keep playing during Hold. Each track has a fade time, default 2 s, and a linger time, default 5 s. Ties in priority are broken by entry ID order, so mod load order doesn't change which track wins. The conditions are evaluated at 4 Hz, not every tick.
 
@@ -404,7 +404,7 @@ The audio thread and memory figures are targets that ENG-AUD-040 and ENG-AUD-041
 - **ENG-AUD-050** (MUST): A conversation line always gets a voice-over slot, and a bark beyond the four slots replaces the farthest bark only if that one is farther.
   - Accept: With four test barks playing at 5, 10, 15, and 20 m, a conversation line plays and cuts off the 20 m bark; a fifth bark at 8 m then replaces the 15 m bark, and one at 25 m is dropped. Each cut-off or dropped bark's subtitle still lasts its clip's length.
 - **ENG-AUD-051** (MUST): Beyond 512 virtual voices, the lowest-ranked virtual voice is dropped, and a streamed sound's voice is stopped instead of made virtual.
-  - Accept: 600 looping test sound events of distinct priorities started out of range leave 512 virtual voices, those of the highest priorities. A streamed test sound event outranked by 56 others stops and reports as ended.
+  - Accept: 600 looping test sound events started out of range, three at each priority from 0 to 199, leave 512 virtual voices, and no dropped one has a higher priority than a kept one. A streamed test sound event outranked by 56 others stops and reports as ended.
 
 ## Open questions
 

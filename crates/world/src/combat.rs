@@ -32,6 +32,8 @@ mod budget_tests;
 #[cfg(test)]
 mod fight_tests;
 #[cfg(test)]
+mod music_tests;
+#[cfg(test)]
 mod reload_tests;
 #[cfg(test)]
 mod replace_tests;

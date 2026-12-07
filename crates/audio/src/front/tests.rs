@@ -1,7 +1,9 @@
 use std::sync::{Arc, Weak};
 
 use crate::testing::{CALLBACK, Rig, capture_warnings, take_warnings, tone};
-use crate::{Bus, COMMAND_CAPACITY, ChannelLayout, Play, REAL_VOICES, SoundData, VoiceClass};
+use crate::{
+    Bus, COMMAND_CAPACITY, ChannelLayout, EVENT_VOICES, Play, REAL_VOICES, SoundData, VoiceClass,
+};
 
 // req: ENG-AUD-046
 #[test]
@@ -26,8 +28,9 @@ fn a_queue_three_quarters_full_drops_new_plays_but_keeps_stops() {
     }
     rig.audio.flush(0.0);
     assert!(take_warnings().is_empty());
-    // Plays for the six free real voices.
-    let dropped: Vec<_> = (0..6)
+    // 200 plays and 50 stops: the plays that would take one of the 56 real voices of sound events need the
+    // queue and are dropped; the rest become virtual, which sends nothing.
+    let plays: Vec<_> = (0..200)
         .map(|_| rig.audio.play(Arc::clone(&t), Play::default()))
         .collect();
     for &voice in &voices {
@@ -37,11 +40,15 @@ fn a_queue_three_quarters_full_drops_new_plays_but_keeps_stops() {
     let warnings = take_warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
-        warnings[0].contains("6 sound plays dropped"),
+        warnings[0].contains(&format!("{EVENT_VOICES} sound plays dropped")),
         "{}",
         warnings[0]
     );
-    assert!(dropped.iter().all(|&v| !rig.audio.is_live(v)));
+    let (virt, dropped): (Vec<_>, Vec<_>) = plays.iter().partition(|&&v| rig.audio.is_live(v));
+    assert_eq!(
+        (dropped.len(), virt.len()),
+        (EVENT_VOICES, 200 - EVENT_VOICES)
+    );
 
     // A dropped play's handle does nothing, silently.
     rig.audio.stop(dropped[0]);
@@ -50,7 +57,18 @@ fn a_queue_three_quarters_full_drops_new_plays_but_keeps_stops() {
     rig.audio.flush(0.0);
     assert!(take_warnings().is_empty());
 
-    // The stall ends: every stop takes effect.
+    // The stall ends: every stop takes effect, and at the next flush, with the queue empty,
+    // the virtual plays take the real voices.
+    rig.run(0.01);
+    assert!(voices.iter().all(|&v| !rig.audio.is_live(v)));
+    assert_eq!(rig.mixer.playing(), 0);
+    assert_eq!(rig.audio.live_voices(), 200 - EVENT_VOICES);
+    rig.run(0.01);
+    assert_eq!(rig.mixer.playing(), EVENT_VOICES);
+    assert!(take_warnings().is_empty());
+    for &voice in &virt {
+        rig.audio.stop(voice);
+    }
     rig.run(0.01);
     assert_eq!(rig.mixer.playing(), 0);
     assert_eq!(rig.audio.live_voices(), 0);

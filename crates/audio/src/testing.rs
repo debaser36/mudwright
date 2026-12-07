@@ -184,7 +184,7 @@ impl Rig {
 }
 
 thread_local! {
-    static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static WARNINGS: RefCell<Vec<(Level, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Capture;
@@ -196,7 +196,10 @@ impl Log for Capture {
 
     fn log(&self, record: &Record<'_>) {
         if record.level() <= Level::Warn {
-            WARNINGS.with(|w| w.borrow_mut().push(record.args().to_string()));
+            WARNINGS.with(|w| {
+                w.borrow_mut()
+                    .push((record.level(), record.args().to_string()));
+            });
         }
     }
 
@@ -215,5 +218,10 @@ pub(crate) fn capture_warnings() {
 
 /// Warnings and errors logged on this thread since the last call.
 pub(crate) fn take_warnings() -> Vec<String> {
+    take_logged().into_iter().map(|(_, text)| text).collect()
+}
+
+/// [`take_warnings`], with the level of each.
+pub(crate) fn take_logged() -> Vec<(Level, String)> {
     WARNINGS.with(|w| std::mem::take(&mut *w.borrow_mut()))
 }

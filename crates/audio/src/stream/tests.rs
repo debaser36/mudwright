@@ -7,7 +7,9 @@ use mudwright_assets::{
 use mudwright_core::WorkerPool;
 
 use crate::asset::{SOUND_KIND, SoundForm, StreamPart, cook_sound, join_parts, sound_kind};
-use crate::testing::{Dir, RATE, Rig, capture_warnings, level_db, pcm, take_warnings, tone, wav};
+use crate::testing::{
+    Dir, RATE, Rig, capture_warnings, level_db, pcm, take_logged, take_warnings, tone, wav,
+};
 use crate::{
     Bus, ChannelLayout, EVENT_VOICES, EventSound, Play, SoundEvent, SoundSource, VoiceClass,
     VoiceHandle,
@@ -356,9 +358,10 @@ fn a_truncated_sound_plays_as_silence_is_reported_once_and_play_goes_on() {
         assert!(out.iter().all(|&s| s == 0.0), "no audible output");
     }
     assert_eq!(rig.audio.live_voices(), 0);
-    let warnings = take_warnings();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("sounds/broken"), "{warnings:?}");
+    let errors = take_logged();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].0, log::Level::Error, "{errors:?}");
+    assert!(errors[0].1.contains("sounds/broken"), "{errors:?}");
 }
 
 #[test]

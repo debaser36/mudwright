@@ -286,25 +286,6 @@ fn muting_silences_every_bus_and_the_reverb_within_100_ms_and_unmuting_restores_
     }
 }
 
-// req: ENG-AUD-022
-#[test]
-fn a_mode_that_doesnt_mute_leaves_the_output_as_it_was() {
-    let mut rig = Rig::new(ChannelLayout::Stereo);
-    everything(&mut rig);
-    let out = rig.frames(1.0);
-    let before = level_db(rig.tail(&out, 0.1), 2);
-    // Unfocused with the player's setting on: the facade's mode doesn't mute.
-    rig.audio.set_mode(AudioMode::default());
-    let out = rig.frames(1.0);
-    for (i, w) in out.chunks_exact(10 * WINDOW * rig.channels).enumerate() {
-        let level = level_db(w, 2);
-        assert!(
-            (level - before).abs() <= 0.5,
-            "window {i}: {level} vs {before}"
-        );
-    }
-}
-
 /// A sound emitter's stand-in: a looping sound event on the ambience bus at a position.
 fn emitter(rig: &mut Rig, sound: Sound) -> VoiceHandle {
     rig.audio

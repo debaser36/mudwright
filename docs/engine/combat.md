@@ -299,6 +299,7 @@ A projectile entry's fields are `speed`, in m/s, which is required; `gravity_sca
 | --- | --- | --- | --- |
 | `hostile(from, to)` | Boolean | False | The hostility check: `from` is hostile to `to`. |
 | `in_combat(entity)` | Boolean | False | It is Fighting or Searching. |
+| `player_in_combat()` | Boolean | False, with no player | Combat engages some NPC that knows the player as an opponent (see Engagement). |
 
 | Effect type | Meaning |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 Parking lot for questions that are not decided yet. When a question is answered, record the answer in the relevant doc or ADR and delete the entry here; git keeps the history.
 
-Next free number: 027
+Next free number: 028
 
 ## Q-003: Does the full game publish a modding build with the editor?
 
@@ -33,3 +33,8 @@ Next free number: 027
 
 - Context: ENG-DATA-021's Accept asks for a nightly CI fuzz run of 1 hour against the TOML path, the dialogue parser, and the condition and effect parser. The robustness test is in place (`malformed_input_never_panics` in the content crate) and runs for as long as `MUDWRIGHT_FUZZ_SECONDS` says; a short pass runs in every gate. A nightly job of an hour each for the parsers uses about 1,800 runner minutes a month or more, which can exceed a plan's free minutes and cost money, so scheduling it is Nico's decision (CLAUDE.md, Implementation authority). Without it, longer runs happen only by hand.
 - Blocks: ENG-DATA-021.
+
+## Q-027: May the engine keep symphonia, whose license is MPL-2.0?
+
+- Context: The sound cooker decodes WAV, FLAC, and Ogg Vorbis, and streamed sounds decode Vorbis, with symphonia 0.6.1, which ENG-AUD (Sound asset kind) names. Its license is MPL-2.0, a per-file copyleft: used unmodified, a release must tell its users where symphonia's source is, and changes to symphonia's own files would have to be published under MPL-2.0. The Rust rules let Claude add only MIT, Apache-2.0, BSD, ISC, Zlib, or Unicode crates without asking, and accepting a license in Nico's name is his decision (CLAUDE.md, Implementation authority). The M16 conformance review raised it. The permissive decoders, lewton for Vorbis (MIT or Apache-2.0, last release January 2021) and claxon for FLAC (Apache-2.0, August 2020), fail the rules' two-year release test, so replacing symphonia means taking them anyway or writing the decoders. Recommendation: keep symphonia, and name it with a link to its source in the game's license notices.
+- Blocks: public release of the demo.

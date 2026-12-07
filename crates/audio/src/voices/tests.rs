@@ -306,6 +306,7 @@ fn beyond_512_virtual_voices_the_lowest_ranked_are_dropped() {
         lowest_kept >= highest_dropped,
         "{lowest_kept} kept, {highest_dropped} dropped"
     );
+    // The 88 dropped are the 87 below priority 29 and one at 29.
     assert_eq!(lowest_kept, 29);
 
     // The listener walks up to them: the 56 highest priorities become real.

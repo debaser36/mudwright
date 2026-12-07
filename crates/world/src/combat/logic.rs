@@ -1,5 +1,5 @@
 //! Combat's query functions and effect types (ENG-CMB, Content interface): `hostile`,
-//! `in_combat`, `provoke`, `calm`, `noise`, and `knockback`.
+//! `in_combat`, `player_in_combat`, `provoke`, `calm`, `noise`, and `knockback`.
 
 use std::rc::Rc;
 
@@ -12,10 +12,25 @@ use super::tracking::{CombatState, Combatant, add_opponent, calm};
 use crate::access::{exists, id_of, read_as};
 use crate::effects::{EffectFn, LogicFns, QueryFn};
 use crate::npc::Npc;
+use crate::stream::Streaming;
 
 /// The persistent ID of the `i`th argument, if it is an entity.
 fn arg(args: &[RunValue], i: usize) -> Option<u64> {
     args.get(i).and_then(id_of)
+}
+
+/// Whether combat engages some NPC that knows the player as an opponent (ENG-CMB, Content
+/// interface). Only a live NPC fights, so stored ones aren't looked at.
+fn player_in_combat(world: &mudwright_ecs::World) -> bool {
+    let Some(player) = world
+        .try_resource::<Streaming>()
+        .and_then(|s| s.player_id())
+    else {
+        return false;
+    };
+    world
+        .query::<&Combatant>()
+        .any(|c| c.engages() && c.opponents.iter().any(|o| o.id == player))
 }
 
 /// Whether the entity exists, or else a warning that the effect did nothing.
@@ -55,6 +70,11 @@ pub fn register_combat_logic(logic: &mut LogicRegistry, fns: &mut LogicFns) {
                 Some(CombatState::Fighting | CombatState::Searching)
             ))
         }),
+    );
+    query(
+        "player_in_combat",
+        Vec::new(),
+        Rc::new(|world, _| RunValue::Bool(player_in_combat(world))),
     );
     let mut effect = |name: &str, params: Vec<Type>, f: EffectFn| {
         logic.effect(name, params);

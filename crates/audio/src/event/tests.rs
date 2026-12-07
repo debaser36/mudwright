@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use super::Events;
-use crate::testing::{Rig, capture_warnings, take_warnings, tone};
+use log::Level;
+
+use crate::testing::{Rig, capture_warnings, take_logged, tone};
 use crate::{
     Audio, ChannelLayout, EventSound, Limit, LimitMode, MixConfig, Sound, SoundData, SoundEvent,
     SoundSource, Vary,
@@ -125,11 +127,14 @@ fn an_unknown_sound_event_plays_nothing_and_logs_one_error_per_id() {
     assert!(voices.iter().all(|&v| !rig.audio.is_live(v)));
     assert_eq!(rig.audio.live_voices(), 0);
     assert_eq!(rig.mixer.playing(), 0);
-    let errors = take_warnings();
+    let errors = take_logged();
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("missing_swing"), "{}", errors[0]);
+    assert_eq!(errors[0].0, Level::Error, "{errors:?}");
+    assert!(errors[0].1.contains("missing_swing"), "{errors:?}");
     rig.audio.play_event("missing_step", None);
-    assert_eq!(take_warnings().len(), 1, "another ID logs its own error");
+    let errors = take_logged();
+    assert_eq!(errors.len(), 1, "another ID logs its own error");
+    assert_eq!(errors[0].0, Level::Error, "{errors:?}");
 }
 
 fn limited(mode: LimitMode) -> SoundEvent {

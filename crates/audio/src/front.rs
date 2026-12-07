@@ -12,7 +12,7 @@ use crate::command::{
     AudioMode, Command, EventPlay, Placement, Play, Status, VoiceClass, VoiceHandle, WorldSound,
 };
 use crate::event::{Events, LimitMode, SoundEvent};
-use crate::mixer::{MixConfig, Mixer};
+use crate::mixer::{MixConfig, MixTime, Mixer};
 use crate::reverb::ReverbPreset;
 use crate::sound::SoundSource;
 use crate::spatial::Listener;
@@ -46,6 +46,8 @@ pub struct Audio {
     pending: Vec<Command>,
     /// The flush's plays and stops, kept to reuse its memory.
     outgoing: Vec<Command>,
+    /// The mixer's busy time.
+    mix_time: MixTime,
 }
 
 impl Audio {
@@ -53,6 +55,7 @@ impl Audio {
     pub fn open(config: MixConfig) -> (Self, Mixer) {
         let (commands, from_main) = RingBuffer::new(COMMAND_CAPACITY);
         let (to_main, status) = RingBuffer::new(STATUS_CAPACITY);
+        let mix_time = MixTime::default();
         let audio = Self {
             commands,
             status,
@@ -64,8 +67,9 @@ impl Audio {
             held: false,
             pending: Vec::new(),
             outgoing: Vec::new(),
+            mix_time: mix_time.clone(),
         };
-        (audio, Mixer::new(from_main, to_main, config))
+        (audio, Mixer::new(from_main, to_main, mix_time, config))
     }
 
     /// Plays `sound`. The handle turns invalid if the play is dropped at the flush, or when
@@ -335,6 +339,13 @@ impl Audio {
     /// The number of live voices, real and virtual.
     pub fn live_voices(&self) -> usize {
         self.voices.live_count()
+    }
+
+    /// The time the mixer has spent mixing since the last call: the audio thread's busy
+    /// time, which bounds the CPU time it spends mixing (ENG-AUD-040). Divided by the real
+    /// time between two calls, it is the audio thread's load.
+    pub fn take_mix_time(&mut self) -> std::time::Duration {
+        self.mix_time.take()
     }
 
     /// Takes the sound assets a hot reload swapped (ENG-ASSET, Asset hot reload) into the

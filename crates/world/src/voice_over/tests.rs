@@ -96,6 +96,10 @@ struct Kit {
     world_audio: Option<WorldAudio>,
     /// The footsteps the world layer's audio played.
     steps_played: usize,
+    /// The sound of every music track and ambience bed, if the test plays them.
+    track: Option<SoundSource>,
+    /// Each step 6's time, from voice-over's update to the flush.
+    step6_times: Vec<Duration>,
 }
 
 impl Kit {
@@ -159,6 +163,8 @@ impl Kit {
             bark_frames: BTreeMap::new(),
             world_audio: None,
             steps_played: 0,
+            track: None,
+            step6_times: Vec::new(),
         }
     }
 
@@ -206,6 +212,7 @@ impl Kit {
         for (npc, _, _) in barks(&self.s.f.world) {
             *self.bark_frames.entry(npc).or_default() += 1;
         }
+        let start = std::time::Instant::now();
         let d = Duration::from_secs_f64(dt);
         self.vo.update(
             &self.s.f.world,
@@ -216,13 +223,14 @@ impl Kit {
             &mut self.audio,
         );
         if let Some(world_audio) = self.world_audio.as_mut() {
+            let track = &self.track;
             world_audio.update(
                 &self.s.f.world,
                 Some(&self.s.f.streaming),
                 1.0,
                 &mut self.audio,
                 dt,
-                &mut |_| None,
+                &mut |_| track.clone(),
             );
             self.steps_played += world_audio.sounds.played().len();
         }
@@ -237,6 +245,7 @@ impl Kit {
         }
         self.audio.stream(&mut self.assets);
         self.audio.flush(dt);
+        self.step6_times.push(start.elapsed());
         if !self.device {
             return Vec::new();
         }
@@ -963,3 +972,5 @@ fn a_voiced_conversation_and_footsteps_leave_the_same_world_state_with_and_witho
         assert!(state == heard, "the world state differs with {output:?}");
     }
 }
+
+mod budget;

@@ -3,9 +3,13 @@
 //! Each call of [`Mixer::mix`] takes the waiting commands, renders every real voice into its
 //! bus, occluding and sending world sounds to the reverb, sums the buses with their volumes and
 //! ducking into the output, adds the reverb, and posts positions and ended voices. It allocates nothing, takes no lock, and never waits: every buffer it needs
-//! is made when it is created, and the queues are lock-free (ENG-AUD-003).
+//! is made when it is created, and the queues are lock-free (ENG-AUD-003). It also counts the
+//! time its calls take, which the main thread reads as the audio thread's load (ENG-AUD,
+//! Budget).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use mudwright_platform::audio::{AudioSource, OutputFormat};
 use rtrb::{Consumer, Producer, PushError};
@@ -204,10 +208,29 @@ impl Filter {
     }
 }
 
+/// The time the mixer has spent in its calls, which the main thread takes: the audio
+/// thread's busy time, an upper bound of the CPU time it spends mixing (ENG-AUD, Budget).
+/// Shared through an atomic, so neither side waits.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MixTime(Arc<AtomicU64>);
+
+impl MixTime {
+    fn add(&self, time: Duration) {
+        let nanos = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+        self.0.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    /// The time counted since the last take.
+    pub(crate) fn take(&self) -> Duration {
+        Duration::from_nanos(self.0.swap(0, Ordering::Relaxed))
+    }
+}
+
 /// The audio thread's half: mixes voices into the output. Made by [`crate::Audio::open`].
 pub struct Mixer {
     commands: Consumer<Command>,
     status: Producer<Status>,
+    time: MixTime,
     config: MixConfig,
     ramp_frames: u32,
     listener: Listener,
@@ -237,11 +260,13 @@ impl Mixer {
     pub(crate) fn new(
         commands: Consumer<Command>,
         status: Producer<Status>,
+        time: MixTime,
         config: MixConfig,
     ) -> Self {
         Self {
             commands,
             status,
+            time,
             config,
             ramp_frames: ramp_frames(config.rate),
             listener: Listener::default(),
@@ -268,6 +293,7 @@ impl Mixer {
 
     /// Fills `out`, interleaved in the layout's channel order, with the next frames of the mix.
     pub fn mix(&mut self, out: &mut [f32]) {
+        let start = Instant::now();
         self.post_backlog();
         self.take_commands();
         let channels = self.config.layout.channels();
@@ -278,6 +304,7 @@ impl Mixer {
             rest.fill(0.0);
         }
         self.post_positions();
+        self.time.add(start.elapsed());
     }
 
     /// Takes a new output format: the device's rate, and the layout for its channels. Each

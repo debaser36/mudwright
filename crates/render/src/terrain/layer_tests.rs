@@ -204,27 +204,42 @@ fn a_layer_whose_base_color_failed_shows_the_checkerboard_on_its_ground() {
     let eye = Vec3::new(0.0, ground + 25.0, 0.0);
     look_down(&mut scene, eye);
     let frame = draw(&mut gpu, &mut passes, &mut scene, true, OUTPUT);
-    // The black squares still reflect the sun a little, alike in every channel.
+    // The black squares reflect a little of the sun and sky, in a hue that differs between
+    // CPUs under lavapipe, or nothing at all: a dark square is a quarter of the magenta
+    // squares' brightness or less, whatever its hue.
     let magenta = |c: [f32; 3]| c[1] < 0.5 * c[0] && c[1] < 0.5 * c[2];
-    let gray = |c: [f32; 3]| {
-        let (lo, hi) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
-        hi > 0.0 && lo > 0.8 * hi
-    };
+    let bright = |c: [f32; 3]| c[0].max(c[1]).max(c[2]);
     let green = |c: [f32; 3]| c[1] > c[0] && c[1] > c[2];
-    let (mut squares, mut dark, mut plain) = (0, 0, 0);
+    let (mut layer_1, mut plain) = (Vec::new(), 0);
     for (i, p) in frame.on_plane(eye, ground) {
         let c = frame.image[i];
         if p.x > 0.5 && p.x < 15.5 && p.z.abs() < 14.0 {
-            squares += usize::from(magenta(c));
-            dark += usize::from(gray(c));
+            layer_1.push(c);
         } else if p.x < -2.5 && p.x > -15.5 && p.z.abs() < 14.0 {
             plain += 1;
             assert!(green(c), "layer 0's ground at {p} shows {c:?}");
         }
     }
+    let lit = layer_1
+        .iter()
+        .filter(|c| magenta(**c))
+        .map(|c| bright(*c))
+        .fold(0.0, f32::max);
+    let squares = layer_1.iter().filter(|c| magenta(**c)).count();
+    let dark = layer_1
+        .iter()
+        .filter(|c| !magenta(**c) && bright(**c) <= 0.25 * lit)
+        .count();
+    let others: Vec<_> = layer_1
+        .iter()
+        .filter(|c| !magenta(**c))
+        .step_by(500)
+        .take(8)
+        .collect();
     assert!(
         squares > 100 && dark > 100 && plain > 100,
-        "{squares} magenta and {dark} dark pixels on layer 1, {plain} on layer 0"
+        "{squares} magenta (up to {lit}) and {dark} dark pixels on layer 1, {plain} on layer 0; \
+         others there: {others:?}"
     );
     assert_no_gpu_errors(&gpu);
 }

@@ -32,8 +32,10 @@ wait_for() { # wait_for <test args...>: up to 5 s
   return 1
 }
 
-# X11: Xvfb picks a free display number and writes it to fd 3.
-Xvfb -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp 3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
+# X11: Xvfb picks a free display number and writes it to fd 3. Without -noreset, the server
+# resets when its last client leaves, and a test that starts the platform again then finds no
+# display.
+Xvfb -displayfd 3 -screen 0 1920x1080x24 -nolisten tcp -noreset 3>"$tmp/display" >"$tmp/xvfb.log" 2>&1 &
 if ! wait_for -s "$tmp/display"; then
   echo "devices: Xvfb didn't start" >&2
   cat "$tmp/xvfb.log" >&2

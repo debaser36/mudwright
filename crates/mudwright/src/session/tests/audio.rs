@@ -1,9 +1,11 @@
-//! The world's audio starts over at a load (ENG-AUD, Saves and edit mode): after each frame of
-//! the harness, step 6 runs the world layer's audio over the session's world, flushes, and
-//! mixes the frame's output.
+//! The world's audio over the session: it starts over at a load (ENG-AUD, Saves and edit mode),
+//! and a streamed track plays on through Hold and Paused (ENG-AUD, Application states). After
+//! each frame of the harness, step 6 runs the world layer's audio over the session's world,
+//! flushes, and mixes the frame's output.
 
 use mudwright_audio::{
     Audio, Bus, Distances, EventSound, Listener, MixConfig, Mixer, Sound, SoundData, SoundEvent,
+    SoundSource,
 };
 use mudwright_content::RunValue;
 use mudwright_world::music::{MUSIC_TRACK_KIND, tracks};
@@ -141,7 +143,7 @@ impl Kit {
             1.0,
             &mut self.audio,
             dt,
-            &mut |path| music.get(path).cloned(),
+            &mut |path| music.get(path).cloned().map(Into::into),
         );
         self.audio.flush(dt);
         let mut out = vec![0.0; FRAMES * 2];
@@ -266,4 +268,323 @@ fn loading_a_save_during_combat_music_and_an_emitter_stops_them_and_fades_in_exp
     assert!(kit.world_audio.emitters.voices().is_empty());
     let (l, r) = last(&out);
     assert!((l - 1.0).abs() < 1e-3 && r.abs() < 1e-4, "{l} {r}");
+}
+
+/// The streamed track's logical path.
+const TRACK: &str = "music/stream";
+
+/// The far place's scenery assets, each its own texture, which the teleport's Hold waits
+/// for.
+const AREA_ASSETS: usize = 1_000;
+
+/// Textures of 10 detail parts each, whose 1,000 parts a background wish list asks for.
+const DETAIL_TEXTURES: usize = 100;
+
+/// Output samples of 10 ms at 48 kHz in stereo.
+const WINDOW: usize = 960;
+
+/// A track that always may play, fading in over 0.25 s.
+const STREAM_TRACK: &str = r#"
+[[music_track]]
+id = "stream"
+sound = "music/stream"
+fade = 0.25
+"#;
+
+/// A mono 48 kHz WAV of a 400 Hz tone at the full level, `seconds` long.
+fn tone_wav(seconds: u32) -> Vec<u8> {
+    let frames = 48_000 * seconds;
+    let data = frames * 2;
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&48_000u32.to_le_bytes());
+    out.extend_from_slice(&96_000u32.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for i in 0..frames {
+        let phase = std::f32::consts::TAU * 400.0 * i as f32 / 48_000.0;
+        let sample = (FULL * 32_767.0 * phase.sin()) as i16;
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+/// The 12 s tone, cooked by the sound kind: over 10 s, so it streams in 2 s detail parts.
+fn streamed_track() -> CookedAsset {
+    let kind = mudwright_audio::sound_kind();
+    let wav = tone_wav(12);
+    let input = mudwright_assets::CookInput {
+        bytes: &wav,
+        file: std::path::Path::new("music/stream.wav"),
+        settings: &kind.settings,
+    };
+    let cooked = (kind.cook)(&input, &|_| None).unwrap();
+    let parts = cooked.assets.into_iter().next().unwrap().parts;
+    assert!(parts.len() > 5, "the track cooks streamed");
+    CookedAsset {
+        id: AssetId::of(TRACK),
+        name: TRACK.to_owned(),
+        kind: KindId::of(mudwright_audio::SOUND_KIND),
+        parts,
+        dependencies: Vec::new(),
+        sub_assets: Vec::new(),
+        file_level: true,
+    }
+}
+
+/// A texture with `details` detail parts.
+fn texture(name: &str, details: usize) -> CookedAsset {
+    CookedAsset {
+        id: AssetId::of(name),
+        name: name.to_owned(),
+        kind: KindId::of("texture"),
+        parts: (0..=details).map(|p| vec![p as u8; 64]).collect(),
+        dependencies: Vec::new(),
+        sub_assets: Vec::new(),
+        file_level: true,
+    }
+}
+
+/// Home at the origin, and a far place whose scenery holds every area asset.
+fn streaming_content() -> String {
+    let scenery: Vec<String> = (0..AREA_ASSETS)
+        .map(|i| format!("{{ position = [2000, 0, 0], asset = \"area/t{i}\" }}"))
+        .collect();
+    format!(
+        "{}[[place]]\nid = \"far\"\nregion = \"vale\"\nscenery = [{}]\nentities = []\n\n",
+        place("home", 0.0, "", "tex/a", ""),
+        scenery.join(", ")
+    )
+}
+
+/// How a frame relates to real time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    /// It lasts at least 1/60 s of real time, as the frame pacer's frames do, so reads that
+    /// take time take it against the output.
+    Real,
+    /// Every job submitted before it has finished when it starts.
+    KeepUp,
+}
+
+/// The harness with the streamed track and the textures, both audio halves, and the world
+/// layer's audio, run as the facade's step 6 runs it, streaming included.
+struct Streamed {
+    h: Harness,
+    audio: Audio,
+    mixer: Mixer,
+    world_audio: WorldAudio,
+    /// The track and the textures with detail parts, held as their subsystems hold them.
+    _held: Vec<mudwright_assets::OwningHandle>,
+}
+
+impl Streamed {
+    fn new() -> Self {
+        let mut packaged = vec![streamed_track()];
+        packaged.extend((0..AREA_ASSETS).map(|i| texture(&format!("area/t{i}"), 0)));
+        packaged.extend((0..DETAIL_TEXTURES).map(|i| texture(&format!("detail/t{i}"), 10)));
+        let h = Harness::with_packaged(&streaming_content(), 0.0, packaged);
+        let (audio, mixer) = Audio::open(MixConfig::default());
+        let mut kinds = KindRegistry::with_engine_kinds();
+        register_world_kinds(&mut kinds, Arc::new(NoBounds));
+        let v = validate(
+            &[("m.toml".to_owned(), STREAM_TRACK.to_owned())],
+            &kinds,
+            &LogicRegistry::new(),
+        );
+        assert!(v.errors.is_empty(), "{:?}", v.errors);
+        let mut world_audio = WorldAudio::new();
+        world_audio
+            .music
+            .set_tracks(tracks(v.entries.values(), MUSIC_TRACK_KIND));
+        let held = {
+            let mut s = h.session.borrow_mut();
+            let names = std::iter::once(TRACK.to_owned())
+                .chain((0..DETAIL_TEXTURES).map(|i| format!("detail/t{i}")));
+            names
+                .map(|n| {
+                    let r = mudwright_assets::AssetRef::parse(&n).unwrap();
+                    s.assets.request(&r, mudwright_assets::Priority::Urgent)
+                })
+                .collect()
+        };
+        Self {
+            h,
+            audio,
+            mixer,
+            world_audio,
+            _held: held,
+        }
+    }
+
+    /// One harness frame, then step 6: the world layer's audio with the listener at the
+    /// focus, the state's audio mode, streaming, and the flush; the frame's output.
+    fn frame(&mut self, pace: Pace) -> Vec<f32> {
+        let start = std::time::Instant::now();
+        if pace == Pace::KeepUp {
+            let mut s = self.h.session.borrow_mut();
+            let pending = s.pool.pending();
+            if pending > 0 {
+                s.pool.wait_for_results(pending);
+            }
+        }
+        self.h.frame();
+        let dt = self.h.frame_time.as_secs_f64();
+        {
+            let s = self.h.session.borrow();
+            self.audio.set_listener(Listener {
+                position: s.focus_position(),
+                ..Listener::default()
+            });
+            self.audio.set_mode(crate::audio::audio_mode(
+                &self.h.runner.states,
+                true,
+                &crate::audio::AudioStateSettings::default(),
+                false,
+            ));
+            let assets = &s.assets;
+            self.world_audio.update(
+                &s.world,
+                s.regions().map(|r| r.streaming()),
+                1.0,
+                &mut self.audio,
+                dt,
+                &mut |path| {
+                    let id = mudwright_assets::AssetRef::parse(path).ok()?.id();
+                    SoundSource::of_asset(assets, id)
+                },
+            );
+        }
+        self.audio.stream(&mut self.h.session.borrow_mut().assets);
+        self.audio.flush(dt);
+        let mut out = vec![0.0; FRAMES * 2];
+        self.mixer.mix(&mut out);
+        if pace == Pace::Real
+            && let Some(rest) = TICK.checked_sub(start.elapsed())
+        {
+            std::thread::sleep(rest);
+        }
+        out
+    }
+
+    /// Frames for `seconds`; their output.
+    fn run(&mut self, pace: Pace, seconds: f64) -> Vec<f32> {
+        let frames = (seconds * 60.0).round() as usize;
+        (0..frames).flat_map(|_| self.frame(pace)).collect()
+    }
+
+    /// The detail parts of the textures loaded so far.
+    fn details_loaded(&self) -> usize {
+        let s = self.h.session.borrow();
+        (0..DETAIL_TEXTURES)
+            .flat_map(|t| (1..=10).map(move |p| (t, p)))
+            .filter(|&(t, p)| {
+                s.assets
+                    .detail(AssetId::of(&format!("detail/t{t}")), p)
+                    .is_some()
+            })
+            .count()
+    }
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+/// Asserts that every 10 ms window of `out` has the track at `level`, within 10%.
+fn no_gap(out: &[f32], level: f32, what: &str) {
+    for (i, w) in out.as_chunks::<WINDOW>().0.iter().enumerate() {
+        let r = rms(w);
+        assert!(
+            (r - level).abs() <= level * 0.1,
+            "{what}: window {i} ({} ms) has the track at {r}, not {level}",
+            i * 10
+        );
+    }
+}
+
+// req: ENG-AUD-020, ENG-ASSET-045
+#[test]
+fn a_streamed_track_plays_on_without_a_gap_through_a_hold_beside_urgent_loads_and_a_pause() {
+    let mut k = Streamed::new();
+    let track = AssetId::of(TRACK);
+    for _ in 0..100 {
+        if k.h.session.borrow().assets.state(track) == mudwright_assets::AssetState::Ready {
+            break;
+        }
+        k.frame(Pace::KeepUp);
+    }
+    k.h.runner.request(
+        Request::to(StateId::LOADING, "test")
+            .0
+            .with_payload(crate::states::LoadTarget::NewGame),
+    );
+    for _ in 0..500 {
+        if k.h.state() == StateId::PLAY {
+            break;
+        }
+        k.frame(Pace::KeepUp);
+    }
+    k.run(Pace::KeepUp, 0.5);
+    let before = k.run(Pace::Real, 0.5);
+    assert_eq!(k.world_audio.music.current(), Some("stream"));
+    let level = rms(&before[before.len() - WINDOW..]);
+    assert!(level > 0.2, "the track plays: {level}");
+
+    // A texture wish list of 1,000 parts at background, slow reads from here on, and a
+    // teleport into the far place, whose 1,000 assets Hold raises to urgent.
+    {
+        let mut s = k.h.session.borrow_mut();
+        let list = s.assets.wish_list(mudwright_assets::Priority::Background);
+        let wishes = (0..DETAIL_TEXTURES)
+            .flat_map(|t| (1..=10).map(move |p| (AssetId::of(&format!("detail/t{t}")), p)))
+            .collect();
+        s.assets.set_wishes(list, wishes);
+        s.assets.set_read_delay(Duration::from_millis(10));
+        s.teleport(Vec3::new(2000.0, 0.0, 0.0));
+    }
+    let mut out = k.frame(Pace::Real);
+    assert_eq!(k.h.state(), StateId::HOLD);
+    {
+        let s = k.h.session.borrow();
+        let last = AssetId::of(&format!("area/t{}", AREA_ASSETS - 1));
+        assert_eq!(
+            s.assets.priority(last),
+            Some(mudwright_assets::Priority::Urgent)
+        );
+        assert_eq!(s.assets.state(last), mudwright_assets::AssetState::Loading);
+    }
+    assert!(
+        k.details_loaded() < 1_000,
+        "the texture list is in progress"
+    );
+    let mut held = 1;
+    while k.h.state() == StateId::HOLD {
+        out.extend(k.frame(Pace::Real));
+        held += 1;
+        assert!(held < 3_000, "Hold never ended");
+    }
+    assert!(held >= 300, "Hold lasted only {held} frames");
+    assert_eq!(k.h.state(), StateId::PLAY);
+    out.extend(k.run(Pace::Real, 0.25));
+    no_gap(&out, level, "the teleport");
+    assert_eq!(k.world_audio.music.current(), Some("stream"));
+
+    // A 5 s pause.
+    k.h.session
+        .borrow_mut()
+        .assets
+        .set_read_delay(Duration::ZERO);
+    k.h.runner.request(Request::to(StateId::PAUSED, "test").0);
+    let mut out = k.frame(Pace::KeepUp);
+    assert_eq!(k.h.state(), StateId::PAUSED);
+    out.extend(k.run(Pace::KeepUp, 5.0));
+    assert_eq!(k.h.state(), StateId::PAUSED);
+    no_gap(&out, level, "the pause");
 }

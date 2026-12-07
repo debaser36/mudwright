@@ -144,6 +144,7 @@ impl Assets {
                 dependencies: Vec::new(),
                 placeholder: false,
                 jobs: Vec::new(),
+                group: None,
                 cooked: None,
             },
         );

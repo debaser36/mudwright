@@ -2,7 +2,7 @@
 //! emitters, the sounds the simulation queued, and music and ambience bed selection, started
 //! over whenever the world's contents are replaced.
 
-use mudwright_audio::{Audio, Sound};
+use mudwright_audio::{Audio, SoundSource};
 use mudwright_content::CompiledCondition;
 use mudwright_ecs::World;
 
@@ -53,7 +53,8 @@ impl WorldAudio {
     /// in (ENG-AUD, Saves and edit mode). Then, with a world loaded (`streaming`), it plays
     /// the emitters and the queued sounds, and selects music and beds: `factor` is the
     /// frame's interpolation factor, `elapsed` its real time in seconds, and `sound` gives a
-    /// track's sound by logical path.
+    /// track's sound by logical path. A streamed track plays from its detail parts, which
+    /// [`Audio::stream`] loads after this update, before the flush.
     pub fn update(
         &mut self,
         world: &World,
@@ -61,7 +62,7 @@ impl WorldAudio {
         factor: f32,
         audio: &mut Audio,
         elapsed: f64,
-        sound: &mut dyn FnMut(&str) -> Option<Sound>,
+        sound: &mut dyn FnMut(&str) -> Option<SoundSource>,
     ) {
         let replaced = world.replacements();
         if self.seen.is_some_and(|seen| seen != replaced) {

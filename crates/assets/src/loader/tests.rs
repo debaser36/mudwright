@@ -658,6 +658,67 @@ fn each_wish_list_has_its_own_priority_and_read_limit() {
     drop(handles);
 }
 
+/// The unfinished jobs of the group that holds `area/a0`.
+fn group_jobs(w: &World) -> usize {
+    w.assets.slots[&AssetId::of("area/a0")]
+        .group
+        .as_ref()
+        .map_or(0, |g| g.0.get())
+}
+
+// req: ENG-ASSET-045
+#[test]
+fn a_raised_group_has_twice_the_workers_jobs_unfinished_and_never_buries_an_urgent_read() {
+    let mut list: Vec<CookedAsset> = (0..200)
+        .map(|i| asset(&format!("area/a{i}"), "texture", &[i as u8; 64], &[]))
+        .collect();
+    list.push(textured("music/track", 4, 200));
+    let mut w = world(&list);
+    let limit = GROUP_JOBS_PER_WORKER * w.pool.workers();
+    let track = AssetId::of("music/track");
+    let _track = w.assets.request(&World::r("music/track"), Priority::Urgent);
+    w.settle();
+    // Slow reads keep the workers busy, so the group's jobs stay queued.
+    w.assets
+        .set_read_delay(std::time::Duration::from_millis(20));
+    let refs: Vec<AssetRef> = (0..200).map(|i| World::r(&format!("area/a{i}"))).collect();
+    let group = LoadGroup::request(&mut w.assets, &refs, Priority::Background);
+    step2(&mut w.pool, &mut w.assets);
+    assert_eq!(group_jobs(&w), limit);
+    assert_eq!(w.pool.pending(), limit);
+    // Hold raises the group: its queued jobs are resubmitted as urgent, still within the limit.
+    group.raise(&mut w.assets, Priority::Urgent);
+    step2(&mut w.pool, &mut w.assets);
+    assert!(w.pool.pending() <= limit);
+    w.pool.record_starts();
+    let music = w.assets.wish_list(Priority::Urgent);
+    w.assets.set_wishes(music, vec![(track, 1)]);
+    step2(&mut w.pool, &mut w.assets);
+    let read = w.assets.slots[&track]
+        .jobs
+        .iter()
+        .find(|(_, stage)| matches!(stage, Stage::Block { list: Some(_), .. }))
+        .map(|(job, _)| *job)
+        .unwrap();
+    while w.assets.detail(track, 1).is_none() {
+        assert!(group_jobs(&w) <= limit);
+        w.pool.wait_for_results(1);
+        step2(&mut w.pool, &mut w.assets);
+    }
+    // The urgent read started behind at most the group's jobs queued before it, not behind
+    // the 200 reads and loads the group still had to do.
+    let started = w.pool.started();
+    let at = started.iter().position(|&j| j == read).unwrap();
+    assert!(at <= limit, "the read started after {at} other jobs");
+    assert!(group.progress(&w.assets).0 < 100);
+    while group.progress(&w.assets).0 < 200 {
+        assert!(group_jobs(&w) <= limit);
+        w.pool.wait_for_results(1);
+        step2(&mut w.pool, &mut w.assets);
+    }
+    assert_eq!(group_jobs(&w), 0);
+}
+
 // req: ENG-ASSET-028
 #[test]
 fn step_2_applies_results_only_within_its_slice() {

@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
-use mudwright_audio::{Audio, Bus, Placement, Play, Sound, VoiceClass, VoiceHandle};
+use mudwright_audio::{Audio, Bus, Placement, Play, SoundSource, VoiceClass, VoiceHandle};
 use mudwright_content::{
     Checked, CompiledCondition, ContentKind, Entry, Field, FieldType as T, Schema, Value, ValueKind,
 };
@@ -235,11 +235,11 @@ impl Selector {
 
     /// Advances `elapsed` seconds of real time: evaluates the conditions when due with
     /// `holds`, switches tracks, and moves the fades. `sound` gives a sound asset by logical
-    /// path; a track whose sound it doesn't give plays silence.
+    /// path, resident or streamed; a track whose sound it doesn't give plays silence.
     pub fn update(
         &mut self,
         holds: &dyn Fn(&CompiledCondition) -> bool,
-        sound: &mut dyn FnMut(&str) -> Option<Sound>,
+        sound: &mut dyn FnMut(&str) -> Option<SoundSource>,
         audio: &mut Audio,
         elapsed: f64,
     ) {
@@ -353,7 +353,11 @@ impl Selector {
     }
 
     /// Starts the current track's voice once one of the class's reserved voices is free.
-    fn start_waiting(&mut self, sound: &mut dyn FnMut(&str) -> Option<Sound>, audio: &mut Audio) {
+    fn start_waiting(
+        &mut self,
+        sound: &mut dyn FnMut(&str) -> Option<SoundSource>,
+        audio: &mut Audio,
+    ) {
         let busy = self.ending.len()
             + self
                 .leaving

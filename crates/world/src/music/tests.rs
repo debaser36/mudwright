@@ -108,7 +108,7 @@ impl Rig {
         let (world, fns, sounds) = (&self.world, &self.fns, &self.sounds);
         self.selector.update(
             &|c| condition_holds(world, fns, c),
-            &mut |path| sounds.get(path).cloned(),
+            &mut |path| sounds.get(path).cloned().map(Into::into),
             &mut self.audio,
             STEP,
         );

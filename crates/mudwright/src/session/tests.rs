@@ -61,6 +61,7 @@ fn asset_kinds() -> AssetKinds {
         });
     }
     kinds.register(mudwright_world::terrain_kind());
+    kinds.register(mudwright_audio::sound_kind());
     kinds
 }
 
@@ -110,6 +111,8 @@ struct Extras {
     physics: Option<mudwright_physics::PhysicsWorld>,
     /// A development build's sources, with what the cooker knows of them.
     sources: Option<(PathBuf, Arc<dyn BoundsSource>)>,
+    /// More assets in the package.
+    packaged: Vec<CookedAsset>,
 }
 
 struct Harness {
@@ -214,6 +217,22 @@ impl Harness {
         )
     }
 
+    /// A harness whose package also holds `packaged`.
+    fn with_packaged(places: &str, start: f32, packaged: Vec<CookedAsset>) -> Self {
+        Self::build(
+            places,
+            start,
+            &[],
+            &[],
+            Duration::ZERO,
+            false,
+            Extras {
+                packaged,
+                ..Extras::default()
+            },
+        )
+    }
+
     /// A development build's harness whose assets no package holds are cooked on demand from
     /// the sources in `sources` into an empty cook cache, with render's mesh and physics'
     /// collision kinds, and whose ticks run the engine's physics in `physics`. `bounds` is
@@ -234,6 +253,7 @@ impl Harness {
             Extras {
                 physics: Some(physics),
                 sources: Some((sources.to_path_buf(), bounds)),
+                ..Extras::default()
             },
         )
     }
@@ -247,7 +267,11 @@ impl Harness {
         allow_errors: bool,
         extras: Extras,
     ) -> Self {
-        let Extras { physics, sources } = extras;
+        let Extras {
+            physics,
+            sources,
+            packaged,
+        } = extras;
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
@@ -275,6 +299,7 @@ impl Harness {
             sub_assets: Vec::new(),
             file_level: true,
         });
+        list.extend(packaged);
         write_package(&path, &list).unwrap();
         for name in corrupt {
             use std::io::{Seek, SeekFrom, Write};

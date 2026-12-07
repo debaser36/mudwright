@@ -21,8 +21,8 @@ pub use kinds::{
     Setting,
 };
 pub use loader::{
-    AssetState, Assets, LIST_READS, LoadGroup, OwningHandle, Priority, Value, WishListId, step2,
-    step2_sliced,
+    AssetState, Assets, GROUP_JOBS_PER_WORKER, LIST_READS, LoadGroup, OwningHandle, Priority,
+    Value, WishListId, step2, step2_sliced,
 };
 pub use memory::{Charge, KindMemory};
 pub use package::{

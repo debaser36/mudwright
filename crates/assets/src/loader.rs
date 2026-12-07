@@ -7,7 +7,7 @@
 //! the frame's results are applied.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -120,6 +120,8 @@ struct Slot {
     dependencies: Vec<OwningHandle>,
     placeholder: bool,
     jobs: Vec<(JobHandle, Stage)>,
+    /// The load group whose job limit its own stages count against, if any.
+    group: Option<Rc<GroupJobs>>,
     /// In development builds, the cooked asset its parts load from.
     cooked: Option<Arc<crate::package::CookedAsset>>,
 }
@@ -173,6 +175,31 @@ impl PartBytes {
 
 /// The most detail reads one wish list has submitted and unfinished.
 pub const LIST_READS: usize = 8;
+
+/// A load group has at most this many jobs per worker submitted and unfinished.
+pub const GROUP_JOBS_PER_WORKER: usize = 2;
+
+/// The jobs of one load group submitted and not yet finished (ENG-ASSET, Background loading).
+#[derive(Debug, Default)]
+struct GroupJobs(Cell<usize>);
+
+/// One submitted job of a group, counted until its apply function runs, or is dropped with
+/// the job when it is cancelled.
+struct GroupJob(Rc<GroupJobs>);
+
+impl GroupJob {
+    fn start(group: &Rc<GroupJobs>) -> Self {
+        group.0.set(group.0.get() + 1);
+        Self(group.clone())
+    }
+}
+
+impl Drop for GroupJob {
+    fn drop(&mut self) {
+        let count = &self.0.0;
+        count.set(count.get().saturating_sub(1));
+    }
+}
 
 /// A subsystem's wish list of detail parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -299,6 +326,7 @@ impl Assets {
             dependencies: Vec::new(),
             placeholder,
             jobs: Vec::new(),
+            group: None,
             cooked: None,
         };
         match entry {
@@ -349,6 +377,7 @@ impl Assets {
                 dependencies: Vec::new(),
                 placeholder: false,
                 jobs: Vec::new(),
+                group: None,
                 cooked: None,
             },
         );
@@ -860,6 +889,22 @@ impl Assets {
             .is_some_and(|s| matches!(s.details.get(&part), Some(Part::Failed(_))))
     }
 
+    /// Puts a loading asset and its loading dependencies under a group's job limit, unless
+    /// another group's limit holds them already.
+    fn join_group(&mut self, id: AssetId, group: &Rc<GroupJobs>) {
+        let mut todo = vec![id];
+        while let Some(id) = todo.pop() {
+            let Some(slot) = self.slots.get_mut(&id) else {
+                continue;
+            };
+            if slot.group.is_some() || !matches!(slot.base, Part::Reading { .. } | Part::Loading) {
+                continue;
+            }
+            slot.group = Some(group.clone());
+            todo.extend(slot.dependencies.iter().map(OwningHandle::id));
+        }
+    }
+
     /// Releases a detail part; the asset and its base part stay loaded (ENG-ASSET-019).
     pub fn release_detail(&mut self, id: AssetId, part: usize) {
         if let Some(slot) = self.slots.get_mut(&id) {
@@ -869,6 +914,8 @@ impl Assets {
 
     fn submit(&mut self, pool: &mut WorkerPool<Assets>) {
         self.fill_lists();
+        let limit = GROUP_JOBS_PER_WORKER * pool.workers();
+        let mut held = Vec::new();
         for next in std::mem::take(&mut self.outbox) {
             let Some(slot) = self
                 .slots
@@ -895,6 +942,18 @@ impl Assets {
                 Stage::Block { list, .. } | Stage::Load { list, .. } => *list,
                 Stage::Cancel(..) => None,
             };
+            // A group's own stages wait while it has its limit of jobs unfinished, and keep
+            // their order; detail reads count against their wish list instead.
+            let group = slot.group.clone().filter(|_| list_of(&stage).is_none());
+            if group.as_ref().is_some_and(|g| g.0.get() >= limit) {
+                held.push(Next {
+                    id,
+                    generation,
+                    stage,
+                });
+                continue;
+            }
+            let counted = group.as_ref().map(GroupJob::start);
             // Detail reads run at their wish list's priority, everything else at the load's.
             let class = list_of(&stage)
                 .and_then(|l| self.lists.get(l))
@@ -934,6 +993,7 @@ impl Assets {
                             Ok((bytes, charge))
                         },
                         move |result: Result<(Vec<u8>, Charge), String>, assets: &mut Assets| {
+                            drop(counted);
                             assets.block_read(BlockRead {
                                 id,
                                 generation,
@@ -980,6 +1040,7 @@ impl Assets {
                             value.map(|v| (v, charge))
                         },
                         move |result: Result<(Value, Charge), String>, assets: &mut Assets| {
+                            drop(counted);
                             if reload {
                                 assets.reload_done(id, generation, result);
                             } else {
@@ -994,6 +1055,8 @@ impl Assets {
                 s.jobs.push((job, stage));
             }
         }
+        // Nothing queues a stage while submitting, so the held ones go first next time.
+        self.outbox = held;
     }
 }
 
@@ -1019,18 +1082,28 @@ pub fn step2_sliced(
 }
 
 /// A set of assets requested together, such as everything an area needs. It keeps them
-/// loaded until it is dropped (ENG-ASSET-044).
+/// loaded until it is dropped (ENG-ASSET-044), and has at most
+/// [`GROUP_JOBS_PER_WORKER`] jobs per worker submitted and unfinished, so its jobs never
+/// bury an urgent job submitted after them by more than that (ENG-ASSET, Background loading).
 #[derive(Debug, Default)]
 pub struct LoadGroup {
     handles: Vec<OwningHandle>,
 }
 
 impl LoadGroup {
-    /// Requests every asset of the group.
+    /// Requests every asset of the group. Assets already loading join its job limit unless
+    /// another group's holds them.
     pub fn request(assets: &mut Assets, list: &[AssetRef], priority: Priority) -> Self {
-        Self {
-            handles: list.iter().map(|r| assets.request(r, priority)).collect(),
-        }
+        let jobs = Rc::new(GroupJobs::default());
+        let handles = list
+            .iter()
+            .map(|r| {
+                let handle = assets.request(r, priority);
+                assets.join_group(handle.id(), &jobs);
+                handle
+            })
+            .collect();
+        Self { handles }
     }
 
     /// Finished assets out of the total; a failed asset counts as finished (ENG-ASSET-018).

@@ -154,7 +154,7 @@ impl Voices {
             self.entries.resize_with(index + 1, || None);
         }
         self.entries[index] = Some(Entry {
-            ready: matches!(sound, SoundSource::Resident(_)),
+            ready: matches!(sound, SoundSource::Resident(..)),
             sound,
             play,
             state: State::Waiting,

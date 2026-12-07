@@ -57,6 +57,7 @@ pub mod ui_commands;
 pub mod voice_over;
 mod volume;
 pub mod water;
+pub mod world_audio;
 pub use door::{
     AnimatedDoors, DOOR_CLOSED_POSE, DOOR_COMPONENT, DOORWAY_MARGIN, Door, DoorClosedPose,
     DoorLocked, DoorRequest, DoorState, DoorSwing, DoorSwingDone, MAX_SWING_TIME, swing_target,
@@ -74,6 +75,7 @@ pub use trigger::{
 pub use voice_over::{GAME_ROOT, HEAD_HEIGHT, HEAD_SOCKET, VoiceOver, VoiceSettings, clip_path};
 pub use volume::Reverb;
 pub use water::{WATER_COMPONENT, Water};
+pub use world_audio::WorldAudio;
 pub mod writer;
 
 pub use access::{entity_of, exists, id_of, lend, read, read_as, register_access_logic, write};

@@ -165,7 +165,7 @@ impl Voice {
     /// The frame at `index` as left and right. A streamed sound reads it from the block that
     /// holds it, and a frame whose block hasn't arrived is silence: playback keeps its time.
     fn frame(&mut self, index: u64) -> (f32, f32) {
-        if let Some(SoundSource::Resident(sound)) = &self.sound {
+        if let Some(SoundSource::Resident(sound, _)) = &self.sound {
             return sound.frame(index as usize);
         }
         let holds = |b: &Option<Arc<Block>>| b.as_ref().is_some_and(|b| b.contains(index));

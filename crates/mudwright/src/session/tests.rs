@@ -3037,4 +3037,5 @@ mod extract {
     }
 }
 
+mod audio;
 mod cooking;

@@ -408,6 +408,22 @@ impl Emitters {
         });
     }
 
+    /// Stops every emitter's voice and forgets the emitters, so each starts again from its
+    /// beginning at the next update, as after a load or a restored snapshot (ENG-AUD, Saves
+    /// and edit mode). The replaced world may reuse entity slots, so none is kept.
+    pub fn restart(&mut self, audio: &mut Audio) {
+        let areas = self.areas.values_mut().flat_map(|a| &mut a.running);
+        let entities = self
+            .entities
+            .values_mut()
+            .filter_map(|e| e.running.as_mut());
+        for r in areas.chain(entities) {
+            r.stop(audio);
+        }
+        self.areas.clear();
+        self.entities.clear();
+    }
+
     /// The voices playing for the emitters, scenery and components together.
     pub fn voices(&self) -> Vec<VoiceHandle> {
         let areas = self.areas.values().flat_map(|a| &a.running);

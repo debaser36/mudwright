@@ -176,6 +176,22 @@ impl Events {
         }
     }
 
+    /// Puts `source` in place of every sound loaded from its asset, so the next play of each
+    /// event uses it; voices already playing keep what they play.
+    pub(crate) fn swap(&mut self, source: &SoundSource) {
+        let Some(id) = source.asset() else {
+            return;
+        };
+        for sound in self
+            .defined
+            .iter_mut()
+            .flat_map(|d| &mut d.event.sounds)
+            .filter(|s| s.sound.asset() == Some(id))
+        {
+            sound.sound = source.clone();
+        }
+    }
+
     /// The event's index, logging one error per unknown ID.
     pub(crate) fn find(&mut self, id: &str) -> Option<usize> {
         let found = self.ids.get(id).copied();

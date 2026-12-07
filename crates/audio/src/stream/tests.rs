@@ -85,7 +85,7 @@ impl Kit {
     fn parts(&self) -> Vec<StreamPart> {
         match self.source() {
             SoundSource::Streamed(_, asset) => asset.stream_parts().to_vec(),
-            SoundSource::Resident(_) => Vec::new(),
+            SoundSource::Resident(..) => Vec::new(),
         }
     }
 

@@ -32,7 +32,7 @@ fn picks(audio: &mut Audio, id: &str, sounds: &[Sound], plays: usize) -> Vec<usi
     (0..plays)
         .map(|_| {
             let voice = audio.play_event(id, None);
-            let SoundSource::Resident(sound) = audio.sound_of(voice).unwrap() else {
+            let SoundSource::Resident(sound, _) = audio.sound_of(voice).unwrap() else {
                 panic!("a resident sound");
             };
             let pick = sounds.iter().position(|s| Arc::ptr_eq(s, sound)).unwrap();

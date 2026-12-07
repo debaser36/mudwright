@@ -250,6 +250,18 @@ impl Sounds {
         });
     }
 
+    /// Stops the attached voices and drops the queued plays, as after a load or a restored
+    /// snapshot: nothing queued before it plays after it (ENG-AUD, Saves and edit mode).
+    pub fn restart(&mut self, world: &World, audio: &mut Audio) {
+        for a in self.attached.drain(..) {
+            audio.stop(a.voice);
+        }
+        if let Some(mut queue) = world.try_resource_mut::<SoundQueue>() {
+            queue.take();
+            queue.take_steps();
+        }
+    }
+
     /// The sound events the last update played, in order, with where.
     pub fn played(&self) -> &[SoundPlay] {
         &self.played

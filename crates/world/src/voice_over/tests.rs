@@ -3,7 +3,7 @@ use std::f64::consts::TAU;
 use std::sync::Arc;
 
 use mudwright_assets::{KindRegistry, PackageStack, step2};
-use mudwright_audio::{AudioMode, Listener, MixConfig, Mixer, SoundData, sound_kind};
+use mudwright_audio::{AudioMode, Listener, MixConfig, Mixer, SoundData, SoundSource, sound_kind};
 use mudwright_content::RunValue;
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Quat;
@@ -13,13 +13,18 @@ use super::*;
 use crate::access::lend;
 use crate::dialogue::{
     DialogueSettings, LineAdvance, Shown, advance_line, barks, freeze_line, pass_line_time,
-    pick_choice, shown, skip_line, step_conversation_ui,
+    pick_choice, request_end, shown, skip_line, step_conversation_ui,
 };
+use crate::footsteps::{FOOTSTEP_ENTRY, Footstep};
 use crate::ids::placed_id;
 use crate::listening::{Listening, blocked};
 use crate::npc::tests::Sim;
 use crate::physics::Physics;
+use crate::sound_event::define_sound_events;
+use crate::sounds::SoundQueue;
+use crate::state::{capture, encode_body, schema_of};
 use crate::testkit::{Dir, logs, place};
+use crate::world_audio::WorldAudio;
 
 const RATE: u32 = 48_000;
 const DT: f64 = 1.0 / 60.0;
@@ -87,6 +92,10 @@ struct Kit {
     listening: Option<Listening>,
     /// How many frames each NPC's bark subtitle has shown, by persistent ID.
     bark_frames: BTreeMap<u64, usize>,
+    /// The world layer's other audio, if the test runs it in step 6.
+    world_audio: Option<WorldAudio>,
+    /// The footsteps the world layer's audio played.
+    steps_played: usize,
 }
 
 impl Kit {
@@ -97,6 +106,11 @@ impl Kit {
 
     /// As [`Self::new`], with more placed entities after the smith, each starting with `, `.
     fn with_people(dialogue: &str, clips: &[(&str, Vec<u8>)], more: &str) -> Self {
+        Self::with_content(dialogue, clips, more, "")
+    }
+
+    /// As [`Self::with_people`], with more content entries.
+    fn with_content(dialogue: &str, clips: &[(&str, Vec<u8>)], more: &str, toml: &str) -> Self {
         let src = Dir::new();
         for (tag, bytes) in clips {
             let path = src.0.join(format!("voice/en/game/{tag}.wav"));
@@ -120,7 +134,7 @@ impl Kit {
             &format!("{{ id = \"s\", position = [1, 0, 0], defines = \"smith\" }}{more}"),
             "tex/other",
         );
-        let mut s = Sim::new(&format!("{SMITH}{people}\n#!dlg\n{dialogue}"));
+        let mut s = Sim::new(&format!("{SMITH}{toml}{people}\n#!dlg\n{dialogue}"));
         s.f.update(0.0);
         s.f.settle();
         s.player(Vec3::ZERO);
@@ -143,6 +157,8 @@ impl Kit {
             listener: Listener::default(),
             listening: None,
             bark_frames: BTreeMap::new(),
+            world_audio: None,
+            steps_played: 0,
         }
     }
 
@@ -199,6 +215,17 @@ impl Kit {
             &mut self.assets,
             &mut self.audio,
         );
+        if let Some(world_audio) = self.world_audio.as_mut() {
+            world_audio.update(
+                &self.s.f.world,
+                Some(&self.s.f.streaming),
+                1.0,
+                &mut self.audio,
+                dt,
+                &mut |_| None,
+            );
+            self.steps_played += world_audio.sounds.played().len();
+        }
         if let Some(listening) = self.listening.as_mut() {
             listening.update(
                 &self.s.f.world,
@@ -817,5 +844,122 @@ fn a_line_cuts_off_the_farthest_of_four_barks_and_cut_off_or_dropped_barks_keep_
             (359..=361).contains(&frames),
             "the {m} m bark showed {frames} frames"
         );
+    }
+}
+
+/// A step sound heard within 30 m, and the `footstep` entry playing it on any surface.
+const STEPS: &str = r#"
+[[sound_event]]
+id = "step"
+sounds = [{ sound = "audio/step.wav" }]
+spatial = { min = 1, max = 30 }
+
+[[surface_sound]]
+id = "footstep"
+surfaces = { wood = "step" }
+default = "step"
+
+"#;
+
+/// Two voiced lines the player can hear again and again.
+const REPEATED: &str = r#"dialogue v
+topic speak for smith
+  repeatable
+  menu "Speak"
+  speaker: A voiced line. #line:vvvvv1
+  speaker: After it. #line:vvvvv2
+"#;
+
+/// What the output does in a run of [`talk_and_walk`].
+#[derive(Clone, Copy, Debug)]
+enum Output {
+    /// A device mixes every frame.
+    Device,
+    /// No device: nothing mixes, so no voice reports its position or its end.
+    NoDevice,
+    /// A device mixes at a master volume of 0.
+    Muted,
+}
+
+/// 3600 ticks of a voiced conversation with the smith, started again whenever it ends, while
+/// the smith and the player step on the ground every 20 ticks; returns the serialized world
+/// state, the footsteps played, and the clips played.
+fn talk_and_walk(output: Output) -> (Vec<u8>, usize, usize) {
+    let mut kit = Kit::with_content(
+        REPEATED,
+        &[("vvvvv1", wav(1.5, LEVEL)), ("vvvvv2", wav(0.7, -LEVEL))],
+        "",
+        STEPS,
+    );
+    kit.device = !matches!(output, Output::NoDevice);
+    if matches!(output, Output::Muted) {
+        kit.audio.set_master_volume(0.0);
+    }
+    let step = SoundSource::from(Arc::new(
+        SoundData::new(RATE, 1, vec![4_000; 4_800]).unwrap(),
+    ));
+    define_sound_events(&mut kit.audio, kit.s.f.all.values(), &mut |_| {
+        Some(step.clone())
+    });
+    let mut world_audio = WorldAudio::new();
+    world_audio
+        .sounds
+        .define_surface_sounds(kit.s.f.all.values());
+    kit.world_audio = Some(world_audio);
+    // The ground both stand on.
+    let mut physics = Physics::new(PhysicsWorld::new(Layers::new(), DT as f32));
+    let ground = Shape::Box {
+        half_extents: Vec3::new(10.0, 0.1, 10.0),
+    };
+    let at = Pose::at(Vec3::new(0.0, -0.1, 0.0));
+    let desc = BodyDesc::new(BodyKind::Static, at, ground, Layer::WORLD, Owner::Entity(0));
+    physics.world.add_body(desc).unwrap();
+    kit.s.f.world.insert_resource(physics);
+    kit.s.f.world.insert_resource(SoundQueue::default());
+    let walkers = [kit.s.live(smith()), kit.s.live(1)];
+
+    let mut clips = BTreeSet::new();
+    for tick in 0..3_600 {
+        match shown(&kit.s.f.world) {
+            Shown::Menu(items, _) => {
+                match items.iter().position(|(t, _)| t == "Speak") {
+                    Some(speak) => pick_choice(&kit.s.f.world, speak),
+                    // Told, the topic leaves the menu: the player ends the conversation.
+                    None => request_end(&kit.s.f.world),
+                }
+            }
+            Shown::Nothing => kit
+                .s
+                .effect("start_conversation", vec![RunValue::Entity(smith())]),
+            _ => {}
+        }
+        if tick % 20 == 0 {
+            let mut queue = kit.s.f.world.resource_mut::<SoundQueue>();
+            for &entity in &walkers {
+                queue.push_step(Footstep {
+                    entity,
+                    socket: None,
+                    entry: Arc::from(FOOTSTEP_ENTRY),
+                });
+            }
+        }
+        kit.frame(DT);
+        clips.extend(kit.vo.playing());
+    }
+    let state = capture(&kit.s.f.world, &kit.s.f.streaming, "vale", 0);
+    let bytes = encode_body(&state, &schema_of(&kit.s.f.world)).unwrap();
+    (bytes, kit.steps_played, clips.len())
+}
+
+// req: ENG-AUD-001
+#[test]
+fn a_voiced_conversation_and_footsteps_leave_the_same_world_state_with_and_without_output() {
+    let (heard, steps, clips) = talk_and_walk(Output::Device);
+    assert_eq!(steps, 2 * 3_600 / 20, "every footstep played");
+    assert!(clips >= 40, "the lines played their clips: {clips}");
+    for output in [Output::NoDevice, Output::Muted] {
+        let (state, steps, _) = talk_and_walk(output);
+        assert_eq!(steps, 2 * 3_600 / 20);
+        assert!(state == heard, "the world state differs with {output:?}");
     }
 }

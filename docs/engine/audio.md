@@ -271,7 +271,7 @@ The device's own sample rate and channel layout are used, and the mixer adapts w
 
 ### Saves and edit mode
 
-Audio playback is transient (ENG-ARCH, Edit mode): saves hold no voices, positions, or music state. An emitter component is plain component data and is saved like any other, but not its playback. After loading a save or restoring an edit-mode snapshot, every voice is stopped; music and ambience beds are selected again, and emitters start again from their beginning.
+Audio playback is transient (ENG-ARCH, Edit mode): saves hold no voices, positions, or music state. An emitter component is plain component data and is saved like any other, but not its playback. After loading a save or restoring an edit-mode snapshot, every voice is stopped; music and ambience beds are selected again, and emitters start again from their beginning. Starting a new game and returning to the main menu replace the world too, and stop every voice the same way.
 
 After a load, music and beds fade in rather than cut in.
 

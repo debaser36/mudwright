@@ -71,7 +71,27 @@ struct Playing {
     voice: VoiceHandle,
     speaker: Option<Entity>,
     at: Vec3,
-    _handle: Option<OwningHandle>,
+}
+
+/// A started clip's load, kept for its cooked length of frame time while it isn't paused or
+/// held, so that a streamed clip keeps its detail parts while it plays. When it goes never
+/// depends on playback, so neither does whether a clip wanted again is still loaded
+/// (ENG-AUD-001).
+struct Kept {
+    tag: String,
+    by: Option<u64>,
+    bark: bool,
+    left: Duration,
+    paused: bool,
+    _handle: OwningHandle,
+}
+
+impl Kept {
+    fn cued(&self, voice: &LineVoice) -> bool {
+        self.tag == voice.tag
+            && self.bark == voice.bark
+            && voice.by.is_none_or(|by| self.by == Some(by))
+    }
 }
 
 /// Loads, answers, and plays voice clips, in step 6 before the audio flush.
@@ -81,6 +101,7 @@ pub struct VoiceOver {
     answered: Option<String>,
     held: HashMap<String, Held>,
     playing: Vec<Playing>,
+    kept: Vec<Kept>,
     read_delay: Duration,
 }
 
@@ -93,6 +114,7 @@ impl VoiceOver {
             answered: None,
             held: HashMap::new(),
             playing: Vec::new(),
+            kept: Vec::new(),
             read_delay: Duration::ZERO,
         }
     }
@@ -167,10 +189,31 @@ impl VoiceOver {
         let voices = clips.take_voices();
         drop(clips);
         self.follow(world, factor, audio);
+        // Frame time passes for kept clips unless world sounds are held, as in Hold.
+        let passed = if audio.mode().hold_world {
+            Duration::ZERO
+        } else {
+            dt
+        };
+        self.kept.retain_mut(|k| {
+            if !k.paused {
+                k.left = k.left.saturating_sub(passed);
+            }
+            !k.left.is_zero()
+        });
         for voice in voices {
             if voice.cue == Cue::Play {
                 self.start(world, streaming, factor, voice, assets, audio);
                 continue;
+            }
+            match voice.cue {
+                Cue::Stop => self.kept.retain(|k| !k.cued(&voice)),
+                Cue::Pause | Cue::Resume => {
+                    for k in self.kept.iter_mut().filter(|k| k.cued(&voice)) {
+                        k.paused = voice.cue == Cue::Pause;
+                    }
+                }
+                Cue::Play => {}
             }
             for p in &self.playing {
                 if p.tag == voice.tag
@@ -257,10 +300,19 @@ impl VoiceOver {
             placement,
             ..Play::default()
         };
+        let length = Duration::from_secs_f64(source.seconds());
         let handle_voice = audio.play(source, play);
         if voice.bark {
             audio.set_owner(handle_voice, speaker.map(Entity::to_bits));
         }
+        self.kept.push(Kept {
+            tag: voice.tag.clone(),
+            by: voice.by,
+            bark: voice.bark,
+            left: length,
+            paused: false,
+            _handle: handle,
+        });
         self.playing.push(Playing {
             tag: voice.tag,
             by: voice.by,
@@ -268,7 +320,6 @@ impl VoiceOver {
             voice: handle_voice,
             speaker,
             at: at.unwrap_or(Vec3::ZERO),
-            _handle: Some(handle),
         });
     }
 }

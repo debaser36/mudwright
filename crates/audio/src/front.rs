@@ -2,10 +2,11 @@
 //! voices, and the command queue's overflow rule (ENG-AUD, Output and mixer; Playback and
 //! voices; Sound asset kind).
 
-use mudwright_assets::Assets;
+use mudwright_assets::{AssetId, Assets, KindId};
 use mudwright_core::math::Vec3;
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
+use crate::asset::SOUND_KIND;
 use crate::bus::Bus;
 use crate::command::{
     AudioMode, Command, EventPlay, Placement, Play, Status, VoiceClass, VoiceHandle, WorldSound,
@@ -76,7 +77,7 @@ impl Audio {
     fn add(&mut self, sound: SoundSource, play: Play, event: Option<usize>) -> VoiceHandle {
         let streamed = match &sound {
             SoundSource::Streamed(id, asset) => Some((*id, asset.clone())),
-            SoundSource::Resident(_) => None,
+            SoundSource::Resident(..) => None,
         };
         let voice = self.voices.add(sound, play, event);
         if let Some((id, asset)) = streamed {
@@ -336,6 +337,20 @@ impl Audio {
         self.voices.live_count()
     }
 
+    /// Takes the sound assets a hot reload swapped (ENG-ASSET, Asset hot reload) into the
+    /// sound events that play them, in step 6 before [`Self::flush`]: the next play uses the
+    /// new data, and voices already playing finish with the old (ENG-AUD, Hot reload and
+    /// failures). Returns the swapped assets.
+    pub fn reload(&mut self, assets: &mut Assets) -> Vec<AssetId> {
+        let swapped = assets.take_reloaded(&[KindId::of(SOUND_KIND)]);
+        for &id in &swapped {
+            if let Some(source) = SoundSource::of_asset(assets, id) {
+                self.events.swap(&source);
+            }
+        }
+        swapped
+    }
+
     /// Loads the detail parts streamed voices play, in step 6 before [`Self::flush`]: each
     /// holds its next 2.5 s, asked for on an urgent wish list, and a waiting one starts once
     /// the part it starts in is held (ENG-AUD, Sound asset kind).
@@ -440,5 +455,7 @@ impl Audio {
     }
 }
 
+#[cfg(test)]
+mod reload_tests;
 #[cfg(test)]
 mod tests;

@@ -100,15 +100,15 @@ impl SoundData {
 /// [`crate::Audio::stream`] loads while it plays (ENG-AUD, Sound asset kind).
 #[derive(Clone, Debug)]
 pub enum SoundSource {
-    /// Resident PCM.
-    Resident(Sound),
+    /// Resident PCM, and the sound asset it was loaded from, if any.
+    Resident(Sound, Option<AssetId>),
     /// A streamed sound asset, by ID, with its base part.
     Streamed(AssetId, Arc<SoundAsset>),
 }
 
 impl From<Sound> for SoundSource {
     fn from(sound: Sound) -> Self {
-        Self::Resident(sound)
+        Self::Resident(sound, None)
     }
 }
 
@@ -116,13 +116,13 @@ impl SoundSource {
     /// The placeholder of a sound that failed: silence of zero length (ENG-ASSET, Failure
     /// handling).
     pub fn silence() -> Self {
-        Self::Resident(Arc::new(SoundData::empty()))
+        Self::Resident(Arc::new(SoundData::empty()), None)
     }
 
     /// A loaded sound asset: its PCM if it is resident, else the asset to stream.
     pub fn from_asset(id: AssetId, asset: Arc<SoundAsset>) -> Self {
         match asset.resident() {
-            Some(sound) => Self::Resident(Arc::clone(sound)),
+            Some(sound) => Self::Resident(Arc::clone(sound), Some(id)),
             None => Self::Streamed(id, asset),
         }
     }
@@ -140,10 +140,18 @@ impl SoundSource {
         Some(Self::from_asset(id, asset))
     }
 
+    /// The sound asset it was loaded from, if any.
+    pub fn asset(&self) -> Option<AssetId> {
+        match self {
+            Self::Resident(_, id) => *id,
+            Self::Streamed(id, _) => Some(*id),
+        }
+    }
+
     /// Sample rate in Hz.
     pub fn rate(&self) -> u32 {
         match self {
-            Self::Resident(sound) => sound.rate(),
+            Self::Resident(sound, _) => sound.rate(),
             Self::Streamed(_, asset) => asset.rate(),
         }
     }
@@ -151,7 +159,7 @@ impl SoundSource {
     /// 1 for mono, 2 for stereo.
     pub fn channels(&self) -> u16 {
         match self {
-            Self::Resident(sound) => sound.channels(),
+            Self::Resident(sound, _) => sound.channels(),
             Self::Streamed(_, asset) => asset.channels(),
         }
     }
@@ -159,7 +167,7 @@ impl SoundSource {
     /// Length in frames.
     pub fn frames(&self) -> u64 {
         match self {
-            Self::Resident(sound) => sound.frames() as u64,
+            Self::Resident(sound, _) => sound.frames() as u64,
             Self::Streamed(_, asset) => asset.frames(),
         }
     }

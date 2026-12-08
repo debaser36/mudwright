@@ -316,7 +316,7 @@ The budget scene is the inventory's transfer view with 200 stacks on each side, 
 - **ENG-UI-023** (MUST): A disabled widget can be focused but not activated.
   - Accept: A disabled test button takes focus by navigation; confirm and a click on it issue no UI command and play no activation sound.
 - **ENG-UI-024** (MUST): A theme without a `default` style for a widget kind, or with a reference to a missing text style, font, image, or sound event, is invalid content.
-  - Accept: Four test themes, each with one of these faults, fail the cook with an error naming the theme entry and the missing style or reference.
+  - Accept: Five test themes, each with one of these faults, fail the cook with an error naming the theme entry and the missing style or reference.
 - **ENG-UI-025** (MUST): When the active theme is invalid, or the game registers none, screens use the built-in theme.
   - Accept: The test game started from sources with an invalid theme reaches the main menu, drawn in the built-in theme, and logs the theme's error.
 - **ENG-UI-026** (MUST): A changed setting applies before the settings screen closes.

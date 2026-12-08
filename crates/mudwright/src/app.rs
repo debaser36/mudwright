@@ -468,6 +468,10 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         };
         let report = runner.frame(frame_time, &mut steps);
         let events = steps.events;
+        // The focus and activation sounds of step 1's screen input (ENG-UI, Themes).
+        for event in runner.ui.take_sounds() {
+            audio.play_event(&event, None);
+        }
         // Step 4: the screens. Mouse capture follows the modal screens (ENG-UI-046).
         let (width, height) = platform.size_in_pixels();
         runner.ui_update(Viewport::new(width, height));

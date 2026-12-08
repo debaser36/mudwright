@@ -52,6 +52,7 @@ pub struct Decl {
     pub(crate) neighbors: [Option<WidgetId>; 4],
     pub(crate) group: Option<FocusGroup>,
     pub(crate) default_focus: bool,
+    pub(crate) style: Option<String>,
 }
 
 impl Decl {
@@ -102,7 +103,7 @@ impl Decl {
         self
     }
 
-    /// Space inside the edges, in UI units.
+    /// Space inside the edges, in UI units, besides the padding of the widget's normal look.
     pub fn padding(mut self, padding: f32) -> Self {
         self.padding = padding;
         self
@@ -142,6 +143,13 @@ impl Decl {
     /// Names the widget as the one the screen focuses when it opens (ENG-UI-010).
     pub fn default_focus(mut self) -> Self {
         self.default_focus = true;
+        self
+    }
+
+    /// The theme's style of the widget's kind with this name; without one, or when the theme
+    /// lacks it, the kind's `default` style.
+    pub fn style(mut self, name: &str) -> Self {
+        self.style = Some(name.to_owned());
         self
     }
 }

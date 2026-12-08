@@ -181,6 +181,8 @@ impl Runner {
     /// and the ticks.
     pub fn frame(&mut self, frame_time: Duration, steps: &mut dyn FrameSteps) -> FrameReport {
         let mut report = FrameReport::default();
+        // Transitions run on real frame time, in every state (ENG-UI, Toolkit model).
+        self.ui.set_frame_time(frame_time.as_secs_f32());
         // Step 0: Hold ending, the batch made outside a tick, then freeze, unfreeze, and
         // step.
         if std::mem::take(&mut self.end_hold)

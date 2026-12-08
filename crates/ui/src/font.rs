@@ -65,12 +65,20 @@ impl Fonts {
 
     /// Registers a TrueType or OpenType font; of a collection, its first font.
     pub(crate) fn add(&mut self, bytes: Vec<u8>) -> Result<FontId, FontError> {
-        if let Err(e) = FontRef::from_index(&bytes, 0) {
+        self.add_blob(Blob::from(bytes))
+    }
+
+    /// Registers a font compiled into the engine, without copying it.
+    pub(crate) fn add_static(&mut self, bytes: &'static [u8]) -> Result<FontId, FontError> {
+        self.add_blob(Blob::new(std::sync::Arc::new(bytes)))
+    }
+
+    fn add_blob(&mut self, blob: Blob<u8>) -> Result<FontId, FontError> {
+        if let Err(e) = FontRef::from_index(blob.data(), 0) {
             return Err(FontError(format!("not a TrueType or OpenType font: {e}")));
         }
         let id = FontId(self.data.len() as u32);
         let family = format!("mudwright font {}", id.0);
-        let blob = Blob::from(bytes);
         let over = FontInfoOverride {
             family_name: Some(&family),
             ..FontInfoOverride::default()

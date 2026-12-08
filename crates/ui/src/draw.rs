@@ -10,6 +10,9 @@ pub enum DrawTexture {
     None,
     /// A glyph atlas page: one byte of coverage per texel, which multiplies the color.
     GlyphPage(u32),
+    /// An image of the theme in use, by its index in [`crate::Theme::images`]; its texels,
+    /// premultiplied, multiply the color.
+    Image(u32),
 }
 
 /// A rectangle drawn in one color, optionally sampling a texture.

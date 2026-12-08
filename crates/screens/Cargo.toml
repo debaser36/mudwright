@@ -13,6 +13,7 @@ layer = 4
 mudwright-core.workspace = true
 mudwright-platform.workspace = true
 mudwright-ui.workspace = true
+mudwright-content.workspace = true
 log.workspace = true
 
 [lints]

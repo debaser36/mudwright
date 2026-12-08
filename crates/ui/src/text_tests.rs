@@ -68,7 +68,7 @@ fn glyphs_are_rasterized_at_their_final_size_in_physical_pixels() {
         let style = TextStyle::new(vec![f], 24.0);
         ui.begin_frame(Viewport::new(height * 16 / 9, height));
         ui.declare("label", |s| {
-            s.label(Decl::new(), "A", &style);
+            s.label_in(Decl::new(), "A", &style);
         });
         ui.end_frame();
         let quads = glyph_quads(&ui);
@@ -154,7 +154,7 @@ fn text_without_spaces_breaks_into_lines_within_the_label_width() {
     let style = TextStyle::new(vec![f], 24.0);
     let mut id = None;
     frame(&mut ui, "text", |s| {
-        id = Some(s.label(Decl::new().width(Length::Units(300.0)), &text, &style));
+        id = Some(s.label_in(Decl::new().width(Length::Units(300.0)), &text, &style));
     });
     let label = ui.rect("text", id.unwrap()).unwrap();
     assert_eq!(ui.scale(), 1.0);
@@ -191,7 +191,7 @@ fn a_missing_character_comes_from_the_next_font_or_draws_a_box_with_one_warning(
     let greek_font = ui.add_font(test_font(&greek)).unwrap();
     let style = TextStyle::new(vec![latin_font, greek_font], 24.0);
     frame(&mut ui, "text", |s| {
-        s.label(Decl::new(), "αβγ δε", &style);
+        s.label_in(Decl::new(), "αβγ δε", &style);
     });
     assert_eq!(glyph_quads(&ui).len(), 5);
     assert_eq!(ui.draw_list().quads.len(), 5, "no placeholder box");
@@ -210,7 +210,7 @@ fn a_missing_character_comes_from_the_next_font_or_draws_a_box_with_one_warning(
 
     for _ in 0..60 {
         frame(&mut ui, "text", |s| {
-            s.label(Decl::new(), "αЖ", &style);
+            s.label_in(Decl::new(), "αЖ", &style);
         });
         assert_eq!(glyph_quads(&ui).len(), 1);
         let boxes = ui.draw_list().quads.len() - 1;
@@ -229,7 +229,7 @@ fn five_thousand(ui: &mut Ui, rows: &[String], style: &TextStyle) {
             for column in rows.chunks(25) {
                 s.panel(Decl::new(), |s| {
                     for row in column {
-                        s.label(Decl::new(), row, style);
+                        s.label_in(Decl::new(), row, style);
                     }
                 });
             }
@@ -281,8 +281,8 @@ fn the_atlas_stays_within_its_page_limit_and_evicts_the_longest_unused() {
     for n in 0..600 {
         let new: String = chars[start(n)..start(n + 1)].iter().collect();
         frame(&mut ui, "stream", |s| {
-            s.label(Decl::new(), &first, &style);
-            s.label(Decl::new(), &new, &style);
+            s.label_in(Decl::new(), &first, &style);
+            s.label_in(Decl::new(), &new, &style);
         });
         assert!(ui.glyph_pages().len() <= GLYPH_PAGE_LIMIT, "frame {n}");
         let shown = 1 + new.chars().count();
@@ -322,9 +322,9 @@ fn unchanged_text_isnt_shaped_again() {
             s.panel(Decl::new().width(Length::Units(800.0)), |s| {
                 for (name, value) in settings {
                     s.panel(Decl::new().row().gap(20.0), |s| {
-                        s.label(Decl::new().grow(1.0), name, &style);
+                        s.label_in(Decl::new().grow(1.0), name, &style);
                         s.button(Decl::new().size(300.0, 40.0));
-                        s.label(Decl::new(), value, &style);
+                        s.label_in(Decl::new(), value, &style);
                     });
                 }
             });

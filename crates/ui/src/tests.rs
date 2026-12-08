@@ -228,22 +228,29 @@ fn a_disabled_button_takes_focus_but_is_never_activated() {
         out
     };
     let mut ui = Ui::new();
+    ui.set_theme(crate::theme_tests::sounding());
     let shown = declare(&mut ui);
     ui.navigate("s", DOWN);
+    assert_eq!(ui.take_sounds(), ["focus"]);
     assert_eq!(focus_flags(&declare(&mut ui)), [false, true]);
 
+    // No activation, so no UI command and no activation sound.
     ui.confirm("s");
+    assert!(ui.take_sounds().is_empty());
     assert!(!declare(&mut ui)[1].activated);
     click(&mut ui, "s", shown[1].id);
+    assert!(ui.take_sounds().is_empty());
     let after = declare(&mut ui);
     assert!(!after[1].activated);
     assert!(after[1].focused);
 
-    // The enabled one activates both ways.
+    // The enabled one activates both ways, with its sound.
     ui.navigate("s", UP);
     ui.confirm("s");
+    assert_eq!(ui.take_sounds(), ["focus", "activate"]);
     assert!(declare(&mut ui)[0].activated);
     click(&mut ui, "s", shown[0].id);
+    assert_eq!(ui.take_sounds(), ["activate"]);
     assert!(declare(&mut ui)[0].activated);
     assert!(!declare(&mut ui)[0].activated);
 }

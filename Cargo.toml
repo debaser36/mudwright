@@ -24,6 +24,7 @@ mudwright-gltf = { path = "crates/gltf" }
 mudwright-navigation = { path = "crates/navigation" }
 mudwright-terrain = { path = "crates/terrain" }
 mudwright-audio = { path = "crates/audio" }
+mudwright-ui = { path = "crates/ui" }
 glam = "=0.34.1"
 # Pinned exactly, and upgraded only on purpose (ADR-0019). The parallel feature stays off:
 # the solver runs on the main thread (ENG-PHYS, Determinism and saves).
@@ -50,6 +51,9 @@ rtrb = "=0.4.1"
 symphonia = { version = "=0.6.1", default-features = false, features = ["wav", "pcm", "flac", "ogg", "vorbis"] }
 # The sound cooker's Vorbis encoder for streamed sounds: pure Rust, the same bytes on every CPU.
 vorbis-enc = "=0.1.1"
+# The UI toolkit's layout (ADR-0029), hidden behind its API. Rounding is off: the toolkit lays out
+# in UI units, not pixels (ENG-UI, Scaling).
+taffy = { version = "=0.16.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout"] }
 
 # Every profile that builds a runnable game aborts on panic (ENG-ARCH-011); test profiles
 # unwind, as Cargo requires.

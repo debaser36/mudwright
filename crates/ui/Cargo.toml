@@ -14,6 +14,13 @@ mudwright-core.workspace = true
 mudwright-platform.workspace = true
 log.workspace = true
 taffy.workspace = true
+parley.workspace = true
+skrifa.workspace = true
+etagere.workspace = true
+
+[dev-dependencies]
+parley_engine.workspace = true
+icu_properties.workspace = true
 
 [lints]
 workspace = true

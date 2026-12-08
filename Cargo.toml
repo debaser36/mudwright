@@ -54,6 +54,17 @@ vorbis-enc = "=0.1.1"
 # The UI toolkit's layout (ADR-0029), hidden behind its API. Rounding is off: the toolkit lays out
 # in UI units, not pixels (ENG-UI, Scaling).
 taffy = { version = "=0.16.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout"] }
+# The UI toolkit's text shaping, bidi, and line breaking (ADR-0029), hidden behind its API. Without
+# the system feature, fontique never reads the OS's fonts (ENG-UI, Text).
+parley = { version = "=0.14.0", default-features = false, features = ["std"] }
+# parley's analysis, and the Unicode script property it reports, which the UI toolkit's line
+# breaking test drives directly.
+parley_engine = { version = "=0.14.0", default-features = false, features = ["std"] }
+icu_properties = { version = "=2.4.0", default-features = false }
+# Glyph outlines for the UI toolkit's rasterizer: the version on parley's read-fonts.
+skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
+# The glyph atlas's rectangle allocator (ADR-0029).
+etagere = { version = "=0.3.1", default-features = false }
 
 # Every profile that builds a runnable game aborts on panic (ENG-ARCH-011); test profiles
 # unwind, as Cargo requires.

@@ -8,17 +8,31 @@ use std::collections::hash_map::Entry;
 use mudwright_core::math::Vec2;
 use mudwright_platform::{MouseButton, PointerEvent};
 
+use crate::atlas::{GLYPH_PAGE_SIZE, GlyphAtlas, GlyphKey};
 use crate::decl::Decl;
+use crate::draw::{DrawList, DrawTexture, Quad};
+use crate::font::{FontError, FontId};
 use crate::id::{Key, WidgetId};
 use crate::layout::Layouter;
 use crate::nav::{self, Dir};
+use crate::raster;
 use crate::rect::Rect;
 use crate::scale::Viewport;
+use crate::text::{TextStyle, TextSystem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Panel,
     Button,
+    /// Text: the index of its [`Label`] in the tree.
+    Label(u32),
+}
+
+/// A label's text and style.
+#[derive(Debug, Clone)]
+struct Label {
+    text: String,
+    style: TextStyle,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +60,7 @@ struct Tree {
     nodes: Vec<Node>,
     rects: Vec<Rect>,
     index: HashMap<WidgetId, u32>,
+    labels: Vec<Label>,
 }
 
 impl Tree {
@@ -53,6 +68,7 @@ impl Tree {
         self.nodes.clear();
         self.rects.clear();
         self.index.clear();
+        self.labels.clear();
     }
 
     fn node(&self, i: u32) -> &Node {
@@ -264,6 +280,9 @@ pub struct Ui {
     shown_scale: f32,
     cursor_visible: bool,
     layouter: Layouter,
+    text: TextSystem,
+    atlas: GlyphAtlas,
+    draw: DrawList,
 }
 
 impl Default for Ui {
@@ -282,7 +301,15 @@ impl Ui {
             shown_scale: viewport.scale(),
             cursor_visible: true,
             layouter: Layouter::new(),
+            text: TextSystem::new(),
+            atlas: GlyphAtlas::new(),
+            draw: DrawList::default(),
         }
+    }
+
+    /// Registers a TrueType or OpenType font for text styles to name.
+    pub fn add_font(&mut self, bytes: Vec<u8>) -> Result<FontId, FontError> {
+        self.text.fonts.add(bytes)
     }
 
     fn screen(&self, name: &str) -> Option<&ScreenData> {
@@ -338,19 +365,37 @@ impl Ui {
         data.building.nodes[0].end = end;
     }
 
-    /// Ends step 4: lays out every declared screen and settles its focus.
+    /// Ends step 4: lays out every declared screen, settles its focus, and produces the draw
+    /// list.
     pub fn end_frame(&mut self) {
         self.screens.retain(|s| s.declared);
         let size = self.viewport.size_units();
+        let scale = self.viewport.scale();
+        self.draw.quads.clear();
         for s in &mut self.screens {
-            let nodes = s.building.nodes.iter().map(|n| (n.parent, &n.decl));
-            s.building.rects = match self.layouter.layout(size, nodes) {
+            let tree = &s.building;
+            let text = &mut self.text;
+            let nodes = tree
+                .nodes
+                .iter()
+                .map(|n| (n.parent, &n.decl, matches!(n.kind, Kind::Label(_))));
+            let measure = |i: u32, wrap: Option<f32>| {
+                let Kind::Label(l) = tree.node(i).kind else {
+                    return Vec2::ZERO;
+                };
+                let label = &tree.labels[l as usize];
+                let width = wrap.map(|w| w * scale);
+                text.shape(&label.text, &label.style, width, scale).size / scale
+            };
+            let rects = match self.layouter.layout(size, nodes, measure) {
                 Ok(rects) => rects,
                 Err(e) => {
                     log::error!("screen `{}`: layout failed: {e}", s.name);
                     vec![Rect::default(); s.building.nodes.len()]
                 }
             };
+            s.building.rects = rects;
+            draw_labels(&s.building, scale, text, &mut self.atlas, &mut self.draw);
             s.settle_focus();
             let index = &s.building.index;
             s.states.retain(|id, _| index.contains_key(id));
@@ -362,7 +407,29 @@ impl Ui {
             s.duplicates.clear();
             s.opened = false;
         }
-        self.shown_scale = self.viewport.scale();
+        self.text.end_frame();
+        self.atlas.end_frame();
+        self.shown_scale = scale;
+    }
+
+    /// The draw list of the last frame's screens.
+    pub fn draw_list(&self) -> &DrawList {
+        &self.draw
+    }
+
+    /// The glyph atlas's pages: [`crate::GLYPH_PAGE_SIZE`] squared texels of coverage each.
+    pub fn glyph_pages(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        self.atlas.pages()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn atlas(&self) -> &GlyphAtlas {
+        &self.atlas
+    }
+
+    /// Texts shaped in the last frame rather than taken from the layout cache (ENG-UI-021).
+    pub fn texts_shaped(&self) -> u32 {
+        self.text.shaped_last_frame()
     }
 
     /// A navigate input in step 1, +y up: moves the screen's focus in its dominant direction
@@ -547,6 +614,18 @@ impl Screen<'_> {
         tree.nodes[i as usize].id
     }
 
+    /// A label: text in a style, wrapped at the label's width.
+    pub fn label(&mut self, decl: Decl, text: &str, style: &TextStyle) -> WidgetId {
+        let tree = &mut self.data.building;
+        let l = tree.labels.len() as u32;
+        tree.labels.push(Label {
+            text: text.to_owned(),
+            style: style.clone(),
+        });
+        let i = self.push(Kind::Label(l), decl);
+        self.data.building.node(i).id
+    }
+
     /// A button.
     pub fn button(&mut self, decl: Decl) -> Response {
         let i = self.push(Kind::Button, decl);
@@ -569,6 +648,64 @@ impl Screen<'_> {
             id,
             focused: self.data.focused == Some(id),
             activated: activated && !disabled,
+        }
+    }
+}
+
+/// Draws the labels of a laid-out tree: each glyph from the atlas, and each placeholder box as
+/// four edges.
+fn draw_labels(
+    tree: &Tree,
+    scale: f32,
+    text: &mut TextSystem,
+    atlas: &mut GlyphAtlas,
+    out: &mut DrawList,
+) {
+    let page = GLYPH_PAGE_SIZE as f32;
+    for (i, n) in tree.nodes.iter().enumerate() {
+        let Kind::Label(l) = n.kind else {
+            continue;
+        };
+        let label = &tree.labels[l as usize];
+        let rect = tree.rect(i as u32);
+        // A hair over the laid-out width, so text measured to fit doesn't wrap again.
+        let width = rect.size().x * scale + 1e-3;
+        let shaped = text.shape(&label.text, &label.style, Some(width), scale);
+        let origin = (rect.min * scale).round();
+        let color = label.style.color;
+        for g in &shaped.glyphs {
+            let key = GlyphKey::new(g.font, g.glyph, shaped.font_px);
+            let fonts = &text.fonts;
+            let raster = || raster::rasterize(&fonts.font_ref(g.font)?, g.glyph, key.size_px());
+            let Some(p) = atlas.get(key, raster) else {
+                continue;
+            };
+            let size = Vec2::new(p.size[0] as f32, p.size[1] as f32);
+            let texel = Vec2::new(p.texel[0] as f32, p.texel[1] as f32);
+            out.quads.push(Quad {
+                rect: Rect::new((origin + g.pen + p.offset).round(), size),
+                uv: Rect::new(texel / page, size / page),
+                texture: DrawTexture::GlyphPage(p.page),
+                color,
+            });
+        }
+        let t = (shaped.font_px / 16.0).round().max(1.0);
+        for b in &shaped.boxes {
+            let (min, max) = ((origin + b.min).round(), (origin + b.max).round());
+            let edges = [
+                (min, Vec2::new(max.x, min.y + t)),
+                (Vec2::new(min.x, max.y - t), max),
+                (Vec2::new(min.x, min.y + t), Vec2::new(min.x + t, max.y - t)),
+                (Vec2::new(max.x - t, min.y + t), Vec2::new(max.x, max.y - t)),
+            ];
+            for (a, b) in edges {
+                out.quads.push(Quad {
+                    rect: Rect { min: a, max: b },
+                    uv: Rect::default(),
+                    texture: DrawTexture::None,
+                    color,
+                });
+            }
         }
     }
 }

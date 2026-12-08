@@ -1,6 +1,7 @@
 //! Layout of a screen's widget tree on taffy (ADR-0029). Only this module sees taffy's types.
 
 use mudwright_core::math::Vec2;
+use taffy::compute_leaf_layout;
 use taffy::prelude::{
     AvailableSpace, Dimension, Display, FlexDirection, LengthPercentage, LengthPercentageAuto,
     NodeId, Position, Rect as TRect, Size, Style, TaffyTree,
@@ -9,9 +10,10 @@ use taffy::prelude::{
 use crate::decl::{Axis, Decl, Length};
 use crate::rect::Rect;
 
-/// Lays out widget trees; keeps taffy's node storage from frame to frame.
+/// Lays out widget trees; keeps taffy's node storage from frame to frame. A measured leaf
+/// carries its node's index.
 pub(crate) struct Layouter {
-    tree: TaffyTree<()>,
+    tree: TaffyTree<u32>,
     ids: Vec<NodeId>,
 }
 
@@ -90,18 +92,20 @@ impl Layouter {
         }
     }
 
-    /// Lays out one tree, given in pre-order with each node's parent, its root first, in an
-    /// area of `size` UI units; returns each node's rectangle in UI units, from the area's
-    /// top-left corner.
+    /// Lays out one tree, given in pre-order with each node's parent and whether its content
+    /// is measured, its root first, in an area of `size` UI units; returns each node's
+    /// rectangle in UI units, from the area's top-left corner. `measure` gives a measured
+    /// node's content size in UI units when it wraps at a width, or doesn't wrap without one.
     pub(crate) fn layout<'a>(
         &mut self,
         size: Vec2,
-        nodes: impl ExactSizeIterator<Item = (Option<u32>, &'a Decl)>,
+        nodes: impl ExactSizeIterator<Item = (Option<u32>, &'a Decl, bool)>,
+        mut measure: impl FnMut(u32, Option<f32>) -> Vec2,
     ) -> Result<Vec<Rect>, taffy::TaffyError> {
         self.tree.clear();
         self.ids.clear();
         let mut parents = Vec::with_capacity(nodes.len());
-        for (i, (parent, decl)) in nodes.enumerate() {
+        for (i, (parent, decl, measured)) in nodes.enumerate() {
             let mut s = style(decl);
             if i == 0 {
                 s.size = Size {
@@ -109,7 +113,11 @@ impl Layouter {
                     height: Dimension::length(size.y),
                 };
             }
-            let id = self.tree.new_leaf(s)?;
+            let id = if measured {
+                self.tree.new_leaf_with_context(s, i as u32)?
+            } else {
+                self.tree.new_leaf(s)?
+            };
             if let Some(p) = parent {
                 self.tree.add_child(self.ids[p as usize], id)?;
             }
@@ -119,13 +127,33 @@ impl Layouter {
         let Some(&root) = self.ids.first() else {
             return Ok(Vec::new());
         };
-        self.tree.compute_layout(
-            root,
-            Size {
-                width: AvailableSpace::Definite(size.x),
-                height: AvailableSpace::Definite(size.y),
-            },
-        )?;
+        let available = Size {
+            width: AvailableSpace::Definite(size.x),
+            height: AvailableSpace::Definite(size.y),
+        };
+        self.tree
+            .compute_layout_with_measure(root, available, |input, _, node, style| {
+                compute_leaf_layout(
+                    input,
+                    style,
+                    |_, _| 0.0,
+                    |known, available| {
+                        let Some(&mut i) = node else {
+                            return Size::ZERO;
+                        };
+                        let wrap = known.width.or(match available.width {
+                            AvailableSpace::Definite(w) => Some(w),
+                            AvailableSpace::MinContent => Some(0.0),
+                            AvailableSpace::MaxContent => None,
+                        });
+                        let content = measure(i, wrap);
+                        Size {
+                            width: known.width.unwrap_or(content.x),
+                            height: known.height.unwrap_or(content.y),
+                        }
+                    },
+                )
+            })?;
         let mut rects: Vec<Rect> = Vec::with_capacity(self.ids.len());
         for (i, parent) in parents.iter().enumerate() {
             let l = self.tree.layout(self.ids[i])?;

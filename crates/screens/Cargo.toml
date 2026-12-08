@@ -1,0 +1,19 @@
+[package]
+name = "mudwright-screens"
+description = "The screen framework and the engine's default screens (ENG-UI)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+layer = 4
+
+[dependencies]
+mudwright-core.workspace = true
+mudwright-platform.workspace = true
+mudwright-ui.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

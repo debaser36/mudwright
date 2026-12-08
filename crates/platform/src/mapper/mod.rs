@@ -315,6 +315,11 @@ impl InputMapper {
         self.captured = captured;
     }
 
+    /// Whether relative mouse motion is on.
+    pub fn captured(&self) -> bool {
+        self.captured
+    }
+
     /// Sets which sets are enabled, and in which order (ENG-PLAT, Action sets). Actions of a
     /// set that turns off read released without a release edge; actions that turn on while
     /// held read down without a press edge.

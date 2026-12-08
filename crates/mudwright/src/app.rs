@@ -16,6 +16,8 @@ use mudwright_platform::{
     WindowConfig, show_error_box, sleep_until,
 };
 
+use mudwright_screens::{ScreenInput, Screens};
+use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
 use crate::audio::{AudioStateSettings, audio_mode};
@@ -42,6 +44,9 @@ pub struct Game {
     pub bindings: Bindings,
     /// The application states.
     pub states: States,
+    /// The screens, which the states and one another open by name (ENG-UI, Screens and
+    /// focus).
+    pub screens: Screens,
     /// The simulation.
     pub simulation: Simulation,
     /// The packages the game ships, opened at Boot from the install directory.
@@ -71,6 +76,7 @@ impl Game {
             registry,
             bindings,
             states: States::new(),
+            screens: Screens::new(),
             simulation: Box::new(|_| {}),
             packages: Vec::new(),
             content_kinds: KindRegistry::with_engine_kinds(),
@@ -438,6 +444,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         panic!("the game's default bindings are invalid: {errors:?}");
     }
     runner.mapper.set_layout(platform.keyboard_layout());
+    runner.set_screens(std::mem::take(&mut game.screens));
     // Boot: no base content is loaded yet (ENG-ASSET), so startup is complete at once.
     runner.request(Request::to(StateId::MAIN_MENU, "boot").0);
 
@@ -461,6 +468,12 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         };
         let report = runner.frame(frame_time, &mut steps);
         let events = steps.events;
+        // Step 4: the screens. Mouse capture follows the modal screens (ENG-UI-046).
+        let (width, height) = platform.size_in_pixels();
+        runner.ui_update(Viewport::new(width, height));
+        if let Some(captured) = runner.take_capture_change() {
+            platform.set_capture(&mut runner.mapper, captured);
+        }
         // Step 6: the audio commands, after what the state and the window's focus let play.
         // The editor's music toggle comes with the editor, so Edit plays no music yet.
         audio_out.update();
@@ -620,6 +633,14 @@ struct AppSteps<'a> {
 impl FrameSteps for AppSteps<'_> {
     fn input(&mut self, mapper: &mut InputMapper) {
         self.events = self.platform.poll(mapper);
+    }
+
+    fn screens(&mut self, _: &mut InputMapper, input: &mut ScreenInput<'_>) {
+        for e in &self.events {
+            if let PlatformEvent::Pointer(p) = e {
+                input.pointer(p);
+            }
+        }
     }
 
     fn results(&mut self) {

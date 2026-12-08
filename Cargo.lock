@@ -822,7 +822,9 @@ dependencies = [
  "mudwright-physics",
  "mudwright-platform",
  "mudwright-render",
+ "mudwright-screens",
  "mudwright-terrain",
+ "mudwright-ui",
  "mudwright-world",
 ]
 
@@ -938,6 +940,16 @@ dependencies = [
  "serde_json",
  "twox-hash",
  "wgpu",
+]
+
+[[package]]
+name = "mudwright-screens"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "mudwright-core",
+ "mudwright-platform",
+ "mudwright-ui",
 ]
 
 [[package]]

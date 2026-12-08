@@ -1,13 +1,16 @@
-//! The frame driver: steps 0, 1, and 3 of the frame sequence, with the two application
-//! points, input routing to ticks, and freeze and step (ENG-LOOP, Frame sequence; Tick
-//! debugging; ENG-ARCH, Input routing). It takes its frame times and device events from
-//! the caller, so the main loop feeds it from the platform and tests inject both.
+//! The frame driver: steps 0, 1, 3, and 4 of the frame sequence, with the two application
+//! points, input routing to the screens and to ticks, the screen stack, and freeze and step
+//! (ENG-LOOP, Frame sequence; Tick debugging; ENG-ARCH, Input routing; ENG-UI, Screens and
+//! focus). It takes its frame times and device events from the caller, so the main loop
+//! feeds it from the platform and tests inject both.
 
 use std::time::Duration;
 
-use mudwright_platform::{ActionRegistry, ActionSetId, EnabledSets, InputMapper, InputSnapshot};
+use mudwright_platform::{ActionRegistry, EnabledSets, InputMapper, InputSnapshot};
+use mudwright_screens::{Changes, Pause, ScreenInput, Screens, StateClass};
+use mudwright_ui::{Ui, Viewport};
 
-use crate::states::{Applied, Request, States};
+use crate::states::{Applied, Request, StateId, States};
 use crate::timing::{Accumulator, TickSettings};
 
 /// Whether this is a development build, which has freeze and step (ENG-LOOP-008). It
@@ -41,6 +44,9 @@ pub trait FrameSteps {
     /// Step 1: feed the frame's device events to the mapper, then let the screens read
     /// and consume the actions of their sets.
     fn input(&mut self, mapper: &mut InputMapper);
+    /// Step 1, after [`Self::input`]: the frame's pointer and menu input for the screen
+    /// holding input focus.
+    fn screens(&mut self, _mapper: &mut InputMapper, _input: &mut ScreenInput<'_>) {}
     /// Step 2: apply worker results (ENG-CORE-041).
     fn results(&mut self) {}
     /// Step 3: one simulation tick.
@@ -72,9 +78,13 @@ pub struct Runner {
     debug: Vec<DebugRequest>,
     frozen: bool,
     ticks: u64,
-    screen_sets: Vec<Vec<ActionSetId>>,
     enabled: EnabledSets,
     end_hold: bool,
+    /// The registered screens and the screen stack.
+    pub screens: Screens,
+    /// The UI toolkit.
+    pub ui: Ui,
+    capture_change: Option<bool>,
 }
 
 impl Runner {
@@ -88,9 +98,11 @@ impl Runner {
             debug: Vec::new(),
             frozen: false,
             ticks: 0,
-            screen_sets: Vec::new(),
             enabled: EnabledSets::default(),
             end_hold: false,
+            screens: Screens::new(),
+            ui: Ui::new(),
+            capture_change: None,
         };
         runner.update_sets();
         runner
@@ -117,10 +129,20 @@ impl Runner {
         }
     }
 
-    /// Sets the action sets of the active screens, the top screen first.
-    pub fn set_screen_sets(&mut self, sets: Vec<Vec<ActionSetId>>) {
-        self.screen_sets = sets;
-        self.update_sets();
+    /// Installs the game's screens, with the current state's at the bottom of the stack.
+    pub fn set_screens(&mut self, screens: Screens) {
+        self.screens = screens;
+        let names = self.states.decl(self.states.current()).screens.clone();
+        let changes = self
+            .screens
+            .set_state(&names, false, self.mapper.captured());
+        self.carry_out(changes);
+    }
+
+    /// The mouse capture the screens set since the last call, for the window to follow
+    /// (ENG-UI-046). The mapper follows at once.
+    pub fn take_capture_change(&mut self) -> Option<bool> {
+        self.capture_change.take()
     }
 
     /// Whether the simulation is frozen.
@@ -139,9 +161,15 @@ impl Runner {
     }
 
     fn update_sets(&mut self) {
+        let screens = self.screens.sets();
+        let state = if screens.state {
+            self.states.decl(self.states.current()).action_sets.clone()
+        } else {
+            Vec::new()
+        };
         let sets = EnabledSets {
-            screens: self.screen_sets.clone(),
-            state: self.states.decl(self.states.current()).action_sets.clone(),
+            screens: screens.screens,
+            state,
         };
         if sets != self.enabled {
             self.mapper.enable(&sets);
@@ -199,6 +227,7 @@ impl Runner {
 
         // Step 1: input. Screens handle their edges first; the rest go to ticks.
         steps.input(&mut self.mapper);
+        steps.screens(&mut self.mapper, &mut self.screens.input(&mut self.ui));
         self.mapper.route();
         let runs_ticks = self.states.runs_ticks();
         if !runs_ticks {
@@ -247,6 +276,37 @@ impl Runner {
         report
     }
 
+    /// Step 4: the open screens declare their widgets from the bottom up and are laid out,
+    /// then the open and close requests made so far apply (ENG-UI, Screens and focus).
+    pub fn ui_update(&mut self, viewport: Viewport) {
+        self.ui.begin_frame(viewport);
+        self.screens.declare(&mut self.ui);
+        self.ui.end_frame();
+        let state = match self.states.current() {
+            StateId::PLAY => StateClass::Play,
+            StateId::PAUSED => StateClass::Paused,
+            _ => StateClass::Other,
+        };
+        let changes = self.screens.end_update(state, self.mapper.captured());
+        self.carry_out(changes);
+    }
+
+    /// Carries out a change of the screen stack: its state request for the next step 0, its
+    /// mouse capture, and its action sets, which apply from the next step 1.
+    fn carry_out(&mut self, changes: Changes) {
+        let source = "pausing screen";
+        match changes.pause {
+            Some(Pause::Pause) => self.request(Request::to(StateId::PAUSED, source).0),
+            Some(Pause::Resume) => self.request(Request::to(StateId::PLAY, source).0),
+            None => {}
+        }
+        if let Some(captured) = changes.capture {
+            self.mapper.set_captured(captured);
+            self.capture_change = Some(captured);
+        }
+        self.update_sets();
+    }
+
     fn after_transition(&mut self, applied: &Applied, report: &mut FrameReport) {
         if applied.unloads_world {
             self.accumulator.reset();
@@ -258,7 +318,12 @@ impl Runner {
             // Leaving a state that runs ticks discards the edges still queued for it.
             self.mapper.discard_tick_edges();
         }
-        self.update_sets();
+        // Screens opened on top stay through transitions among Play, Paused, and Hold.
+        let kept = [StateId::PLAY, StateId::PAUSED, StateId::HOLD];
+        let keep = kept.contains(&applied.from) && kept.contains(&applied.to);
+        let names = self.states.decl(applied.to).screens.clone();
+        let changes = self.screens.set_state(&names, keep, self.mapper.captured());
+        self.carry_out(changes);
         report.applied.push(applied.clone());
     }
 }

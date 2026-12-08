@@ -1,6 +1,8 @@
 use mudwright_platform::{
-    ActionId, Binding, Bindings, ButtonState, Keycode, Scancode, Slot, ValueType,
+    ActionId, ActionSetId, Binding, Bindings, ButtonState, Keycode, Scancode, Slot, ValueType,
 };
+use mudwright_screens::{ScreenCx, ScreenDecl};
+use mudwright_ui::Screen;
 
 use super::*;
 use mudwright_platform::DeviceEvent;
@@ -253,7 +255,16 @@ fn every_edge_reaches_exactly_one_tick_or_the_ui() {
     assert_eq!(total, 5);
     // A press consumed by an open screen reaches no tick.
     let (menu, confirm) = (g.menu, g.menu_jump);
-    g.runner.set_screen_sets(vec![vec![menu]]);
+    let mut screens = Screens::new();
+    let overlay = ScreenDecl::overlay().sets(vec![menu]);
+    screens.register(
+        "menu",
+        overlay,
+        |_: &mut ScreenCx<'_>, _: &mut Screen<'_>| {},
+    );
+    g.runner.set_screens(screens);
+    g.runner.screens.open("menu");
+    g.runner.ui_update(Viewport::new(1920, 1080));
     let jump = g.jump;
     let mut seen = Vec::new();
     run(
@@ -267,7 +278,8 @@ fn every_edge_reaches_exactly_one_tick_or_the_ui() {
         &mut |cx| seen.push(cx.input.button(jump)),
     );
     assert_eq!(presses(&seen), 0);
-    g.runner.set_screen_sets(Vec::new());
+    g.runner.screens.close("menu");
+    g.runner.ui_update(Viewport::new(1920, 1080));
     // A press queued in a frame without a tick, then a pause: no tick after resuming.
     g.frame(Duration::from_millis(1), &[key(true), key(false)]);
     g.go(StateId::PAUSED);

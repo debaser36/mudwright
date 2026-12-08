@@ -100,6 +100,9 @@ pub struct StateDecl {
     pub world_required: bool,
     /// The action sets the state enables, in priority order.
     pub action_sets: Vec<ActionSetId>,
+    /// The screens active in the state, the bottom of the screen stack first (ENG-UI,
+    /// Screens and focus).
+    pub screens: Vec<String>,
     /// Whether the state can be left by a resume.
     pub resumable: bool,
     /// The payload of requests for this state.
@@ -119,6 +122,7 @@ impl StateDecl {
             runs_ticks,
             world_required: false,
             action_sets: Vec::new(),
+            screens: Vec::new(),
             resumable: false,
             payload: None,
             on_enter: None,
@@ -429,6 +433,11 @@ impl States {
     /// the built-in states.
     pub fn set_action_sets(&mut self, state: StateId, sets: Vec<ActionSetId>) {
         self.states[state.index()].decl.action_sets = sets;
+    }
+
+    /// Sets the screens a state shows, as a game does for the built-in states.
+    pub fn set_screens(&mut self, state: StateId, screens: &[&str]) {
+        self.states[state.index()].decl.screens = screens.iter().map(|&s| s.to_owned()).collect();
     }
 
     /// Sets the engine's own on-enter work for a built-in state, which runs before the

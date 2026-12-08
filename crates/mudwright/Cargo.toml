@@ -17,6 +17,8 @@ mudwright-core.workspace = true
 mudwright-ecs.workspace = true
 mudwright-platform.workspace = true
 mudwright-render.workspace = true
+mudwright-screens.workspace = true
+mudwright-ui.workspace = true
 mudwright-world.workspace = true
 log.workspace = true
 

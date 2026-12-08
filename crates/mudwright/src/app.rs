@@ -16,7 +16,7 @@ use mudwright_platform::{
     WindowConfig, show_error_box, sleep_until,
 };
 
-use mudwright_screens::{ScreenInput, Screens};
+use mudwright_screens::{ScreenInput, Screens, Settings};
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
@@ -448,6 +448,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     // Boot: no base content is loaded yet (ENG-ASSET), so startup is complete at once.
     runner.request(Request::to(StateId::MAIN_MENU, "boot").0);
 
+    // The player settings that screens read and change (ENG-UI, Settings mechanism).
+    let mut settings: Settings<()> = Settings::new();
     let mut close = CloseRequests::new();
     let mut exit: Option<ExitLifecycle> = None;
     let mut pacer = FramePacer::new();
@@ -474,7 +476,10 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
         // Step 4: the screens. Mouse capture follows the modal screens (ENG-UI-046).
         let (width, height) = platform.size_in_pixels();
-        runner.ui_update(Viewport::new(width, height));
+        runner.ui_update(Viewport::new(width, height), &settings);
+        for request in runner.screens.take_setting_requests() {
+            settings.request(&mut (), request);
+        }
         if let Some(captured) = runner.take_capture_change() {
             platform.set_capture(&mut runner.mapper, captured);
         }

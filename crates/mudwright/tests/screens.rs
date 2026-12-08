@@ -16,7 +16,7 @@ use mudwright_platform::{
     ActionId, ActionRegistry, Binding, Bindings, DeviceEvent, DeviceId, Input, InputMapper,
     Keycode, Scancode, Slot, ValueType,
 };
-use mudwright_screens::{ScreenCx, ScreenDecl, ScreenInput, Screens};
+use mudwright_screens::{ScreenCx, ScreenDecl, ScreenInput, Screens, Settings};
 use mudwright_ui::{Decl, Key, Screen, Viewport};
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
@@ -188,7 +188,8 @@ impl Game {
         };
         let report = self.runner.frame(TICK, &mut steps);
         in_step4(&mut self.runner);
-        self.runner.ui_update(Viewport::new(1920, 1080));
+        self.runner
+            .ui_update(Viewport::new(1920, 1080), &Settings::<()>::new());
         report
     }
 

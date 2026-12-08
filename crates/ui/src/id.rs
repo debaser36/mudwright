@@ -24,6 +24,13 @@ impl fmt::Display for Key {
     }
 }
 
+impl Key {
+    /// A key from text data, such as a setting's name: [`Key::Data`] of the text's hash.
+    pub fn text(text: &str) -> Self {
+        Self::Data(fnv(FNV_OFFSET, text.as_bytes()))
+    }
+}
+
 /// A widget's ID: a hash of its screen, its parent's ID, and its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WidgetId(u64);

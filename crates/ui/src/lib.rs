@@ -30,6 +30,8 @@ mod tests;
 mod text_tests;
 #[cfg(test)]
 mod theme_tests;
+#[cfg(test)]
+mod widget_tests;
 
 pub use atlas::{GLYPH_PAGE_LIMIT, GLYPH_PAGE_SIZE};
 pub use decl::{Axis, Decl, FocusGroup, Length};

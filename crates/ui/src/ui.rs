@@ -25,6 +25,14 @@ use crate::theme::{self, Background, Look, Theme, WidgetKind, WidgetState};
 enum Kind {
     Panel,
     Button,
+    /// On or off.
+    Toggle(bool),
+    /// At step `value` of `steps`.
+    Slider {
+        value: u32,
+        steps: u32,
+    },
+    Cycle,
     /// Text: the index of its [`Label`] in the tree.
     Label(u32),
 }
@@ -34,8 +42,21 @@ impl Kind {
         match self {
             Self::Panel => WidgetKind::Panel,
             Self::Button => WidgetKind::Button,
+            Self::Toggle(_) => WidgetKind::Toggle,
+            Self::Slider { .. } => WidgetKind::Slider,
+            Self::Cycle => WidgetKind::Cycle,
             Self::Label(_) => WidgetKind::Label,
         }
+    }
+
+    /// A control: it takes focus and input.
+    fn control(self) -> bool {
+        !matches!(self, Self::Panel | Self::Label(_))
+    }
+
+    /// Left and right step its value instead of moving focus.
+    fn steps(self) -> bool {
+        matches!(self, Self::Slider { .. } | Self::Cycle)
     }
 }
 
@@ -61,7 +82,7 @@ struct Node {
 
 impl Node {
     fn focusable(&self) -> bool {
-        self.kind == Kind::Button && !self.duplicate
+        self.kind.control() && !self.duplicate
     }
 
     /// Its look in a state, from its style in the theme.
@@ -138,6 +159,8 @@ impl Tree {
 struct State {
     /// Confirm or a click activated the widget in step 1; its declaration reports it.
     activated: bool,
+    /// The steps that left and right, or a click, asked of a slider or cycle in step 1.
+    step: i32,
     /// For a focus group that remembers: the widget last focused in it.
     remembered: Option<WidgetId>,
     /// The state its look was last drawn in, the state before it, and the seconds since it
@@ -276,13 +299,49 @@ impl ScreenData {
     }
 
     /// Activates node `i` of the shown tree, which was in `state`, unless it is disabled, and
-    /// reports its look's activation sound.
+    /// reports its look's activation sound. A cycle steps forward instead.
     fn activate(&mut self, i: u32, state: WidgetState, theme: &Theme, sounds: &mut Vec<String>) {
         let node = self.shown.node(i);
-        if !node.decl.disabled {
-            self.states.entry(node.id).or_default().activated = true;
-            sounds.extend(node.look(theme, state).activate_sound.clone());
+        if node.decl.disabled {
+            return;
         }
+        let st = self.states.entry(node.id).or_default();
+        if node.kind == Kind::Cycle {
+            st.step += 1;
+        } else {
+            st.activated = true;
+        }
+        sounds.extend(node.look(theme, state).activate_sound.clone());
+    }
+
+    /// Steps a slider or cycle, node `i` of the shown tree, by `step` unless it is disabled,
+    /// and reports its look's activation sound.
+    fn step(&mut self, i: u32, step: i32, theme: &Theme, sounds: &mut Vec<String>) {
+        let state = self.state(&self.shown, i);
+        let node = self.shown.node(i);
+        if node.decl.disabled || step == 0 {
+            return;
+        }
+        self.states.entry(node.id).or_default().step += step;
+        sounds.extend(node.look(theme, state).activate_sound.clone());
+    }
+
+    /// The step of a slider, node `i` of the shown tree, nearest to `p` along it, in UI units,
+    /// as steps from its value.
+    fn slide(&self, i: u32, p: Vec2) -> i32 {
+        let node = self.shown.node(i);
+        let Kind::Slider { value, steps } = node.kind else {
+            return 0;
+        };
+        let inner = inset(self.shown.rect(i), node.decl.padding);
+        let width = inner.size().x;
+        let f = if width > 0.0 {
+            ((p.x - inner.min.x) / width).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let target = (f * steps as f32).round() as i64;
+        (target - i64::from(value.min(steps))) as i32
     }
 
     /// Reports the focus sound of the widget focused since `before`, if focus moved.
@@ -306,7 +365,7 @@ impl ScreenData {
             let node = self.building.node(i);
             let to = node.look(theme, state);
             if node.duplicate {
-                out.push(Drawn::of(to));
+                out.push(Drawn::of(to, theme));
                 continue;
             }
             let st = self.states.entry(node.id).or_default();
@@ -326,9 +385,10 @@ impl ScreenData {
             out.push(match running {
                 Some((from, t)) => {
                     let progress = t.easing.apply(st.look_age / t.duration);
-                    Drawn::of(node.look(theme, from)).blend(&Drawn::of(to), progress)
+                    let from = Drawn::of(node.look(theme, from), theme);
+                    from.blend(&Drawn::of(to, theme), progress)
                 }
-                None => Drawn::of(to),
+                None => Drawn::of(to, theme),
             });
         }
         out
@@ -358,6 +418,10 @@ pub struct Response {
     pub focused: bool,
     /// Confirm or a click activated the widget since its last declaration.
     pub activated: bool,
+    /// For a slider or cycle: the steps asked of its value since its last declaration, -1 for
+    /// each left and +1 for each right; a click on a cycle is +1, and a click on a slider
+    /// asks for the step under the pointer.
+    pub step: i32,
 }
 
 /// The UI toolkit: the state of every open screen across frames.
@@ -579,7 +643,8 @@ impl Ui {
     }
 
     /// A navigate input in step 1, +y up: moves the screen's focus in its dominant direction
-    /// (ENG-UI-007, ENG-UI-045), and hides the cursor.
+    /// (ENG-UI-007, ENG-UI-045), and hides the cursor. Left and right on a focused slider or
+    /// cycle step its value instead.
     pub fn navigate(&mut self, screen: &str, input: Vec2) {
         let Some(dir) = Dir::of(input) else {
             return;
@@ -590,6 +655,14 @@ impl Ui {
         };
         let before = s.focused;
         let cur = s.focused.and_then(|id| s.shown.focusable(id));
+        if let Some(i) = cur
+            && s.shown.node(i).kind.steps()
+            && matches!(dir, Dir::Left | Dir::Right)
+        {
+            let step = if dir == Dir::Left { -1 } else { 1 };
+            s.step(i, step, &self.theme, &mut self.sounds);
+            return;
+        }
         let target = match cur {
             Some(cur) => s.nav_target(cur, dir),
             None => s.shown.first_focusable(),
@@ -645,7 +718,12 @@ impl Ui {
                 {
                     let state = s.state(&s.shown, i);
                     s.pressed = None;
-                    s.activate(i, state, &self.theme, &mut self.sounds);
+                    if matches!(s.shown.node(i).kind, Kind::Slider { .. }) {
+                        let step = s.slide(i, position / scale);
+                        s.step(i, step, &self.theme, &mut self.sounds);
+                    } else {
+                        s.activate(i, state, &self.theme, &mut self.sounds);
+                    }
                 } else {
                     s.pressed = None;
                 }
@@ -800,29 +878,95 @@ impl Screen<'_> {
         self.data.building.node(i).id
     }
 
+    /// A control with a label inside, in the text style of its look.
+    fn push_text(&mut self, kind: Kind, decl: Decl, text: &str) -> u32 {
+        let state = if decl.disabled {
+            WidgetState::Disabled
+        } else {
+            WidgetState::Normal
+        };
+        let theme = self.theme;
+        let look = theme
+            .style(kind.widget(), decl.style.as_deref())
+            .look(state);
+        let i = self.push(kind, decl);
+        let mut inner = Screen {
+            data: &mut *self.data,
+            theme,
+            parent: i,
+            next_index: 0,
+        };
+        inner.label_in(Decl::new(), text, theme.text_style(look));
+        let tree = &mut self.data.building;
+        tree.nodes[i as usize].end = tree.nodes.len() as u32;
+        i
+    }
+
+    /// What step 1's input did to control `i`, taken so it is reported once.
+    fn respond(&mut self, i: u32) -> Response {
+        let node = self.data.building.node(i);
+        let id = node.id;
+        let mut response = Response {
+            id,
+            focused: false,
+            activated: false,
+            step: 0,
+        };
+        if node.duplicate {
+            return response;
+        }
+        let disabled = node.decl.disabled;
+        if let Some(s) = self.data.states.get_mut(&id) {
+            let activated = std::mem::take(&mut s.activated);
+            let step = std::mem::take(&mut s.step);
+            if !disabled {
+                response.activated = activated;
+                response.step = step;
+            }
+        }
+        response.focused = self.data.focused == Some(id);
+        response
+    }
+
     /// A button.
     pub fn button(&mut self, decl: Decl) -> Response {
         let i = self.push(Kind::Button, decl);
-        let node = self.data.building.node(i);
-        let id = node.id;
-        if node.duplicate {
-            return Response {
-                id,
-                focused: false,
-                activated: false,
-            };
-        }
-        let disabled = node.decl.disabled;
-        let activated = self
-            .data
-            .states
-            .get_mut(&id)
-            .is_some_and(|s| std::mem::take(&mut s.activated));
-        Response {
-            id,
-            focused: self.data.focused == Some(id),
-            activated: activated && !disabled,
-        }
+        self.respond(i)
+    }
+
+    /// A button showing text.
+    pub fn text_button(&mut self, decl: Decl, text: &str) -> Response {
+        let i = self.push_text(Kind::Button, decl, text);
+        self.respond(i)
+    }
+
+    /// An on-off switch, drawn with a mark while on. Activating it asks the screen to flip it.
+    pub fn toggle(&mut self, decl: Decl, on: bool) -> Response {
+        let i = self.push(Kind::Toggle(on), decl);
+        self.respond(i)
+    }
+
+    /// A slider at step `value` of `steps`, filled up to it. Left and right while it is
+    /// focused, and a click along it, ask the screen to step it ([`Response::step`]).
+    pub fn slider(&mut self, decl: Decl, value: u32, steps: u32) -> Response {
+        let i = self.push(Kind::Slider { value, steps }, decl);
+        self.respond(i)
+    }
+
+    /// A cycle showing its value's text. Left and right while it is focused ask the screen to
+    /// step through its values, and activating it asks for the next ([`Response::step`]).
+    pub fn cycle(&mut self, decl: Decl, text: &str) -> Response {
+        let i = self.push_text(Kind::Cycle, decl, text);
+        self.respond(i)
+    }
+}
+
+/// A rectangle shrunk by `by` on every side, never below zero size.
+fn inset(r: Rect, by: f32) -> Rect {
+    let min = r.min + Vec2::splat(by);
+    Rect {
+        min,
+        max: (r.max - Vec2::splat(by)).max(min),
     }
 }
 
@@ -831,13 +975,16 @@ impl Screen<'_> {
 struct Drawn {
     background: Background,
     border: Option<theme::Border>,
+    /// The color of a toggle's mark and a slider's fill: its text style's.
+    mark: [u8; 4],
 }
 
 impl Drawn {
-    fn of(look: &Look) -> Self {
+    fn of(look: &Look, theme: &Theme) -> Self {
         Self {
             background: look.background,
             border: look.border,
+            mark: theme.text_style(look).color,
         }
     }
 
@@ -858,12 +1005,16 @@ impl Drawn {
             }),
             (_, b) => b,
         };
-        Self { background, border }
+        Self {
+            background,
+            border,
+            mark: mix(self.mark, to.mark),
+        }
     }
 }
 
-/// Draws a laid-out tree in pre-order: each widget's background and border, then a label's
-/// text, so children cover their parents.
+/// Draws a laid-out tree in pre-order: each widget's background and border, then a toggle's
+/// mark, a slider's fill, or a label's text, so children cover their parents.
 fn draw_tree(
     tree: &Tree,
     looks: &[Drawn],
@@ -876,10 +1027,21 @@ fn draw_tree(
     // The root is the screen itself, not a widget, and draws nothing.
     for i in 1..tree.nodes.len() {
         let rect = tree.rect(i as u32).scaled(scale);
+        let node = &tree.nodes[i];
         if let Some(d) = looks.get(i) {
             draw_look(d, rect, theme, scale, out);
+            let fill = match node.kind {
+                Kind::Toggle(true) => 1.0,
+                Kind::Slider { value, steps } if steps > 0 => {
+                    value.min(steps) as f32 / steps as f32
+                }
+                _ => 0.0,
+            };
+            let inner = inset(rect, node.decl.padding * scale);
+            let max = Vec2::new(inner.min.x + inner.size().x * fill, inner.max.y);
+            solid(out, inner.min.round(), max.round(), d.mark);
         }
-        if let Kind::Label(l) = tree.nodes[i].kind {
+        if let Kind::Label(l) = node.kind {
             draw_label(&tree.labels[l as usize], rect, scale, text, atlas, out);
         }
     }

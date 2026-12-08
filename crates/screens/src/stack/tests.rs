@@ -7,6 +7,7 @@ use mudwright_platform::{ActionRegistry, MouseButton};
 use mudwright_ui::{Decl, Key, Viewport, WidgetId};
 
 use super::*;
+use crate::Settings;
 
 const DOWN: Vec2 = Vec2::NEG_Y;
 const LEFT: Vec2 = Vec2::NEG_X;
@@ -23,7 +24,7 @@ fn frame_captured(
     captured: bool,
 ) -> Changes {
     ui.begin_frame(Viewport::new(1920, 1080));
-    screens.declare(ui);
+    screens.declare(ui, &Settings::<()>::new());
     ui.end_frame();
     screens.end_update(state, captured)
 }

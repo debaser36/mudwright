@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use mudwright_platform::{ActionRegistry, EnabledSets, InputMapper, InputSnapshot};
-use mudwright_screens::{Changes, Pause, ScreenInput, Screens, StateClass};
+use mudwright_screens::{Changes, Pause, ScreenInput, Screens, SettingsView, StateClass};
 use mudwright_ui::{Ui, Viewport};
 
 use crate::states::{Applied, Request, StateId, States};
@@ -278,11 +278,13 @@ impl Runner {
         report
     }
 
-    /// Step 4: the open screens declare their widgets from the bottom up and are laid out,
-    /// then the open and close requests made so far apply (ENG-UI, Screens and focus).
-    pub fn ui_update(&mut self, viewport: Viewport) {
+    /// Step 4: the open screens declare their widgets from the bottom up, reading `settings`,
+    /// and are laid out, then the open and close requests made so far apply (ENG-UI, Screens
+    /// and focus). The settings changes they asked for wait in
+    /// [`Screens::take_setting_requests`].
+    pub fn ui_update(&mut self, viewport: Viewport, settings: &dyn SettingsView) {
         self.ui.begin_frame(viewport);
-        self.screens.declare(&mut self.ui);
+        self.screens.declare(&mut self.ui, settings);
         self.ui.end_frame();
         let state = match self.states.current() {
             StateId::PLAY => StateClass::Play,

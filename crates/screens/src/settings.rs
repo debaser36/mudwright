@@ -87,6 +87,55 @@ impl SettingType {
         }
     }
 
+    /// A slider's position for `value`: its step from the minimum and the number of steps in
+    /// the range. `None` for a toggle, a choice, or a value of another type.
+    pub fn position(&self, value: &SettingValue) -> Option<(u32, u32)> {
+        let (at, steps) = match (self, value) {
+            (&Self::Whole { min, max, step }, &SettingValue::Whole(v)) => {
+                let (min, step) = (i128::from(min), i128::from(step));
+                let steps = (i128::from(max) - min) / step;
+                ((i128::from(v) - min) / step, steps)
+            }
+            (&Self::Decimal { min, max, step }, &SettingValue::Decimal(v)) => {
+                let steps = ((max - min) / step + 1e-6).floor();
+                let at = ((v - min) / step).round();
+                (at as i128, steps as i128)
+            }
+            _ => return None,
+        };
+        let steps = u32::try_from(steps).ok()?;
+        Some((u32::try_from(at.max(0)).ok()?.min(steps), steps))
+    }
+
+    /// The value `n` steps on from `value`: a number stays in its range, a choice wraps around
+    /// its list, and a toggle flips on an odd `n`. `None` for a value of another type.
+    pub fn stepped(&self, value: &SettingValue, n: i32) -> Option<SettingValue> {
+        match (self, value) {
+            (Self::Toggle, &SettingValue::Toggle(on)) => {
+                Some(SettingValue::Toggle(on ^ (n % 2 != 0)))
+            }
+            (&Self::Whole { min, max, step }, &SettingValue::Whole(v)) => {
+                let moved = i128::from(v) + i128::from(n) * i128::from(step);
+                let moved = moved.clamp(i128::from(min), i128::from(max));
+                self.accept(&SettingValue::Whole(i64::try_from(moved).ok()?))
+            }
+            (&Self::Decimal { min, max, step }, &SettingValue::Decimal(v)) => {
+                let moved = (v + f64::from(n) * step).clamp(min, max);
+                self.accept(&SettingValue::Decimal(moved))
+            }
+            (Self::Choice(names), SettingValue::Choice(v)) => {
+                let i = names.iter().position(|name| name == v)?;
+                let len = i64::try_from(names.len()).ok()?;
+                let j = (i64::try_from(i).ok()? + i64::from(n)).rem_euclid(len);
+                names
+                    .get(usize::try_from(j).ok()?)
+                    .cloned()
+                    .map(SettingValue::Choice)
+            }
+            _ => None,
+        }
+    }
+
     fn is_valid(&self) -> bool {
         match self {
             Self::Toggle => true,
@@ -249,6 +298,44 @@ impl fmt::Display for SettingsWarning {
                  so it takes its default"
             ),
         }
+    }
+}
+
+/// A change of the settings that a screen asks for while it declares its widgets, which the
+/// facade carries out with [`Settings::request`] at the end of step 4.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingRequest {
+    /// Change a setting and apply the new value.
+    Set { name: String, value: SettingValue },
+    /// Keep the risky change waiting for confirmation.
+    Confirm,
+    /// Revert the risky change waiting for confirmation.
+    Revert,
+}
+
+/// What screens read of the player settings while they declare their widgets.
+pub trait SettingsView {
+    /// Every setting with its current value, in registration order.
+    fn all(&self) -> Vec<(&SettingDef, &SettingValue)>;
+
+    /// The current value of a setting.
+    fn value(&self, name: &str) -> Option<&SettingValue>;
+
+    /// The risky change waiting for confirmation, if any.
+    fn pending(&self) -> Option<Confirmation<'_>>;
+}
+
+impl<C: ?Sized> SettingsView for Settings<C> {
+    fn all(&self) -> Vec<(&SettingDef, &SettingValue)> {
+        self.entries.iter().map(|e| (&e.def, &e.value)).collect()
+    }
+
+    fn value(&self, name: &str) -> Option<&SettingValue> {
+        self.get(name)
+    }
+
+    fn pending(&self) -> Option<Confirmation<'_>> {
+        self.confirmation()
     }
 }
 
@@ -457,6 +544,22 @@ impl<C: ?Sized> Settings<C> {
         };
         p.waited += elapsed;
         p.waited >= CONFIRM_TIME && self.revert(cx)
+    }
+
+    /// Carries out a screen's request. A change the registry refuses is logged as an error: the
+    /// screen asked for a setting or value that isn't registered.
+    pub fn request(&mut self, cx: &mut C, request: SettingRequest) {
+        match request {
+            SettingRequest::Set { name, value } => {
+                if let Err(e) = self.set(cx, &name, value) {
+                    log::error!("{e}");
+                }
+            }
+            SettingRequest::Confirm => self.confirm(),
+            SettingRequest::Revert => {
+                self.revert(cx);
+            }
+        }
     }
 
     /// Loads the settings file at `path` and applies every setting once. A setting the file

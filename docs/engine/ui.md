@@ -167,7 +167,7 @@ The main menu offers continue (the newest save of any playthrough), new game, lo
 
 #### Settings
 
-The settings screen is built from the settings registry (see Settings mechanism): one page per category, each setting shown by its type as a toggle, slider, or cycle. A risky change shows the confirmation with its countdown. The page for bindings opens the rebinding screen.
+The settings screen is built from the settings registry (see Settings mechanism): one page per category, each setting shown by its type as a toggle, slider, or cycle. A category's tab shows the text key `text.settings_` followed by the category, such as `text.settings_audio`, and a cycle shows its setting's label key, a dot, and the choice's name. A risky change shows the confirmation with its countdown. The page for bindings opens the rebinding screen.
 
 #### Rebinding
 

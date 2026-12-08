@@ -1,7 +1,7 @@
 use mudwright_platform::{
     ActionId, ActionSetId, Binding, Bindings, ButtonState, Keycode, Scancode, Slot, ValueType,
 };
-use mudwright_screens::{ScreenCx, ScreenDecl};
+use mudwright_screens::{ScreenCx, ScreenDecl, Settings};
 use mudwright_ui::Screen;
 
 use super::*;
@@ -264,7 +264,8 @@ fn every_edge_reaches_exactly_one_tick_or_the_ui() {
     );
     g.runner.set_screens(screens);
     g.runner.screens.open("menu");
-    g.runner.ui_update(Viewport::new(1920, 1080));
+    g.runner
+        .ui_update(Viewport::new(1920, 1080), &Settings::<()>::new());
     let jump = g.jump;
     let mut seen = Vec::new();
     run(
@@ -279,7 +280,8 @@ fn every_edge_reaches_exactly_one_tick_or_the_ui() {
     );
     assert_eq!(presses(&seen), 0);
     g.runner.screens.close("menu");
-    g.runner.ui_update(Viewport::new(1920, 1080));
+    g.runner
+        .ui_update(Viewport::new(1920, 1080), &Settings::<()>::new());
     // A press queued in a frame without a tick, then a pause: no tick after resuming.
     g.frame(Duration::from_millis(1), &[key(true), key(false)]);
     g.go(StateId::PAUSED);

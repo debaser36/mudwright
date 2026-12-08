@@ -6,6 +6,8 @@ use mudwright_core::math::Vec2;
 use mudwright_platform::{ActionSetId, PointerEvent};
 use mudwright_ui::{Screen, Ui};
 
+use crate::settings::{SettingRequest, SettingsView};
+
 /// How a screen takes input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenKind {
@@ -85,12 +87,25 @@ enum Request {
     Close(String),
 }
 
-/// What a screen's declaration can do besides declaring widgets.
+/// What a screen's declaration reads and can do besides declaring widgets.
 pub struct ScreenCx<'a> {
     requests: &'a mut Vec<Request>,
+    settings: &'a dyn SettingsView,
+    setting_requests: &'a mut Vec<SettingRequest>,
 }
 
-impl ScreenCx<'_> {
+impl<'a> ScreenCx<'a> {
+    /// The player settings, as they are at the start of step 4.
+    pub fn settings(&self) -> &'a dyn SettingsView {
+        self.settings
+    }
+
+    /// Asks for a change of the settings, which the facade carries out at the end of step 4,
+    /// so the next frame's declarations see it (ENG-UI, Settings mechanism).
+    pub fn change_setting(&mut self, request: SettingRequest) {
+        self.setting_requests.push(request);
+    }
+
     /// Requests that a registered screen open on top of the stack.
     pub fn open(&mut self, name: &str) {
         self.requests.push(Request::Open(name.to_owned()));
@@ -168,6 +183,7 @@ pub struct Screens {
     /// The open screens, the bottom first.
     stack: Vec<Open>,
     requests: Vec<Request>,
+    setting_requests: Vec<SettingRequest>,
     /// While a modal screen is open: whether capture was on when the first of them opened.
     capture: Option<bool>,
     /// Whether the pausing screens requested the current pause.
@@ -262,16 +278,25 @@ impl Screens {
         }
     }
 
-    /// Step 4: declares the open screens from the bottom up. Their requests wait for
-    /// [`Self::end_update`].
-    pub fn declare(&mut self, ui: &mut Ui) {
+    /// Step 4: declares the open screens from the bottom up, reading `settings`. Their open
+    /// and close requests wait for [`Self::end_update`], and their setting requests for
+    /// [`Self::take_setting_requests`].
+    pub fn declare(&mut self, ui: &mut Ui, settings: &dyn SettingsView) {
         for &open in &self.stack {
             let Registered { name, code, .. } = &mut self.registered[open.screen];
             let mut cx = ScreenCx {
                 requests: &mut self.requests,
+                settings,
+                setting_requests: &mut self.setting_requests,
             };
             ui.declare(name, |screen| code.declare(&mut cx, screen));
         }
+    }
+
+    /// The end of step 4: the changes of the settings that screens asked for, in the order
+    /// asked, for the facade to carry out with [`crate::Settings::request`].
+    pub fn take_setting_requests(&mut self) -> Vec<SettingRequest> {
+        std::mem::take(&mut self.setting_requests)
     }
 
     /// The end of step 4: applies the open and close requests in the order made. The opened

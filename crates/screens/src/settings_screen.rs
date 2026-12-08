@@ -1,0 +1,220 @@
+//! The engine's settings screen (ENG-UI, Default screens, Settings): built from the settings
+//! registry, one page per category, each setting shown by its type as a toggle, a slider, or
+//! a cycle; and the confirmation of a risky change with its countdown (ENG-UI, Settings
+//! mechanism). Text is shown by its text key until localization looks keys up.
+
+use std::time::Duration;
+
+use mudwright_platform::ActionSetId;
+use mudwright_ui::{Decl, FocusGroup, Key, Length, Screen, WidgetId};
+
+use crate::settings::{SettingDef, SettingRequest, SettingType, SettingValue};
+use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
+
+/// The settings screen's name.
+pub const SETTINGS_SCREEN: &str = "settings";
+
+/// The name of the screen that asks to confirm a risky change.
+pub const CONFIRM_SCREEN: &str = "settings_confirm";
+
+const TITLE: &str = "text.settings_title";
+const BACK: &str = "text.settings_back";
+const CONFIRM_TITLE: &str = "text.settings_confirm";
+const KEEP_TEXT: &str = "text.settings_keep";
+const REVERT_TEXT: &str = "text.settings_revert";
+
+const BODY: Key = Key::Name("body");
+const TABS: Key = Key::Name("tabs");
+const ROWS: Key = Key::Name("rows");
+const CONTROL: Key = Key::Name("control");
+const BACK_BUTTON: Key = Key::Name("back");
+const BUTTONS: Key = Key::Name("buttons");
+const KEEP: Key = Key::Name("keep");
+const REVERT: Key = Key::Name("revert");
+
+/// Registers the settings screen and the confirmation of a risky change: modal screens that
+/// enable `sets` while open.
+pub fn register_settings_screens(screens: &mut Screens, sets: &[ActionSetId]) {
+    let decl = ScreenDecl::modal().sets(sets.to_vec());
+    screens.register(SETTINGS_SCREEN, decl.clone(), SettingsScreen::default());
+    screens.register(CONFIRM_SCREEN, decl, ConfirmScreen);
+}
+
+/// The ID of the tab that shows a category's page of the settings screen.
+pub fn settings_tab(category: &str) -> WidgetId {
+    let body = WidgetId::root(SETTINGS_SCREEN).child(BODY);
+    body.child(TABS).child(Key::text(category))
+}
+
+/// The ID of the control that shows a setting on its page of the settings screen.
+pub fn settings_control(name: &str) -> WidgetId {
+    let rows = WidgetId::root(SETTINGS_SCREEN).child(BODY).child(ROWS);
+    rows.child(Key::text(name)).child(CONTROL)
+}
+
+/// The text key of a category's page title: `text.settings_` and the category.
+pub fn category_key(category: &str) -> String {
+    format!("text.settings_{category}")
+}
+
+/// The text key a cycle shows for a choice: the setting's label key, a dot, and the choice.
+pub fn choice_key(def: &SettingDef, choice: &str) -> String {
+    format!("{}.{choice}", def.label)
+}
+
+/// The seconds a confirmation's countdown shows: whole seconds left, rounded up.
+pub fn countdown_text(left: Duration) -> String {
+    let millis = left.as_millis();
+    millis.div_ceil(1000).to_string()
+}
+
+#[derive(Debug, Default)]
+struct SettingsScreen {
+    /// The category whose page shows; the first category until a tab is chosen.
+    page: Option<String>,
+}
+
+impl ScreenCode for SettingsScreen {
+    fn declare(&mut self, cx: &mut ScreenCx<'_>, s: &mut Screen<'_>) {
+        let all = cx.settings().all();
+        let mut categories: Vec<&str> = Vec::new();
+        for (def, _) in &all {
+            if !categories.contains(&def.category.as_str()) {
+                categories.push(&def.category);
+            }
+        }
+        let mut page = match self.page.as_deref() {
+            Some(p) if categories.contains(&p) => p,
+            _ => categories.first().copied().unwrap_or_default(),
+        };
+        let body = Decl::new()
+            .key(BODY)
+            .style("box")
+            .gap(16.0)
+            .width(Length::Units(1000.0));
+        s.panel(body, |s| {
+            s.label(Decl::new().style("heading"), TITLE);
+            let tabs = Decl::new()
+                .key(TABS)
+                .row()
+                .gap(8.0)
+                .focus_group(FocusGroup {
+                    wrap: false,
+                    remember: true,
+                });
+            s.panel(tabs, |s| {
+                for &c in &categories {
+                    let tab = Decl::new().key(Key::text(c));
+                    if s.text_button(tab, &category_key(c)).activated {
+                        page = c;
+                    }
+                }
+            });
+            s.panel(Decl::new().key(ROWS).gap(8.0), |s| {
+                for &(def, value) in all.iter().filter(|(d, _)| d.category == page) {
+                    let row = Decl::new().key(Key::text(&def.name)).row().gap(20.0);
+                    s.panel(row, |s| {
+                        s.label(Decl::new().grow(1.0), &def.label);
+                        let Some(value) = control(s, def, value) else {
+                            return;
+                        };
+                        let name = def.name.clone();
+                        cx.change_setting(SettingRequest::Set { name, value });
+                        if def.risky {
+                            cx.open(CONFIRM_SCREEN);
+                        }
+                    });
+                }
+            });
+            if s.text_button(Decl::new().key(BACK_BUTTON), BACK).activated {
+                cx.close(SETTINGS_SCREEN);
+            }
+        });
+        self.page = Some(page.to_owned());
+    }
+}
+
+/// Declares a setting's control, and a number's value beside it; returns the value the
+/// player asked for, if they changed it.
+fn control(s: &mut Screen<'_>, def: &SettingDef, value: &SettingValue) -> Option<SettingValue> {
+    let decl = Decl::new().key(CONTROL);
+    let response = match (&def.ty, value) {
+        (SettingType::Toggle, &SettingValue::Toggle(on)) => {
+            let r = s.toggle(decl.size(48.0, 48.0), on);
+            return r.activated.then_some(SettingValue::Toggle(!on));
+        }
+        (SettingType::Choice(_), SettingValue::Choice(choice)) => {
+            s.cycle(decl.width(Length::Units(360.0)), &choice_key(def, choice))
+        }
+        (ty, value) => {
+            let (at, steps) = ty.position(value).unwrap_or_default();
+            let r = s.slider(decl.size(360.0, 48.0), at, steps);
+            let text = Decl::new().width(Length::Units(100.0));
+            s.label(text, &number_text(ty, value));
+            r
+        }
+    };
+    if response.step == 0 {
+        return None;
+    }
+    def.ty
+        .stepped(value, response.step)
+        .filter(|stepped| stepped != value)
+}
+
+/// A number as a slider shows it: a decimal with as many digits as its step has.
+fn number_text(ty: &SettingType, value: &SettingValue) -> String {
+    match (ty, value) {
+        (&SettingType::Decimal { step, .. }, &SettingValue::Decimal(v)) => {
+            let digits = (0..6)
+                .find(|&d| {
+                    let x = step * 10f64.powi(d);
+                    (x - x.round()).abs() < 1e-6
+                })
+                .unwrap_or(6);
+            format!("{v:.*}", digits as usize)
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// The confirmation of a risky change: its setting, the seconds left, and keep and revert. It
+/// closes itself once no change waits, as after the countdown reverted it.
+struct ConfirmScreen;
+
+impl ScreenCode for ConfirmScreen {
+    fn declare(&mut self, cx: &mut ScreenCx<'_>, s: &mut Screen<'_>) {
+        let settings = cx.settings();
+        let Some(pending) = settings.pending() else {
+            cx.close(CONFIRM_SCREEN);
+            return;
+        };
+        let label = settings
+            .all()
+            .into_iter()
+            .find(|(d, _)| d.name == pending.name)
+            .map_or(pending.name, |(d, _)| d.label.as_str());
+        let body = Decl::new().key(BODY).style("box").gap(16.0);
+        s.panel(body, |s| {
+            s.label(Decl::new().style("heading"), CONFIRM_TITLE);
+            s.label(Decl::new(), label);
+            s.label(Decl::new(), &countdown_text(pending.left));
+            s.panel(Decl::new().key(BUTTONS).row().gap(16.0), |s| {
+                if s.text_button(Decl::new().key(KEEP), KEEP_TEXT).activated {
+                    cx.change_setting(SettingRequest::Confirm);
+                    cx.close(CONFIRM_SCREEN);
+                }
+                // Revert is the default, so a player who can't see the screen keeps nothing
+                // by confirming blindly.
+                let revert = Decl::new().key(REVERT).default_focus();
+                if s.text_button(revert, REVERT_TEXT).activated {
+                    cx.change_setting(SettingRequest::Revert);
+                    cx.close(CONFIRM_SCREEN);
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

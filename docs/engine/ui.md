@@ -138,7 +138,7 @@ The UI scale setting ranges from 75 % to 150 % in steps of 5 %, with a default o
 
 **Applying**: a changed setting applies at once, so the player sees or hears its effect while still on the settings screen. A setting registered as **risky**, one that can leave the player unable to see or use the screen, asks for confirmation after the change and reverts to its previous value after 15 s without it. Window mode, display, and UI scale are risky. The confirmation is a modal screen that only confirm or revert closes, and its 15 s run on real frame time, so they run in Paused too. Closing the settings screen, a state transition, or exit while it is open reverts the change before anything is written.
 
-**Storage**: settings and binding overrides are stored in one file in the user data directory (ENG-PLAT, File system paths), written when the settings screen closes and at exit, with an atomic replace. On start, a setting missing from the file takes its default. A value that is invalid, or a name no setting is registered under, is dropped with a warning, and the other settings load.
+**Storage**: settings and binding overrides are stored in one file in the user data directory (ENG-PLAT, File system paths), written when the settings screen closes and at exit, with an atomic replace. On start, a setting missing from the file takes its default. A value that is invalid, or a name no setting is registered under, is dropped with a warning, and the other settings load. A number inside its range but between two steps is valid and moves to the nearest step.
 
 The file is TOML (ADR-0008), named `settings.toml`, with binding overrides in their own table. A setting's name is namespaced by its owner, such as `audio.volume.music`, as world-state variables are.
 

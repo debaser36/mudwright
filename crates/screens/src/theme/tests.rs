@@ -1,7 +1,4 @@
-use std::cell::RefCell;
-use std::sync::Once;
-
-use log::{Level, Log, Metadata, Record};
+use log::Level;
 use mudwright_content::{
     ContentStore, CookFailure, KindRegistry, LogicRegistry, cook_content_mode,
 };
@@ -69,35 +66,12 @@ fn theme(id: &str, focused: &str, extra: &str) -> String {
     text + extra.split("drop").next().unwrap_or("")
 }
 
-thread_local! {
-    static LOGGED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-struct Capture;
-
-impl Log for Capture {
-    fn enabled(&self, _: &Metadata<'_>) -> bool {
-        true
-    }
-    fn log(&self, record: &Record<'_>) {
-        if record.level() <= Level::Error {
-            LOGGED.with(|l| l.borrow_mut().push(record.args().to_string()));
-        }
-    }
-    fn flush(&self) {}
-}
-
 fn capture_errors() {
-    static INSTALL: Once = Once::new();
-    INSTALL.call_once(|| {
-        log::set_logger(&Capture).unwrap();
-        log::set_max_level(log::LevelFilter::Warn);
-    });
-    LOGGED.with(|l| l.borrow_mut().clear());
+    crate::testlog::capture();
 }
 
 fn logged() -> Vec<String> {
-    LOGGED.with(|l| std::mem::take(&mut *l.borrow_mut()))
+    crate::testlog::logged(Level::Error)
 }
 
 /// Declares three buttons and returns their IDs and the first fill color drawn in each.

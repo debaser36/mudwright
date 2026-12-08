@@ -951,6 +951,7 @@ dependencies = [
  "mudwright-core",
  "mudwright-platform",
  "mudwright-ui",
+ "toml",
 ]
 
 [[package]]

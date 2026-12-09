@@ -1882,7 +1882,10 @@ dependencies = [
  "mudwright-ecs",
  "mudwright-physics",
  "mudwright-platform",
+ "mudwright-screens",
+ "mudwright-ui",
  "mudwright-world",
+ "toml",
 ]
 
 [[package]]

@@ -2,10 +2,26 @@
 //! goal as the engine implements it (ENG-GOAL-039). Its registration is a library, so its
 //! tests start from the game the binary runs.
 
+use std::cell::RefCell;
+
 use mudwright::{Game, StateId};
 use mudwright_content::{ContentKind, Field, FieldType, Schema};
 use mudwright_platform::{ActionRegistry, ValueType};
+use mudwright_screens::{SettingDef, SettingValue};
 use mudwright_world::PlayerActions;
+
+/// The test game's own player setting: a toggle on the settings screen's gameplay page
+/// (ENG-UI-031).
+pub const HINTS: &str = "testgame.hints";
+
+thread_local! {
+    static HINTS_APPLIED: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The values the hints toggle's apply function was called with on this thread, in order.
+pub fn hints_applied() -> Vec<bool> {
+    HINTS_APPLIED.with_borrow(Clone::clone)
+}
 
 /// The test game's data content sources, hot reloaded in development builds.
 fn content_root() -> std::path::PathBuf {
@@ -38,6 +54,14 @@ pub fn game() -> Game {
         check: None,
     });
     game.dialogue.leave_text = Some("leave".to_owned());
+    let hints = SettingDef::toggle(HINTS, true).category("gameplay");
+    let apply = |_: &mut _, v: &SettingValue| {
+        let on = matches!(v, SettingValue::Toggle(true));
+        HINTS_APPLIED.with_borrow_mut(|a| a.push(on));
+    };
+    if let Err(e) = game.settings.register(hints, apply) {
+        unreachable!("the hints toggle is a valid setting: {e}");
+    }
     game.states.set_action_sets(StateId::PLAY, vec![on_foot]);
     game.states.on_exit(
         StateId::EXIT,

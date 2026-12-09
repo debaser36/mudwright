@@ -16,13 +16,17 @@ use mudwright_platform::{
     PlatformEvent, WindowConfig, show_error_box, sleep_until,
 };
 
-use mudwright_screens::{MenuActions, Rebinding, ScreenInput, Screens, Settings, Views};
+use mudwright_screens::{
+    MenuActions, Rebinding, SETTINGS_FILE, ScreenInput, Screens, Settings, Views,
+    register_rebinding_screens, register_settings_screens,
+};
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
 use crate::audio::{AudioStateSettings, audio_mode};
 use crate::content::{DevContent, content_bindings, touches_bindings};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
+use crate::player_settings::{PlayerSettings, SettingTargets, register_engine_settings};
 use crate::runner::{DEVELOPMENT, FrameSteps, Runner, TickCx};
 use crate::states::{FatalError, Request, StateId, States};
 use crate::timing::TickSettings;
@@ -65,15 +69,25 @@ pub struct Game {
     pub dialogue: DialogueSettings,
     /// What plays across application states (ENG-AUD, Application states).
     pub audio: AudioStateSettings,
+    /// The player settings, the engine's registered; a game registers its own here, and the
+    /// settings screen shows them (ENG-UI, Settings mechanism).
+    pub settings: Settings<SettingTargets>,
 }
 
 impl Game {
-    /// A game with the default timing, only the menu actions, the built-in states, and an
-    /// empty simulation.
+    /// A game with the default timing, only the menu actions, the built-in states, the
+    /// engine's default screens and player settings, and an empty simulation.
     pub fn new(dir: &str, title: &str) -> Self {
         let mut registry = ActionRegistry::new();
         let menu = MenuActions::register(&mut registry);
         let bindings = Bindings::new(&registry);
+        let mut screens = Screens::new();
+        register_settings_screens(&mut screens, &[menu.set]);
+        register_rebinding_screens(&mut screens, &[menu.set]);
+        let mut settings = Settings::new();
+        if let Err(e) = register_engine_settings(&mut settings) {
+            unreachable!("the engine's settings are valid: {e}");
+        }
         Self {
             dir: GameDir::new(dir),
             title: title.to_owned(),
@@ -83,7 +97,7 @@ impl Game {
             bindings,
             rebindable: Vec::new(),
             states: States::new(),
-            screens: Screens::new(),
+            screens,
             simulation: Box::new(|_| {}),
             packages: Vec::new(),
             content_kinds: KindRegistry::with_engine_kinds(),
@@ -91,6 +105,7 @@ impl Game {
             content_sources: None,
             dialogue: DialogueSettings::default(),
             audio: AudioStateSettings::default(),
+            settings,
         }
     }
 }
@@ -372,6 +387,13 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
     }
 
+    // The player settings, read before the subsystems they set start (ENG-UI, Storage).
+    let mut player = PlayerSettings::new(
+        std::mem::take(&mut game.settings),
+        dirs.user_data.join(SETTINGS_FILE),
+    );
+    player.load();
+
     let mut pool: WorkerPool<()> = WorkerPool::new();
     let config = WindowConfig {
         title: game.title.clone(),
@@ -461,8 +483,6 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     // Boot: no base content is loaded yet (ENG-ASSET), so startup is complete at once.
     runner.request(Request::to(StateId::MAIN_MENU, "boot").0);
 
-    // The player settings that screens read and change (ENG-UI, Settings mechanism).
-    let mut settings: Settings<()> = Settings::new();
     let mut close = CloseRequests::new();
     let mut exit: Option<ExitLifecycle> = None;
     let mut pacer = FramePacer::new();
@@ -490,10 +510,12 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
         // Step 4: the screens. Mouse capture follows the modal screens (ENG-UI-046).
         let (width, height) = platform.size_in_pixels();
-        let views = Views::new(&settings).with_rebinding(&rebinding);
-        runner.ui_update(Viewport::new(width, height), views);
-        for request in runner.screens.take_setting_requests() {
-            settings.request(&mut (), request);
+        let views = Views::new(&player.settings).with_rebinding(&rebinding);
+        let viewport = Viewport::new(width, height).with_scale_setting(player.targets.ui_scale);
+        runner.ui_update(viewport, views);
+        player.update(&mut runner.screens, frame_time, !report.applied.is_empty());
+        if let Some(mode) = player.window_mode_change(platform.mode()) {
+            platform.set_mode(mode);
         }
         let mut rebound = false;
         for request in runner.screens.take_binding_requests() {
@@ -508,6 +530,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         // Step 6: the audio commands, after what the state and the window's focus let play.
         // The editor's music toggle comes with the editor, so Edit plays no music yet.
         audio_out.update();
+        player.carry_out_audio(&mut audio);
+        game.audio.play_unfocused = player.targets.play_unfocused;
         audio.set_mode(audio_mode(
             &runner.states,
             platform.is_focused(),
@@ -557,6 +581,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
         if let Some(code) = ended {
             log::info!("a close request ended Exit");
+            player.store();
             sink.flush_after_close(Duration::from_millis(100));
             return code;
         }
@@ -635,6 +660,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         frame += 1;
     };
     runner.states.run_exit_hooks();
+    // The settings are written at exit, a change waiting for confirmation reverted first.
+    player.store();
     // The engine's on-exit work: subsystems shut down in the reverse order of creation.
     log::info!("shutting down the audio output");
     drop(audio_out);

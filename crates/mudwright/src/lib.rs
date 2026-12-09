@@ -5,6 +5,7 @@ pub mod app;
 pub mod audio;
 pub mod content;
 pub mod exit;
+pub mod player_settings;
 pub mod renderer;
 pub mod runner;
 pub mod session;
@@ -19,6 +20,10 @@ pub use app::{
 pub use audio::{AudioStateSettings, audio_mode};
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
+pub use player_settings::{
+    DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SettingTargets, UI_SCALE,
+    WINDOW_MODE, register_engine_settings, volume_setting,
+};
 pub use renderer::Renderer;
 pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, FrameSteps, Runner, TickCx};
 pub use session::{

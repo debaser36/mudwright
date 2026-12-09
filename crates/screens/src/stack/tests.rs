@@ -376,3 +376,46 @@ fn screens_open_from_screen_code_and_unknown_or_open_ones_are_ignored() {
     assert!(screens.is_open("settings"));
     assert_eq!(screens.focus_holder(), Some("settings"));
 }
+
+#[test]
+fn back_closes_the_topmost_modal_screen_unless_it_handles_back_or_belongs_to_the_state() {
+    let backs: Log = Rc::default();
+    let mut screens = Screens::new();
+    screens.register("main", ScreenDecl::modal(), nothing());
+    screens.register("hud", ScreenDecl::overlay(), nothing());
+    screens.register("settings", ScreenDecl::modal(), nothing());
+    let seen = backs.clone();
+    screens.register(
+        "listening",
+        ScreenDecl::modal(),
+        move |cx: &mut ScreenCx<'_>, _: &mut Screen<'_>| {
+            cx.handle_back();
+            if cx.back() {
+                seen.borrow_mut().push("back".to_owned());
+            }
+        },
+    );
+    let mut ui = Ui::new();
+    screens.set_state(&["main".to_owned()], false, false);
+    screens.input(&mut ui).back();
+    frame(&mut screens, &mut ui, StateClass::Other);
+    assert!(screens.is_open("main"), "a state's screen stays open");
+
+    screens.open("settings");
+    screens.open("hud");
+    frame(&mut screens, &mut ui, StateClass::Other);
+    screens.input(&mut ui).back();
+    frame(&mut screens, &mut ui, StateClass::Other);
+    assert_eq!(screens.names().collect::<Vec<_>>(), ["main", "hud"]);
+
+    // The screen declared that it handles back, so back reaches its next declaration.
+    screens.open("listening");
+    frame(&mut screens, &mut ui, StateClass::Other);
+    frame(&mut screens, &mut ui, StateClass::Other);
+    screens.input(&mut ui).back();
+    frame(&mut screens, &mut ui, StateClass::Other);
+    assert!(screens.is_open("listening"));
+    assert_eq!(*backs.borrow(), ["back"]);
+    frame(&mut screens, &mut ui, StateClass::Other);
+    assert_eq!(backs.borrow().len(), 1, "read once");
+}

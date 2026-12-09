@@ -3,9 +3,10 @@
 //! (ENG-UI, Screens and focus).
 
 use mudwright_core::math::Vec2;
-use mudwright_platform::{ActionSetId, PointerEvent};
+use mudwright_platform::{ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PointerEvent};
 use mudwright_ui::{Screen, Ui};
 
+use crate::rebinding::{BindingRequest, Pressed, Rebinding};
 use crate::settings::{SettingRequest, SettingsView};
 
 /// How a screen takes input.
@@ -87,23 +88,99 @@ enum Request {
     Close(String),
 }
 
+/// What screens read while they declare their widgets.
+#[derive(Clone, Copy)]
+pub struct Views<'a> {
+    /// The player settings.
+    pub settings: &'a dyn SettingsView,
+    /// The bindings the rebinding screens show and change, where the facade has them.
+    pub rebinding: Option<&'a Rebinding>,
+}
+
+impl<'a> Views<'a> {
+    /// The settings, without bindings.
+    pub fn new(settings: &'a dyn SettingsView) -> Self {
+        Self {
+            settings,
+            rebinding: None,
+        }
+    }
+
+    /// The same views with the bindings.
+    pub fn with_rebinding(mut self, rebinding: &'a Rebinding) -> Self {
+        self.rebinding = Some(rebinding);
+        self
+    }
+}
+
+impl<'a, S: SettingsView> From<&'a S> for Views<'a> {
+    fn from(settings: &'a S) -> Self {
+        Self::new(settings)
+    }
+}
+
+/// Step 1's input for one screen's next declaration.
+#[derive(Debug, Clone, Default)]
+struct Inbox {
+    back: bool,
+    pressed: Option<Pressed>,
+}
+
 /// What a screen's declaration reads and can do besides declaring widgets.
 pub struct ScreenCx<'a> {
     requests: &'a mut Vec<Request>,
-    settings: &'a dyn SettingsView,
+    views: Views<'a>,
     setting_requests: &'a mut Vec<SettingRequest>,
+    binding_requests: &'a mut Vec<BindingRequest>,
+    handles_back: &'a mut bool,
+    listens: &'a mut bool,
+    inbox: Inbox,
 }
 
 impl<'a> ScreenCx<'a> {
     /// The player settings, as they are at the start of step 4.
     pub fn settings(&self) -> &'a dyn SettingsView {
-        self.settings
+        self.views.settings
     }
 
     /// Asks for a change of the settings, which the facade carries out at the end of step 4,
     /// so the next frame's declarations see it (ENG-UI, Settings mechanism).
     pub fn change_setting(&mut self, request: SettingRequest) {
         self.setting_requests.push(request);
+    }
+
+    /// The bindings, as they are at the start of step 4, where the facade has them.
+    pub fn rebinding(&self) -> Option<&'a Rebinding> {
+        self.views.rebinding
+    }
+
+    /// Asks for a change of the bindings, which the facade carries out at the end of step 4.
+    pub fn change_binding(&mut self, request: BindingRequest) {
+        self.binding_requests.push(request);
+    }
+
+    /// Declares that the screen handles back itself: until its next declaration, back
+    /// doesn't close it and reaches it through [`Self::back`] instead (ENG-UI, Screens and
+    /// focus).
+    pub fn handle_back(&mut self) {
+        *self.handles_back = true;
+    }
+
+    /// Declares that the screen listens for the next pressed input: until its next
+    /// declaration, it handles back itself, takes no navigation, confirm, or pointer input,
+    /// and receives the first input pressed through [`Self::pressed`].
+    pub fn listen(&mut self) {
+        *self.listens = true;
+    }
+
+    /// Whether back was pressed since the previous declaration, while the screen handled it.
+    pub fn back(&self) -> bool {
+        self.inbox.back
+    }
+
+    /// The first input pressed since the previous declaration, while the screen listened.
+    pub fn pressed(&self) -> Option<Pressed> {
+        self.inbox.pressed
     }
 
     /// Requests that a registered screen open on top of the stack.
@@ -160,6 +237,20 @@ struct Registered {
     name: String,
     decl: ScreenDecl,
     code: Box<dyn ScreenCode>,
+    /// Declared in its latest declaration: it handles back itself.
+    handles_back: bool,
+    /// Declared in its latest declaration: it listens for the next pressed input.
+    listens: bool,
+    inbox: Inbox,
+}
+
+impl Registered {
+    /// Forgets what an earlier opening declared and received.
+    fn reset(&mut self) {
+        self.handles_back = false;
+        self.listens = false;
+        self.inbox = Inbox::default();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +275,9 @@ pub struct Screens {
     stack: Vec<Open>,
     requests: Vec<Request>,
     setting_requests: Vec<SettingRequest>,
+    binding_requests: Vec<BindingRequest>,
+    /// The connected joysticks' GUIDs, for the inputs a listening screen receives.
+    joysticks: Vec<(DeviceId, JoystickGuid)>,
     /// While a modal screen is open: whether capture was on when the first of them opened.
     capture: Option<bool>,
     /// Whether the pausing screens requested the current pause.
@@ -203,6 +297,9 @@ impl Screens {
             name: name.to_owned(),
             decl,
             code: Box::new(code),
+            handles_back: false,
+            listens: false,
+            inbox: Inbox::default(),
         };
         match self.index(name) {
             Some(i) => self.registered[i] = entry,
@@ -242,11 +339,23 @@ impl Screens {
 
     /// The screen holding input focus: the topmost modal screen.
     pub fn focus_holder(&self) -> Option<&str> {
+        self.holder()
+            .map(|o| self.registered[o.screen].name.as_str())
+    }
+
+    fn holder(&self) -> Option<Open> {
         self.stack
             .iter()
             .rev()
             .find(|&&o| self.decl(o).kind == ScreenKind::Modal)
-            .map(|o| self.registered[o.screen].name.as_str())
+            .copied()
+    }
+
+    /// The screen holding input focus, unless it listens for the next pressed input.
+    fn widget_input_holder(&self) -> Option<&str> {
+        let open = self.holder()?;
+        let screen = &self.registered[open.screen];
+        (!screen.listens).then_some(screen.name.as_str())
     }
 
     /// The action sets the open screens enable: those of each screen from the top down to the
@@ -271,23 +380,35 @@ impl Screens {
     }
 
     /// Step 1's input for the screens, routed to the screen holding input focus.
-    pub fn input<'a>(&'a self, ui: &'a mut Ui) -> ScreenInput<'a> {
-        ScreenInput {
-            holder: self.focus_holder(),
-            ui,
-        }
+    pub fn input<'a>(&'a mut self, ui: &'a mut Ui) -> ScreenInput<'a> {
+        ScreenInput { screens: self, ui }
     }
 
-    /// Step 4: declares the open screens from the bottom up, reading `settings`. Their open
-    /// and close requests wait for [`Self::end_update`], and their setting requests for
-    /// [`Self::take_setting_requests`].
-    pub fn declare(&mut self, ui: &mut Ui, settings: &dyn SettingsView) {
+    /// Step 4: declares the open screens from the bottom up, reading `views`. Their open and
+    /// close requests wait for [`Self::end_update`], their setting requests for
+    /// [`Self::take_setting_requests`], and their binding requests for
+    /// [`Self::take_binding_requests`].
+    pub fn declare<'v>(&mut self, ui: &mut Ui, views: impl Into<Views<'v>>) {
+        let views = views.into();
         for &open in &self.stack {
-            let Registered { name, code, .. } = &mut self.registered[open.screen];
+            let Registered {
+                name,
+                code,
+                handles_back,
+                listens,
+                inbox,
+                ..
+            } = &mut self.registered[open.screen];
+            *handles_back = false;
+            *listens = false;
             let mut cx = ScreenCx {
                 requests: &mut self.requests,
-                settings,
+                views,
                 setting_requests: &mut self.setting_requests,
+                binding_requests: &mut self.binding_requests,
+                handles_back,
+                listens,
+                inbox: std::mem::take(inbox),
             };
             ui.declare(name, |screen| code.declare(&mut cx, screen));
         }
@@ -297,6 +418,12 @@ impl Screens {
     /// asked, for the facade to carry out with [`crate::Settings::request`].
     pub fn take_setting_requests(&mut self) -> Vec<SettingRequest> {
         std::mem::take(&mut self.setting_requests)
+    }
+
+    /// The end of step 4: the changes of the bindings that screens asked for, in the order
+    /// asked, for the facade to carry out with [`Rebinding::request`].
+    pub fn take_binding_requests(&mut self) -> Vec<BindingRequest> {
+        std::mem::take(&mut self.binding_requests)
     }
 
     /// The end of step 4: applies the open and close requests in the order made. The opened
@@ -322,6 +449,7 @@ impl Screens {
             log::debug!("screen `{name}` is already open");
             return;
         }
+        self.registered[screen].reset();
         self.stack.push(Open {
             screen,
             opened: true,
@@ -352,10 +480,15 @@ impl Screens {
         let mut stack = Vec::with_capacity(screens.len());
         for name in screens {
             match self.index(name) {
-                Some(screen) => stack.push(Open {
-                    screen,
-                    opened: false,
-                }),
+                Some(screen) => {
+                    if !self.stack.iter().any(|o| o.screen == screen) {
+                        self.registered[screen].reset();
+                    }
+                    stack.push(Open {
+                        screen,
+                        opened: false,
+                    });
+                }
                 None => log::warn!("the state's screen `{name}` isn't registered"),
             }
         }
@@ -416,37 +549,78 @@ impl Screens {
     }
 }
 
-/// Step 1's pointer and navigation input for the screens: only the screen holding input focus
-/// receives it (ENG-UI-011).
+/// Step 1's pointer, navigation, and back input for the screens: only the screen holding input
+/// focus receives it (ENG-UI-011). A screen that listens for the next pressed input receives
+/// that instead of navigation, confirm, and pointer input.
 pub struct ScreenInput<'a> {
-    holder: Option<&'a str>,
+    screens: &'a mut Screens,
     ui: &'a mut Ui,
 }
 
 impl ScreenInput<'_> {
     /// The screen holding input focus, if any.
     pub fn holder(&self) -> Option<&str> {
-        self.holder
+        self.screens.focus_holder()
     }
 
     /// A navigate input, +y up.
     pub fn navigate(&mut self, input: Vec2) {
-        if let Some(screen) = self.holder {
+        if let Some(screen) = self.screens.widget_input_holder() {
             self.ui.navigate(screen, input);
         }
     }
 
     /// A confirm input.
     pub fn confirm(&mut self) {
-        if let Some(screen) = self.holder {
+        if let Some(screen) = self.screens.widget_input_holder() {
             self.ui.confirm(screen);
         }
     }
 
     /// Pointer input, in physical pixels.
     pub fn pointer(&mut self, event: &PointerEvent) {
-        if let Some(screen) = self.holder {
+        if let Some(screen) = self.screens.widget_input_holder() {
             self.ui.pointer(screen, event);
+        }
+    }
+
+    /// A back input: closes the topmost modal screen at the end of step 4, unless it
+    /// declared that it handles back itself, which it then reads in its next declaration. A
+    /// state's screen closes only with its state, so back leaves it open.
+    pub fn back(&mut self) {
+        let Some(open) = self.screens.holder() else {
+            return;
+        };
+        let screen = &mut self.screens.registered[open.screen];
+        if screen.handles_back || screen.listens {
+            screen.inbox.back = true;
+        } else if open.opened {
+            let name = screen.name.clone();
+            self.screens.requests.push(Request::Close(name));
+        }
+    }
+
+    /// A raw device event: the first input pressed reaches a listening screen (ENG-PLAT,
+    /// Bindings). Every device event passes here, so joysticks can be named by GUID.
+    pub fn device(&mut self, event: &DeviceEvent) {
+        let screens = &mut *self.screens;
+        match *event {
+            DeviceEvent::JoystickConnected { joystick, guid } => {
+                screens.joysticks.push((joystick, guid));
+            }
+            DeviceEvent::JoystickDisconnected { joystick } => {
+                screens.joysticks.retain(|&(id, _)| id != joystick);
+            }
+            _ => {}
+        }
+        let Some(open) = screens.holder() else {
+            return;
+        };
+        let joysticks = &screens.joysticks;
+        let screen = &mut screens.registered[open.screen];
+        if screen.listens && screen.inbox.pressed.is_none() {
+            let guid = |id| joysticks.iter().find(|&&(j, _)| j == id).map(|&(_, g)| g);
+            screen.inbox.pressed = Pressed::of(event, guid);
         }
     }
 }

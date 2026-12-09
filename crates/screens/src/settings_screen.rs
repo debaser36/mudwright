@@ -8,6 +8,7 @@ use std::time::Duration;
 use mudwright_platform::ActionSetId;
 use mudwright_ui::{Decl, FocusGroup, Key, Length, Screen, WidgetId};
 
+use crate::rebinding_screen::REBINDING_SCREEN;
 use crate::settings::{SettingDef, SettingRequest, SettingType, SettingValue};
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
 
@@ -16,6 +17,9 @@ pub const SETTINGS_SCREEN: &str = "settings";
 
 /// The name of the screen that asks to confirm a risky change.
 pub const CONFIRM_SCREEN: &str = "settings_confirm";
+
+/// The page whose tab opens the rebinding screen; its tab shows [`category_key`] of it.
+pub const BINDINGS_PAGE: &str = "bindings";
 
 const TITLE: &str = "text.settings_title";
 const BACK: &str = "text.settings_back";
@@ -28,6 +32,7 @@ const TABS: Key = Key::Name("tabs");
 const ROWS: Key = Key::Name("rows");
 const CONTROL: Key = Key::Name("control");
 const BACK_BUTTON: Key = Key::Name("back");
+const BINDINGS_TAB: Key = Key::Name("bindings_tab");
 const BUTTONS: Key = Key::Name("buttons");
 const KEEP: Key = Key::Name("keep");
 const REVERT: Key = Key::Name("revert");
@@ -44,6 +49,12 @@ pub fn register_settings_screens(screens: &mut Screens, sets: &[ActionSetId]) {
 pub fn settings_tab(category: &str) -> WidgetId {
     let body = WidgetId::root(SETTINGS_SCREEN).child(BODY);
     body.child(TABS).child(Key::text(category))
+}
+
+/// The ID of the tab that opens the rebinding screen, shown when a set is rebindable.
+pub fn bindings_tab() -> WidgetId {
+    let body = WidgetId::root(SETTINGS_SCREEN).child(BODY);
+    body.child(TABS).child(BINDINGS_TAB)
 }
 
 /// The ID of the control that shows a setting on its page of the settings screen.
@@ -107,6 +118,13 @@ impl ScreenCode for SettingsScreen {
                     let tab = Decl::new().key(Key::text(c));
                     if s.text_button(tab, &category_key(c)).activated {
                         page = c;
+                    }
+                }
+                // The page for bindings opens the rebinding screen (ENG-UI, Settings).
+                if cx.rebinding().is_some_and(|r| !r.rebindable().is_empty()) {
+                    let tab = Decl::new().key(BINDINGS_TAB);
+                    if s.text_button(tab, &category_key(BINDINGS_PAGE)).activated {
+                        cx.open(REBINDING_SCREEN);
                     }
                 }
             });

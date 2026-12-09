@@ -143,11 +143,16 @@ impl Overrides {
         let mut warnings = Vec::new();
         // The slots overrides have set, so later conflicts tell player from default.
         let mut overridden: Vec<(ActionId, DeviceType, Slot)> = Vec::new();
-        for o in &self.bindings {
-            let Some(action) = registry
-                .set(&o.set)
-                .and_then(|set| registry.action(set, &o.action))
-            else {
+        let slots: Vec<_> = self
+            .bindings
+            .iter()
+            .map(|o| {
+                let set = registry.set(&o.set)?;
+                Some((registry.action(set, &o.action)?, o.device, o.slot))
+            })
+            .collect();
+        for (i, o) in self.bindings.iter().enumerate() {
+            let Some((action, ..)) = slots[i] else {
                 warnings.push(OverrideWarning::UnknownAction {
                     set: o.set.clone(),
                     action: o.action.clone(),
@@ -198,6 +203,11 @@ impl Overrides {
                 }
                 for (other, device, slot) in clashing {
                     out.set_in(other, device, slot, None);
+                    // A slot the player overrides later is replaced anyway, as a swap on the
+                    // rebinding screen stores it, so its default needs no warning.
+                    if slots[i + 1..].contains(&Some((other, device, slot))) {
+                        continue;
+                    }
                     warnings.push(OverrideWarning::DefaultUnbound {
                         set: o.set.clone(),
                         action: o.action.clone(),
@@ -355,6 +365,26 @@ mod tests {
             Some(Binding::key(Scancode::I).source)
         );
         assert_eq!(bindings.of(g.inventory).get(km, Slot::Primary), None);
+        assert!(bindings.check(&g.registry).is_ok());
+    }
+
+    #[test]
+    fn two_overrides_that_swap_keys_apply_without_warnings() {
+        let g = game();
+        let km = DeviceType::KeyboardMouse;
+        let mut defaults = Bindings::new(&g.registry);
+        defaults.set(g.jump, Slot::Primary, Some(Binding::key(Scancode::SPACE)));
+        defaults.set(g.interact, Slot::Primary, Some(Binding::key(Scancode::E)));
+        let mut overrides = Overrides::new();
+        let space = OverrideValue::Bound(Binding::key(Scancode::SPACE));
+        let e = OverrideValue::Bound(Binding::key(Scancode::E));
+        overrides.set(&g.registry, g.jump, km, Slot::Primary, e);
+        overrides.set(&g.registry, g.interact, km, Slot::Primary, space);
+        let (bindings, warnings) = overrides.apply(&g.registry, &defaults);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let key = |action| bindings.of(action).get(km, Slot::Primary).map(|b| b.source);
+        assert_eq!(key(g.jump), Some(Binding::key(Scancode::E).source));
+        assert_eq!(key(g.interact), Some(Binding::key(Scancode::SPACE).source));
         assert!(bindings.check(&g.registry).is_ok());
     }
 

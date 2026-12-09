@@ -131,9 +131,9 @@ ENG-PLAT-013 = { reason = "hardware", note = "reconnecting under a new instance 
 ENG-PLAT-014 = { reason = "later:M17", note = "the mapper tracks and reports the last-used type; the test game switching prompts needs the screens (M17); gyroscope readings are not reported yet (ENG-PLAT-012)" }
 ENG-PLAT-015 = { reason = "later:M17", note = "repeats never reach ticks, checked on the mapper; Backspace repeating in a text field needs the UI toolkit (M17)" }
 ENG-PLAT-016 = { reason = "later:M22", note = "compile-fail test and scripted snapshots; the test game moving, attacking, and talking from scripted actions comes with M22" }
-ENG-PLAT-019 = { reason = "later:M17", note = "overrides apply on top of unchanged defaults; storing them with the settings, the rebinding screen, and the restart come with ENG-UI Storage (M17)" }
+ENG-PLAT-019 = { reason = "later:M17", note = "overrides apply on top of unchanged defaults, and the rebinding screen makes them; storing them with the settings and the test game's restart come with ENG-UI Storage (M17)" }
 ENG-PLAT-020 = { reason = "later:M17", note = "checked on the mapper with screen reads and consumption; the test game dialogue screen picking a reply with E comes with the screens (M17)" }
-ENG-PLAT-021 = { reason = "later:M17", note = "the check, the conflict query, and the bindings file reporting file and line are tested; missing: the rebinding screen (M17)" }
+ENG-PLAT-021 = { reason = "later:M17", note = "tested: the check, the conflict query, the bindings file reporting file and line, and on the rebinding screen attack rebound to E, which interact holds in the on-foot set, showing a conflict naming both; missing: the test game's attack and interact actions on its rebinding screen" }
 ENG-PLAT-022 = { reason = "later:M22", note = "four inputs on jump and two key groups on move are tested on the mapper; the test game firing them needs the scripted-input test hook of the test game scenes (M22)" }
 ENG-PLAT-025 = { reason = "later:M17", note = "the pacer is checked on simulated frames; measuring the test game main menu with vsync off and on needs the main loop (M3), render (M11), and screens (M17)" }
 ENG-PLAT-026 = { reason = "later:M17", note = "the OS folders are resolved and tested; a save (M7), the shader cache (M11), and the settings (M17) appearing there come later" }
@@ -144,7 +144,6 @@ ENG-PLAT-033 = { reason = "later:M17", note = "without a handler a close request
 ENG-PLAT-035 = { reason = "hardware", note = "on X11, a 3840x2160 display with Xft.dpi 144 reports 3840x2160 in borderless fullscreen and 1.5 (private Xvfb); the same on Windows and Wayland" }
 ENG-PLAT-037 = { reason = "later:M17", note = "checked on the mapper; the test game dialogue screen closing while E is held comes with the screens (M17)" }
 ENG-PLAT-038 = { reason = "later:M17", note = "steps and repeat arming are checked on the mapper; the test game main menu moving focus and the toolkit repeating sticks need the UI (M17)" }
-ENG-PLAT-039 = { reason = "later:M17", note = "key groups on buttons fail the check; the rebinding screen (M17) and the bindings file reporting file and line (content crate, M5)" }
 ENG-PLAT-040 = { reason = "later:M22", note = "the Fedora run with Mesa and the ldd check come with the release build of the test game (M22)" }
 ENG-PLAT-041 = { reason = "later:M22", note = "the C runtime is linked statically (.cargo/config.toml); the fresh Windows 11 run and the import check come with the release build of the test game (M22)" }
 ENG-PLAT-042 = { reason = "hardware", note = "the decision that the fullscreen display is gone is tested; the move to the primary display itself is unobserved: unplug a real second display on Windows and X11" }

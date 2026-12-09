@@ -231,6 +231,18 @@ impl Binding {
         self.curve = curve;
         self
     }
+
+    /// Whether the binding fits a slot of `device` on an action of `value_type`: the check
+    /// of [`Bindings::check`] for one binding, so a key combination never fits a button.
+    pub fn fits(&self, device: DeviceType, value_type: ValueType) -> bool {
+        check_one(self, device, value_type, "").is_none()
+    }
+
+    /// Whether the two bindings use a common input, which within one set is a conflict.
+    pub fn shares_input(&self, other: &Binding) -> bool {
+        let ids = self.source.identities();
+        other.source.identities().iter().any(|i| ids.contains(i))
+    }
 }
 
 /// Which of an action's two bindings per device type.

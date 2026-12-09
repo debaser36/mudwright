@@ -11,12 +11,12 @@ use mudwright_content::{KindRegistry, LogicRegistry, bindings_kind, cook_content
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
-    ActionRegistry, AudioOut, Bindings, Dirs, Environment, FrameCap, FramePacer, GameDir,
-    InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError, PlatformEvent,
-    WindowConfig, show_error_box, sleep_until,
+    ActionRegistry, ActionSetId, AudioOut, Bindings, Dirs, Environment, FrameCap, FramePacer,
+    GameDir, InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError,
+    PlatformEvent, WindowConfig, show_error_box, sleep_until,
 };
 
-use mudwright_screens::{ScreenInput, Screens, Settings};
+use mudwright_screens::{MenuActions, Rebinding, ScreenInput, Screens, Settings, Views};
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
@@ -38,10 +38,14 @@ pub struct Game {
     pub title: String,
     /// The timing settings.
     pub tick: TickSettings,
-    /// The actions and action sets.
+    /// The actions and action sets, the engine's menu set included.
     pub registry: ActionRegistry,
+    /// The menu action set, which the engine registers (ENG-UI, Navigation).
+    pub menu: MenuActions,
     /// The default bindings when the data content holds no `bindings` entry.
     pub bindings: Bindings,
+    /// The action sets the rebinding screen lists, in order (ENG-UI, Rebinding).
+    pub rebindable: Vec<ActionSetId>,
     /// The application states.
     pub states: States,
     /// The screens, which the states and one another open by name (ENG-UI, Screens and
@@ -64,17 +68,20 @@ pub struct Game {
 }
 
 impl Game {
-    /// A game with the default timing, no actions, the built-in states, and an empty
-    /// simulation.
+    /// A game with the default timing, only the menu actions, the built-in states, and an
+    /// empty simulation.
     pub fn new(dir: &str, title: &str) -> Self {
-        let registry = ActionRegistry::new();
+        let mut registry = ActionRegistry::new();
+        let menu = MenuActions::register(&mut registry);
         let bindings = Bindings::new(&registry);
         Self {
             dir: GameDir::new(dir),
             title: title.to_owned(),
             tick: TickSettings::default(),
             registry,
+            menu,
             bindings,
+            rebindable: Vec::new(),
             states: States::new(),
             screens: Screens::new(),
             simulation: Box::new(|_| {}),
@@ -440,7 +447,13 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
 
     let states = std::mem::take(&mut game.states);
     let mut runner = Runner::new(states, game.registry.clone(), game.tick);
-    if let Err(errors) = runner.mapper.set_bindings(game.bindings.clone()) {
+    // The bindings in use: the defaults with the player's overrides (ENG-UI, Rebinding).
+    let mut rebinding = Rebinding::new(
+        game.registry.clone(),
+        game.bindings.clone(),
+        game.rebindable.clone(),
+    );
+    if let Err(errors) = runner.mapper.set_bindings(rebinding.bindings().clone()) {
         panic!("the game's default bindings are invalid: {errors:?}");
     }
     runner.mapper.set_layout(platform.keyboard_layout());
@@ -464,6 +477,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
         let mut steps = AppSteps {
             platform: &mut platform,
+            menu: game.menu,
             events: Vec::new(),
             pool: &mut pool,
             simulation: &mut game.simulation,
@@ -476,9 +490,17 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
         // Step 4: the screens. Mouse capture follows the modal screens (ENG-UI-046).
         let (width, height) = platform.size_in_pixels();
-        runner.ui_update(Viewport::new(width, height), &settings);
+        let views = Views::new(&settings).with_rebinding(&rebinding);
+        runner.ui_update(Viewport::new(width, height), views);
         for request in runner.screens.take_setting_requests() {
             settings.request(&mut (), request);
+        }
+        let mut rebound = false;
+        for request in runner.screens.take_binding_requests() {
+            rebound |= rebinding.request(request);
+        }
+        if rebound && let Err(errors) = runner.mapper.set_bindings(rebinding.bindings().clone()) {
+            log::error!("the rebound bindings are invalid: {errors:?}");
         }
         if let Some(captured) = runner.take_capture_change() {
             platform.set_capture(&mut runner.mapper, captured);
@@ -501,7 +523,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         {
             let bindings =
                 content_bindings(store, &game.registry).unwrap_or_else(|| game.bindings.clone());
-            if let Err(errors) = runner.mapper.set_bindings(bindings) {
+            rebinding.set_defaults(bindings);
+            if let Err(errors) = runner.mapper.set_bindings(rebinding.bindings().clone()) {
                 log::error!("the reloaded bindings are invalid: {errors:?}");
             } else {
                 log::info!("bindings reloaded");
@@ -634,6 +657,7 @@ pub fn fatal(message: &str) -> Request {
 
 struct AppSteps<'a> {
     platform: &'a mut Platform,
+    menu: MenuActions,
     events: Vec<PlatformEvent>,
     pool: &'a mut WorkerPool<()>,
     simulation: &'a mut Simulation,
@@ -644,12 +668,15 @@ impl FrameSteps for AppSteps<'_> {
         self.events = self.platform.poll(mapper);
     }
 
-    fn screens(&mut self, _: &mut InputMapper, input: &mut ScreenInput<'_>) {
+    fn screens(&mut self, mapper: &mut InputMapper, input: &mut ScreenInput<'_>) {
         for e in &self.events {
-            if let PlatformEvent::Pointer(p) = e {
-                input.pointer(p);
+            match e {
+                PlatformEvent::Pointer(p) => input.pointer(p),
+                PlatformEvent::Device(d) => input.device(d),
+                _ => {}
             }
         }
+        self.menu.route(mapper, input);
     }
 
     fn results(&mut self) {

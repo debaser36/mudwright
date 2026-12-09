@@ -557,6 +557,7 @@ impl Ui {
         let mut root = Screen {
             data: &mut *data,
             theme: &self.theme,
+            frame_time: self.frame_time,
             parent: 0,
             next_index: 0,
         };
@@ -780,6 +781,7 @@ impl Ui {
 pub struct Screen<'a> {
     data: &'a mut ScreenData,
     theme: &'a Theme,
+    frame_time: f32,
     parent: u32,
     next_index: u32,
 }
@@ -788,6 +790,12 @@ impl Screen<'_> {
     /// The screen's name.
     pub fn name(&self) -> &str {
         &self.data.name
+    }
+
+    /// The real seconds since the previous frame, as [`Ui::set_frame_time`] set them, for
+    /// what a screen times on real frame time, as transitions are (ENG-UI, Toolkit model).
+    pub fn frame_time(&self) -> f32 {
+        self.frame_time
     }
 
     /// The ID of the container the next widget goes into.
@@ -842,6 +850,7 @@ impl Screen<'_> {
         let mut inner = Screen {
             data: &mut *self.data,
             theme: self.theme,
+            frame_time: self.frame_time,
             parent: i,
             next_index: 0,
         };
@@ -893,6 +902,7 @@ impl Screen<'_> {
         let mut inner = Screen {
             data: &mut *self.data,
             theme,
+            frame_time: self.frame_time,
             parent: i,
             next_index: 0,
         };
@@ -1014,7 +1024,8 @@ impl Drawn {
 }
 
 /// Draws a laid-out tree in pre-order: each widget's background and border, then a toggle's
-/// mark, a slider's fill, or a label's text, so children cover their parents.
+/// mark, a slider's fill, or a label's text, so children cover their parents. A widget's
+/// quads are drawn at its opacity times its ancestors'.
 fn draw_tree(
     tree: &Tree,
     looks: &[Drawn],
@@ -1024,10 +1035,21 @@ fn draw_tree(
     atlas: &mut GlyphAtlas,
     out: &mut DrawList,
 ) {
+    // The opacities of the widgets whose subtrees enclose the current one, with their ends.
+    let mut opacities: Vec<(u32, f32)> = Vec::new();
     // The root is the screen itself, not a widget, and draws nothing.
     for i in 1..tree.nodes.len() {
         let rect = tree.rect(i as u32).scaled(scale);
         let node = &tree.nodes[i];
+        while opacities.last().is_some_and(|&(end, _)| end <= i as u32) {
+            opacities.pop();
+        }
+        let outer = opacities.last().map_or(1.0, |&(_, o)| o);
+        let opacity = outer * node.decl.opacity.unwrap_or(1.0);
+        if node.end > i as u32 + 1 {
+            opacities.push((node.end, opacity));
+        }
+        let first = out.quads.len();
         if let Some(d) = looks.get(i) {
             draw_look(d, rect, theme, scale, out);
             let fill = match node.kind {
@@ -1044,6 +1066,16 @@ fn draw_tree(
         if let Kind::Label(l) = node.kind {
             draw_label(&tree.labels[l as usize], rect, scale, text, atlas, out);
         }
+        if opacity < 1.0 {
+            fade(&mut out.quads[first..], opacity);
+        }
+    }
+}
+
+/// Scales the quads' premultiplied colors by an opacity.
+fn fade(quads: &mut [Quad], opacity: f32) {
+    for q in quads {
+        q.color = q.color.map(|c| (f32::from(c) * opacity).round() as u8);
     }
 }
 

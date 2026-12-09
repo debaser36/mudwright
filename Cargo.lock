@@ -949,8 +949,10 @@ dependencies = [
  "log",
  "mudwright-content",
  "mudwright-core",
+ "mudwright-ecs",
  "mudwright-platform",
  "mudwright-ui",
+ "mudwright-world",
  "toml",
 ]
 

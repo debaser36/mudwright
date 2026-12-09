@@ -385,6 +385,7 @@ pub fn register_entity_logic(logic: &mut LogicRegistry, fns: &mut LogicFns, defi
     register_wield_logic(logic, fns);
     register_visual_effect_logic(logic, fns);
     register_sound_logic(logic, fns);
+    crate::notification::register_notification_logic(logic, fns);
 }
 
 /// Registers ENG-ANIM's `play_visual_effect(visual_effect, entity)` and

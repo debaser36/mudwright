@@ -10,6 +10,7 @@
 //! settings and carries out what they report.
 
 mod menu;
+mod notification_screen;
 mod rebinding;
 mod rebinding_screen;
 mod settings;
@@ -20,6 +21,10 @@ mod testlog;
 mod theme;
 
 pub use menu::{MENU_SET, MenuActions};
+pub use notification_screen::{
+    NOTIFICATION_FADE, NOTIFICATION_SCREEN, NOTIFICATION_TIME, NOTIFICATIONS_SHOWN,
+    notification_opacity, notification_text, notification_widget, register_notification_screen,
+};
 pub use rebinding::{BindingRequest, Conflict, Pressed, Rebinding, is_reserved};
 pub use rebinding_screen::{
     CONFLICT_SCREEN, REBINDING_SCREEN, action_key, binding_slot, binding_text,

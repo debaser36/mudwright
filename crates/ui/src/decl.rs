@@ -53,6 +53,8 @@ pub struct Decl {
     pub(crate) group: Option<FocusGroup>,
     pub(crate) default_focus: bool,
     pub(crate) style: Option<String>,
+    /// The opacity of the widget and its descendants; `None` draws them as the theme does.
+    pub(crate) opacity: Option<f32>,
 }
 
 impl Decl {
@@ -150,6 +152,13 @@ impl Decl {
     /// lacks it, the kind's `default` style.
     pub fn style(mut self, name: &str) -> Self {
         self.style = Some(name.to_owned());
+        self
+    }
+
+    /// Draws the widget and everything inside it at this opacity, from 0, invisible, to 1, as
+    /// the theme draws it, such as a message fading out. Layout and input don't change.
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = Some(opacity.clamp(0.0, 1.0));
         self
     }
 }

@@ -29,6 +29,7 @@ pub mod listening;
 pub mod models;
 pub mod music;
 pub mod nav_link;
+pub mod notification;
 pub mod npc;
 pub mod physics;
 pub mod place;
@@ -131,6 +132,10 @@ pub use mudwright_physics::{MovementIntent, MovementMode};
 pub use nav_link::{
     CrossingLink, JUMP_LINK, LinkCrossed, LinkKinds, MAX_CROSSING_TIME, NAV_LINK_COMPONENT,
     NavLink, WALK_LINK, register_link_kind,
+};
+pub use notification::{
+    NOTIFICATION_LIMIT, Notice, Notifications, Passed, TEXT_KIND, install_notifications, notify,
+    take_notifications,
 };
 pub use npc::{
     Candidate, Engaged, FullySimulated, Inert, Npc, RoutineState, SimSettings, SimState, Suspended,

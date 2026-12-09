@@ -209,3 +209,33 @@ fn the_built_in_theme_styles_every_widget_kind_and_draws_latin_cyrillic_and_gree
     assert_eq!(glyphs.count(), 20);
     assert!(take_logged().is_empty());
 }
+
+#[test]
+fn an_opacity_fades_a_widget_and_its_descendants_but_not_its_siblings() {
+    let mut theme = Theme::new(Theme::built_in(None).fallback_text);
+    let look = Look {
+        background: Background::Color(GOLD),
+        ..Look::default()
+    };
+    theme.set_style(WidgetKind::Panel, "default", WidgetStyle::uniform(look));
+    let mut ui = Ui::new();
+    ui.set_theme(theme);
+    ui.set_frame_time(0.25);
+    let mut seen = None;
+    let mut ids = [None; 3];
+    frame(&mut ui, "s", |s| {
+        seen = Some(s.frame_time());
+        let outer = Decl::new().size(400.0, 200.0).padding(50.0).opacity(0.5);
+        ids[0] = Some(s.panel(outer, |s| {
+            ids[1] = Some(s.panel(Decl::new().size(100.0, 100.0).opacity(0.5), |_| {}));
+        }));
+        ids[2] = Some(s.panel(Decl::new().size(100.0, 100.0), |_| {}));
+    });
+    assert_eq!(seen, Some(0.25));
+    let quads = &ui.draw_list().quads;
+    let color = |i: usize| fill(quads, ui.rect_px("s", ids[i].unwrap()).unwrap());
+    // Premultiplied colors scale as a whole: the outer panel at half, the inner at a quarter.
+    assert_eq!(color(0), Some([100, 75, 25, 128]));
+    assert_eq!(color(1), Some([50, 38, 13, 64]));
+    assert_eq!(color(2), Some(GOLD));
+}

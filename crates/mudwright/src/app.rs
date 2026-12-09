@@ -18,7 +18,7 @@ use mudwright_platform::{
 
 use mudwright_screens::{
     MenuActions, Rebinding, SETTINGS_FILE, ScreenInput, Screens, Settings, Views,
-    register_rebinding_screens, register_settings_screens,
+    register_notification_screen, register_rebinding_screens, register_settings_screens,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
@@ -84,6 +84,7 @@ impl Game {
         let mut screens = Screens::new();
         register_settings_screens(&mut screens, &[menu.set]);
         register_rebinding_screens(&mut screens, &[menu.set]);
+        register_notification_screen(&mut screens);
         let mut settings = Settings::new();
         if let Err(e) = register_engine_settings(&mut settings) {
             unreachable!("the engine's settings are valid: {e}");

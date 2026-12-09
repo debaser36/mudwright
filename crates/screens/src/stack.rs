@@ -3,6 +3,7 @@
 //! (ENG-UI, Screens and focus).
 
 use mudwright_core::math::Vec2;
+use mudwright_ecs::World;
 use mudwright_platform::{ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PointerEvent};
 use mudwright_ui::{Screen, Ui};
 
@@ -95,6 +96,8 @@ pub struct Views<'a> {
     pub settings: &'a dyn SettingsView,
     /// The bindings the rebinding screens show and change, where the facade has them.
     pub rebinding: Option<&'a Rebinding>,
+    /// The world, as it is after the frame's last tick, where one is loaded.
+    pub world: Option<&'a World>,
 }
 
 impl<'a> Views<'a> {
@@ -103,12 +106,19 @@ impl<'a> Views<'a> {
         Self {
             settings,
             rebinding: None,
+            world: None,
         }
     }
 
     /// The same views with the bindings.
     pub fn with_rebinding(mut self, rebinding: &'a Rebinding) -> Self {
         self.rebinding = Some(rebinding);
+        self
+    }
+
+    /// The same views with the world.
+    pub fn with_world(mut self, world: &'a World) -> Self {
+        self.world = Some(world);
         self
     }
 }
@@ -152,6 +162,13 @@ impl<'a> ScreenCx<'a> {
     /// The bindings, as they are at the start of step 4, where the facade has them.
     pub fn rebinding(&self) -> Option<&'a Rebinding> {
         self.views.rebinding
+    }
+
+    /// The world, as it is after the frame's last tick, where one is loaded. Screens change
+    /// it only through UI commands, apart from taking what waits for them, such as
+    /// notifications.
+    pub fn world(&self) -> Option<&'a World> {
+        self.views.world
     }
 
     /// Asks for a change of the bindings, which the facade carries out at the end of step 4.
@@ -282,6 +299,8 @@ pub struct Screens {
     capture: Option<bool>,
     /// Whether the pausing screens requested the current pause.
     paused: bool,
+    /// The screens every state shows above its own, such as the notification overlay.
+    every_state: Vec<String>,
 }
 
 impl Screens {
@@ -304,6 +323,15 @@ impl Screens {
         match self.index(name) {
             Some(i) => self.registered[i] = entry,
             None => self.registered.push(entry),
+        }
+    }
+
+    /// Shows a registered screen in every state, above the state's own screens, from the next
+    /// state transition on, such as an overlay that draws in every state (ENG-UI,
+    /// Notifications). Like a state's screen, it closes only with the states.
+    pub fn show_in_every_state(&mut self, name: &str) {
+        if !self.every_state.iter().any(|n| n == name) {
+            self.every_state.push(name.to_owned());
         }
     }
 
@@ -472,14 +500,15 @@ impl Screens {
         }
     }
 
-    /// A state transition: the new state's screens replace the old one's at the bottom. Screens
-    /// opened on top stay open when `keep_opened`, for transitions among Play, Paused, and
-    /// Hold (ENG-UI-044), and close otherwise.
+    /// A state transition: the new state's screens, then those shown in every state, replace
+    /// the old ones at the bottom. Screens opened on top stay open when `keep_opened`, for
+    /// transitions among Play, Paused, and Hold (ENG-UI-044), and close otherwise.
     pub fn set_state(&mut self, screens: &[String], keep_opened: bool, captured: bool) -> Changes {
         let before = self.counts();
-        let mut stack = Vec::with_capacity(screens.len());
-        for name in screens {
+        let mut stack: Vec<Open> = Vec::with_capacity(screens.len() + self.every_state.len());
+        for name in screens.iter().chain(&self.every_state) {
             match self.index(name) {
+                Some(screen) if stack.iter().any(|o| o.screen == screen) => {}
                 Some(screen) => {
                     if !self.stack.iter().any(|o| o.screen == screen) {
                         self.registered[screen].reset();

@@ -232,9 +232,9 @@ The bark subtitle distance defaults to 15 m. Text sizes are 28, 36, and 46 UI un
 
 #### Notifications
 
-The notification screen is an overlay that shows short messages, such as "Journal updated" or "Received: 3 arrows". Engine code, game code, and the engine's `notify(key, values)` effect post them, with a text key and optional passed values. The effect puts the message in a transient queue in the world, which the overlay reads, since the world layer can't call screens (ENG-ARCH, Crate layering). Messages are transient: a save drops them.
+The notification screen is an overlay that shows short messages, such as "Journal updated" or "Received: 3 arrows". Engine code, game code, and the engine's `notify(key, values)` effect post them, with a text key and optional passed values. Code passes values by name; the effect names a `text` entry and passes its values after it, in the order the entry declares them, since effect calls have no named arguments (ENG-DATA, Condition language). Every poster puts the message in a transient queue in the world, which the overlay reads, since the world layer can't call screens (ENG-ARCH, Crate layering). Messages are transient: a save drops them.
 
-Up to 4 messages show at once, each for 4 s and then fading out over 0.5 s; further messages wait in order. A message posted in Paused shows at once, since overlays draw in every state.
+Up to 4 messages show at once, each for 4 s and then fading out over 0.5 s; further messages wait in order. The notification screen is shown in every state, above the state's own screens, so a message posted in Paused shows at once.
 
 ### Hot reload
 

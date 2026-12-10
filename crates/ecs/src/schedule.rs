@@ -217,6 +217,7 @@ impl Registration {
 pub struct ScheduleBuilder {
     registrations: Vec<Registration>,
     hooks: Vec<PhaseHook>,
+    start_hooks: Vec<StartHook>,
 }
 
 /// Where in a phase a hook runs.
@@ -232,6 +233,12 @@ pub enum PhaseEdge {
 /// queued in the phase (ENG-ARCH, Logic in content). It records into the phase's command
 /// buffer, after what the systems recorded.
 pub type PhaseHook = Box<dyn FnMut(&World, &mut Commands<'_>, Phase, PhaseEdge)>;
+
+/// A hook the world layer runs at the start of every phase with the world itself: after the
+/// phase hooks' start edge, whose commands are flushed first, and before the phase's first
+/// system, such as applying the UI commands after the deferred effects (ENG-LOOP, Pre-tick
+/// queue).
+pub type StartHook = Box<dyn FnMut(&mut World, Phase)>;
 
 /// Sets where a just-registered system goes and which budget row it counts toward.
 pub struct SystemConfig<'b>(&'b mut Registration);
@@ -279,6 +286,11 @@ impl ScheduleBuilder {
     /// Adds a hook that runs at the start and end of every phase, in the order added.
     pub fn add_phase_hook(&mut self, hook: PhaseHook) {
         self.hooks.push(hook);
+    }
+
+    /// Adds a hook that runs at the start of every phase with the world, in the order added.
+    pub fn add_start_hook(&mut self, hook: StartHook) {
+        self.start_hooks.push(hook);
     }
 
     /// Registers a system at the end of `phase` under `name`; the returned config can
@@ -371,6 +383,7 @@ impl ScheduleBuilder {
             phases,
             row_times: Default::default(),
             hooks: self.hooks,
+            start_hooks: self.start_hooks,
         };
         for phase in Phase::ALL {
             log::debug!("{}", schedule.describe(phase));
@@ -523,6 +536,7 @@ pub struct Schedule {
     phases: [PhaseList; 4],
     row_times: [Duration; 12],
     hooks: Vec<PhaseHook>,
+    start_hooks: Vec<StartHook>,
 }
 
 impl Schedule {
@@ -551,6 +565,12 @@ impl Schedule {
         for hook in &mut self.hooks {
             let mut commands = Commands::new(&mut list.commands, world);
             hook(world, &mut commands, phase, PhaseEdge::Start);
+        }
+        if !self.start_hooks.is_empty() {
+            list.commands.flush(world);
+            for hook in &mut self.start_hooks {
+                hook(world, phase);
+            }
         }
         for system in &mut list.systems {
             if system.replacements != world.replacements() {
@@ -610,6 +630,9 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use log::Level;
 
     use super::*;
@@ -899,5 +922,32 @@ mod tests {
         assert!(row(BudgetRow::Physics).is_some_and(|d| d >= Duration::from_millis(2)));
         assert!(row(BudgetRow::EngineUpkeep).is_some(), "the flush");
         assert_eq!(s.take_row_times().count(), 0, "taken");
+    }
+
+    #[test]
+    fn a_start_hook_sees_the_phase_hooks_commands_and_runs_before_the_first_system() {
+        let mut w = world();
+        let mut b = ScheduleBuilder::new();
+        let spawned = Rc::new(Cell::new(None));
+        let s2 = spawned.clone();
+        b.add_phase_hook(Box::new(move |w, commands, phase, edge| {
+            if phase == Phase::PreTick && edge == PhaseEdge::Start {
+                w.resource_mut::<Ran>().0.push("phase hook");
+                s2.set(Some(commands.spawn()));
+            }
+        }));
+        let s3 = spawned.clone();
+        b.add_start_hook(Box::new(move |w, phase| {
+            if phase == Phase::PreTick {
+                let alive = s3.get().is_some_and(|e| w.is_alive(e));
+                w.resource_mut::<Ran>()
+                    .0
+                    .push(if alive { "flushed" } else { "unflushed" });
+            }
+        }));
+        add(&mut b, Phase::PreTick, "first");
+        let mut s = b.build(&mut w);
+        s.run_phase(&mut w, Phase::PreTick);
+        assert_eq!(w.resource::<Ran>().0, ["phase hook", "flushed", "first"]);
     }
 }

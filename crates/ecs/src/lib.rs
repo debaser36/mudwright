@@ -27,7 +27,7 @@ pub use query::{Changed, Query, QueryData, With, Without};
 pub use registry::{ComponentId, ComponentInfo, Registry};
 pub use removal::{REMOVAL_LIMIT, Removals};
 pub use schedule::{
-    Context, Phase, PhaseEdge, PhaseHook, Schedule, ScheduleBuilder, SystemConfig,
+    Context, Phase, PhaseEdge, PhaseHook, Schedule, ScheduleBuilder, StartHook, SystemConfig,
     TRANSFORM_PROPAGATION, TRANSFORM_PROPAGATION_LATE,
 };
 pub use storage::{Mut, Ref};

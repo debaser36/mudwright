@@ -86,12 +86,17 @@ struct Places {
     broken: BTreeSet<String>,
     reads: Arc<std::sync::atomic::AtomicUsize>,
     delay: Duration,
+    /// While set, reads of this place wait.
+    gate: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl mudwright_world::PlaceReader for Places {
     fn read(&self, id: &str) -> Result<Checked, String> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(self.delay);
+        while self.gate.lock().unwrap().as_deref() == Some(id) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         if self.broken.contains(id) {
             return Err(format!(
                 "checksum error in `place:{id}` in the package content.mwpk"
@@ -121,6 +126,10 @@ struct Harness {
     session: Rc<RefCell<Session>>,
     /// Place entry reads started.
     reads: Arc<std::sync::atomic::AtomicUsize>,
+    /// The place whose reads wait while it is set.
+    gate: Arc<std::sync::Mutex<Option<String>>>,
+    /// The navigate input each frame's step 1 gives the screen holding input focus.
+    navigate: Option<mudwright_core::math::Vec2>,
     /// The error Main menu was last entered with.
     shown: Rc<RefCell<Option<String>>>,
     /// The tick's systems: the in-game clock.
@@ -139,10 +148,16 @@ struct Steps<'a> {
     session: &'a RefCell<Session>,
     failure: Option<String>,
     tick: &'a mut dyn FnMut(&mut Session, &mut TickCx<'_>),
+    navigate: Option<mudwright_core::math::Vec2>,
 }
 
 impl FrameSteps for Steps<'_> {
     fn input(&mut self, _: &mut InputMapper) {}
+    fn screens(&mut self, _: &mut InputMapper, input: &mut mudwright_screens::ScreenInput<'_>) {
+        if let Some(direction) = self.navigate {
+            input.navigate(direction);
+        }
+    }
     fn results(&mut self) {}
     fn tick(&mut self, cx: &mut TickCx<'_>) {
         let mut s = self.session.borrow_mut();
@@ -273,6 +288,7 @@ impl Harness {
             packaged,
         } = extras;
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
         let dir = Dir::new();
         let path = dir.0.join("base.pak");
         let textures = TERRAIN_TEXTURES.map(|t| (t, "texture"));
@@ -338,6 +354,8 @@ impl Harness {
         if let Some(physics) = physics {
             mudwright_world::register_physics(&mut world, &mut systems, physics);
         }
+        mudwright_world::install_effects(&mut world, &mut systems);
+        world.insert_resource(mudwright_world::WorldVars::default());
         world.end_startup();
         let schedule = Rc::new(RefCell::new(systems.build(&mut world)));
         let mut kinds = KindRegistry::with_engine_kinds();
@@ -372,6 +390,7 @@ impl Harness {
                 broken: broken.iter().map(|s| (*s).to_owned()).collect(),
                 reads: reads.clone(),
                 delay: read_delay,
+                gate: gate.clone(),
             }),
             start: ("vale".to_owned(), Vec3::new(start, 0.0, 0.0)),
             definitions,
@@ -401,6 +420,8 @@ impl Harness {
             runner,
             session,
             reads,
+            gate,
+            navigate: None,
             shown,
             schedule,
             frame_time: TICK,
@@ -431,12 +452,13 @@ impl Harness {
             session: &self.session,
             failure: None,
             tick,
+            navigate: self.navigate,
         };
         let report = self.runner.frame(self.frame_time, &mut steps);
         let _ = steps.failure;
         let mut s = self.session.borrow_mut();
         // The save point, between step 3 and step 4.
-        s.save_point(&self.runner.states);
+        s.save_point(&self.runner.states, self.runner.frozen());
         let (requests, end) = s.after_step2(&self.runner.states, self.frame_time);
         for r in requests {
             self.runner.request(r);
@@ -444,6 +466,13 @@ impl Harness {
         if end {
             self.runner.end_hold();
         }
+        // Step 4: the screens declare, and their UI commands are queued or applied.
+        let settings = mudwright_screens::Settings::<()>::new();
+        let views = mudwright_screens::Views::new(&settings).with_world(&s.world);
+        self.runner
+            .ui_update(mudwright_ui::Viewport::new(1280, 720), views);
+        let commands = self.runner.screens.take_commands();
+        s.ui_commands(commands, self.runner.states.runs_ticks());
         let present = s.regions().is_some();
         self.runner.states.set_world_present(present);
         self.runner
@@ -3064,3 +3093,4 @@ mod extract {
 
 mod audio;
 mod cooking;
+mod ui_commands;

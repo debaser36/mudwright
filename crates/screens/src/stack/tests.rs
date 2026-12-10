@@ -419,3 +419,57 @@ fn back_closes_the_topmost_modal_screen_unless_it_handles_back_or_belongs_to_the
     frame(&mut screens, &mut ui, StateClass::Other);
     assert_eq!(backs.borrow().len(), 1, "read once");
 }
+
+// req: ENG-ENT-022, ENG-ENT-058
+#[test]
+fn a_screen_issues_commands_and_receives_the_reason_of_its_refused_one() {
+    use mudwright_world::{UiCommands, apply_ui_commands, queue_ui_commands};
+    let mut world = World::new();
+    world.insert_resource(UiCommands::default());
+    world.end_startup();
+    let seen: Log = Rc::default();
+    let mut screens = Screens::new();
+    for name in ["bag", "other"] {
+        let seen = seen.clone();
+        let mut issued = false;
+        let code = move |cx: &mut ScreenCx<'_>, _: &mut Screen<'_>| {
+            if let Some(reason) = cx.refusal() {
+                seen.borrow_mut().push(format!("{name}: {reason}"));
+            }
+            if !std::mem::replace(&mut issued, true) {
+                let refuse = name == "bag";
+                cx.command(UiCommand::new("take", move |_| {
+                    if refuse {
+                        Err("too heavy".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                }));
+            }
+        };
+        screens.register(name, ScreenDecl::overlay(), code);
+        screens.open(name);
+    }
+    let mut ui = Ui::new();
+    let settings = Settings::<()>::new();
+    let mut step4 = |screens: &mut Screens, world: &World| {
+        ui.begin_frame(Viewport::new(1920, 1080));
+        screens.declare(&mut ui, Views::new(&settings).with_world(world));
+        ui.end_frame();
+        screens.end_update(StateClass::Other, false);
+        screens.take_commands()
+    };
+    step4(&mut screens, &world);
+    let commands = step4(&mut screens, &world);
+    let from: Vec<&str> = commands.iter().map(UiCommand::screen).collect();
+    assert_eq!(from, ["bag", "other"], "stamped with the issuing screen");
+    queue_ui_commands(&mut world, commands);
+    apply_ui_commands(&mut world);
+    assert!(step4(&mut screens, &world).is_empty());
+    step4(&mut screens, &world);
+    assert_eq!(
+        *seen.borrow(),
+        ["bag: too heavy"],
+        "once, to its screen only"
+    );
+}

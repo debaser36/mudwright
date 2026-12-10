@@ -126,13 +126,22 @@ impl EffectQueue {
     pub fn reports(&self) -> &[String] {
         &self.reports
     }
+
+    /// Drops the queued and deferred effects, as unloading the world does (ENG-LOOP-036).
+    pub fn clear(&mut self) {
+        self.phase.clear();
+        self.deferred.clear();
+    }
 }
 
-/// Installs the effect queue: its resource, and the hook that applies queued effects at
-/// the end of each tick phase and deferred ones at the start of pre-tick.
+/// Installs the effect queue and the UI command queue: their resources, the hook that
+/// applies queued effects at the end of each tick phase and deferred ones at the start of
+/// pre-tick, and the hook that applies the queued UI commands after them, before pre-tick's
+/// first system (ENG-LOOP, Pre-tick queue).
 pub fn install_effects(world: &mut World, schedule: &mut mudwright_ecs::ScheduleBuilder) {
     world.insert_resource(EffectQueue::default());
     schedule.add_phase_hook(effects_hook());
+    crate::ui_commands::install_ui_commands(world, schedule);
 }
 
 /// Queues an effect from a system, applied at the end of its phase (ENG-ARCH-039).

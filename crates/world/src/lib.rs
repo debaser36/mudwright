@@ -185,8 +185,9 @@ pub use terrain::{
     terrain_kind,
 };
 pub use ui_commands::{
-    EquipCheck, TransferCheck, TransferRequest, drop_stack, equip_stack, move_stack, pickup,
-    unequip_stack, use_stack,
+    EquipCheck, TransferCheck, TransferRequest, UiCommand, UiCommands, apply_ui_commands,
+    clear_queues, drop_stack, equip_stack, install_ui_commands, move_stack, pickup,
+    queue_ui_commands, take_refusal, ui_commands_queued, unequip_stack, use_stack,
 };
 pub use writer::{
     Capture, DEFAULT_WARNING_SIZE, MAX_WAITING_MANUAL, SaveWriter, WriteHooks, WriteReport,

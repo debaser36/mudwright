@@ -401,6 +401,15 @@ fn pickup_moves_part_of_a_stack_unless_the_transfer_check_refuses() {
     let reason = w.ui(|world| pickup(world, quiver, 5)).unwrap_err();
     assert_eq!(reason, "too heavy");
     assert_eq!(w.state(), before);
+    // Issued by a screen as a queued UI command: the screen receives the reason.
+    let command = UiCommand::new("pickup", move |world| pickup(world, quiver, 5));
+    w.ui(|world| {
+        queue_ui_commands(world, [command.from_screen("inventory")]);
+        apply_ui_commands(world);
+    });
+    assert_eq!(w.state(), before);
+    let reason = take_refusal(&w.f.world, "inventory");
+    assert_eq!(reason.as_deref(), Some("too heavy"));
 }
 
 // req: ENG-ENT-023

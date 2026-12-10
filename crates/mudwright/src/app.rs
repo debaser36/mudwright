@@ -514,6 +514,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         let views = Views::new(&player.settings).with_rebinding(&rebinding);
         let viewport = Viewport::new(width, height).with_scale_setting(player.targets.ui_scale);
         runner.ui_update(viewport, views);
+        // The game process runs no world session yet, so UI commands have nothing to apply
+        // to; the session applies them where one runs (`Session::ui_commands`).
+        drop(runner.screens.take_commands());
         player.update(&mut runner.screens, frame_time, !report.applied.is_empty());
         if let Some(mode) = player.window_mode_change(platform.mode()) {
             platform.set_mode(mode);

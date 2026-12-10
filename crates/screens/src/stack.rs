@@ -6,6 +6,7 @@ use mudwright_core::math::Vec2;
 use mudwright_ecs::World;
 use mudwright_platform::{ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PointerEvent};
 use mudwright_ui::{Screen, Ui};
+use mudwright_world::{UiCommand, take_refusal};
 
 use crate::rebinding::{BindingRequest, Pressed, Rebinding};
 use crate::settings::{SettingRequest, SettingsView};
@@ -138,7 +139,9 @@ struct Inbox {
 
 /// What a screen's declaration reads and can do besides declaring widgets.
 pub struct ScreenCx<'a> {
+    screen: &'a str,
     requests: &'a mut Vec<Request>,
+    commands: &'a mut Vec<UiCommand>,
     views: Views<'a>,
     setting_requests: &'a mut Vec<SettingRequest>,
     binding_requests: &'a mut Vec<BindingRequest>,
@@ -174,6 +177,18 @@ impl<'a> ScreenCx<'a> {
     /// Asks for a change of the bindings, which the facade carries out at the end of step 4.
     pub fn change_binding(&mut self, request: BindingRequest) {
         self.binding_requests.push(request);
+    }
+
+    /// Issues a UI command, which the facade queues for the next tick in a state that runs
+    /// ticks and applies at the end of step 4 in one that doesn't (ENG-LOOP, Pre-tick queue).
+    pub fn command(&mut self, command: UiCommand) {
+        self.commands.push(command.from_screen(self.screen));
+    }
+
+    /// The reason of the latest command this screen issued that was refused, such as by the
+    /// transfer check, once; `None` if none was refused since the last call.
+    pub fn refusal(&self) -> Option<String> {
+        self.views.world.and_then(|w| take_refusal(w, self.screen))
     }
 
     /// Declares that the screen handles back itself: until its next declaration, back
@@ -291,6 +306,7 @@ pub struct Screens {
     /// The open screens, the bottom first.
     stack: Vec<Open>,
     requests: Vec<Request>,
+    commands: Vec<UiCommand>,
     setting_requests: Vec<SettingRequest>,
     binding_requests: Vec<BindingRequest>,
     /// The connected joysticks' GUIDs, for the inputs a listening screen receives.
@@ -413,9 +429,9 @@ impl Screens {
     }
 
     /// Step 4: declares the open screens from the bottom up, reading `views`. Their open and
-    /// close requests wait for [`Self::end_update`], their setting requests for
-    /// [`Self::take_setting_requests`], and their binding requests for
-    /// [`Self::take_binding_requests`].
+    /// close requests wait for [`Self::end_update`], their UI commands for
+    /// [`Self::take_commands`], their setting requests for [`Self::take_setting_requests`],
+    /// and their binding requests for [`Self::take_binding_requests`].
     pub fn declare<'v>(&mut self, ui: &mut Ui, views: impl Into<Views<'v>>) {
         let views = views.into();
         for &open in &self.stack {
@@ -430,7 +446,9 @@ impl Screens {
             *handles_back = false;
             *listens = false;
             let mut cx = ScreenCx {
+                screen: name,
                 requests: &mut self.requests,
+                commands: &mut self.commands,
                 views,
                 setting_requests: &mut self.setting_requests,
                 binding_requests: &mut self.binding_requests,
@@ -440,6 +458,12 @@ impl Screens {
             };
             ui.declare(name, |screen| code.declare(&mut cx, screen));
         }
+    }
+
+    /// The end of step 4: the UI commands that screens issued, in the order issued, for the
+    /// facade to queue or apply.
+    pub fn take_commands(&mut self) -> Vec<UiCommand> {
+        std::mem::take(&mut self.commands)
     }
 
     /// The end of step 4: the changes of the settings that screens asked for, in the order

@@ -14,8 +14,9 @@ use mudwright_render::ThumbnailRequests;
 use mudwright_world::{
     AreaTable, BoundCheck, BuildInfo, Capture, CharacterMotion, CheckedSave, Current, Declared,
     Listing, LogicFns, Migration, MovementMode, Places, PlayerStuck, Playthrough, RefreshRequested,
-    Regions, SaveKind, SaveStore, SaveWriter, SavedMod, Slice, Slot, capture, capture_shared,
-    check_save, condition_holds, install, new_playthrough, schema_of,
+    Regions, SaveKind, SaveStore, SaveWriter, SavedMod, Slice, Slot, UiCommand, apply_ui_commands,
+    capture, capture_shared, check_save, clear_queues, condition_holds, install, new_playthrough,
+    queue_ui_commands, schema_of, ui_commands_queued,
 };
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
@@ -464,10 +465,11 @@ impl Session {
     }
 
     /// The save point, between step 3 and step 4: pending saves are serialized, in request
-    /// order, while the surroundings are loaded; otherwise they are held back. Then writes
-    /// progress.
-    pub fn save_point(&mut self, states: &States) {
-        if !self.pending.is_empty() && !self.held_back(states) {
+    /// order, while the surroundings are loaded and, unless the simulation is `frozen`, no UI
+    /// command waits to be applied; otherwise they are held back. Then writes progress.
+    pub fn save_point(&mut self, states: &States, frozen: bool) {
+        let waiting = !frozen && ui_commands_queued(&self.world) > 0;
+        if !self.pending.is_empty() && !waiting && !self.held_back(states) {
             for slot in std::mem::take(&mut self.pending) {
                 self.serialize(slot);
             }
@@ -555,12 +557,26 @@ impl Session {
         &mut self.bound
     }
 
+    /// The end of step 4: the UI update's commands are queued for the next tick in a state
+    /// that runs ticks; in one that runs none, they are applied now, after those still queued
+    /// when ticks stopped (ENG-LOOP, Pre-tick queue).
+    pub fn ui_commands(&mut self, commands: Vec<UiCommand>, runs_ticks: bool) {
+        queue_ui_commands(&mut self.world, commands);
+        if !runs_ticks {
+            apply_ui_commands(&mut self.world);
+        }
+    }
+
     /// The engine's work when the world unloads: on entering Main menu, or Loading again,
-    /// before the game's hooks run (ENG-LOOP-060).
+    /// before the game's hooks run (ENG-LOOP-060). The queued UI commands are applied
+    /// first and a pending save handled, then the deferred effects and UI commands are
+    /// cleared (ENG-LOOP, Unloading the world).
     pub fn unload(&mut self) {
         if self.regions.is_some() {
+            apply_ui_commands(&mut self.world);
             self.before_unload();
         }
+        clear_queues(&self.world);
         self.regions = None;
         self.player = None;
         self.world.replace();

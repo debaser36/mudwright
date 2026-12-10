@@ -1699,4 +1699,73 @@ fn an_untagged_line_plays_in_a_development_build() {
     assert_eq!(line(&s), "Hello.");
 }
 
+const LOGGED: &str = r#"dialogue lg
+topic greet for smith
+  opening
+  menu "Greet"
+  speaker: One.
+  player: Two.
+  choice "Pick"
+    speaker: Three.
+  choice "Other"
+    speaker: Not this.
+  speaker: Four.
+topic more for smith
+  repeatable
+  menu "More"
+  speaker: More.
+"#;
+
+fn said(by: Option<u64>, label: &str, text: &str) -> Logged {
+    Logged::Line {
+        label: label.to_owned(),
+        by,
+        text: text.to_owned(),
+    }
+}
+
+// req: ENG-UI-036
+#[test]
+fn the_log_holds_the_lines_and_picks_of_the_current_conversation_only() {
+    let mut s = talk(LOGGED);
+    let player = s.f.streaming.player_id();
+    start(&mut s, smith());
+    s.tick();
+    for _ in 0..2 {
+        advance(&mut s);
+    }
+    pick(&mut s, "Pick");
+    for _ in 0..2 {
+        advance(&mut s);
+    }
+    assert_eq!(menu_texts(&s), ["More", "Goodbye."]);
+    // 4 lines and 1 choice, in order; the line the group skipped isn't there.
+    assert_eq!(
+        conversation_log(&s.f.world),
+        [
+            said(Some(smith()), "speaker", "One."),
+            said(player, "player", "Two."),
+            Logged::Choice("Pick".to_owned()),
+            said(Some(smith()), "speaker", "Three."),
+            said(Some(smith()), "speaker", "Four."),
+        ]
+    );
+    pick(&mut s, "Goodbye.");
+    assert!(!active(&s));
+
+    // A second conversation's log starts empty, and a topic picked from the menu is a pick.
+    start(&mut s, smith());
+    s.tick();
+    assert_eq!(menu_texts(&s), ["More", "Goodbye."]);
+    assert_eq!(conversation_log(&s.f.world), []);
+    pick(&mut s, "More");
+    assert_eq!(
+        conversation_log(&s.f.world),
+        [
+            Logged::Choice("More".to_owned()),
+            said(Some(smith()), "speaker", "More."),
+        ]
+    );
+}
+
 mod interface;

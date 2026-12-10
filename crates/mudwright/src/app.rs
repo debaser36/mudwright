@@ -17,9 +17,9 @@ use mudwright_platform::{
 };
 
 use mudwright_screens::{
-    InventorySetup, MenuActions, Rebinding, SETTINGS_FILE, ScreenDecl, ScreenInput, Screens,
-    Settings, Views, register_inventory_screen, register_notification_screen,
-    register_rebinding_screens, register_settings_screens,
+    DialogueActions, InventorySetup, MenuActions, Rebinding, SETTINGS_FILE, ScreenDecl,
+    ScreenInput, Screens, Settings, Views, register_dialogue_screen, register_inventory_screen,
+    register_notification_screen, register_rebinding_screens, register_settings_screens,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
@@ -47,6 +47,9 @@ pub struct Game {
     pub registry: ActionRegistry,
     /// The menu action set, which the engine registers (ENG-UI, Navigation).
     pub menu: MenuActions,
+    /// The dialogue action set, which the engine registers (ENG-UI, Default screens,
+    /// Dialogue).
+    pub dialogue_actions: DialogueActions,
     /// The default bindings when the data content holds no `bindings` entry.
     pub bindings: Bindings,
     /// The action sets the rebinding screen lists, in order (ENG-UI, Rebinding).
@@ -76,11 +79,12 @@ pub struct Game {
 }
 
 impl Game {
-    /// A game with the default timing, only the menu actions, the built-in states, the
-    /// engine's default screens and player settings, and an empty simulation.
+    /// A game with the default timing, only the menu and dialogue actions, the built-in
+    /// states, the engine's default screens and player settings, and an empty simulation.
     pub fn new(dir: &str, title: &str) -> Self {
         let mut registry = ActionRegistry::new();
         let menu = MenuActions::register(&mut registry);
+        let dialogue_actions = DialogueActions::register(&mut registry);
         let bindings = Bindings::new(&registry);
         let mut screens = Screens::new();
         register_settings_screens(&mut screens, &[menu.set]);
@@ -89,6 +93,11 @@ impl Game {
         // A game registers the inventory again with its tabs, columns, and detail lines.
         let inventory = ScreenDecl::modal().sets(vec![menu.set]).pausing();
         register_inventory_screen(&mut screens, inventory, InventorySetup::default());
+        // A game registers the dialogue screen again to make it not pause (ENG-DLG-017).
+        let dialogue = ScreenDecl::modal()
+            .sets(vec![menu.set, dialogue_actions.set])
+            .pausing();
+        register_dialogue_screen(&mut screens, dialogue, dialogue_actions);
         let mut settings = Settings::new();
         if let Err(e) = register_engine_settings(&mut settings) {
             unreachable!("the engine's settings are valid: {e}");
@@ -99,6 +108,7 @@ impl Game {
             tick: TickSettings::default(),
             registry,
             menu,
+            dialogue_actions,
             bindings,
             rebindable: Vec::new(),
             states: States::new(),
@@ -503,6 +513,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         let mut steps = AppSteps {
             platform: &mut platform,
             menu: game.menu,
+            dialogue: game.dialogue_actions,
             events: Vec::new(),
             pool: &mut pool,
             simulation: &mut game.simulation,
@@ -693,6 +704,7 @@ pub fn fatal(message: &str) -> Request {
 struct AppSteps<'a> {
     platform: &'a mut Platform,
     menu: MenuActions,
+    dialogue: DialogueActions,
     events: Vec<PlatformEvent>,
     pool: &'a mut WorkerPool<()>,
     simulation: &'a mut Simulation,
@@ -712,6 +724,7 @@ impl FrameSteps for AppSteps<'_> {
             }
         }
         self.menu.route(mapper, input);
+        self.dialogue.route(mapper, input);
     }
 
     fn results(&mut self) {

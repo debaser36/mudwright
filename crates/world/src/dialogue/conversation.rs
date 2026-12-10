@@ -336,6 +336,22 @@ pub enum Shown {
     Menu(Vec<(String, Option<String>)>, String),
 }
 
+/// An entry of the conversation log (ENG-UI, Dialogue).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Logged {
+    /// A line shown: its label, the persistent ID of whoever speaks it, and its text.
+    Line {
+        /// Its label.
+        label: String,
+        /// Who speaks it; `None` for a label no participant has.
+        by: Option<u64>,
+        /// Its text.
+        text: String,
+    },
+    /// A choice or a topic the player picked: its text.
+    Choice(String),
+}
+
 /// The UI commands waiting for the runtime's next step, and what the screen shows.
 #[derive(Debug, Clone, Default)]
 pub struct ConversationUi {
@@ -355,6 +371,10 @@ pub struct ConversationUi {
     pub shown: Shown,
     /// What each shown choice or menu topic leads to, by index.
     picks: Vec<Pick>,
+    /// The lines shown and the choices picked in the current conversation, in order. It is
+    /// transient: it starts empty with each conversation, and after a load or reload with
+    /// the wait point shown again.
+    log: Vec<Logged>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -453,6 +473,15 @@ pub fn shown(world: &World) -> Shown {
     world
         .try_resource::<ConversationUi>()
         .map(|u| u.shown.clone())
+        .unwrap_or_default()
+}
+
+/// The conversation log: the lines shown and the choices and topics picked in the current
+/// conversation, in order (ENG-UI, Dialogue).
+pub fn conversation_log(world: &World) -> Vec<Logged> {
+    world
+        .try_resource::<ConversationUi>()
+        .map(|u| u.log.clone())
         .unwrap_or_default()
 }
 
@@ -942,6 +971,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
     let mut new_line: Option<LineTime> = None;
     let mut line_ended = false;
     let mut new_wait = None;
+    let mut logged = Vec::new();
     // The clips of lines the runtime may reach from the wait point it stops at, which the
     // audio layer loads ahead (ENG-AUD, Voice-over).
     let mut wants: Option<Vec<String>> = None;
@@ -974,6 +1004,9 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     break;
                 }
                 Some(Pick::Topic(entry, topic)) => {
+                    if let Some(t) = table.topic(entry, topic) {
+                        logged.push(Logged::Choice(t.menu.0.clone()));
+                    }
                     c.entry.clone_from(entry);
                     c.sub.clone_from(topic);
                     c.topic.clone_from(topic);
@@ -1056,6 +1089,11 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     },
                     Vec::new(),
                 ));
+                logged.push(Logged::Line {
+                    label: element.label.clone(),
+                    by,
+                    text: element.text.clone(),
+                });
                 if let (Some(tag), Some(_)) = (&element.tag, clip) {
                     // A line that starts frozen starts its clip paused.
                     let cues = if frozen {
@@ -1147,6 +1185,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
             Kind::Choice => match pick.and_then(|n| picks.get(n)) {
                 Some(Pick::Element(g)) => {
                     let g = *g;
+                    logged.push(Logged::Choice(body[g].text.clone()));
                     go(&mut c, inside(&body, g).or_else(|| after(&body, g)));
                 }
                 // A disabled choice, or none, is ignored.
@@ -1227,6 +1266,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
             ui.line = new_line;
         }
         ui.waited = new_wait;
+        ui.log.extend(logged);
         if let Some((s, p)) = shown {
             ui.shown = s;
             ui.picks = p;

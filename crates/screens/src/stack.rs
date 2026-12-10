@@ -4,7 +4,9 @@
 
 use mudwright_core::math::Vec2;
 use mudwright_ecs::World;
-use mudwright_platform::{ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PointerEvent};
+use mudwright_platform::{
+    ActionId, ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PointerEvent,
+};
 use mudwright_ui::{Screen, Ui};
 use mudwright_world::{UiCommand, take_refusal};
 
@@ -135,6 +137,8 @@ impl<'a, S: SettingsView> From<&'a S> for Views<'a> {
 struct Inbox {
     back: bool,
     pressed: Option<Pressed>,
+    /// The screen's own actions pressed, once per press, in order.
+    actions: Vec<ActionId>,
 }
 
 /// What a screen's declaration reads and can do besides declaring widgets.
@@ -213,6 +217,12 @@ impl<'a> ScreenCx<'a> {
     /// The first input pressed since the previous declaration, while the screen listened.
     pub fn pressed(&self) -> Option<Pressed> {
         self.inbox.pressed
+    }
+
+    /// How often one of the screen's own actions, routed by [`ScreenInput::action`], was
+    /// pressed since the previous declaration.
+    pub fn presses(&self, action: ActionId) -> usize {
+        self.inbox.actions.iter().filter(|&&a| a == action).count()
     }
 
     /// Requests that a registered screen open on top of the stack.
@@ -650,6 +660,19 @@ impl ScreenInput<'_> {
         } else if open.opened {
             let name = screen.name.clone();
             self.screens.requests.push(Request::Close(name));
+        }
+    }
+
+    /// A press of an action that a screen reads itself, such as the dialogue screen's number
+    /// keys: the screen holding input focus reads it in its next declaration through
+    /// [`ScreenCx::presses`], unless it listens for the next pressed input.
+    pub fn action(&mut self, action: ActionId) {
+        let Some(open) = self.screens.holder() else {
+            return;
+        };
+        let screen = &mut self.screens.registered[open.screen];
+        if !screen.listens {
+            screen.inbox.actions.push(action);
         }
     }
 

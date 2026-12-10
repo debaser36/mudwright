@@ -187,6 +187,8 @@ Loading a save starts the save check (ENG-SAVE). If the check reports mods that 
 
 The dialogue screen shows the current line with the speaker's name, the topic menu, and choice groups (ENG-DLG). A choice already told is drawn in a dimmer style; a choice that is shown disabled can be focused but not picked. A choice is picked by focus and confirm, by click, or by its number key. Confirm advances a line that waits, and a skip action skips the line being shown.
 
+The engine registers a dialogue action set, which the dialogue screen enables: `choice_1` to `choice_9` for the number keys of the first nine choices or menu entries, `skip`, and `log`, which opens and closes the conversation log. Games bind them in their default bindings like the menu actions. The screen opens on top when a conversation starts and closes when it ends. Back closes the log and otherwise leaves the screen open, since only the leave choice leaves a conversation.
+
 The screen keeps a **conversation log** of the lines and picked choices of the current conversation, which the player can open and scroll. The log is transient: it starts empty with each conversation and isn't saved, so a conversation continued after loading a save shows only the lines from then on.
 
 Whether the dialogue screen pauses is the game's choice; ENG-DLG-017 makes the conversation run either way. Camera shots and the speakers' animation are game code.

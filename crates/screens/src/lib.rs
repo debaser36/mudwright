@@ -4,11 +4,12 @@
 //! capture that opening and closing screens cause. It also holds the `theme` content kind and
 //! the choice of the theme screens use (ENG-UI, Themes), the player settings with their file
 //! (ENG-UI, Settings mechanism), the menu action set and back (ENG-UI, Navigation), the
-//! player's rebinding (ENG-UI, Rebinding), and the engine's default screens (ENG-UI, Default
-//! screens).
+//! player's rebinding (ENG-UI, Rebinding), the dialogue action set, and the engine's default
+//! screens (ENG-UI, Default screens).
 //! It is a layer 4 front end (ENG-ARCH, Crate layering); the facade owns the stack and the
 //! settings and carries out what they report.
 
+mod dialogue_screen;
 mod inventory_screen;
 mod menu;
 mod notification_screen;
@@ -21,6 +22,11 @@ mod stack;
 mod testlog;
 mod theme;
 
+pub use dialogue_screen::{
+    CHOICE_KEYS, CONTINUE_TEXT, DIALOGUE_SCREEN, DIALOGUE_SET, DialogueActions, DialogueWidget,
+    LOG_TEXT, PLAYER_TEXT, dialogue_log_name, dialogue_log_text, dialogue_option,
+    follow_conversation, option_text, register_dialogue_screen, speaker_key,
+};
 pub use inventory_screen::{
     ALL_TAB, EQUIPPED_TEXT, INVENTORY_SCREEN, InventoryColumn, InventorySetup, InventoryTab,
     InventoryWidget, ItemText, inventory_cell, inventory_count, inventory_line, inventory_mark,

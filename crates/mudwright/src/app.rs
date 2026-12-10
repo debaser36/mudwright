@@ -18,8 +18,9 @@ use mudwright_platform::{
 
 use mudwright_screens::{
     DialogueActions, InventorySetup, MenuActions, Rebinding, SETTINGS_FILE, ScreenDecl,
-    ScreenInput, Screens, Settings, Views, register_dialogue_screen, register_inventory_screen,
-    register_notification_screen, register_rebinding_screens, register_settings_screens,
+    ScreenInput, Screens, Settings, SubtitleSetup, Views, register_dialogue_screen,
+    register_inventory_screen, register_notification_screen, register_rebinding_screens,
+    register_settings_screens, register_subtitle_screen,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
@@ -90,6 +91,8 @@ impl Game {
         register_settings_screens(&mut screens, &[menu.set]);
         register_rebinding_screens(&mut screens, &[menu.set]);
         register_notification_screen(&mut screens);
+        // A game registers the subtitle overlay again with its bark subtitle distance.
+        register_subtitle_screen(&mut screens, SubtitleSetup::default());
         // A game registers the inventory again with its tabs, columns, and detail lines.
         let inventory = ScreenDecl::modal().sets(vec![menu.set]).pausing();
         register_inventory_screen(&mut screens, inventory, InventorySetup::default());

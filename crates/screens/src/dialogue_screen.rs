@@ -8,11 +8,13 @@ use mudwright_ecs::World;
 use mudwright_platform::{ActionId, ActionRegistry, ActionSetId, InputMapper, ValueType};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
 use mudwright_world::dialogue::{
-    Conversation, Logged, Shown, advance_line, conversation_log, pick_choice, shown, skip_line,
+    Conversation, Logged, Shown, advance_line, conversation_log, line_has_clip, pick_choice, shown,
+    skip_line,
 };
 use mudwright_world::{Streaming, UiCommand};
 
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, ScreenInput, Screens};
+use crate::subtitle_screen::{CONVERSATION_SUBTITLES, SPEAKER_NAMES, toggle};
 
 /// The dialogue screen's name.
 pub const DIALOGUE_SCREEN: &str = "dialogue";
@@ -219,6 +221,9 @@ impl ScreenCode for DialogueScreen {
         };
         let shown = shown(world);
         let options = options(&shown);
+        // With conversation subtitles off, a line with a clip shows no text (ENG-UI, Subtitles).
+        let names = toggle(cx.settings(), SPEAKER_NAMES, true);
+        let subtitles = toggle(cx.settings(), CONVERSATION_SUBTITLES, true);
         let mut command = None;
         // A number key picks the option of that number, unless it is disabled.
         for (i, &action) in self.actions.choices.iter().enumerate() {
@@ -247,9 +252,13 @@ impl ScreenCode for DialogueScreen {
                     label, by, text, ..
                 } = &shown
                 {
-                    let name = speaker_key(world, label, *by);
-                    s.label(Decl::new().key(NAME).style("heading"), &name);
-                    s.label(Decl::new().key(TEXT), text);
+                    if names {
+                        let name = speaker_key(world, label, *by);
+                        s.label(Decl::new().key(NAME).style("heading"), &name);
+                    }
+                    if subtitles || !line_has_clip(world) {
+                        s.label(Decl::new().key(TEXT), text);
+                    }
                 }
                 s.panel(Decl::new().key(OPTIONS).gap(8.0), |s| {
                     if matches!(shown, Shown::Line { .. }) {

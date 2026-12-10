@@ -31,8 +31,8 @@ pub(crate) use conversation::ConversationUi;
 pub use conversation::{
     CONVERSATION_REASON, Change, Conversation, DialogueSettings, DialogueTable, Dialogues, Element,
     Kind, LineAdvance, Logged, Shown, ToldTopics, Topic, TopicsTold, advance_line,
-    conversation_log, end_conversation_now, freeze_line, menu, pass_line_time, pick_choice,
-    request_end, resolve_dialogue, shown, skip_line, start_conversation,
+    conversation_log, end_conversation_now, freeze_line, line_has_clip, menu, pass_line_time,
+    pick_choice, request_end, resolve_dialogue, shown, skip_line, start_conversation,
 };
 pub use tags::{Tagged, tag_lines, tag_source};
 pub use voice::{CLIP_WAIT, Clip, ClipLength, Cue, LineVoice, VoiceClips};

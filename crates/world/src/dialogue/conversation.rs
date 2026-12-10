@@ -476,6 +476,15 @@ pub fn shown(world: &World) -> Shown {
         .unwrap_or_default()
 }
 
+/// Whether the shown line plays a voice clip in the voice language. A line without one shows
+/// its text even with conversation subtitles off (ENG-UI, Subtitles).
+pub fn line_has_clip(world: &World) -> bool {
+    world
+        .try_resource::<ConversationUi>()
+        .and_then(|u| u.line)
+        .is_some_and(|t| t.clip.is_some())
+}
+
 /// The conversation log: the lines shown and the choices and topics picked in the current
 /// conversation, in order (ENG-UI, Dialogue).
 pub fn conversation_log(world: &World) -> Vec<Logged> {

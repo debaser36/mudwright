@@ -11,6 +11,7 @@ use mudwright_audio::{Audio, Bus};
 use mudwright_platform::WindowMode;
 use mudwright_screens::{
     SETTINGS_SCREEN, Screens, SettingDef, SettingValue, Settings, SettingsError, SettingsWarning,
+    register_subtitle_settings,
 };
 
 /// The master bus's volume setting.
@@ -72,8 +73,9 @@ impl Default for SettingTargets {
 }
 
 /// Registers the engine's player settings: a volume per bus and the master volume, playing
-/// while unfocused, the window mode, and the UI scale. Volumes go from 0 to 100 % in steps of
-/// 5 %, as linear gains; the UI scale from 75 % to 150 % in steps of 5 % (ENG-UI, Scaling).
+/// while unfocused, the window mode, the UI scale, and the subtitle settings. Volumes go from
+/// 0 to 100 % in steps of 5 %, as linear gains; the UI scale from 75 % to 150 % in steps of
+/// 5 % (ENG-UI, Scaling).
 pub fn register_engine_settings(
     settings: &mut Settings<SettingTargets>,
 ) -> Result<(), SettingsError> {
@@ -101,7 +103,8 @@ pub fn register_engine_settings(
     let scale = SettingDef::decimal(UI_SCALE, 0.75, 1.5, 0.05, 1.0);
     settings.register(scale.category(DISPLAY_CATEGORY).risky(), |t, v| {
         t.ui_scale = decimal(v);
-    })
+    })?;
+    register_subtitle_settings(settings)
 }
 
 #[expect(

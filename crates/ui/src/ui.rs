@@ -809,6 +809,11 @@ impl Screen<'_> {
         self.frame_time
     }
 
+    /// The theme the screen is drawn in.
+    pub fn theme(&self) -> &Theme {
+        self.theme
+    }
+
     /// The ID of the container the next widget goes into.
     pub fn parent_id(&self) -> WidgetId {
         self.data.building.node(self.parent).id

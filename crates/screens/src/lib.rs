@@ -4,8 +4,8 @@
 //! capture that opening and closing screens cause. It also holds the `theme` content kind and
 //! the choice of the theme screens use (ENG-UI, Themes), the player settings with their file
 //! (ENG-UI, Settings mechanism), the menu action set and back (ENG-UI, Navigation), the
-//! player's rebinding (ENG-UI, Rebinding), the dialogue action set, and the engine's default
-//! screens (ENG-UI, Default screens).
+//! player's rebinding (ENG-UI, Rebinding), the dialogue action set, the subtitle settings,
+//! and the engine's default screens (ENG-UI, Default screens).
 //! It is a layer 4 front end (ENG-ARCH, Crate layering); the facade owns the stack and the
 //! settings and carries out what they report.
 
@@ -18,6 +18,7 @@ mod rebinding_screen;
 mod settings;
 mod settings_screen;
 mod stack;
+mod subtitle_screen;
 #[cfg(test)]
 mod testlog;
 mod theme;
@@ -52,6 +53,13 @@ pub use settings_screen::{
 };
 pub use stack::{
     Changes, Pause, ScreenCode, ScreenCx, ScreenDecl, ScreenInput, ScreenKind, ScreenSets, Screens,
-    StateClass, Views,
+    StateClass, ViewCamera, Views,
+};
+pub use subtitle_screen::{
+    BARK_SUBTITLE_DISTANCE, BARK_SUBTITLES, CONVERSATION_SUBTITLES, SPEAKER_NAMES,
+    SUBTITLE_BACKGROUND, SUBTITLE_SCREEN, SUBTITLE_SIZE, SUBTITLE_SIZES, SUBTITLE_STYLE,
+    SUBTITLES_CATEGORY, SUBTITLES_SHOWN, SubtitleSetup, backing_opacity, in_subtitle_view,
+    register_subtitle_screen, register_subtitle_settings, subtitle_backing, subtitle_line,
+    subtitle_name, subtitle_size, subtitle_widget,
 };
 pub use theme::{THEME_KIND, ThemeAssets, ThemeSource, Themes, resolve_theme, theme_kind};

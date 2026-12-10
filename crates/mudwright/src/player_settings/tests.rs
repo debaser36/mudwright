@@ -120,6 +120,11 @@ fn a_new_game_registers_the_engines_settings_at_their_defaults() {
             PLAY_UNFOCUSED,
             WINDOW_MODE,
             UI_SCALE,
+            mudwright_screens::CONVERSATION_SUBTITLES,
+            mudwright_screens::BARK_SUBTITLES,
+            mudwright_screens::SUBTITLE_SIZE,
+            mudwright_screens::SUBTITLE_BACKGROUND,
+            mudwright_screens::SPEAKER_NAMES,
         ]
     );
     let risky: Vec<&str> = game
@@ -129,7 +134,14 @@ fn a_new_game_registers_the_engines_settings_at_their_defaults() {
         .map(|d| d.name.as_str())
         .collect();
     assert_eq!(risky, [WINDOW_MODE, UI_SCALE]);
-    assert_eq!(game.settings.categories(), ["audio", DISPLAY_CATEGORY]);
+    assert_eq!(
+        game.settings.categories(),
+        [
+            "audio",
+            DISPLAY_CATEGORY,
+            mudwright_screens::SUBTITLES_CATEGORY
+        ]
+    );
 }
 
 // req: ENG-UI-027

@@ -99,6 +99,11 @@ impl Harness {
     /// The smith 1 m from the player, with keys 1 to 9 on the number actions, Space on skip,
     /// L on log, Return on confirm, and Escape on back.
     fn new() -> Self {
+        Self::with(TALK)
+    }
+
+    /// The same with `talk` as the dialogue source.
+    fn with(talk: &str) -> Self {
         let mut world = World::new();
         register_components(&mut world);
         let mut schedule = ScheduleBuilder::new();
@@ -118,7 +123,7 @@ impl Harness {
         register_entity_logic(&mut logic, &mut fns, &["character".to_owned()]);
         let files = [
             ("people.toml".to_owned(), PEOPLE.to_owned()),
-            ("talk.dlg".to_owned(), TALK.to_owned()),
+            ("talk.dlg".to_owned(), talk.to_owned()),
         ];
         let v = validate(&files, &kinds, &logic);
         assert!(v.errors.is_empty(), "{:?}", v.errors);
@@ -335,4 +340,40 @@ fn the_log_shows_this_conversations_lines_and_picks_and_the_next_one_starts_empt
     h.frame(&key(digit(1), '1'));
     h.frame(&[]);
     assert_eq!(h.log(), [(None, "More"), (smith, "More.")]);
+}
+
+/// An opening topic of an unvoiced line and a voiced one.
+const VOICED: &str = r#"dialogue talk
+topic greet for smith
+  opening
+  menu "Greet"
+  speaker: Unvoiced. #line:uuuuu1
+  speaker: Voiced. #line:vvvvv1
+"#;
+
+#[test]
+fn with_conversation_subtitles_off_only_a_line_without_a_clip_shows_its_text() {
+    let mut h = Harness::with(VOICED);
+    h.world
+        .insert_resource(mudwright_world::dialogue::VoiceClips::from_lengths(
+            Box::new(|tag| (tag == "vvvvv1").then(|| std::time::Duration::from_secs(4))),
+        ));
+    crate::subtitle_screen::register_subtitle_settings(&mut h.settings).unwrap();
+    let off = crate::settings::SettingValue::Toggle(false);
+    let set = |h: &mut Harness, name| h.settings.set(&mut (), name, off.clone()).unwrap();
+    set(&mut h, crate::CONVERSATION_SUBTITLES);
+    h.talk();
+    assert_eq!(h.line(), Some("Unvoiced."));
+    let speaker = DialogueWidget::Speaker.id();
+    assert_eq!(h.text(speaker), Some("character.smith.name"));
+    h.confirm();
+    h.frame(&[]);
+    assert_eq!(h.line(), None);
+    assert_eq!(h.text(speaker), Some("character.smith.name"));
+    assert_eq!(h.text(DialogueWidget::Continue.id()), Some(CONTINUE_TEXT));
+
+    // Without speaker names, the name goes too.
+    set(&mut h, crate::SPEAKER_NAMES);
+    h.frame(&[]);
+    assert_eq!(h.text(speaker), None);
 }

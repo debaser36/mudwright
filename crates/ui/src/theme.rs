@@ -340,6 +340,13 @@ impl Theme {
             "heading".to_owned(),
             TextStyle {
                 color: [240, 240, 240, 255],
+                ..TextStyle::new(fonts.clone(), 36.0)
+            },
+        );
+        theme.text_styles.insert(
+            "subtitle".to_owned(),
+            TextStyle {
+                color: [245, 245, 245, 255],
                 ..TextStyle::new(fonts, 36.0)
             },
         );
@@ -400,6 +407,16 @@ impl Theme {
             WidgetKind::Label,
             "heading",
             WidgetStyle::uniform(text("heading")),
+        );
+        // A subtitle's backing, which the subtitle screen fades by the player's background
+        // opacity setting.
+        theme.set_style(
+            WidgetKind::Panel,
+            "subtitle",
+            WidgetStyle::uniform(Look {
+                background: Background::Color([0, 0, 0, 255]),
+                ..Look::default()
+            }),
         );
         theme
     }

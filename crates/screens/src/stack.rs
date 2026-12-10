@@ -2,7 +2,7 @@
 //! the state's screens at the bottom, input focus, action sets, pausing, and mouse capture
 //! (ENG-UI, Screens and focus).
 
-use mudwright_core::math::Vec2;
+use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::World;
 use mudwright_platform::{
     ActionId, ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PointerEvent,
@@ -92,6 +92,23 @@ enum Request {
     Close(String),
 }
 
+/// The main view's camera as screens see it: where it is in the world's space and which
+/// way it looks, down its local -Z axis (ENG-REN, Cameras and views).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewCamera {
+    /// The position.
+    pub position: Vec3,
+    /// The orientation.
+    pub rotation: Quat,
+}
+
+impl ViewCamera {
+    /// The direction it looks in.
+    pub fn forward(&self) -> Vec3 {
+        self.rotation * Vec3::NEG_Z
+    }
+}
+
 /// What screens read while they declare their widgets.
 #[derive(Clone, Copy)]
 pub struct Views<'a> {
@@ -101,6 +118,8 @@ pub struct Views<'a> {
     pub rebinding: Option<&'a Rebinding>,
     /// The world, as it is after the frame's last tick, where one is loaded.
     pub world: Option<&'a World>,
+    /// The main view's camera, where the world is drawn.
+    pub camera: Option<ViewCamera>,
 }
 
 impl<'a> Views<'a> {
@@ -110,6 +129,7 @@ impl<'a> Views<'a> {
             settings,
             rebinding: None,
             world: None,
+            camera: None,
         }
     }
 
@@ -122,6 +142,12 @@ impl<'a> Views<'a> {
     /// The same views with the world.
     pub fn with_world(mut self, world: &'a World) -> Self {
         self.world = Some(world);
+        self
+    }
+
+    /// The same views with the main view's camera.
+    pub fn with_camera(mut self, camera: ViewCamera) -> Self {
+        self.camera = Some(camera);
         self
     }
 }
@@ -176,6 +202,11 @@ impl<'a> ScreenCx<'a> {
     /// notifications.
     pub fn world(&self) -> Option<&'a World> {
         self.views.world
+    }
+
+    /// The main view's camera, as of the frame's last tick, where the world is drawn.
+    pub fn camera(&self) -> Option<ViewCamera> {
+        self.views.camera
     }
 
     /// Asks for a change of the bindings, which the facade carries out at the end of step 4.

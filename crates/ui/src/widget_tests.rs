@@ -175,3 +175,18 @@ fn a_text_button_draws_its_text_and_a_click_on_the_text_activates_it() {
     click_at(&mut ui, "b", rect.center());
     assert!(button(&mut ui).activated);
 }
+
+#[test]
+fn a_widget_shows_its_labels_text_or_that_of_the_label_inside_it() {
+    let mut ui = Ui::new();
+    let (mut label, mut button, mut panel) = (None, None, None);
+    frame(&mut ui, "s", |s| {
+        label = Some(s.label(Decl::new(), "text.title"));
+        button = Some(s.text_button(Decl::new(), "text.ok").id);
+        panel = Some(s.panel(Decl::new(), |_| {}));
+    });
+    assert_eq!(ui.text("s", label.unwrap()), Some("text.title"));
+    assert_eq!(ui.text("s", button.unwrap()), Some("text.ok"));
+    assert_eq!(ui.text("s", panel.unwrap()), None);
+    assert_eq!(ui.text("other", label.unwrap()), None);
+}

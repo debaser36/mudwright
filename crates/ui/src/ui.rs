@@ -770,6 +770,17 @@ impl Ui {
         s.shown.index.get(&id).map(|&i| s.shown.rect(i))
     }
 
+    /// The text a widget shows in the shown layout: a label's, or that of the first label
+    /// inside it, such as a button's.
+    pub fn text(&self, screen: &str, id: WidgetId) -> Option<&str> {
+        let t = &self.screen(screen)?.shown;
+        let &i = t.index.get(&id)?;
+        (i..t.node(i).end).find_map(|j| match t.node(j).kind {
+            Kind::Label(l) => t.labels.get(l as usize).map(|l| l.text.as_str()),
+            _ => None,
+        })
+    }
+
     /// A widget's rectangle in the shown layout, in physical pixels.
     pub fn rect_px(&self, screen: &str, id: WidgetId) -> Option<Rect> {
         self.rect(screen, id).map(|r| r.scaled(self.shown_scale))

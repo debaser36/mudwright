@@ -4,7 +4,11 @@
 use mudwright_content::{RunValue, eval};
 use mudwright_ecs::World;
 
-use crate::effects::{Effect, EffectCx, SharedLogic, WorldEnv, content_effects_bound};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::define::ItemUse;
+use crate::effects::{Effect, EffectCx, LogicFns, SharedLogic, WorldEnv, content_effects_bound};
 use crate::stream::{Resolved, Streaming};
 
 /// One successful use, naming the user and the item.
@@ -16,12 +20,22 @@ pub struct ItemUsed {
     pub item: u64,
 }
 
-/// The use operation: if the use is available, it sends one event and returns the use
-/// block's effects in order, followed by the removal of `consume`, for the caller to
-/// queue. A use is unavailable, changing nothing, if the item has no use block, `user`
-/// doesn't carry it at any level, `consume` exceeds the stack's count less what queued
-/// uses will remove, or `when` is false.
-pub fn use_item(world: &World, user: u64, stack: u64) -> Result<Vec<Effect>, String> {
+/// Whether a use is available, changing nothing: `Err` gives why not, so a screen can show
+/// an unavailable use (ENG-ENT, Item use).
+pub fn use_available(world: &World, user: u64, stack: u64) -> Result<(), String> {
+    checked(world, user, stack).map(|_| ())
+}
+
+/// What an available use runs with.
+struct Checked {
+    fns: Rc<LogicFns>,
+    item: String,
+    block: Arc<ItemUse>,
+    bound: Vec<(String, RunValue)>,
+}
+
+/// The checks of a use, which change nothing.
+fn checked(world: &World, user: u64, stack: u64) -> Result<Checked, String> {
     let fns = world
         .try_resource::<SharedLogic>()
         .map(|l| l.0.clone())
@@ -58,6 +72,26 @@ pub fn use_item(world: &World, user: u64, stack: u64) -> Result<Vec<Effect>, Str
     {
         return Err(format!("`{item}` can't be used now"));
     }
+    Ok(Checked {
+        fns,
+        item,
+        block,
+        bound,
+    })
+}
+
+/// The use operation: if the use is available ([`use_available`]), it sends one event and
+/// returns the use block's effects in order, followed by the removal of `consume`, for the
+/// caller to queue. A use is unavailable, changing nothing, if the item has no use block,
+/// `user` doesn't carry it at any level, `consume` exceeds the stack's count less what
+/// queued uses will remove, or `when` is false.
+pub fn use_item(world: &World, user: u64, stack: u64) -> Result<Vec<Effect>, String> {
+    let Checked {
+        fns,
+        item,
+        block,
+        bound,
+    } = checked(world, user, stack)?;
     if let Some(mut s) = world.try_resource_mut::<Streaming>() {
         *s.pending_use.entry(stack).or_default() += block.consume;
     }

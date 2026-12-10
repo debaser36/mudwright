@@ -169,6 +169,44 @@ fn commands_queued_before_a_pause_apply_before_the_first_paused_updates_own() {
     assert_eq!(list(&h), [1, 2, 3]);
 }
 
+#[test]
+fn screens_and_commands_in_paused_see_the_world_with_its_streaming_state() {
+    let mut h = Harness::new(&content(), 0.0, &[], &[]);
+    h.new_game();
+    let seen = Rc::new(RefCell::new(Vec::<(&str, bool)>::new()));
+    let into = seen.clone();
+    let mut screens = Screens::new();
+    screens.register(
+        "probe",
+        ScreenDecl::overlay(),
+        move |cx: &mut ScreenCx<'_>, _: &mut Screen<'_>| {
+            let player = |w: &World| {
+                w.try_resource::<mudwright_world::Streaming>()
+                    .and_then(|s| s.player_id())
+                    .is_some()
+            };
+            into.borrow_mut()
+                .push(("screen", cx.world().is_some_and(player)));
+            let into = into.clone();
+            cx.command(UiCommand::new("probe", move |w| {
+                into.borrow_mut().push(("command", player(w)));
+                Ok(())
+            }));
+        },
+    );
+    h.runner.set_screens(screens);
+    h.runner.screens.open("probe");
+    h.runner
+        .request(Request::to(StateId::PAUSED, "pause menu").0);
+    for _ in 0..3 {
+        h.frame_ticking();
+    }
+    assert_eq!(h.state(), StateId::PAUSED);
+    let seen = seen.borrow();
+    assert!(seen.contains(&("command", true)), "{seen:?}");
+    assert!(seen.iter().all(|&(_, found)| found), "{seen:?}");
+}
+
 // req: ENG-LOOP-036
 #[test]
 fn unloading_the_world_clears_the_deferred_effects_and_ui_commands() {

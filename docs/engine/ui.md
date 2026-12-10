@@ -193,9 +193,9 @@ Whether the dialogue screen pauses is the game's choice; ENG-DLG-017 makes the c
 
 #### Inventory
 
-The inventory screen shows the player's carried stacks in a list, filtered by tabs. A game defines the tabs as text keys with tag filters, and an "all" tab is always present. Each row shows icon, name, count, and an equipped mark. A details panel shows the focused item's description and a preview view of its mesh, turning (ENG-REN, Cameras and views). A container item, such as a keyring, opens as a nested list.
+The inventory screen shows the player's carried stacks in a list sorted by name, filtered by tabs. A game defines the tabs as text keys with tag filters, and an "all" tab is always present. Each row shows icon, name, count, and an equipped mark. A details panel shows the focused item's description and a preview view of its mesh, turning (ENG-REN, Cameras and views). A container item, such as a keyring, opens as a nested list.
 
-The actions are use, equip or unequip, drop, and, in a transfer, move. A use that is unavailable is shown disabled (ENG-ENT, Item use). An action refused by the transfer check or the equip check shows the check's reason (ENG-ENT-022, ENG-ENT-031). Every action is a UI command.
+The actions are use, equip or unequip, drop, and, in a transfer, move. Equip puts the item in the first of its slots that is empty, else in its first slot. A use that is unavailable is shown disabled (ENG-ENT, Item use). An action refused by the transfer check or the equip check shows the check's reason (ENG-ENT-022, ENG-ENT-031). Every action is a UI command.
 
 Opening a container or a body shows a **transfer view**: the player's list and the other carrier's list side by side, with move and move all. A game adds columns to the rows and lines to the details panel through registered functions that return text for an item, such as weight or value, since the engine has neither (ENG-ENT).
 

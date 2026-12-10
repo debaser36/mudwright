@@ -9,6 +9,7 @@
 //! It is a layer 4 front end (ENG-ARCH, Crate layering); the facade owns the stack and the
 //! settings and carries out what they report.
 
+mod inventory_screen;
 mod menu;
 mod notification_screen;
 mod rebinding;
@@ -20,6 +21,11 @@ mod stack;
 mod testlog;
 mod theme;
 
+pub use inventory_screen::{
+    ALL_TAB, EQUIPPED_TEXT, INVENTORY_SCREEN, InventoryColumn, InventorySetup, InventoryTab,
+    InventoryWidget, ItemText, inventory_cell, inventory_count, inventory_line, inventory_mark,
+    inventory_row, inventory_tab, item_description_key, item_name_key, register_inventory_screen,
+};
 pub use menu::{MENU_SET, MenuActions};
 pub use notification_screen::{
     NOTIFICATION_FADE, NOTIFICATION_SCREEN, NOTIFICATION_TIME, NOTIFICATIONS_SHOWN,

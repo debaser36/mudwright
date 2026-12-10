@@ -122,7 +122,7 @@ pub use footsteps::{FOOTSTEP_ENTRY, Footstep, LANDING_ENTRY};
 pub use holder::Holder;
 pub use ids::{PLACED_BIT, derived_id, placed_id};
 pub use inventory::{DROP_DISTANCE, Dest};
-pub use item_use::{ItemUsed, use_item};
+pub use item_use::{ItemUsed, use_available, use_item};
 pub use items::{
     Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
 };

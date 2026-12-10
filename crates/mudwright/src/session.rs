@@ -11,6 +11,7 @@ use mudwright_core::math::Vec3;
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Entity, Transform, World};
 use mudwright_render::ThumbnailRequests;
+use mudwright_world::access::lend;
 use mudwright_world::{
     AreaTable, BoundCheck, BuildInfo, Capture, CharacterMotion, CheckedSave, Current, Declared,
     Listing, LogicFns, Migration, MovementMode, Places, PlayerStuck, Playthrough, RefreshRequested,
@@ -563,7 +564,16 @@ impl Session {
     pub fn ui_commands(&mut self, commands: Vec<UiCommand>, runs_ticks: bool) {
         queue_ui_commands(&mut self.world, commands);
         if !runs_ticks {
-            apply_ui_commands(&mut self.world);
+            self.with_world(apply_ui_commands);
+        }
+    }
+
+    /// Runs `f` on the world with the streaming state lent, as a tick sees it, so screens
+    /// and UI commands find carriers and items through it.
+    pub fn with_world<R>(&mut self, f: impl FnOnce(&mut World) -> R) -> R {
+        match self.regions.as_mut() {
+            Some(r) => lend(&mut self.world, r.streaming_mut(), f),
+            None => f(&mut self.world),
         }
     }
 
@@ -573,7 +583,7 @@ impl Session {
     /// cleared (ENG-LOOP, Unloading the world).
     pub fn unload(&mut self) {
         if self.regions.is_some() {
-            apply_ui_commands(&mut self.world);
+            self.with_world(apply_ui_commands);
             self.before_unload();
         }
         clear_queues(&self.world);

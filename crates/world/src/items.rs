@@ -77,6 +77,8 @@ pub struct ItemInfo {
     pub rows: Vec<Row>,
     /// Its tags.
     pub tags: Vec<String>,
+    /// Whether it has a description.
+    pub described: bool,
     /// What it accepts, if it is a container item.
     pub accepts: Vec<String>,
     /// The slots it fits.
@@ -114,6 +116,7 @@ impl ItemIndex {
                         limit,
                         rows: r,
                         tags: tags(e, "tags"),
+                        described: e.fields.get("description").is_some(),
                         accepts: tags(e, "accepts"),
                         slots: tags(e, "slots"),
                     },

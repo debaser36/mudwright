@@ -468,9 +468,11 @@ impl Harness {
         }
         // Step 4: the screens declare, and their UI commands are queued or applied.
         let settings = mudwright_screens::Settings::<()>::new();
-        let views = mudwright_screens::Views::new(&settings).with_world(&s.world);
-        self.runner
-            .ui_update(mudwright_ui::Viewport::new(1280, 720), views);
+        let runner = &mut self.runner;
+        s.with_world(|world| {
+            let views = mudwright_screens::Views::new(&settings).with_world(world);
+            runner.ui_update(mudwright_ui::Viewport::new(1280, 720), views);
+        });
         let commands = self.runner.screens.take_commands();
         s.ui_commands(commands, self.runner.states.runs_ticks());
         let present = s.regions().is_some();

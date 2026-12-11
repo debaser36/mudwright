@@ -17,11 +17,12 @@ use mudwright_platform::{
 };
 
 use mudwright_screens::{
-    DialogueActions, InventorySetup, MAIN_MENU_SCREEN, MenuActions, MenuRequest, MenuSetup,
-    NavRepeat, Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput, Screens,
-    Settings, SubtitleSetup, Views, register_dialogue_screen, register_inventory_screen,
-    register_menu_screens, register_notification_screen, register_rebinding_screens,
-    register_save_screens, register_settings_screens, register_subtitle_screen,
+    CLOSE_CONFIRM_SCREEN, DialogueActions, InventorySetup, MAIN_MENU_SCREEN, MenuActions,
+    MenuRequest, MenuSetup, NavRepeat, Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl,
+    ScreenInput, Screens, Settings, SubtitleSetup, Views, register_dialogue_screen,
+    register_inventory_screen, register_menu_screens, register_notification_screen,
+    register_rebinding_screens, register_save_screens, register_settings_screens,
+    register_subtitle_screen,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
@@ -36,6 +37,16 @@ use crate::timing::TickSettings;
 
 /// The game's simulation: called once per tick.
 pub type Simulation = Box<dyn FnMut(&mut TickCx<'_>)>;
+
+/// A game's close handler (ENG-PLAT, OS events): called with the screens for a close
+/// request, it opens a screen that answers with [`MenuRequest::Quit`] or
+/// [`MenuRequest::DismissClose`].
+pub type CloseHandler = Box<dyn FnMut(&mut Screens)>;
+
+/// The close handler that asks the player to confirm with the engine's close confirmation.
+pub fn confirm_close() -> CloseHandler {
+    Box::new(|screens| screens.open(CLOSE_CONFIRM_SCREEN))
+}
 
 /// What a game registers with the engine.
 pub struct Game {
@@ -63,6 +74,8 @@ pub struct Game {
     pub screens: Screens,
     /// The simulation.
     pub simulation: Simulation,
+    /// The close handler; without one, a close request requests Exit (ENG-PLAT-033).
+    pub close_handler: Option<CloseHandler>,
     /// The packages the game ships, opened at Boot from the install directory.
     pub packages: Vec<ShippedPackage>,
     /// The data content kinds, the engine's included.
@@ -126,6 +139,7 @@ impl Game {
             states,
             screens,
             simulation: Box::new(|_| {}),
+            close_handler: None,
             packages: Vec::new(),
             content_kinds: KindRegistry::with_engine_kinds(),
             logic: LogicRegistry::new(),
@@ -176,6 +190,9 @@ pub struct TestHooks {
     /// Exit is requested at this frame, and Exit's reports are confirmed in the player's
     /// place.
     pub quit_at_frame: Option<u64>,
+    /// A close request, as from the window's close button, is read at each of these frames,
+    /// once per entry.
+    pub close_at_frames: Vec<u64>,
     /// A debug command that panics on purpose at this frame.
     pub panic_at_frame: Option<u64>,
     /// Extra required packages, by file name, to test missing ones (ENG-LOOP-048).
@@ -210,6 +227,7 @@ impl TestHooks {
                 "--test-fail-gamepads" => hooks.fail_gamepads = true,
                 "--test-quit-at-frame" => hooks.quit_at_frame = number(),
                 "--test-panic-at-frame" => hooks.panic_at_frame = number(),
+                "--test-close-at-frame" => hooks.close_at_frames.extend(number()),
                 "--test-tag-seed" => hooks.tag_seed = number(),
                 "--test-require-package" => {
                     if let Some(name) = args.next().and_then(|v| v.into_string().ok()) {
@@ -551,7 +569,15 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         drop(runner.screens.take_save_requests());
         for request in runner.screens.take_menu_requests() {
             match request {
-                MenuRequest::Quit => runner.request(Request::to(StateId::EXIT, "quit").0),
+                MenuRequest::Quit => {
+                    // From the close confirmation, this answers the close request too.
+                    close.answered();
+                    runner.request(Request::to(StateId::EXIT, "quit").0);
+                }
+                MenuRequest::DismissClose => {
+                    log::info!("the game's close handler dismissed the close request");
+                    close.answered();
+                }
                 MenuRequest::MainMenu => {
                     runner.request(Request::to(StateId::MAIN_MENU, "quit to the main menu").0);
                 }
@@ -601,7 +627,14 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             }
         }
 
-        // Close requests and OS quit requests.
+        // Close requests and OS quit requests; the test hook's are read after the platform's.
+        let mut events = events;
+        for &f in &hooks.close_at_frames {
+            if f == frame {
+                log::info!("test hook: a close request at frame {frame}");
+                events.push(PlatformEvent::CloseRequested);
+            }
+        }
         let mut ended = None;
         for e in &events {
             let os_quit = match e {
@@ -611,15 +644,27 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             };
             match close.on_request(
                 runner.states.current(),
-                false,
+                game.close_handler.is_some(),
                 os_quit,
                 exit.as_ref(),
                 Instant::now(),
             ) {
                 CloseAction::RequestExit => {
-                    runner.request(Request::to(StateId::EXIT, "close request").0);
+                    let why = if os_quit {
+                        "OS quit request"
+                    } else {
+                        "close request"
+                    };
+                    log::info!("{why}: requesting Exit");
+                    runner.request(Request::to(StateId::EXIT, why).0);
                 }
-                CloseAction::CallHandler | CloseAction::Ignore => {}
+                CloseAction::CallHandler => {
+                    log::info!("close request: the game's close handler handles it");
+                    if let Some(handler) = &mut game.close_handler {
+                        handler(&mut runner.screens);
+                    }
+                }
+                CloseAction::Ignore => {}
                 CloseAction::EndNow => {
                     ended = exit.as_ref().map(|x| x.abandoned_code(false));
                 }

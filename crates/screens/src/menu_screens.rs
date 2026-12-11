@@ -3,7 +3,8 @@
 //! resume, save where the game's function allows it, load, settings, quit to the main menu,
 //! and quit the game, which ask for confirmation while progress is unsaved. The menus open
 //! the other default screens themselves and leave the state changes to the facade, which
-//! carries out their [`MenuRequest`]s. Text is shown by its text key until localization
+//! carries out their [`MenuRequest`]s. The close confirmation is the screen a game's close
+//! handler may open (ENG-PLAT, OS events). Text is shown by its text key until localization
 //! looks keys up.
 
 use std::cell::RefCell;
@@ -24,11 +25,16 @@ pub const MAIN_MENU_SCREEN: &str = "main_menu";
 pub const PAUSE_MENU_SCREEN: &str = "pause_menu";
 /// The name of the screen that asks to confirm quitting with unsaved progress.
 pub const QUIT_CONFIRM_SCREEN: &str = "quit_confirm";
+/// The name of the screen that asks to confirm a close request: a game's close handler opens
+/// it, and it answers with [`MenuRequest::Quit`] or [`MenuRequest::DismissClose`].
+pub const CLOSE_CONFIRM_SCREEN: &str = "close_confirm";
 /// The name of the mod list screen the main menu's mods button opens (ENG-UI, Mod list).
 pub const MOD_LIST_SCREEN: &str = "mods";
 
 /// The quit confirmation's question.
 pub const UNSAVED_TEXT: &str = "text.menu_unsaved";
+/// The close confirmation's question.
+pub const CLOSE_TEXT: &str = "text.menu_close";
 
 const BODY: Key = Key::Name("body");
 const BUTTONS: Key = Key::Name("buttons");
@@ -40,8 +46,10 @@ pub enum MenuRequest {
     NewGame,
     /// Unload the world and request Main menu.
     MainMenu,
-    /// Request Exit.
+    /// Request Exit. From the close confirmation, it also answers the close request.
     Quit,
+    /// The close confirmation's no: the close request is answered, and the game goes on.
+    DismissClose,
 }
 
 /// The game function that decides whether saving is allowed at the moment: `Err` holds the
@@ -125,14 +133,21 @@ impl MenuWidget {
 
 /// The ID of the quit confirmation's yes button, or of its no button, which has focus first.
 pub fn quit_button(yes: bool) -> WidgetId {
-    let buttons = WidgetId::root(QUIT_CONFIRM_SCREEN)
-        .child(BODY)
-        .child(BUTTONS);
+    yes_no_button(QUIT_CONFIRM_SCREEN, yes)
+}
+
+/// The ID of the close confirmation's yes button, or of its no button, which has focus first.
+pub fn close_button(yes: bool) -> WidgetId {
+    yes_no_button(CLOSE_CONFIRM_SCREEN, yes)
+}
+
+fn yes_no_button(screen: &str, yes: bool) -> WidgetId {
+    let buttons = WidgetId::root(screen).child(BODY).child(BUTTONS);
     buttons.child(Key::Name(if yes { "yes" } else { "no" }))
 }
 
-/// Registers the main menu, the pause menu, and the quit confirmation, enabling `sets`;
-/// registering them again replaces them.
+/// Registers the main menu, the pause menu, the quit confirmation, and the pausing close
+/// confirmation, enabling `sets`; registering them again replaces them.
 pub fn register_menu_screens(screens: &mut Screens, sets: &[ActionSetId], setup: MenuSetup) {
     let decl = ScreenDecl::modal().sets(sets.to_vec());
     let pending = Rc::new(RefCell::new(None));
@@ -142,7 +157,8 @@ pub fn register_menu_screens(screens: &mut Screens, sets: &[ActionSetId], setup:
         pending: Rc::clone(&pending),
     };
     screens.register(PAUSE_MENU_SCREEN, decl.clone().pausing(), pause);
-    screens.register(QUIT_CONFIRM_SCREEN, decl, QuitConfirm { pending });
+    screens.register(QUIT_CONFIRM_SCREEN, decl.clone(), QuitConfirm { pending });
+    screens.register(CLOSE_CONFIRM_SCREEN, decl.pausing(), CloseConfirm);
 }
 
 /// The newest valid save of any playthrough, by the real date it was made.
@@ -293,26 +309,7 @@ impl crate::stack::ScreenCode for QuitConfirm {
             cx.close(QUIT_CONFIRM_SCREEN);
             return;
         }
-        cx.handle_back();
-        let mut answer = cx.back().then_some(false);
-        if answer.is_none() {
-            body(s, |s| {
-                s.label(Decl::new().style("heading"), UNSAVED_TEXT);
-                s.panel(Decl::new().key(BUTTONS).row().gap(16.0), |s| {
-                    if s.text_button(Decl::new().key(Key::Name("yes")), "text.menu_yes")
-                        .activated
-                    {
-                        answer = Some(true);
-                    }
-                    // No is the default, so confirming blindly loses no progress.
-                    let no = Decl::new().key(Key::Name("no")).default_focus();
-                    if s.text_button(no, "text.menu_no").activated {
-                        answer = Some(false);
-                    }
-                });
-            });
-        }
-        if let Some(yes) = answer {
+        if let Some(yes) = yes_no(cx, s, UNSAVED_TEXT) {
             let pending = self.pending.borrow_mut().take();
             if let (true, Some(request)) = (yes, pending) {
                 cx.request_menu(request);
@@ -320,6 +317,49 @@ impl crate::stack::ScreenCode for QuitConfirm {
             cx.close(QUIT_CONFIRM_SCREEN);
         }
     }
+}
+
+/// The confirmation of a close request: the question, yes, and no. No has focus first, and
+/// back answers no too.
+struct CloseConfirm;
+
+impl crate::stack::ScreenCode for CloseConfirm {
+    fn declare(&mut self, cx: &mut ScreenCx<'_>, s: &mut Screen<'_>) {
+        if let Some(yes) = yes_no(cx, s, CLOSE_TEXT) {
+            cx.request_menu(if yes {
+                MenuRequest::Quit
+            } else {
+                MenuRequest::DismissClose
+            });
+            cx.close(CLOSE_CONFIRM_SCREEN);
+        }
+    }
+}
+
+/// A question with yes and no, no focused first, and back answering no: the answer, if given
+/// this frame.
+fn yes_no(cx: &mut ScreenCx<'_>, s: &mut Screen<'_>, question: &str) -> Option<bool> {
+    cx.handle_back();
+    if cx.back() {
+        return Some(false);
+    }
+    let mut answer = None;
+    body(s, |s| {
+        s.label(Decl::new().style("heading"), question);
+        s.panel(Decl::new().key(BUTTONS).row().gap(16.0), |s| {
+            if s.text_button(Decl::new().key(Key::Name("yes")), "text.menu_yes")
+                .activated
+            {
+                answer = Some(true);
+            }
+            // No is the default, so confirming blindly loses no progress.
+            let no = Decl::new().key(Key::Name("no")).default_focus();
+            if s.text_button(no, "text.menu_no").activated {
+                answer = Some(false);
+            }
+        });
+    });
+    answer
 }
 
 #[cfg(test)]

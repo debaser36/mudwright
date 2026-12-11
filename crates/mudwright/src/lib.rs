@@ -14,8 +14,8 @@ pub mod timing;
 pub mod view;
 
 pub use app::{
-    COOK_CONTENT, Game, RAM_BUDGET, Simulation, TAG_LINES, TEST_HOOKS, TestHooks, fatal,
-    game_settings, run, run_with_args,
+    COOK_CONTENT, CloseHandler, Game, RAM_BUDGET, Simulation, TAG_LINES, TEST_HOOKS, TestHooks,
+    confirm_close, fatal, game_settings, run, run_with_args,
 };
 pub use audio::{AudioStateSettings, audio_mode};
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};

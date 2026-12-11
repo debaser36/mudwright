@@ -304,3 +304,49 @@ fn quitting_with_unsaved_progress_asks_first() {
         assert!(h.screens.is_open(PAUSE_MENU_SCREEN));
     }
 }
+
+// req: ENG-PLAT-033
+#[test]
+fn the_close_confirmation_pauses_and_answers_with_quit_or_a_dismissal() {
+    let mut h = Harness::main_menu(Vec::new());
+    // Over the main menu, and over Play, where it pauses.
+    for play in [false, true] {
+        if play {
+            h = Harness::paused(MenuSetup::default());
+            h.screens.close(PAUSE_MENU_SCREEN);
+            h.frame();
+            h.pauses.clear();
+        }
+        for (answer, request) in [
+            (Some(false), MenuRequest::DismissClose),
+            (None, MenuRequest::DismissClose),
+            (Some(true), MenuRequest::Quit),
+        ] {
+            h.menus.clear();
+            h.screens.open(CLOSE_CONFIRM_SCREEN);
+            h.frame();
+            h.frame();
+            assert_eq!(h.screens.focus_holder(), Some(CLOSE_CONFIRM_SCREEN));
+            assert!(
+                h.ui.rect(CLOSE_CONFIRM_SCREEN, close_button(true))
+                    .is_some()
+            );
+            assert_eq!(
+                h.ui.focused(CLOSE_CONFIRM_SCREEN),
+                Some(close_button(false)),
+                "no has focus first"
+            );
+            // No, back, and yes.
+            match answer {
+                Some(yes) => h.press(close_button(yes)),
+                None => h.back(),
+            }
+            h.frame();
+            assert_eq!(h.menus, [request]);
+            assert!(!h.screens.is_open(CLOSE_CONFIRM_SCREEN));
+        }
+        if play {
+            assert_eq!(h.pauses, [Pause::Pause, Pause::Resume].repeat(3));
+        }
+    }
+}

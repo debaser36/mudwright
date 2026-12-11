@@ -41,8 +41,9 @@ pub use inventory_screen::{
 };
 pub use menu::{MENU_SET, MenuActions, NAV_REPEAT_DELAY, NAV_REPEAT_INTERVAL, NavRepeat};
 pub use menu_screens::{
-    MAIN_MENU_SCREEN, MOD_LIST_SCREEN, MenuRequest, MenuSetup, MenuWidget, PAUSE_MENU_SCREEN,
-    QUIT_CONFIRM_SCREEN, SaveAllowed, UNSAVED_TEXT, quit_button, register_menu_screens,
+    CLOSE_CONFIRM_SCREEN, CLOSE_TEXT, MAIN_MENU_SCREEN, MOD_LIST_SCREEN, MenuRequest, MenuSetup,
+    MenuWidget, PAUSE_MENU_SCREEN, QUIT_CONFIRM_SCREEN, SaveAllowed, UNSAVED_TEXT, close_button,
+    quit_button, register_menu_screens,
 };
 pub use notification_screen::{
     NOTIFICATION_FADE, NOTIFICATION_SCREEN, NOTIFICATION_TIME, NOTIFICATIONS_SHOWN,

@@ -28,8 +28,9 @@ fn content_root() -> std::path::PathBuf {
     std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/content"))
 }
 
-/// The test game's registration: on-foot actions with keyboard and gamepad bindings, and a
-/// simulation that logs the actions it sees.
+/// The test game's registration: on-foot actions with keyboard and gamepad bindings, the
+/// engine's close confirmation as its close handler, and a simulation that logs the actions
+/// it sees.
 pub fn game() -> Game {
     let mut game = Game::new("mudwright-testgame", "Mudwright Test Game");
     let on_foot = game.registry.add_set("on_foot");
@@ -62,6 +63,8 @@ pub fn game() -> Game {
     if let Err(e) = game.settings.register(hints, apply) {
         unreachable!("the hints toggle is a valid setting: {e}");
     }
+    // A close request asks the player to confirm (ENG-PLAT-033).
+    game.close_handler = Some(mudwright::confirm_close());
     game.states.set_action_sets(StateId::PLAY, vec![on_foot]);
     game.states.on_exit(
         StateId::EXIT,

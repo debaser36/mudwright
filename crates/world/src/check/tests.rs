@@ -392,7 +392,7 @@ fn the_check_names_every_mod_difference() {
         (&["c".to_owned()][..], &["a".to_owned()][..])
     );
     env.mods = vec![m("b", "1"), m("a", "1")];
-    assert!(env.check(&bytes).unwrap().mods.reordered);
+    assert_eq!(env.check(&bytes).unwrap().mods.reordered, ["a", "b"]);
     env.mods = vec![m("a", "1"), m("b", "2")];
     let c = env.check(&bytes).unwrap().mods;
     assert_eq!(

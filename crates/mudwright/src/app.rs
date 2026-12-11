@@ -17,10 +17,10 @@ use mudwright_platform::{
 };
 
 use mudwright_screens::{
-    DialogueActions, InventorySetup, MenuActions, Rebinding, SETTINGS_FILE, ScreenDecl,
-    ScreenInput, Screens, Settings, SubtitleSetup, Views, register_dialogue_screen,
+    DialogueActions, InventorySetup, MenuActions, Rebinding, SETTINGS_FILE, SaveScreenSetup,
+    ScreenDecl, ScreenInput, Screens, Settings, SubtitleSetup, Views, register_dialogue_screen,
     register_inventory_screen, register_notification_screen, register_rebinding_screens,
-    register_settings_screens, register_subtitle_screen,
+    register_save_screens, register_settings_screens, register_subtitle_screen,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
@@ -101,6 +101,9 @@ impl Game {
             .sets(vec![menu.set, dialogue_actions.set])
             .pausing();
         register_dialogue_screen(&mut screens, dialogue, dialogue_actions);
+        // A game registers the save and load screens again with its lines, such as location.
+        let saves = ScreenDecl::modal().sets(vec![menu.set]);
+        register_save_screens(&mut screens, saves, SaveScreenSetup::default());
         let mut settings = Settings::new();
         if let Err(e) = register_engine_settings(&mut settings) {
             unreachable!("the engine's settings are valid: {e}");
@@ -535,6 +538,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         // The game process runs no world session yet, so UI commands have nothing to apply
         // to; the session applies them where one runs (`Session::ui_commands`).
         drop(runner.screens.take_commands());
+        // Nor are there saves to list, write, or check without one.
+        drop(runner.screens.take_save_requests());
         player.update(&mut runner.screens, frame_time, !report.applied.is_empty());
         if let Some(mode) = player.window_mode_change(platform.mode()) {
             platform.set_mode(mode);

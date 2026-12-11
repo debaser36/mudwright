@@ -77,8 +77,9 @@ pub struct ModChanges {
     pub added: Vec<String>,
     /// Mods the save had that aren't active.
     pub removed: Vec<String>,
-    /// Whether the mods both have are in another order.
-    pub reordered: bool,
+    /// The mods both have that sit elsewhere among them in the active load order, in the
+    /// save's order: both of two swapped mods.
+    pub reordered: Vec<String>,
     /// Mods at another version: the ID, the save's version, and the active one.
     pub updated: Vec<(String, String, String)>,
 }
@@ -136,7 +137,12 @@ fn compare_mods(saved: &[SavedMod], active: &[SavedMod]) -> ModChanges {
     ModChanges {
         added: a.iter().filter(|i| !s.contains(i)).cloned().collect(),
         removed: s.iter().filter(|i| !a.contains(i)).cloned().collect(),
-        reordered: common_s != common_a,
+        reordered: common_s
+            .iter()
+            .zip(&common_a)
+            .filter(|(x, y)| x != y)
+            .map(|(x, _)| (*x).clone())
+            .collect(),
         updated: saved
             .iter()
             .filter_map(|m| {

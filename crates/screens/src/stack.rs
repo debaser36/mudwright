@@ -11,6 +11,7 @@ use mudwright_ui::{Screen, Ui};
 use mudwright_world::{UiCommand, take_refusal};
 
 use crate::rebinding::{BindingRequest, Pressed, Rebinding};
+use crate::save_screen::{SaveRequest, SaveView};
 use crate::settings::{SettingRequest, SettingsView};
 
 /// How a screen takes input.
@@ -120,6 +121,8 @@ pub struct Views<'a> {
     pub world: Option<&'a World>,
     /// The main view's camera, where the world is drawn.
     pub camera: Option<ViewCamera>,
+    /// The save list and the save check, where the facade has them.
+    pub saves: Option<&'a SaveView>,
 }
 
 impl<'a> Views<'a> {
@@ -130,6 +133,7 @@ impl<'a> Views<'a> {
             rebinding: None,
             world: None,
             camera: None,
+            saves: None,
         }
     }
 
@@ -148,6 +152,12 @@ impl<'a> Views<'a> {
     /// The same views with the main view's camera.
     pub fn with_camera(mut self, camera: ViewCamera) -> Self {
         self.camera = Some(camera);
+        self
+    }
+
+    /// The same views with the save list and the save check.
+    pub fn with_saves(mut self, saves: &'a SaveView) -> Self {
+        self.saves = Some(saves);
         self
     }
 }
@@ -175,8 +185,10 @@ pub struct ScreenCx<'a> {
     views: Views<'a>,
     setting_requests: &'a mut Vec<SettingRequest>,
     binding_requests: &'a mut Vec<BindingRequest>,
+    save_requests: &'a mut Vec<SaveRequest>,
     handles_back: &'a mut bool,
     listens: &'a mut bool,
+    opened: bool,
     inbox: Inbox,
 }
 
@@ -212,6 +224,23 @@ impl<'a> ScreenCx<'a> {
     /// Asks for a change of the bindings, which the facade carries out at the end of step 4.
     pub fn change_binding(&mut self, request: BindingRequest) {
         self.binding_requests.push(request);
+    }
+
+    /// The save list and the save check, as they are at the start of step 4, where the
+    /// facade has them.
+    pub fn saves(&self) -> Option<&'a SaveView> {
+        self.views.saves
+    }
+
+    /// Asks for a save, a deletion, or a step of loading, which the facade carries out at
+    /// the end of step 4, so the next frame's declarations see the result.
+    pub fn request_save(&mut self, request: SaveRequest) {
+        self.save_requests.push(request);
+    }
+
+    /// Whether this is the screen's first declaration since it opened.
+    pub fn opened(&self) -> bool {
+        self.opened
     }
 
     /// Issues a UI command, which the facade queues for the next tick in a state that runs
@@ -314,6 +343,8 @@ struct Registered {
     handles_back: bool,
     /// Declared in its latest declaration: it listens for the next pressed input.
     listens: bool,
+    /// Opened since its latest declaration.
+    opened: bool,
     inbox: Inbox,
 }
 
@@ -322,6 +353,7 @@ impl Registered {
     fn reset(&mut self) {
         self.handles_back = false;
         self.listens = false;
+        self.opened = true;
         self.inbox = Inbox::default();
     }
 }
@@ -350,6 +382,7 @@ pub struct Screens {
     commands: Vec<UiCommand>,
     setting_requests: Vec<SettingRequest>,
     binding_requests: Vec<BindingRequest>,
+    save_requests: Vec<SaveRequest>,
     /// The connected joysticks' GUIDs, for the inputs a listening screen receives.
     joysticks: Vec<(DeviceId, JoystickGuid)>,
     /// While a modal screen is open: whether capture was on when the first of them opened.
@@ -375,6 +408,7 @@ impl Screens {
             code: Box::new(code),
             handles_back: false,
             listens: false,
+            opened: true,
             inbox: Inbox::default(),
         };
         match self.index(name) {
@@ -472,7 +506,8 @@ impl Screens {
     /// Step 4: declares the open screens from the bottom up, reading `views`. Their open and
     /// close requests wait for [`Self::end_update`], their UI commands for
     /// [`Self::take_commands`], their setting requests for [`Self::take_setting_requests`],
-    /// and their binding requests for [`Self::take_binding_requests`].
+    /// their binding requests for [`Self::take_binding_requests`], and their save requests
+    /// for [`Self::take_save_requests`].
     pub fn declare<'v>(&mut self, ui: &mut Ui, views: impl Into<Views<'v>>) {
         let views = views.into();
         for &open in &self.stack {
@@ -481,6 +516,7 @@ impl Screens {
                 code,
                 handles_back,
                 listens,
+                opened,
                 inbox,
                 ..
             } = &mut self.registered[open.screen];
@@ -493,8 +529,10 @@ impl Screens {
                 views,
                 setting_requests: &mut self.setting_requests,
                 binding_requests: &mut self.binding_requests,
+                save_requests: &mut self.save_requests,
                 handles_back,
                 listens,
+                opened: std::mem::take(opened),
                 inbox: std::mem::take(inbox),
             };
             ui.declare(name, |screen| code.declare(&mut cx, screen));
@@ -517,6 +555,12 @@ impl Screens {
     /// asked, for the facade to carry out with [`Rebinding::request`].
     pub fn take_binding_requests(&mut self) -> Vec<BindingRequest> {
         std::mem::take(&mut self.binding_requests)
+    }
+
+    /// The end of step 4: the saves, deletions, and steps of loading that screens asked for,
+    /// in the order asked, for the facade to carry out (ENG-UI, Save and load).
+    pub fn take_save_requests(&mut self) -> Vec<SaveRequest> {
+        std::mem::take(&mut self.save_requests)
     }
 
     /// The end of step 4: applies the open and close requests in the order made. The opened

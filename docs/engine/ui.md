@@ -179,9 +179,9 @@ While listening, the Escape key and a gamepad's Start button cancel, and both st
 
 #### Save and load
 
-The save screen and the load screen list the saves of the current playthrough first and other playthroughs below, from each file's listing (ENG-SAVE, Save files and slots): thumbnail, name, location, in-game time, play time, and the real date. An invalid save shows its reason and can only be deleted. The save screen creates a new manual save or replaces a chosen one after confirmation.
+The save screen and the load screen list the saves of the current playthrough first and other playthroughs below, each newest first, from each file's listing (ENG-SAVE, Save files and slots): thumbnail, kind, play time, the real date, and the lines a game adds through registered functions of the listing, such as name, location, and in-game time from the game's own value, which the engine doesn't interpret. An invalid save shows its reason and can only be deleted. The save screen creates a new manual save or replaces a chosen manual save of the current playthrough after confirmation.
 
-Loading a save starts the save check (ENG-SAVE). If the check reports mods that differ from the active ones, the load screen names them and asks before it requests Loading (ENG-GOAL-022). Closing the screen without loading frees the checked save (ENG-SAVE-067).
+Loading a save starts the save check (ENG-SAVE). If the check reports mods that differ from the active ones, the load screen names them, both of two swapped mods included, and asks before it requests Loading (ENG-GOAL-022). Closing the screen without loading frees the checked save (ENG-SAVE-067).
 
 #### Dialogue
 

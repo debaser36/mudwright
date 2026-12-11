@@ -11,6 +11,7 @@
 mod atlas;
 mod decl;
 mod draw;
+mod field;
 mod font;
 mod id;
 mod layout;
@@ -22,6 +23,8 @@ mod text;
 mod theme;
 mod ui;
 
+#[cfg(test)]
+mod field_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
@@ -38,6 +41,7 @@ mod widget_tests;
 pub use atlas::{GLYPH_PAGE_LIMIT, GLYPH_PAGE_SIZE};
 pub use decl::{Axis, Decl, FocusGroup, Length};
 pub use draw::{DrawList, DrawTexture, Quad};
+pub use field::{Clipboard, Edit, MemoryClipboard};
 pub use font::{FontError, FontId};
 pub use id::{Key, WidgetId};
 pub use nav::Dir;

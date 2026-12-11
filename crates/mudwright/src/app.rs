@@ -666,6 +666,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if let Some(captured) = runner.take_capture_change() {
             platform.set_capture(&mut runner.mapper, captured);
         }
+        if let Some(on) = runner.take_text_input_change() {
+            platform.set_text_input(&mut runner.mapper, on);
+        }
         // Step 6: the audio commands, after what the state and the window's focus let play.
         // The editor's music toggle comes with the editor, so Edit plays no music yet.
         audio_out.update();
@@ -869,6 +872,7 @@ impl FrameSteps for AppSteps<'_> {
                 PlatformEvent::Device(d) => input.device(d),
                 _ => {}
             }
+            input.field(e, &mut *self.platform);
         }
         self.menu.route(self.nav, self.frame_time, mapper, input);
         self.dialogue.route(mapper, input);

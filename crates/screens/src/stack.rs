@@ -5,9 +5,10 @@
 use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::World;
 use mudwright_platform::{
-    ActionId, ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PointerEvent,
+    ActionId, ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PlatformEvent, PointerEvent,
+    Scancode,
 };
-use mudwright_ui::{Screen, Ui};
+use mudwright_ui::{Clipboard, Edit, Screen, Ui};
 use mudwright_world::{UiCommand, take_refusal};
 
 use crate::menu_screens::MenuRequest;
@@ -394,6 +395,8 @@ pub struct Screens {
     menu_requests: Vec<MenuRequest>,
     /// The connected joysticks' GUIDs, for the inputs a listening screen receives.
     joysticks: Vec<(DeviceId, JoystickGuid)>,
+    /// The Ctrl keys held, for a text field's clipboard shortcuts.
+    ctrl: [bool; 2],
     /// While a modal screen is open: whether capture was on when the first of them opened.
     capture: Option<bool>,
     /// Whether the pausing screens requested the current pause.
@@ -486,6 +489,13 @@ impl Screens {
         let open = self.holder()?;
         let screen = &self.registered[open.screen];
         (!screen.listens).then_some(screen.name.as_str())
+    }
+
+    /// Whether a text field of the screen holding input focus has focus after the last step
+    /// 4, which turns the platform's text input stream on (ENG-UI, Text).
+    pub fn text_field_focused(&self, ui: &Ui) -> bool {
+        self.widget_input_holder()
+            .is_some_and(|screen| ui.caret_rect(screen).is_some())
     }
 
     /// The action sets the open screens enable: those of each screen from the top down to the
@@ -767,6 +777,37 @@ impl ScreenInput<'_> {
         let screen = &mut self.screens.registered[open.screen];
         if !screen.listens {
             screen.inbox.actions.push(action);
+        }
+    }
+
+    /// Step 1's text input for the focused text field of the screen holding input focus:
+    /// composed text, and the editing keys and clipboard shortcuts with their OS repeats,
+    /// which repeat the edit (ENG-PLAT-015). A focus loss forgets the Ctrl keys held.
+    pub fn field(&mut self, event: &PlatformEvent, clipboard: &mut dyn Clipboard) {
+        let edit = match event {
+            PlatformEvent::Text(text) => Edit::Insert(text.clone()),
+            PlatformEvent::FocusLost => {
+                self.screens.ctrl = [false; 2];
+                return;
+            }
+            &PlatformEvent::Device(DeviceEvent::Key { scancode, down, .. }) => {
+                let side = [Scancode::LEFT_CTRL, Scancode::RIGHT_CTRL]
+                    .iter()
+                    .position(|&k| k == scancode);
+                if let Some(side) = side {
+                    self.screens.ctrl[side] = down;
+                    return;
+                }
+                let ctrl = self.screens.ctrl.contains(&true);
+                match Edit::of_key(scancode, ctrl) {
+                    Some(edit) if down => edit,
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        if let Some(screen) = self.screens.widget_input_holder() {
+            self.ui.edit(screen, edit, clipboard);
         }
     }
 

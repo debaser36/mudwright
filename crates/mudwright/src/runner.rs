@@ -85,6 +85,7 @@ pub struct Runner {
     /// The UI toolkit.
     pub ui: Ui,
     capture_change: Option<bool>,
+    text_input_change: Option<bool>,
 }
 
 impl Runner {
@@ -103,6 +104,7 @@ impl Runner {
             screens: Screens::new(),
             ui: Ui::new(),
             capture_change: None,
+            text_input_change: None,
         };
         runner.update_sets();
         runner
@@ -143,6 +145,12 @@ impl Runner {
     /// (ENG-UI-046). The mapper follows at once.
     pub fn take_capture_change(&mut self) -> Option<bool> {
         self.capture_change.take()
+    }
+
+    /// Takes the change of text input that the last step 4 made, which the mapper already
+    /// follows, for the window's text input stream (ENG-PLAT, Text input).
+    pub fn take_text_input_change(&mut self) -> Option<bool> {
+        self.text_input_change.take()
     }
 
     /// Whether the simulation is frozen.
@@ -293,6 +301,12 @@ impl Runner {
         };
         let changes = self.screens.end_update(state, self.mapper.captured());
         self.carry_out(changes);
+        // A focused text field turns text input on from the next step 1 (ENG-UI, Text).
+        let field = self.screens.text_field_focused(&self.ui);
+        if field != self.mapper.text_input() {
+            self.mapper.set_text_input(field);
+            self.text_input_change = Some(field);
+        }
     }
 
     /// Carries out a change of the screen stack: its state request for the next step 0, its

@@ -7,7 +7,8 @@ use std::cell::RefCell;
 use mudwright::{Game, StateId};
 use mudwright_content::{ContentKind, Field, FieldType, Schema};
 use mudwright_platform::{ActionRegistry, ValueType};
-use mudwright_screens::{SettingDef, SettingValue};
+use mudwright_screens::{ScreenCx, ScreenDecl, SettingDef, SettingValue};
+use mudwright_ui::{Decl, Key, Screen, WidgetId};
 use mudwright_world::PlayerActions;
 
 /// The test game's own player setting: a toggle on the settings screen's gameplay page
@@ -32,6 +33,21 @@ fn content_root() -> std::path::PathBuf {
 /// attack (ENG-PLAT-020).
 pub const TOOLS: &str = "tools";
 
+/// The test game's notes screen: a text field on a screen that doesn't pause, over Play with
+/// the on-foot set enabled (ENG-PLAT-045).
+pub const NOTES_SCREEN: &str = "testgame.notes";
+
+/// The note's text before the player types, so play with a gamepad alone never has to type
+/// (ENG-UI, Navigation).
+pub const NOTE_DEFAULT: &str = "note";
+
+/// The notes screen's text field.
+pub fn note_field() -> WidgetId {
+    WidgetId::root(NOTES_SCREEN)
+        .child(Key::Index(0))
+        .child(Key::Name("note"))
+}
+
 /// The test game's registration: on-foot and tool actions with keyboard and gamepad
 /// bindings, the engine's close confirmation as its close handler, and a simulation that logs
 /// the actions it sees.
@@ -52,6 +68,15 @@ pub fn game() -> Game {
         .add_action(on_foot, "interact", ValueType::Button, false);
     game.registry
         .add_action(on_foot, "attack", ValueType::Button, false);
+    let mut note = NOTE_DEFAULT.to_owned();
+    let notes = ScreenDecl::modal().sets(vec![game.menu.set, on_foot]);
+    let code = move |_: &mut ScreenCx<'_>, s: &mut Screen<'_>| {
+        s.panel(Decl::new().at(660.0, 500.0).padding(10.0), |s| {
+            let field = Decl::new().key(Key::Name("note")).size(600.0, 40.0);
+            s.text_field(field.default_focus(), &mut note);
+        });
+    };
+    game.screens.register(NOTES_SCREEN, notes, code);
     let tools = game.registry.add_set(TOOLS);
     game.registry
         .add_action(tools, "lantern", ValueType::Button, false);

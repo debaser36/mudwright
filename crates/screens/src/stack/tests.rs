@@ -473,3 +473,63 @@ fn a_screen_issues_commands_and_receives_the_reason_of_its_refused_one() {
         "once, to its screen only"
     );
 }
+
+fn key_event(scancode: Scancode, down: bool, repeat: bool) -> PlatformEvent {
+    PlatformEvent::Device(DeviceEvent::Key {
+        scancode,
+        keycode: mudwright_platform::Keycode(0),
+        down,
+        repeat,
+    })
+}
+
+// req: ENG-PLAT-015, ENG-PLAT-060
+#[test]
+fn text_and_editing_keys_reach_the_holders_field_with_their_repeats() {
+    let text = Rc::new(RefCell::new("name".to_owned()));
+    let mut screens = Screens::new();
+    let field = text.clone();
+    screens.register(
+        "notes",
+        ScreenDecl::modal(),
+        move |_: &mut ScreenCx<'_>, s: &mut Screen<'_>| {
+            s.text_field(Decl::new().size(400.0, 40.0), &mut field.borrow_mut());
+        },
+    );
+    let mut ui = Ui::new();
+    let mut clip = mudwright_ui::MemoryClipboard(Some("Ψ".to_owned()));
+    assert!(!screens.text_field_focused(&ui));
+    screens.open("notes");
+    frame(&mut screens, &mut ui, StateClass::Play);
+    frame(&mut screens, &mut ui, StateClass::Play);
+    assert!(screens.text_field_focused(&ui));
+    {
+        let mut input = screens.input(&mut ui);
+        // Backspace held: its press and 2 OS repeats delete 3 characters.
+        input.field(&key_event(Scancode::BACKSPACE, true, false), &mut clip);
+        input.field(&key_event(Scancode::BACKSPACE, true, true), &mut clip);
+        input.field(&key_event(Scancode::BACKSPACE, true, true), &mut clip);
+        input.field(&key_event(Scancode::BACKSPACE, false, false), &mut clip);
+        input.field(&PlatformEvent::Text("E".to_owned()), &mut clip);
+        // Ctrl+V pastes; V alone, with Ctrl released, would arrive as text.
+        input.field(&key_event(Scancode::LEFT_CTRL, true, false), &mut clip);
+        input.field(&key_event(Scancode::V, true, false), &mut clip);
+        input.field(&key_event(Scancode::LEFT_CTRL, false, false), &mut clip);
+        input.field(&key_event(Scancode::V, true, false), &mut clip);
+    }
+    frame(&mut screens, &mut ui, StateClass::Play);
+    assert_eq!(*text.borrow(), "nEΨ");
+    // A focus loss forgets a held Ctrl, so V after it pastes nothing.
+    {
+        let mut input = screens.input(&mut ui);
+        input.field(&key_event(Scancode::LEFT_CTRL, true, false), &mut clip);
+        input.field(&PlatformEvent::FocusLost, &mut clip);
+        input.field(&key_event(Scancode::V, true, false), &mut clip);
+    }
+    frame(&mut screens, &mut ui, StateClass::Play);
+    assert_eq!(*text.borrow(), "nEΨ");
+    screens.close("notes");
+    frame(&mut screens, &mut ui, StateClass::Play);
+    frame(&mut screens, &mut ui, StateClass::Play);
+    assert!(!screens.text_field_focused(&ui));
+}

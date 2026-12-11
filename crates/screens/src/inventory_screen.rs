@@ -598,6 +598,7 @@ fn declare_row(
         focused: false,
         activated: false,
         step: 0,
+        edited: false,
     })
 }
 

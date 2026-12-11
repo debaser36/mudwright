@@ -11,6 +11,7 @@ use mudwright_platform::{MouseButton, PointerEvent};
 use crate::atlas::{GLYPH_PAGE_SIZE, GlyphAtlas, GlyphKey};
 use crate::decl::{Decl, Length};
 use crate::draw::{DrawList, DrawTexture, Quad};
+use crate::field::{Clipboard, Edit, FieldState};
 use crate::font::{FontError, FontId};
 use crate::id::{Key, WidgetId};
 use crate::layout::{Changed, Layouter};
@@ -33,6 +34,8 @@ enum Kind {
         steps: u32,
     },
     Cycle,
+    /// Editable text, shown by the label inside it.
+    TextField,
     /// Text: the index of its [`Label`] in the tree.
     Label(u32),
 }
@@ -45,6 +48,7 @@ impl Kind {
             Self::Toggle(_) => WidgetKind::Toggle,
             Self::Slider { .. } => WidgetKind::Slider,
             Self::Cycle => WidgetKind::Cycle,
+            Self::TextField => WidgetKind::TextField,
             Self::Label(_) => WidgetKind::Label,
         }
     }
@@ -188,6 +192,10 @@ struct ScreenData {
     focused: Option<WidgetId>,
     pressed: Option<WidgetId>,
     states: HashMap<WidgetId, State>,
+    /// The text fields' text and caret.
+    fields: HashMap<WidgetId, FieldState>,
+    /// The focused text field's caret in the shown layout, in UI units.
+    caret: Option<Rect>,
     duplicates: Vec<WidgetId>,
     layouter: Layouter,
     /// The scale and the number of fonts the shown tree was laid out with; a change in
@@ -206,6 +214,8 @@ impl ScreenData {
             focused: None,
             pressed: None,
             states: HashMap::new(),
+            fields: HashMap::new(),
+            caret: None,
             duplicates: Vec::new(),
             layouter: Layouter::new(),
             laid_out_with: (0.0, 0),
@@ -464,6 +474,8 @@ pub struct Response {
     /// each left and +1 for each right; a click on a cycle is +1, and a click on a slider
     /// asks for the step under the pointer.
     pub step: i32,
+    /// For a text field: step 1 edited its text, which the declaration wrote back.
+    pub edited: bool,
 }
 
 /// The UI toolkit: the state of every open screen across frames.
@@ -646,6 +658,7 @@ impl Ui {
             s.settle_focus();
             let index = &s.building.index;
             s.states.retain(|id, _| index.contains_key(id));
+            s.fields.retain(|id, _| index.contains_key(id));
             if s.pressed.is_some_and(|id| !index.contains_key(&id)) {
                 s.pressed = None;
             }
@@ -660,6 +673,26 @@ impl Ui {
                 &mut self.atlas,
                 &mut self.draw,
             );
+            s.caret = caret(tree, s.focused, &s.fields, scale, text);
+            if let Some(c) = s.caret {
+                let r = c.scaled(scale);
+                let w = scale.round().max(1.0);
+                let color = s
+                    .focused
+                    .and_then(|id| tree.focusable(id))
+                    .and_then(|i| match tree.nodes.get(i as usize + 1).map(|n| n.kind) {
+                        Some(Kind::Label(l)) => tree.labels.get(l as usize),
+                        _ => None,
+                    })
+                    .map_or([255; 4], |l| l.style.color);
+                let min = r.min.round();
+                solid(
+                    &mut self.draw,
+                    min,
+                    Vec2::new(min.x + w, r.max.y.round()),
+                    color,
+                );
+            }
             std::mem::swap(&mut s.shown, &mut s.building);
             s.building.clear();
             s.duplicates.clear();
@@ -794,6 +827,36 @@ impl Ui {
             }
             None => false,
         }
+    }
+
+    /// An edit in step 1 for the screen's focused text field; returns whether a focused,
+    /// enabled text field took it. Copy and cut put the field's text on `clipboard`, and
+    /// paste inserts its text.
+    pub fn edit(&mut self, screen: &str, edit: Edit, clipboard: &mut dyn Clipboard) -> bool {
+        let Some(s) = self.screen_mut(screen) else {
+            return false;
+        };
+        let Some(id) = s.focused else {
+            return false;
+        };
+        let field = s
+            .shown
+            .focusable(id)
+            .map(|i| s.shown.node(i))
+            .is_some_and(|n| n.kind == Kind::TextField && !n.decl.disabled);
+        match s.fields.get_mut(&id) {
+            Some(f) if field => {
+                f.apply(edit, clipboard);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The caret of the screen's focused text field in the shown layout, in UI units; `None`
+    /// when no text field has focus. An input method editor places its window by it.
+    pub fn caret_rect(&self, screen: &str) -> Option<Rect> {
+        self.screen(screen).and_then(|s| s.caret)
     }
 
     /// The screen's focused widget.
@@ -1089,6 +1152,7 @@ impl Screen<'_> {
             focused: false,
             activated: false,
             step: 0,
+            edited: false,
         };
         if node.duplicate {
             return response;
@@ -1131,12 +1195,63 @@ impl Screen<'_> {
         self.respond(i)
     }
 
+    /// A one-line text field showing `text`. While it has focus, step 1's edits change its
+    /// own copy of the text ([`Ui::edit`]), which this declaration writes back to `text`
+    /// ([`Response::edited`]); a `text` the screen changed replaces the field's, its caret at
+    /// the end.
+    pub fn text_field(&mut self, decl: Decl, text: &mut String) -> Response {
+        let key = decl.key.unwrap_or(Key::Index(self.next_index));
+        let id = self.parent_id().child(key);
+        let edited = match self.data.fields.entry(id) {
+            Entry::Occupied(mut e) => e.get_mut().sync(text),
+            Entry::Vacant(v) => {
+                v.insert(FieldState::new(text));
+                false
+            }
+        };
+        let i = self.push_text(Kind::TextField, decl, text);
+        let mut response = self.respond(i);
+        response.edited = edited && !self.data.building.node(i).duplicate;
+        response
+    }
+
     /// A cycle showing its value's text. Left and right while it is focused ask the screen to
     /// step through its values, and activating it asks for the next ([`Response::step`]).
     pub fn cycle(&mut self, decl: Decl, text: &str) -> Response {
         let i = self.push_text(Kind::Cycle, decl, text);
         self.respond(i)
     }
+}
+
+/// The caret of the focused text field of a laid-out tree, in UI units: before the character
+/// at the caret, as tall as a line of the field's text style.
+fn caret(
+    tree: &Tree,
+    focused: Option<WidgetId>,
+    fields: &HashMap<WidgetId, FieldState>,
+    scale: f32,
+    text: &mut TextSystem,
+) -> Option<Rect> {
+    let id = focused?;
+    let i = tree.focusable(id)?;
+    if tree.node(i).kind != Kind::TextField || tree.node(i).decl.disabled {
+        return None;
+    }
+    let l = i + 1;
+    let Kind::Label(label) = tree.nodes.get(l as usize)?.kind else {
+        return None;
+    };
+    let label = &tree.labels[label as usize];
+    let at = fields.get(&id).map_or(label.text.len(), |f| f.caret);
+    let before = label.text.get(..at).unwrap_or(&label.text);
+    let x = if before.is_empty() {
+        0.0
+    } else {
+        text.shape(before, &label.style, None, scale).size.x / scale
+    };
+    let min = tree.rect(l).min + Vec2::new(x, 0.0);
+    let height = label.style.size * label.style.line_height;
+    Some(Rect::new(min, Vec2::new(0.0, height)))
 }
 
 /// A rectangle shrunk by `by` on every side, never below zero size.

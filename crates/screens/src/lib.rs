@@ -6,13 +6,14 @@
 //! (ENG-UI, Settings mechanism), the menu action set and back (ENG-UI, Navigation), the
 //! player's rebinding (ENG-UI, Rebinding), the dialogue action set, the subtitle settings,
 //! the save list and save check the save and load screens read, and the engine's default
-//! screens (ENG-UI, Default screens).
+//! screens (ENG-UI, Default screens), with the Hold state's fade drawn beneath them.
 //! It is a layer 4 front end (ENG-ARCH, Crate layering); the facade owns the stack and the
 //! settings and carries out what they report.
 
 #[cfg(test)]
 mod budget_scene;
 mod dialogue_screen;
+mod hold_screen;
 mod inventory_screen;
 mod menu;
 mod menu_screens;
@@ -33,6 +34,7 @@ pub use dialogue_screen::{
     LOG_TEXT, PLAYER_TEXT, dialogue_log_name, dialogue_log_text, dialogue_option,
     follow_conversation, option_text, register_dialogue_screen, speaker_key,
 };
+pub use hold_screen::{HOLD_INDICATOR_DELAY, HOLD_INDICATOR_SIZE, HoldFade};
 pub use inventory_screen::{
     ALL_TAB, EQUIPPED_TEXT, INVENTORY_SCREEN, InventoryColumn, InventorySetup, InventoryTab,
     InventoryWidget, ItemText, Transfer, follow_transfer, inventory_cell, inventory_count,

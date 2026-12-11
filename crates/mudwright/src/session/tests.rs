@@ -140,6 +140,8 @@ struct Harness {
     hidden: bool,
     /// What each frame drew, decided at render-extract.
     views: Vec<FrameView>,
+    /// The last frame's UI drawing: the screens, over the Hold fade where it is drawn.
+    drawn: mudwright_ui::DrawList,
     /// ENG-GOAL's unloaded-area check over every frame.
     check: UnloadedAreaCheck,
 }
@@ -427,6 +429,7 @@ impl Harness {
             frame_time: TICK,
             hidden: false,
             views: Vec::new(),
+            drawn: mudwright_ui::DrawList::default(),
             check: UnloadedAreaCheck::default(),
         };
         h.frame();
@@ -484,6 +487,7 @@ impl Harness {
         let view = s.begin_extract(&mut self.runner.states, self.hidden);
         self.check.submitted(&s, &self.runner.states, view);
         self.views.push(view);
+        self.drawn = self.runner.draw_list(view);
         report
     }
 
@@ -2936,6 +2940,21 @@ mod extract {
         }
     }
 
+    /// Asserts that `drawn` is the Hold fade, an opaque black quad over the harness's
+    /// 1280 × 720 window, with the indicator or not, beneath `screens`.
+    fn assert_fade_beneath(drawn: &mudwright_ui::DrawList, screens: &mudwright_ui::DrawList) {
+        use mudwright_core::math::Vec2;
+        let fade = drawn.quads.first().expect("the fade is drawn");
+        let window = mudwright_ui::Rect::new(Vec2::ZERO, Vec2::new(1280.0, 720.0));
+        assert_eq!((fade.rect, fade.color), (window, [0, 0, 0, 255]));
+        let below = drawn.quads.len() - screens.quads.len();
+        assert!(
+            (1..=2).contains(&below),
+            "{below} quads beneath the screens"
+        );
+        assert_eq!(drawn.quads[below..], screens.quads[..]);
+    }
+
     // req: ENG-LOOP-053
     #[test]
     fn a_teleport_while_paused_draws_no_world_and_resuming_enters_hold() {
@@ -2947,22 +2966,33 @@ mod extract {
             .borrow_mut()
             .assets
             .set_read_delay(Duration::from_millis(100));
-        h.runner.request(Request::to(StateId::PAUSED, "test").0);
+        // The pause screen opens and pauses.
+        use mudwright_screens::{MenuSetup, PAUSE_MENU_SCREEN, register_menu_screens};
+        register_menu_screens(&mut h.runner.screens, &[], MenuSetup::default());
+        h.runner.screens.open(PAUSE_MENU_SCREEN);
+        h.frame();
         h.frame();
         assert_eq!(h.state(), StateId::PAUSED);
         assert_eq!(h.view(), FrameView::World);
-        // A UI command teleports the player 2 km into an unloaded area: the screens are
+        let pause_screen = h.runner.ui.draw_list().clone();
+        assert!(!pause_screen.quads.is_empty());
+        assert_eq!(h.drawn, pause_screen, "no fade beneath the pause screen");
+        // A UI command teleports the player 2 km into an unloaded area: the pause screen is
         // drawn over the Hold fade, and the state stays Paused.
         h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
         for _ in 0..3 {
             h.frame();
             assert_eq!(h.state(), StateId::PAUSED);
             assert_eq!(h.view(), FrameView::Screens { fade: true });
+            assert!(h.runner.screens.is_open(PAUSE_MENU_SCREEN));
+            assert_fade_beneath(&h.drawn, h.runner.ui.draw_list());
         }
-        h.runner.request(Request::resume("test").0);
+        h.runner.screens.close(PAUSE_MENU_SCREEN);
         h.frame();
-        assert_eq!(h.state(), StateId::HOLD);
+        h.frame();
+        assert_eq!(h.state(), StateId::HOLD, "resuming enters Hold");
         assert_eq!(h.view(), FrameView::Screens { fade: true });
+        assert_fade_beneath(&h.drawn, h.runner.ui.draw_list());
         h.until(StateId::PLAY, 1000);
         h.frame();
         assert_eq!(h.view(), FrameView::World);
@@ -2997,6 +3027,8 @@ mod extract {
             );
             assert_eq!(h.state(), StateId::HOLD, "teleport {n}");
             assert_eq!(h.view(), FrameView::Screens { fade: true }, "teleport {n}");
+            // The frame draws the fade, with nothing of the world.
+            assert_fade_beneath(&h.drawn, h.runner.ui.draw_list());
             h.until(StateId::PLAY, 2000);
             h.frame();
             assert_eq!(h.view(), FrameView::World, "teleport {n}");

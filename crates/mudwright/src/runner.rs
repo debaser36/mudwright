@@ -7,11 +7,12 @@
 use std::time::Duration;
 
 use mudwright_platform::{ActionRegistry, EnabledSets, InputMapper, InputSnapshot};
-use mudwright_screens::{Changes, Pause, ScreenInput, Screens, StateClass, Views};
-use mudwright_ui::{Ui, Viewport};
+use mudwright_screens::{Changes, HoldFade, Pause, ScreenInput, Screens, StateClass, Views};
+use mudwright_ui::{DrawList, Ui, Viewport};
 
 use crate::states::{Applied, Request, StateId, States};
 use crate::timing::{Accumulator, TickSettings};
+use crate::view::FrameView;
 
 /// Whether this is a development build, which has freeze and step (ENG-LOOP-008). It
 /// follows the core crate's choice of `debug_assertions`.
@@ -86,6 +87,12 @@ pub struct Runner {
     pub ui: Ui,
     capture_change: Option<bool>,
     text_input_change: Option<bool>,
+    /// The real time of the frame being run.
+    frame_time: Duration,
+    /// The window the last step 4 laid out in.
+    viewport: Viewport,
+    /// The Hold state's fade, drawn beneath the screens.
+    hold: HoldFade,
 }
 
 impl Runner {
@@ -105,6 +112,9 @@ impl Runner {
             ui: Ui::new(),
             capture_change: None,
             text_input_change: None,
+            frame_time: Duration::ZERO,
+            viewport: Viewport::new(1, 1),
+            hold: HoldFade::default(),
         };
         runner.update_sets();
         runner
@@ -189,6 +199,7 @@ impl Runner {
     /// and the ticks.
     pub fn frame(&mut self, frame_time: Duration, steps: &mut dyn FrameSteps) -> FrameReport {
         let mut report = FrameReport::default();
+        self.frame_time = frame_time;
         // Transitions run on real frame time, in every state (ENG-UI, Toolkit model).
         self.ui.set_frame_time(frame_time.as_secs_f32());
         // Step 0: Hold ending, the batch made outside a tick, then freeze, unfreeze, and
@@ -291,6 +302,7 @@ impl Runner {
     /// focus). The settings and binding changes they asked for wait in
     /// [`Screens::take_setting_requests`] and [`Screens::take_binding_requests`].
     pub fn ui_update<'v>(&mut self, viewport: Viewport, views: impl Into<Views<'v>>) {
+        self.viewport = viewport;
         self.ui.begin_frame(viewport);
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
@@ -307,6 +319,18 @@ impl Runner {
             self.mapper.set_text_input(field);
             self.text_input_change = Some(field);
         }
+    }
+
+    /// Render-extract's UI drawing for a frame of `view`, after step 4: the active screens,
+    /// beneath them the Hold state's fade where the view draws it (ENG-LOOP, Hold), and
+    /// nothing for a hidden window.
+    pub fn draw_list(&mut self, view: FrameView) -> DrawList {
+        if view == FrameView::Hidden {
+            return DrawList::default();
+        }
+        let fade = view == (FrameView::Screens { fade: true });
+        self.hold
+            .draw(fade, self.frame_time, self.viewport, self.ui.draw_list())
     }
 
     /// Carries out a change of the screen stack: its state request for the next step 0, its

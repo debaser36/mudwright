@@ -13,7 +13,7 @@ use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
     ActionRegistry, ActionSetId, AudioOut, Bindings, Dirs, Environment, FramePacer, GameDir,
     InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError, PlatformEvent,
-    WindowConfig, show_error_box, sleep_until,
+    WindowConfig, scancode_from_name, show_error_box, sleep_until,
 };
 
 use mudwright_screens::{
@@ -201,6 +201,13 @@ pub struct TestHooks {
     pub content_root: Option<String>,
     /// The seed of the tagging command's tag source, so it draws known tags (ENG-DLG-008).
     pub tag_seed: Option<u64>,
+    /// The log file can't be opened at start (ENG-CORE-046).
+    pub unwritable_log: bool,
+    /// The log file becomes unwritable at this frame (ENG-CORE-046).
+    pub unwritable_log_at_frame: Option<u64>,
+    /// Keys, by SDL's scancode name, pressed through SDL's event queue at a frame and
+    /// released at the next.
+    pub keys_at_frames: Vec<(u64, String)>,
     /// The hook options given without [`TEST_HOOKS`], ignored.
     pub ignored: Vec<String>,
 }
@@ -229,6 +236,15 @@ impl TestHooks {
                 "--test-panic-at-frame" => hooks.panic_at_frame = number(),
                 "--test-close-at-frame" => hooks.close_at_frames.extend(number()),
                 "--test-tag-seed" => hooks.tag_seed = number(),
+                "--test-unwritable-log" => hooks.unwritable_log = true,
+                "--test-unwritable-log-at-frame" => hooks.unwritable_log_at_frame = number(),
+                "--test-key-at-frame" => {
+                    let frame = number();
+                    let key = args.next().and_then(|v| v.into_string().ok());
+                    if let (Some(frame), Some(key)) = (frame, key) {
+                        hooks.keys_at_frames.push((frame, key));
+                    }
+                }
                 "--test-require-package" => {
                     if let Some(name) = args.next().and_then(|v| v.into_string().ok()) {
                         hooks.require_packages.push(name);
@@ -254,6 +270,19 @@ impl TestHooks {
         }
         (hooks, rest)
     }
+}
+
+/// The directory the log sink writes to: the user data directory, or with the
+/// unwritable-log hook a path below a file, which no directory can be created at.
+fn log_dir(user_data: &std::path::Path, hooks: &TestHooks) -> std::path::PathBuf {
+    if !hooks.unwritable_log {
+        return user_data.to_owned();
+    }
+    let blocked = user_data.join("log-blocked-by-a-test-hook");
+    if let Err(e) = std::fs::write(&blocked, b"") {
+        eprintln!("test hook: can't block the log directory: {e}");
+    }
+    blocked.join("log")
 }
 
 /// Runs the game with the process's arguments and returns its exit code.
@@ -423,7 +452,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         Ok(lock) => lock,
         Err(e) => return fatal_early(&game.title, &e),
     };
-    let sink = LogSink::start(LogConfig::new(&dirs.user_data, false));
+    let sink = LogSink::start(LogConfig::new(log_dir(&dirs.user_data, &hooks), false));
     logging::install(sink.clone());
     crash::install_panic_hook(sink.clone(), &dirs.user_data);
     for option in &hooks.ignored {
@@ -563,6 +592,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         baseline = Some(start);
         if let Some(c) = &mut content {
             c.poll(start, &mut pool);
+        }
+        // The key hook's events, queued before step 1 reads the OS events.
+        for (at, name) in &hooks.keys_at_frames {
+            if *at == frame || *at + 1 == frame {
+                match scancode_from_name(name) {
+                    Some(key) => platform.push_key(key, *at == frame),
+                    None if *at == frame => log::warn!("test hook: no key is named `{name}`"),
+                    None => {}
+                }
+            }
         }
         let mut steps = AppSteps {
             platform: &mut platform,
@@ -756,6 +795,11 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             log::info!("test hook: quitting at frame {frame}");
             runner.request(Request::to(StateId::EXIT, "test hook").0);
         }
+        if hooks.unwritable_log_at_frame == Some(frame) {
+            sink.flush();
+            sink.break_file();
+            log::info!("test hook: the log file is unwritable from frame {frame}");
+        }
         if hooks.panic_at_frame == Some(frame) {
             panic!("test hook: a debug command panics on purpose at frame {frame}");
         }
@@ -866,5 +910,28 @@ mod tests {
         let (hooks, _) = TestHooks::parse(args(&[TEST_HOOKS, "--test-quit-at-frame", "5"]));
         assert!(hooks.active && hooks.ignored.is_empty());
         assert_eq!(hooks.quit_at_frame, Some(5));
+    }
+
+    #[test]
+    fn the_key_and_log_hooks_take_their_values() {
+        let (hooks, rest) = TestHooks::parse(args(&[
+            TEST_HOOKS,
+            "--test-key-at-frame",
+            "30",
+            "Return",
+            "--test-key-at-frame",
+            "40",
+            "Down",
+            "--test-unwritable-log-at-frame",
+            "7",
+            "--test-unwritable-log",
+        ]));
+        assert!(rest.is_empty());
+        assert_eq!(
+            hooks.keys_at_frames,
+            [(30, "Return".to_owned()), (40, "Down".to_owned())]
+        );
+        assert_eq!(hooks.unwritable_log_at_frame, Some(7));
+        assert!(hooks.unwritable_log);
     }
 }

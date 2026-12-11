@@ -509,6 +509,39 @@ impl Platform {
         layout
     }
 
+    /// Queues a key event for the window, as the OS would send it, for the next [`poll`]:
+    /// a test hook that drives a running game through SDL's event queue.
+    ///
+    /// [`poll`]: Self::poll
+    pub fn push_key(&self, scancode: Scancode, down: bool) {
+        let code = sdl::SDL_Scancode(i32::from(scancode.0));
+        let mut event = sdl::SDL_Event::default();
+        // SAFETY: the window is valid, and SDL_GetKeyFromScancode reads only the keymap of
+        // the initialized video subsystem.
+        let (window, key) = unsafe {
+            (
+                sdl::SDL_GetWindowID(self.window),
+                sdl::SDL_GetKeyFromScancode(code, sdl::SDL_KMOD_NONE, false),
+            )
+        };
+        event.key = sdl::SDL_KeyboardEvent {
+            r#type: if down {
+                sdl::SDL_EVENT_KEY_DOWN
+            } else {
+                sdl::SDL_EVENT_KEY_UP
+            },
+            windowID: window,
+            scancode: code,
+            key,
+            down,
+            ..Default::default()
+        };
+        // SAFETY: `event` is a fully initialized SDL_Event; SDL copies it.
+        if !unsafe { sdl::SDL_PushEvent(&mut event) } {
+            log::warn!("a queued key event was dropped: {}", sdl_error());
+        }
+    }
+
     /// The pixel density: physical pixels per window coordinate.
     fn density(&self) -> f32 {
         // SAFETY: the window is valid.

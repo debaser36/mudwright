@@ -71,3 +71,27 @@ keyboard_mouse = [{ key = "Space", match = "position" }]
 
 [bindings.actions.log]
 keyboard_mouse = [{ key = "L", match = "position" }]
+
+# The engine's menu set (ENG-UI, Menu actions). Escape and Start stay on back (ENG-UI-033).
+[[bindings]]
+id = "menu"
+
+[bindings.actions.navigate]
+keyboard_mouse = [{ keys = { up = "Up", down = "Down", left = "Left", right = "Right" }, match = "position" }]
+gamepad = [{ stick = "left" }]
+
+[bindings.actions.confirm]
+keyboard_mouse = [{ key = "Return", match = "position" }]
+gamepad = [{ button = "south" }]
+
+[bindings.actions.back]
+keyboard_mouse = [{ key = "Escape", match = "position" }]
+gamepad = [{ button = "start" }]
+
+[bindings.actions.previous_page]
+keyboard_mouse = [{ key = "PageUp", match = "position" }]
+gamepad = [{ button = "left_shoulder" }]
+
+[bindings.actions.next_page]
+keyboard_mouse = [{ key = "PageDown", match = "position" }]
+gamepad = [{ button = "right_shoulder" }]

@@ -377,3 +377,147 @@ fn editing_the_bindings_file_while_running_reloads_the_bindings_within_2_s() {
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     assert!(!log.contains("ERROR"), "{log}");
 }
+
+/// The text of the one crash report in `dir`.
+fn crash_report(dir: &Path) -> String {
+    let reports: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains("panic"))
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    std::fs::read_to_string(&reports[0]).unwrap()
+}
+
+/// Standard error up to the crash report, which repeats the ring buffer's lines.
+fn log_lines(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    text.split("Panic: ").next().unwrap_or_default().to_owned()
+}
+
+// req: ENG-CORE-046
+#[test]
+fn an_unwritable_log_file_leaves_standard_error_and_the_crash_report() {
+    const WARNING: &str = "can't write the log file";
+    const MAIN_MENU: &str = "application state: boot -> main_menu";
+    // At start: the file is never written.
+    let dir = Dir::new("log-at-start");
+    let out = run(&mut game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-unwritable-log",
+            "--test-panic-at-frame",
+            "20",
+        ],
+    ));
+    assert!(!out.status.success());
+    let stderr = log_lines(&out.stderr);
+    assert_eq!(stderr.matches(WARNING).count(), 1, "{stderr}");
+    assert!(stderr.contains(MAIN_MENU), "{stderr}");
+    let report = crash_report(&dir.0);
+    assert!(
+        report.contains(WARNING) && report.contains(MAIN_MENU),
+        "{report}"
+    );
+    assert!(log_of(&dir.0).is_empty());
+
+    // After start: lines logged before reach the file, and later ones only standard error
+    // and the crash report.
+    let dir = Dir::new("log-after-start");
+    let out = run(&mut game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-unwritable-log-at-frame",
+            "10",
+            "--test-panic-at-frame",
+            "20",
+        ],
+    ));
+    assert!(!out.status.success());
+    let stderr = log_lines(&out.stderr);
+    const LATER: &str = "the log file is unwritable from frame 10";
+    assert_eq!(stderr.matches(WARNING).count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(MAIN_MENU) && stderr.contains(LATER),
+        "{stderr}"
+    );
+    let report = crash_report(&dir.0);
+    assert!(report.contains(LATER), "{report}");
+    let log = log_of(&dir.0);
+    assert!(log.contains(MAIN_MENU) && !log.contains(LATER), "{log}");
+}
+
+/// Runs the test game on a display server of `tools/devices.sh`, with `env` changed, presses
+/// Down at frame 30 and Return at frame 40, and quits at frame 60. Returns the log.
+fn on_display(name: &str, env: &[(&str, Option<&str>)]) -> String {
+    let dir = Dir::new(name);
+    let mut cmd = game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-key-at-frame",
+            "30",
+            "Down",
+            "--test-key-at-frame",
+            "40",
+            "Return",
+            "--test-quit-at-frame",
+            "60",
+        ],
+    );
+    cmd.env_remove("SDL_VIDEO_DRIVER");
+    for (key, value) in env {
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+    let out = run(&mut cmd);
+    let log = log_of(&dir.0);
+    assert!(out.status.success(), "{log}");
+    assert!(
+        log.contains("application state: boot -> main_menu"),
+        "{log}"
+    );
+    // Focus starts on Continue, disabled without a save; Down moves it to New game, which
+    // Return activates.
+    assert!(
+        log.contains("no world session runs to start a new game"),
+        "{log}"
+    );
+    log
+}
+
+// req: ENG-PLAT-001
+#[test]
+#[ignore = "device: Wayland display"]
+fn the_test_game_runs_on_wayland_without_display() {
+    let log = on_display("wayland", &[("DISPLAY", None)]);
+    assert!(log.contains("display server: wayland"), "{log}");
+}
+
+// req: ENG-PLAT-001
+#[test]
+#[ignore = "device: X11 display"]
+fn the_test_game_runs_on_x11() {
+    let log = on_display("x11", &[("WAYLAND_DISPLAY", None)]);
+    assert!(log.contains("display server: x11"), "{log}");
+}
+
+// req: ENG-PLAT-059
+#[test]
+#[ignore = "device: X11 display"]
+fn the_test_game_falls_back_to_x11_when_wayland_fails() {
+    let log = on_display(
+        "fallback",
+        &[("WAYLAND_DISPLAY", Some("mudwright-no-such-socket"))],
+    );
+    assert!(log.contains("display server: x11"), "{log}");
+    assert!(
+        log.contains("Wayland connection to `mudwright-no-such-socket` failed"),
+        "{log}"
+    );
+}

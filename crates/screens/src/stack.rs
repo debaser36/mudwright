@@ -10,6 +10,7 @@ use mudwright_platform::{
 use mudwright_ui::{Screen, Ui};
 use mudwright_world::{UiCommand, take_refusal};
 
+use crate::menu_screens::MenuRequest;
 use crate::rebinding::{BindingRequest, Pressed, Rebinding};
 use crate::save_screen::{SaveRequest, SaveView};
 use crate::settings::{SettingRequest, SettingsView};
@@ -186,6 +187,7 @@ pub struct ScreenCx<'a> {
     setting_requests: &'a mut Vec<SettingRequest>,
     binding_requests: &'a mut Vec<BindingRequest>,
     save_requests: &'a mut Vec<SaveRequest>,
+    menu_requests: &'a mut Vec<MenuRequest>,
     handles_back: &'a mut bool,
     listens: &'a mut bool,
     opened: bool,
@@ -236,6 +238,12 @@ impl<'a> ScreenCx<'a> {
     /// the end of step 4, so the next frame's declarations see the result.
     pub fn request_save(&mut self, request: SaveRequest) {
         self.save_requests.push(request);
+    }
+
+    /// Asks for a new game, the main menu, or Exit, which the facade carries out at the end
+    /// of step 4 (ENG-UI, Main menu and pause menu).
+    pub fn request_menu(&mut self, request: MenuRequest) {
+        self.menu_requests.push(request);
     }
 
     /// Whether this is the screen's first declaration since it opened.
@@ -383,6 +391,7 @@ pub struct Screens {
     setting_requests: Vec<SettingRequest>,
     binding_requests: Vec<BindingRequest>,
     save_requests: Vec<SaveRequest>,
+    menu_requests: Vec<MenuRequest>,
     /// The connected joysticks' GUIDs, for the inputs a listening screen receives.
     joysticks: Vec<(DeviceId, JoystickGuid)>,
     /// While a modal screen is open: whether capture was on when the first of them opened.
@@ -507,7 +516,8 @@ impl Screens {
     /// close requests wait for [`Self::end_update`], their UI commands for
     /// [`Self::take_commands`], their setting requests for [`Self::take_setting_requests`],
     /// their binding requests for [`Self::take_binding_requests`], and their save requests
-    /// for [`Self::take_save_requests`].
+    /// for [`Self::take_save_requests`], and their menu requests for
+    /// [`Self::take_menu_requests`].
     pub fn declare<'v>(&mut self, ui: &mut Ui, views: impl Into<Views<'v>>) {
         let views = views.into();
         for &open in &self.stack {
@@ -530,6 +540,7 @@ impl Screens {
                 setting_requests: &mut self.setting_requests,
                 binding_requests: &mut self.binding_requests,
                 save_requests: &mut self.save_requests,
+                menu_requests: &mut self.menu_requests,
                 handles_back,
                 listens,
                 opened: std::mem::take(opened),
@@ -561,6 +572,12 @@ impl Screens {
     /// in the order asked, for the facade to carry out (ENG-UI, Save and load).
     pub fn take_save_requests(&mut self) -> Vec<SaveRequest> {
         std::mem::take(&mut self.save_requests)
+    }
+
+    /// The end of step 4: the new game, main menu, and Exit requests that the menus made, in
+    /// the order made, for the facade to carry out.
+    pub fn take_menu_requests(&mut self) -> Vec<MenuRequest> {
+        std::mem::take(&mut self.menu_requests)
     }
 
     /// The end of step 4: applies the open and close requests in the order made. The opened

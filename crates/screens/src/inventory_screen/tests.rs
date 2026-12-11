@@ -499,3 +499,40 @@ fn an_unavailable_use_is_disabled_an_available_one_runs_and_no_use_block_offers_
     assert_eq!(queued(&h), 2);
     assert!(!h.shown(InventoryWidget::Reason.id()));
 }
+
+// req: ENG-UI-004
+#[test]
+fn an_item_added_in_a_tick_shows_in_the_list_in_the_same_frame() {
+    let mut h = Harness::new(InventorySetup::default());
+    // Open in Play without pausing.
+    register_inventory_screen(
+        &mut h.screens,
+        ScreenDecl::modal(),
+        InventorySetup::default(),
+    );
+    let sword = h.give(PLAYER, "sword", 1);
+    h.screens.open(INVENTORY_SCREEN);
+    let play_frame = |h: &mut Harness, tick: &dyn Fn(&mut Harness)| {
+        // Step 3: the frame's tick; step 4: the screens declare over the world it left.
+        tick(h);
+        h.ui.begin_frame(Viewport::new(1920, 1080));
+        let views = Views::new(&h.settings).with_world(&h.world);
+        h.screens.declare(&mut h.ui, views);
+        h.ui.end_frame();
+        let changes = h.screens.end_update(StateClass::Play, false);
+        assert_eq!(changes.pause, None, "the inventory doesn't pause");
+    };
+    play_frame(&mut h, &|_| {});
+    play_frame(&mut h, &|_| {});
+    assert_eq!(h.listed(&[sword]), [sword]);
+    play_frame(&mut h, &|h| h.effect("give_item(bow)"));
+    let carried = h.carried();
+    assert_eq!(carried.len(), 2);
+    let bow = carried[1];
+    assert_eq!(
+        h.listed(&carried),
+        [bow, sword],
+        "the bow in the same frame"
+    );
+    assert_eq!(h.text(inventory_row(bow)), Some("item.bow.name"));
+}

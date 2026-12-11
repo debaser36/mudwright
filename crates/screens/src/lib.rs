@@ -13,6 +13,7 @@
 mod dialogue_screen;
 mod inventory_screen;
 mod menu;
+mod menu_screens;
 mod notification_screen;
 mod rebinding;
 mod rebinding_screen;
@@ -36,6 +37,10 @@ pub use inventory_screen::{
     inventory_row, inventory_tab, item_description_key, item_name_key, register_inventory_screen,
 };
 pub use menu::{MENU_SET, MenuActions};
+pub use menu_screens::{
+    MAIN_MENU_SCREEN, MOD_LIST_SCREEN, MenuRequest, MenuSetup, MenuWidget, PAUSE_MENU_SCREEN,
+    QUIT_CONFIRM_SCREEN, SaveAllowed, UNSAVED_TEXT, quit_button, register_menu_screens,
+};
 pub use notification_screen::{
     NOTIFICATION_FADE, NOTIFICATION_SCREEN, NOTIFICATION_TIME, NOTIFICATIONS_SHOWN,
     notification_opacity, notification_text, notification_widget, register_notification_screen,

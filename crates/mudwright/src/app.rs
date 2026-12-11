@@ -17,9 +17,10 @@ use mudwright_platform::{
 };
 
 use mudwright_screens::{
-    DialogueActions, InventorySetup, MenuActions, Rebinding, SETTINGS_FILE, SaveScreenSetup,
-    ScreenDecl, ScreenInput, Screens, Settings, SubtitleSetup, Views, register_dialogue_screen,
-    register_inventory_screen, register_notification_screen, register_rebinding_screens,
+    DialogueActions, InventorySetup, MAIN_MENU_SCREEN, MenuActions, MenuRequest, MenuSetup,
+    Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput, Screens, Settings,
+    SubtitleSetup, Views, register_dialogue_screen, register_inventory_screen,
+    register_menu_screens, register_notification_screen, register_rebinding_screens,
     register_save_screens, register_settings_screens, register_subtitle_screen,
 };
 use mudwright_ui::Viewport;
@@ -88,6 +89,9 @@ impl Game {
         let dialogue_actions = DialogueActions::register(&mut registry);
         let bindings = Bindings::new(&registry);
         let mut screens = Screens::new();
+        // A game registers the menus again with its function that decides whether saving is
+        // allowed.
+        register_menu_screens(&mut screens, &[menu.set], MenuSetup::default());
         register_settings_screens(&mut screens, &[menu.set]);
         register_rebinding_screens(&mut screens, &[menu.set]);
         register_notification_screen(&mut screens);
@@ -104,6 +108,8 @@ impl Game {
         // A game registers the save and load screens again with its lines, such as location.
         let saves = ScreenDecl::modal().sets(vec![menu.set]);
         register_save_screens(&mut screens, saves, SaveScreenSetup::default());
+        let mut states = States::new();
+        states.set_screens(StateId::MAIN_MENU, &[MAIN_MENU_SCREEN]);
         let mut settings = Settings::new();
         if let Err(e) = register_engine_settings(&mut settings) {
             unreachable!("the engine's settings are valid: {e}");
@@ -117,7 +123,7 @@ impl Game {
             dialogue_actions,
             bindings,
             rebindable: Vec::new(),
-            states: States::new(),
+            states,
             screens,
             simulation: Box::new(|_| {}),
             packages: Vec::new(),
@@ -540,6 +546,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         drop(runner.screens.take_commands());
         // Nor are there saves to list, write, or check without one.
         drop(runner.screens.take_save_requests());
+        for request in runner.screens.take_menu_requests() {
+            match request {
+                MenuRequest::Quit => runner.request(Request::to(StateId::EXIT, "quit").0),
+                MenuRequest::MainMenu => {
+                    runner.request(Request::to(StateId::MAIN_MENU, "quit to the main menu").0);
+                }
+                // Nor a world to start.
+                MenuRequest::NewGame => log::warn!("no world session runs to start a new game"),
+            }
+        }
         player.update(&mut runner.screens, frame_time, !report.applied.is_empty());
         if let Some(mode) = player.window_mode_change(platform.mode()) {
             platform.set_mode(mode);

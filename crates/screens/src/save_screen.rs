@@ -74,6 +74,8 @@ pub struct SaveView {
     pub playthrough: Option<Playthrough>,
     /// The save check the load screen started, until it is released or loads.
     pub check: Option<SaveCheck>,
+    /// Whether the loaded world holds progress that no save holds, so quitting asks first.
+    pub unsaved: bool,
 }
 
 /// The save check of one file, as the load screen sees it.

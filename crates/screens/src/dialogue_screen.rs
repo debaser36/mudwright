@@ -220,6 +220,12 @@ impl ScreenCode for DialogueScreen {
             return;
         };
         let shown = shown(world);
+        // A conversation started in a tick shows nothing until the runtime's first step, at
+        // the end of this UI update; declaring the log button alone would give it the focus
+        // that the continue button or the first option takes by default.
+        if shown == Shown::Nothing {
+            return;
+        }
         let options = options(&shown);
         // With conversation subtitles off, a line with a clip shows no text (ENG-UI, Subtitles).
         let names = toggle(cx.settings(), SPEAKER_NAMES, true);

@@ -28,9 +28,13 @@ fn content_root() -> std::path::PathBuf {
     std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/content"))
 }
 
-/// The test game's registration: on-foot actions with keyboard and gamepad bindings, the
-/// engine's close confirmation as its close handler, and a simulation that logs the actions
-/// it sees.
+/// The set Play enables after the on-foot set, whose lantern shares F with the on-foot
+/// attack (ENG-PLAT-020).
+pub const TOOLS: &str = "tools";
+
+/// The test game's registration: on-foot and tool actions with keyboard and gamepad
+/// bindings, the engine's close confirmation as its close handler, and a simulation that logs
+/// the actions it sees.
 pub fn game() -> Game {
     let mut game = Game::new("mudwright-testgame", "Mudwright Test Game");
     let on_foot = game.registry.add_set("on_foot");
@@ -43,6 +47,14 @@ pub fn game() -> Game {
         .add_action(on_foot, "crouch", ValueType::Button, false);
     game.registry
         .add_action(on_foot, "run", ValueType::Button, false);
+    // E also picks the first reply in the dialogue set (ENG-PLAT-020).
+    game.registry
+        .add_action(on_foot, "interact", ValueType::Button, false);
+    game.registry
+        .add_action(on_foot, "attack", ValueType::Button, false);
+    let tools = game.registry.add_set(TOOLS);
+    game.registry
+        .add_action(tools, "lantern", ValueType::Button, false);
     // The default bindings are data content (ENG-PLAT-017).
     game.content_sources = Some(content_root());
     game.content_kinds.register(ContentKind {
@@ -65,7 +77,8 @@ pub fn game() -> Game {
     }
     // A close request asks the player to confirm (ENG-PLAT-033).
     game.close_handler = Some(mudwright::confirm_close());
-    game.states.set_action_sets(StateId::PLAY, vec![on_foot]);
+    game.states
+        .set_action_sets(StateId::PLAY, vec![on_foot, tools]);
     // The player rebinds the on-foot actions on the rebinding screen (ENG-PLAT-019).
     game.rebindable = vec![on_foot];
     game.states.on_exit(

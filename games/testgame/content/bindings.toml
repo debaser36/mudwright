@@ -18,3 +18,56 @@ gamepad = [{ button = "right_stick" }]
 [bindings.actions.run]
 keyboard_mouse = [{ key = "Left Shift", match = "position" }]
 gamepad = [{ button = "left_stick" }]
+
+[bindings.actions.interact]
+keyboard_mouse = [{ key = "E", match = "position" }]
+gamepad = [{ button = "west" }]
+
+[bindings.actions.attack]
+keyboard_mouse = [{ key = "F", match = "position" }]
+gamepad = [{ button = "right_shoulder" }]
+
+# Play enables this set after the on-foot set, so F attacks (ENG-PLAT-020).
+[[bindings]]
+id = "tools"
+
+[bindings.actions.lantern]
+keyboard_mouse = [{ key = "F", match = "position" }]
+gamepad = [{ button = "north" }]
+
+# The engine's dialogue set: E, which interacts on foot, picks the first reply too.
+[[bindings]]
+id = "dialogue"
+
+[bindings.actions.choice_1]
+keyboard_mouse = [{ key = "E", match = "position" }, { key = "1", match = "position" }]
+
+[bindings.actions.choice_2]
+keyboard_mouse = [{ key = "2", match = "position" }]
+
+[bindings.actions.choice_3]
+keyboard_mouse = [{ key = "3", match = "position" }]
+
+[bindings.actions.choice_4]
+keyboard_mouse = [{ key = "4", match = "position" }]
+
+[bindings.actions.choice_5]
+keyboard_mouse = [{ key = "5", match = "position" }]
+
+[bindings.actions.choice_6]
+keyboard_mouse = [{ key = "6", match = "position" }]
+
+[bindings.actions.choice_7]
+keyboard_mouse = [{ key = "7", match = "position" }]
+
+[bindings.actions.choice_8]
+keyboard_mouse = [{ key = "8", match = "position" }]
+
+[bindings.actions.choice_9]
+keyboard_mouse = [{ key = "9", match = "position" }]
+
+[bindings.actions.skip]
+keyboard_mouse = [{ key = "Space", match = "position" }]
+
+[bindings.actions.log]
+keyboard_mouse = [{ key = "L", match = "position" }]

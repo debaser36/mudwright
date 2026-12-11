@@ -520,6 +520,10 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         game.bindings.clone(),
         game.rebindable.clone(),
     );
+    // The player's overrides from the settings file, on top of the defaults (ENG-PLAT-019,
+    // ENG-PLAT-054); the file keeps only those that still name a registered action.
+    rebinding.set_overrides(player.overrides());
+    player.set_overrides(rebinding.overrides(), rebinding.registry());
     if let Err(errors) = runner.mapper.set_bindings(rebinding.bindings().clone()) {
         panic!("the game's default bindings are invalid: {errors:?}");
     }
@@ -585,16 +589,21 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                 MenuRequest::NewGame => log::warn!("no world session runs to start a new game"),
             }
         }
-        player.update(&mut runner.screens, frame_time, !report.applied.is_empty());
-        if let Some(mode) = player.window_mode_change(platform.mode()) {
-            platform.set_mode(mode);
-        }
+        // Rebinding first, so the settings file written when the settings screen closes
+        // holds this frame's overrides (ENG-PLAT-019).
         let mut rebound = false;
         for request in runner.screens.take_binding_requests() {
             rebound |= rebinding.request(request);
         }
-        if rebound && let Err(errors) = runner.mapper.set_bindings(rebinding.bindings().clone()) {
-            log::error!("the rebound bindings are invalid: {errors:?}");
+        if rebound {
+            player.set_overrides(rebinding.overrides(), rebinding.registry());
+            if let Err(errors) = runner.mapper.set_bindings(rebinding.bindings().clone()) {
+                log::error!("the rebound bindings are invalid: {errors:?}");
+            }
+        }
+        player.update(&mut runner.screens, frame_time, !report.applied.is_empty());
+        if let Some(mode) = player.window_mode_change(platform.mode()) {
+            platform.set_mode(mode);
         }
         if let Some(captured) = runner.take_capture_change() {
             platform.set_capture(&mut runner.mapper, captured);

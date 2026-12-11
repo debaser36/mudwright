@@ -10,6 +10,7 @@ pub mod index;
 pub mod lines;
 pub mod logic;
 pub mod mod_cook;
+pub mod overrides;
 pub mod parse;
 pub mod reload;
 mod robust;
@@ -36,6 +37,7 @@ pub use logic::{
     Type, compile_condition, compile_effect, eval, report_non_finite,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
+pub use overrides::{overrides_from_toml, overrides_to_toml};
 pub use parse::{
     ContentError, Entry, KEYWORDS, ParsedFile, SOURCE_EXTENSIONS, SubEntry, check_parsed,
     is_valid_id, parse_file, parse_source,

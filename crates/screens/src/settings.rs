@@ -627,6 +627,18 @@ impl<C: ?Sized> Settings<C> {
         self.index.keys().any(|n| nested(prefix, n))
     }
 
+    /// The binding overrides table as loaded from the settings file or last set, `None`
+    /// without one.
+    pub fn bindings(&self) -> Option<&Table> {
+        self.bindings.as_ref()
+    }
+
+    /// Replaces the binding overrides table the settings file is written with, `None` to
+    /// write none.
+    pub fn set_bindings(&mut self, table: Option<Table>) {
+        self.bindings = table;
+    }
+
     /// The settings file's text: every setting's value, a risky change waiting for
     /// confirmation as its previous value, and the binding overrides table as loaded.
     pub fn to_toml(&self) -> String {

@@ -140,7 +140,7 @@ The UI scale setting ranges from 75 % to 150 % in steps of 5 %, with a default o
 
 **Storage**: settings and binding overrides are stored in one file in the user data directory (ENG-PLAT, File system paths), written when the settings screen closes and at exit, with an atomic replace. On start, a setting missing from the file takes its default. A value that is invalid, or a name no setting is registered under, is dropped with a warning, and the other settings load. A number inside its range but between two steps is valid and moves to the nearest step.
 
-The file is TOML (ADR-0008), named `settings.toml`, with binding overrides in their own table. A setting's name is namespaced by its owner, such as `audio.volume.music`, as world-state variables are.
+The file is TOML (ADR-0008), named `settings.toml`, with binding overrides in their own table. That `bindings` table holds an `override` array, one table per overridden slot in the order they apply, with `set`, `action`, `device` (`keyboard_mouse`, `gamepad`, or `joystick`), `slot` (`primary` or `secondary`), and either `binding`, written with the fields of the `bindings` content kind (ENG-DATA, Default bindings), or `unbound = true`; and a `tuning` array with `set`, `action`, `sensitivity`, `invert_x`, and `invert_y`. Only overrides of registered actions are written back, so one dropped on load stays dropped. A setting's name is namespaced by its owner, such as `audio.volume.music`, as world-state variables are.
 
 ### Themes
 

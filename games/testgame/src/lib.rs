@@ -66,6 +66,8 @@ pub fn game() -> Game {
     // A close request asks the player to confirm (ENG-PLAT-033).
     game.close_handler = Some(mudwright::confirm_close());
     game.states.set_action_sets(StateId::PLAY, vec![on_foot]);
+    // The player rebinds the on-foot actions on the rebinding screen (ENG-PLAT-019).
+    game.rebindable = vec![on_foot];
     game.states.on_exit(
         StateId::EXIT,
         Box::new(|_| log::info!("testgame: exit hook")),

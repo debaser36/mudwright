@@ -85,7 +85,31 @@ pub fn bindings_kind(registry: Arc<ActionRegistry>) -> ContentKind {
     }
 }
 
-const DEVICES: [(&str, DeviceType); 3] = [
+/// Gamepad buttons by SDL's standard layout names.
+pub(crate) const GAMEPAD_BUTTONS: [(&str, GamepadButton); 20] = [
+    ("south", GamepadButton::South),
+    ("east", GamepadButton::East),
+    ("west", GamepadButton::West),
+    ("north", GamepadButton::North),
+    ("back", GamepadButton::Back),
+    ("guide", GamepadButton::Guide),
+    ("start", GamepadButton::Start),
+    ("left_stick", GamepadButton::LeftStick),
+    ("right_stick", GamepadButton::RightStick),
+    ("left_shoulder", GamepadButton::LeftShoulder),
+    ("right_shoulder", GamepadButton::RightShoulder),
+    ("dpad_up", GamepadButton::DpadUp),
+    ("dpad_down", GamepadButton::DpadDown),
+    ("dpad_left", GamepadButton::DpadLeft),
+    ("dpad_right", GamepadButton::DpadRight),
+    ("misc1", GamepadButton::Misc1),
+    ("right_paddle1", GamepadButton::RightPaddle1),
+    ("left_paddle1", GamepadButton::LeftPaddle1),
+    ("right_paddle2", GamepadButton::RightPaddle2),
+    ("left_paddle2", GamepadButton::LeftPaddle2),
+];
+
+pub(crate) const DEVICES: [(&str, DeviceType); 3] = [
     ("keyboard_mouse", DeviceType::KeyboardMouse),
     ("gamepad", DeviceType::Gamepad),
     ("joystick", DeviceType::Joystick),
@@ -120,7 +144,7 @@ fn key_match(name: &str, by: Option<&str>, position: Option<&str>) -> Result<Key
 }
 
 /// One binding of a device type's list.
-fn binding(device: DeviceType, t: &Value) -> Result<Binding, String> {
+pub(crate) fn binding(device: DeviceType, t: &Value) -> Result<Binding, String> {
     let sources: &[&str] = match device {
         DeviceType::KeyboardMouse => &["key", "keys", "mouse_button", "wheel", "mouse_motion"],
         DeviceType::Gamepad => &["button", "trigger", "stick", "axis"],
@@ -179,25 +203,11 @@ fn binding(device: DeviceType, t: &Value) -> Result<Binding, String> {
         (DeviceType::KeyboardMouse, _) => Source::Input(Input::MouseMotion),
         (DeviceType::Gamepad, "button") => {
             let name = str_of(t, "button").unwrap_or("");
-            let b = match name {
-                "south" => GamepadButton::South,
-                "east" => GamepadButton::East,
-                "west" => GamepadButton::West,
-                "north" => GamepadButton::North,
-                "back" => GamepadButton::Back,
-                "guide" => GamepadButton::Guide,
-                "start" => GamepadButton::Start,
-                "left_stick" => GamepadButton::LeftStick,
-                "right_stick" => GamepadButton::RightStick,
-                "left_shoulder" => GamepadButton::LeftShoulder,
-                "right_shoulder" => GamepadButton::RightShoulder,
-                "dpad_up" => GamepadButton::DpadUp,
-                "dpad_down" => GamepadButton::DpadDown,
-                "dpad_left" => GamepadButton::DpadLeft,
-                "dpad_right" => GamepadButton::DpadRight,
-                "misc1" => GamepadButton::Misc1,
-                _ => return Err(format!("unknown gamepad button `{name}`")),
-            };
+            let b = GAMEPAD_BUTTONS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|&(_, b)| b)
+                .ok_or_else(|| format!("unknown gamepad button `{name}`"))?;
             Source::Input(Input::GamepadButton(b))
         }
         (DeviceType::Gamepad, "trigger") => {

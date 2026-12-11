@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mudwright_audio::{Audio, Bus};
-use mudwright_platform::WindowMode;
+use mudwright_content::{overrides_from_toml, overrides_to_toml};
+use mudwright_platform::{ActionRegistry, Overrides, WindowMode};
 use mudwright_screens::{
     SETTINGS_SCREEN, Screens, SettingDef, SettingValue, Settings, SettingsError, SettingsWarning,
     register_subtitle_settings,
@@ -175,6 +176,33 @@ impl PlayerSettings {
             self.store();
         }
         self.screen_open = open;
+    }
+
+    /// The binding overrides the settings file holds; an override that can't be read is
+    /// dropped with a warning (ENG-UI, Storage).
+    pub fn overrides(&self) -> Overrides {
+        let Some(table) = self.settings.bindings() else {
+            return Overrides::new();
+        };
+        let (overrides, warnings) = overrides_from_toml(table);
+        for w in warnings {
+            log::warn!("{w}");
+        }
+        overrides
+    }
+
+    /// Sets the binding overrides the settings file is written with, keeping only those
+    /// that name an action `registry` holds, so a dropped override stays dropped.
+    pub fn set_overrides(&mut self, overrides: &Overrides, registry: &ActionRegistry) {
+        let registered =
+            |set: &str, action: &str| registry.set(set).and_then(|s| registry.action(s, action));
+        let mut kept = overrides.clone();
+        kept.bindings
+            .retain(|o| registered(&o.set, &o.action).is_some());
+        kept.tuning
+            .retain(|o| registered(&o.set, &o.action).is_some());
+        let table = (kept != Overrides::new()).then(|| overrides_to_toml(&kept));
+        self.settings.set_bindings(table);
     }
 
     /// Writes the settings file, after reverting a risky change waiting for confirmation. A

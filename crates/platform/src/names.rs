@@ -38,6 +38,19 @@ pub fn keycode_from_name(name: &str) -> Option<Keycode> {
     (key.0 != 0).then_some(Keycode(key.0))
 }
 
+/// SDL's name of a key label, such as `I` or `Space`, as content writes it.
+pub fn keycode_name(keycode: Keycode) -> Option<String> {
+    // SAFETY: a lookup that needs no initialized SDL; the returned pointer is null or a
+    // NUL-terminated string, copied at once.
+    let name = unsafe { sdl::SDL_GetKeyName(sdl::SDL_Keycode(keycode.0)) };
+    if name.is_null() {
+        return None;
+    }
+    // SAFETY: checked non-null; SDL returns a valid NUL-terminated string.
+    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+    (!name.is_empty()).then(|| name.into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,5 +69,7 @@ mod tests {
         assert_eq!(scancode_name(Scancode(0)), None);
         assert_eq!(keycode_from_name("I"), Some(Keycode::from_char('i')));
         assert_eq!(keycode_from_name("Nonsense Key"), None);
+        let i = keycode_from_name("I").unwrap();
+        assert_eq!(keycode_from_name(&keycode_name(i).unwrap()), Some(i));
     }
 }

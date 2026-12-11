@@ -35,9 +35,11 @@ pub use error::PlatformError;
 pub use files::{ReplaceStep, replace_file, temporary_path};
 pub use mapper::{EnabledSets, InputMapper, ScreenRead, Tuning};
 pub use memory::{CountingAllocator, allocated, thread_calls};
-pub use names::{keycode_from_name, scancode_from_name, scancode_name};
+pub use names::{keycode_from_name, keycode_name, scancode_from_name, scancode_name};
 pub use options::Options;
-pub use overrides::{Override, OverrideValue, OverrideWarning, Overrides, rebound_key};
+pub use overrides::{
+    Override, OverrideValue, OverrideWarning, Overrides, TuningOverride, rebound_key,
+};
 pub use pacing::{FrameCap, FramePacer};
 pub use paths::{Dirs, Environment, GameDir, InstanceLock, Os};
 pub use rumble::{Rumble, RumbleCall};

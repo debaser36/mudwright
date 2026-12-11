@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use mudwright_platform::WindowMode;
+use mudwright_platform::{FrameCap, WindowMode};
 use mudwright_screens::{
     CONFIRM_SCREEN, SETTINGS_FILE, SETTINGS_SCREEN, Screens, SettingRequest, SettingValue,
     StateClass, Views,
@@ -120,6 +120,18 @@ fn a_new_game_registers_the_engines_settings_at_their_defaults() {
             PLAY_UNFOCUSED,
             WINDOW_MODE,
             UI_SCALE,
+            PRESET,
+            RENDER_SCALE,
+            ANTI_ALIASING,
+            SHADOW_CASCADES,
+            SHADOWED_LOCAL_LIGHTS,
+            SSAO,
+            BLOOM,
+            TEXTURE_QUALITY,
+            DRAW_DISTANCE,
+            VSYNC,
+            FRAME_CAP,
+            FRAME_CAP_CUSTOM,
             mudwright_screens::CONVERSATION_SUBTITLES,
             mudwright_screens::BARK_SUBTITLES,
             mudwright_screens::SUBTITLE_SIZE,
@@ -139,6 +151,7 @@ fn a_new_game_registers_the_engines_settings_at_their_defaults() {
         [
             "audio",
             DISPLAY_CATEGORY,
+            GRAPHICS_CATEGORY,
             mudwright_screens::SUBTITLES_CATEGORY
         ]
     );
@@ -243,4 +256,122 @@ fn changed_settings_are_written_when_the_settings_screen_closes_and_load_at_the_
         h.player.settings.get(PLAY_UNFOCUSED),
         Some(&SettingValue::Toggle(true))
     );
+}
+
+fn choice(name: &str) -> SettingValue {
+    SettingValue::Choice(name.to_owned())
+}
+
+// req: ENG-REN-038
+#[test]
+fn high_is_the_default_choosing_low_applies_its_values_and_one_change_makes_custom() {
+    let dir = TempDir::new("settings-preset");
+    let mut h = Harness::new(&dir);
+    // A fresh install: High with the settings table's values, TAA among them, and vsync on.
+    let get = |h: &Harness, name: &str| h.player.settings.get(name).cloned();
+    assert_eq!(get(&h, PRESET), Some(choice("high")));
+    assert_eq!(
+        h.player.targets.graphics,
+        GraphicsSettings::preset_values(Preset::High, true)
+    );
+    assert_eq!(h.player.targets.graphics.anti_aliasing, AntiAliasing::Taa);
+    assert_eq!(get(&h, ANTI_ALIASING), Some(choice("taa")));
+    // Choosing Low applies its values in the same frame, on the targets and on the settings
+    // the screen shows; vsync isn't part of the preset.
+    h.set(PRESET, choice("low"));
+    assert_eq!(get(&h, PRESET), Some(choice("low")));
+    assert_eq!(
+        h.player.targets.graphics,
+        GraphicsSettings::preset_values(Preset::Low, true)
+    );
+    assert_eq!(get(&h, RENDER_SCALE), Some(SettingValue::Whole(67)));
+    assert_eq!(get(&h, ANTI_ALIASING), Some(choice("smaa")));
+    assert_eq!(get(&h, SHADOW_CASCADES), Some(SettingValue::Whole(2)));
+    assert_eq!(get(&h, SHADOWED_LOCAL_LIGHTS), Some(SettingValue::Whole(0)));
+    assert_eq!(get(&h, SSAO), Some(SettingValue::Toggle(false)));
+    assert_eq!(get(&h, TEXTURE_QUALITY), Some(choice("1_5_gb")));
+    assert_eq!(get(&h, DRAW_DISTANCE), Some(SettingValue::Whole(60)));
+    assert_eq!(get(&h, VSYNC), Some(SettingValue::Toggle(true)));
+    // Changing one setting afterward shows the preset as Custom, and keeps the others.
+    h.set(SSAO, SettingValue::Toggle(true));
+    assert_eq!(get(&h, PRESET), Some(choice("custom")));
+    assert!(h.player.targets.graphics.ssao);
+    assert_eq!(h.player.targets.graphics.render_scale, 67);
+    // Vsync changes no preset; Medium's values match Medium again after single changes.
+    h.set(PRESET, choice("medium"));
+    h.set(VSYNC, SettingValue::Toggle(false));
+    assert_eq!(get(&h, PRESET), Some(choice("medium")));
+    h.set(SSAO, SettingValue::Toggle(false));
+    h.set(SSAO, SettingValue::Toggle(true));
+    assert_eq!(get(&h, PRESET), Some(choice("medium")));
+    // Choosing Custom changes no value.
+    h.set(PRESET, choice("custom"));
+    h.frame();
+    assert_eq!(get(&h, PRESET), Some(choice("custom")));
+    assert_eq!(
+        h.player.targets.graphics,
+        GraphicsSettings::preset_values(Preset::Medium, false)
+    );
+}
+
+// req: ENG-REN-038
+#[test]
+fn a_file_with_single_settings_loads_them_and_shows_the_preset_they_match() {
+    let dir = TempDir::new("settings-preset-file");
+    let path = dir.0.join(SETTINGS_FILE);
+    std::fs::write(&path, "[render]\npreset = \"high\"\nssao = false\n").unwrap();
+    let h = Harness::new(&dir);
+    assert_eq!(h.player.settings.get(PRESET), Some(&choice("custom")));
+    assert!(!h.player.targets.graphics.ssao);
+    let low = "[render]\npreset = \"custom\"\nrender_scale = 67\nanti_aliasing = \"smaa\"\n\
+        shadow_cascades = 2\nshadowed_local_lights = 0\nssao = false\n\
+        texture_quality = \"1_5_gb\"\ndraw_distance = 60\n";
+    std::fs::write(&path, low).unwrap();
+    let h = Harness::new(&dir);
+    assert_eq!(h.player.settings.get(PRESET), Some(&choice("low")));
+}
+
+// req: ENG-REN-040
+#[test]
+fn no_setting_is_about_color_grading() {
+    let game = Game::new("mudwright-settings-test", "Settings test");
+    for def in game.settings.defs() {
+        let text = format!("{} {}", def.name, def.label);
+        assert!(
+            !text.contains("grading") && !text.contains("color"),
+            "{text}"
+        );
+    }
+}
+
+// req: ENG-PLAT-025
+#[test]
+fn the_frame_cap_setting_takes_its_presets_unlimited_and_a_custom_rate() {
+    let dir = TempDir::new("settings-frame-cap");
+    let mut h = Harness::new(&dir);
+    assert_eq!(h.player.targets.frame_cap(), FrameCap::Unlimited);
+    let def = h.player.settings.def(FRAME_CAP).unwrap();
+    assert_eq!(
+        def.ty,
+        mudwright_screens::SettingType::Choice(
+            ["unlimited", "30", "60", "120", "144", "custom"]
+                .map(str::to_owned)
+                .to_vec()
+        )
+    );
+    h.set(FRAME_CAP, choice("60"));
+    assert_eq!(h.player.targets.frame_cap(), FrameCap::Fps(60));
+    // The custom rate goes from 20 to 500, and applies only while custom is chosen.
+    h.set(FRAME_CAP_CUSTOM, SettingValue::Whole(500));
+    assert_eq!(h.player.targets.frame_cap(), FrameCap::Fps(60));
+    h.set(FRAME_CAP, choice("custom"));
+    assert_eq!(h.player.targets.frame_cap(), FrameCap::Fps(500));
+    h.set(FRAME_CAP_CUSTOM, SettingValue::Whole(19));
+    h.set(FRAME_CAP_CUSTOM, SettingValue::Whole(20));
+    assert_eq!(h.player.targets.frame_cap(), FrameCap::Fps(20));
+    // The frame cap is no graphics preset value: choosing one leaves it.
+    h.set(PRESET, choice("low"));
+    assert_eq!(h.player.targets.frame_cap(), FrameCap::Fps(20));
+    h.set(FRAME_CAP, choice("unlimited"));
+    assert_eq!(h.player.targets.frame_cap(), FrameCap::Unlimited);
 }

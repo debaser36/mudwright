@@ -2,14 +2,21 @@
 //! mechanism): the settings the engine's subsystems own, which [`crate::Game::new`] registers,
 //! what their apply functions set, and each frame the screens' changes, the countdown of a
 //! risky change on real frame time, and the settings file, read at start and written when the
-//! settings screen closes and at exit.
+//! settings screen closes and at exit. The graphics preset and its single settings are kept in
+//! step here: choosing a preset sets its values, and changing one shows the preset it matches,
+//! or Custom (ENG-REN, Graphics settings).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mudwright_audio::{Audio, Bus};
 use mudwright_content::{overrides_from_toml, overrides_to_toml};
-use mudwright_platform::{ActionRegistry, Overrides, WindowMode};
+use mudwright_platform::{ActionRegistry, FrameCap, Overrides, WindowMode};
+use mudwright_render::residency::MIB;
+use mudwright_render::{
+    AntiAliasing, GraphicsSettings, MAX_RENDER_SCALE, MAX_SHADOWED_LIGHTS, MIN_RENDER_SCALE,
+    Preset, TextureQuality,
+};
 use mudwright_screens::{
     SETTINGS_SCREEN, Screens, SettingDef, SettingValue, Settings, SettingsError, SettingsWarning,
     register_subtitle_settings,
@@ -25,6 +32,59 @@ pub const WINDOW_MODE: &str = "platform.window.mode";
 pub const UI_SCALE: &str = "ui.scale";
 /// The settings screen page of the window mode and the UI scale.
 pub const DISPLAY_CATEGORY: &str = "display";
+
+/// The frame cap setting: unlimited, a preset rate, or custom (ENG-PLAT, Timing).
+pub const FRAME_CAP: &str = "platform.frame_cap";
+/// The custom frame cap, from 20 to 500 frames per second, used while [`FRAME_CAP`] is
+/// `custom`.
+pub const FRAME_CAP_CUSTOM: &str = "platform.frame_cap_custom";
+/// The graphics preset: `low`, `medium`, `high`, or `custom`.
+pub const PRESET: &str = "render.preset";
+/// The render scale in percent.
+pub const RENDER_SCALE: &str = "render.render_scale";
+/// The anti-aliasing mode: `off`, `smaa`, or `taa`.
+pub const ANTI_ALIASING: &str = "render.anti_aliasing";
+/// The directional light's shadow cascades.
+pub const SHADOW_CASCADES: &str = "render.shadow_cascades";
+/// How many local lights may cast shadows.
+pub const SHADOWED_LOCAL_LIGHTS: &str = "render.shadowed_local_lights";
+/// Screen-space ambient occlusion.
+pub const SSAO: &str = "render.ssao";
+/// Bloom.
+pub const BLOOM: &str = "render.bloom";
+/// The texture quality: `1_5_gb`, `2_5_gb`, or `full`.
+pub const TEXTURE_QUALITY: &str = "render.texture_quality";
+/// The draw distance scale in percent.
+pub const DRAW_DISTANCE: &str = "render.draw_distance";
+/// Vsync, not part of the presets.
+pub const VSYNC: &str = "render.vsync";
+/// The settings screen page of the graphics settings and the frame cap.
+pub const GRAPHICS_CATEGORY: &str = "graphics";
+
+/// The preset setting's choices besides `custom`, in [`Preset::ALL`] order.
+const PRESETS: [(&str, Preset); 3] = [
+    ("low", Preset::Low),
+    ("medium", Preset::Medium),
+    ("high", Preset::High),
+];
+/// The preset setting's choice for settings that match no preset.
+const CUSTOM: &str = "custom";
+/// The anti-aliasing setting's choices.
+const ANTI_ALIASING_MODES: [(&str, AntiAliasing); 3] = [
+    ("off", AntiAliasing::Off),
+    ("smaa", AntiAliasing::Smaa),
+    ("taa", AntiAliasing::Taa),
+];
+/// The texture quality setting's choices: the caps of the presets' table.
+const TEXTURE_QUALITIES: [(&str, TextureQuality); 3] = [
+    ("1_5_gb", TextureQuality::Capped(1536 * MIB)),
+    ("2_5_gb", TextureQuality::Capped(2560 * MIB)),
+    ("full", TextureQuality::Full),
+];
+/// The frame cap setting's choice without a cap.
+const UNLIMITED: &str = "unlimited";
+/// The custom frame cap's default rate.
+const DEFAULT_CUSTOM_FRAME_CAP: u32 = 60;
 
 /// The window mode setting's choices, in [`WindowMode`] order.
 const WINDOW_MODES: [(&str, WindowMode); 2] = [
@@ -58,6 +118,20 @@ pub struct SettingTargets {
     pub window_mode: WindowMode,
     /// The player's UI scale setting, a factor.
     pub ui_scale: f32,
+    /// The graphics settings, vsync included.
+    pub graphics: GraphicsSettings,
+    /// The frame cap setting's choice, `None` for custom.
+    pub frame_cap_choice: Option<FrameCap>,
+    /// The custom frame cap's rate.
+    pub custom_frame_cap: u32,
+}
+
+impl SettingTargets {
+    /// The player's frame cap, which `--frame-cap` overrides for one run.
+    pub fn frame_cap(&self) -> FrameCap {
+        self.frame_cap_choice
+            .unwrap_or(FrameCap::Fps(self.custom_frame_cap))
+    }
 }
 
 impl Default for SettingTargets {
@@ -69,14 +143,18 @@ impl Default for SettingTargets {
             play_unfocused: false,
             window_mode: WindowMode::Windowed,
             ui_scale: 1.0,
+            graphics: GraphicsSettings::default(),
+            frame_cap_choice: Some(FrameCap::Unlimited),
+            custom_frame_cap: DEFAULT_CUSTOM_FRAME_CAP,
         }
     }
 }
 
 /// Registers the engine's player settings: a volume per bus and the master volume, playing
-/// while unfocused, the window mode, the UI scale, and the subtitle settings. Volumes go from
-/// 0 to 100 % in steps of 5 %, as linear gains; the UI scale from 75 % to 150 % in steps of
-/// 5 % (ENG-UI, Scaling).
+/// while unfocused, the window mode, the UI scale, the graphics preset with its single settings
+/// and vsync, the frame cap, and the subtitle settings. Volumes go from 0 to 100 % in steps of
+/// 5 %, as linear gains; the UI scale from 75 % to 150 % in steps of 5 % (ENG-UI, Scaling).
+/// Color grading is no setting (ENG-REN-040).
 pub fn register_engine_settings(
     settings: &mut Settings<SettingTargets>,
 ) -> Result<(), SettingsError> {
@@ -105,7 +183,147 @@ pub fn register_engine_settings(
     settings.register(scale.category(DISPLAY_CATEGORY).risky(), |t, v| {
         t.ui_scale = decimal(v);
     })?;
+    register_graphics_settings(settings)?;
+    register_frame_cap(settings)?;
     register_subtitle_settings(settings)
+}
+
+/// The graphics settings, each defaulting to High's value, with vsync on.
+fn register_graphics_settings(
+    settings: &mut Settings<SettingTargets>,
+) -> Result<(), SettingsError> {
+    let high = GraphicsSettings::default();
+    let graphics = |def: SettingDef| def.category(GRAPHICS_CATEGORY);
+    let mut presets: Vec<&str> = PRESETS.iter().map(|&(n, _)| n).collect();
+    presets.push(CUSTOM);
+    // The preset's apply function sets nothing: [`PlayerSettings`] sets its single settings.
+    settings.register(
+        graphics(SettingDef::choice(PRESET, &presets, "high")),
+        |_, _| {},
+    )?;
+    let scale = SettingDef::whole(
+        RENDER_SCALE,
+        MIN_RENDER_SCALE.into(),
+        MAX_RENDER_SCALE.into(),
+        1,
+        high.render_scale.into(),
+    );
+    settings.register(graphics(scale), |t, v| {
+        t.graphics.render_scale = small(v);
+    })?;
+    let modes = ANTI_ALIASING_MODES.map(|(n, _)| n);
+    let aa = SettingDef::choice(
+        ANTI_ALIASING,
+        &modes,
+        name_of(&ANTI_ALIASING_MODES, high.anti_aliasing),
+    );
+    settings.register(graphics(aa), |t, v| {
+        if let Some(mode) = chosen(&ANTI_ALIASING_MODES, v) {
+            t.graphics.anti_aliasing = mode;
+        }
+    })?;
+    let cascades = SettingDef::whole(SHADOW_CASCADES, 1, 4, 1, high.shadow_cascades.into());
+    settings.register(graphics(cascades), |t, v| {
+        t.graphics.shadow_cascades = small(v);
+    })?;
+    let lights = SettingDef::whole(
+        SHADOWED_LOCAL_LIGHTS,
+        0,
+        MAX_SHADOWED_LIGHTS.into(),
+        1,
+        high.shadowed_local_lights.into(),
+    );
+    settings.register(graphics(lights), |t, v| {
+        t.graphics.shadowed_local_lights = small(v);
+    })?;
+    settings.register(graphics(SettingDef::toggle(SSAO, high.ssao)), |t, v| {
+        t.graphics.ssao = matches!(v, SettingValue::Toggle(true));
+    })?;
+    settings.register(graphics(SettingDef::toggle(BLOOM, high.bloom)), |t, v| {
+        t.graphics.bloom = matches!(v, SettingValue::Toggle(true));
+    })?;
+    let qualities = TEXTURE_QUALITIES.map(|(n, _)| n);
+    let quality = SettingDef::choice(
+        TEXTURE_QUALITY,
+        &qualities,
+        name_of(&TEXTURE_QUALITIES, high.texture_quality),
+    );
+    settings.register(graphics(quality), |t, v| {
+        if let Some(q) = chosen(&TEXTURE_QUALITIES, v) {
+            t.graphics.texture_quality = q;
+        }
+    })?;
+    // Every preset's draw distance lies on a step of 5 %.
+    let distance = SettingDef::whole(DRAW_DISTANCE, 50, 100, 5, high.draw_distance.into());
+    settings.register(graphics(distance), |t, v| {
+        t.graphics.draw_distance = small(v);
+    })?;
+    settings.register(graphics(SettingDef::toggle(VSYNC, high.vsync)), |t, v| {
+        t.graphics.vsync = matches!(v, SettingValue::Toggle(true));
+    })?;
+    Ok(())
+}
+
+/// The frame cap: a choice of unlimited, the preset rates, and custom, with the custom rate as
+/// a setting of its own.
+fn register_frame_cap(settings: &mut Settings<SettingTargets>) -> Result<(), SettingsError> {
+    let rates = FrameCap::PRESETS.map(|fps| fps.to_string());
+    let mut choices = vec![UNLIMITED];
+    choices.extend(rates.iter().map(String::as_str));
+    choices.push(CUSTOM);
+    let cap = SettingDef::choice(FRAME_CAP, &choices, UNLIMITED).category(GRAPHICS_CATEGORY);
+    settings.register(cap, |t, v| {
+        t.frame_cap_choice = match v {
+            SettingValue::Choice(c) if c == CUSTOM => None,
+            SettingValue::Choice(c) => Some(
+                c.parse()
+                    .ok()
+                    .and_then(FrameCap::from_value)
+                    .unwrap_or_default(),
+            ),
+            _ => Some(FrameCap::Unlimited),
+        };
+    })?;
+    let custom = SettingDef::whole(
+        FRAME_CAP_CUSTOM,
+        FrameCap::MIN.into(),
+        FrameCap::MAX.into(),
+        1,
+        DEFAULT_CUSTOM_FRAME_CAP.into(),
+    );
+    settings.register(custom.category(GRAPHICS_CATEGORY), |t, v| {
+        // The setting's range is the custom cap's.
+        if let &SettingValue::Whole(fps) = v
+            && let Ok(fps) = u32::try_from(fps)
+        {
+            t.custom_frame_cap = fps;
+        }
+    })
+}
+
+/// A whole-number setting's value as a small number; settings registered with it stay in
+/// range.
+fn small(value: &SettingValue) -> u8 {
+    match value {
+        &SettingValue::Whole(n) => u8::try_from(n).unwrap_or(u8::MAX),
+        _ => 0,
+    }
+}
+
+/// The choice a table names for `value`.
+fn name_of<T: PartialEq + Copy>(table: &[(&'static str, T)], value: T) -> &'static str {
+    table
+        .iter()
+        .find(|&&(_, v)| v == value)
+        .map_or("", |&(n, _)| n)
+}
+
+/// The value a table holds for a choice setting's value.
+fn chosen<T: Copy>(table: &[(&str, T)], value: &SettingValue) -> Option<T> {
+    match value {
+        SettingValue::Choice(c) => table.iter().find(|(n, _)| n == c).map(|&(_, v)| v),
+        _ => None,
+    }
 }
 
 #[expect(
@@ -133,6 +351,8 @@ pub struct PlayerSettings {
     carried_mode: Option<WindowMode>,
     /// Whether the settings screen was open after the previous update.
     screen_open: bool,
+    /// The preset's value and the graphics settings, vsync aside, as last kept in step.
+    synced: Option<(SettingValue, GraphicsSettings)>,
 }
 
 impl PlayerSettings {
@@ -145,6 +365,7 @@ impl PlayerSettings {
             carried_audio: None,
             carried_mode: None,
             screen_open: false,
+            synced: None,
         }
     }
 
@@ -154,8 +375,12 @@ impl PlayerSettings {
     }
 
     /// Reads the settings file and applies every setting once (ENG-UI, Storage).
+    /// The preset then shows the one the single settings match, or Custom.
     pub fn load(&mut self) -> Vec<SettingsWarning> {
-        self.settings.load(&mut self.targets, &self.path)
+        let warnings = self.settings.load(&mut self.targets, &self.path);
+        self.synced = None;
+        self.sync_preset();
+        warnings
     }
 
     /// The end of step 4: reverts a risky change waiting for confirmation if a state
@@ -171,11 +396,73 @@ impl PlayerSettings {
         for request in screens.take_setting_requests() {
             self.settings.request(&mut self.targets, request);
         }
+        self.sync_preset();
         let open = screens.is_open(SETTINGS_SCREEN);
         if self.screen_open && !open {
             self.store();
         }
         self.screen_open = open;
+    }
+
+    /// Keeps the preset and its single settings in step after changes: a preset chosen since
+    /// the last call sets its values, and otherwise single settings changed since then, or the
+    /// first call, set the preset they match, or Custom. Choosing Custom changes no value.
+    pub fn sync_preset(&mut self) {
+        let preset = self.settings.get(PRESET).cloned();
+        let singles = |t: &SettingTargets| GraphicsSettings {
+            vsync: false,
+            ..t.graphics
+        };
+        let chosen = |v: &SettingValue| match v {
+            SettingValue::Choice(c) => PRESETS.iter().find(|(n, _)| n == c).map(|&(_, p)| p),
+            _ => None,
+        };
+        match (&self.synced, &preset) {
+            (Some((last, _)), Some(now)) if last != now && chosen(now).is_some() => {
+                if let Some(p) = chosen(now) {
+                    self.set_singles(GraphicsSettings::preset_values(p, false));
+                }
+            }
+            (Some((_, last)), _) if *last == singles(&self.targets) => {}
+            _ => {
+                let matched = self.targets.graphics.preset();
+                let name = matched.map_or(CUSTOM, |p| name_of(&PRESETS, p));
+                let value = SettingValue::Choice(name.to_owned());
+                if let Err(e) = self.settings.set(&mut self.targets, PRESET, value) {
+                    log::error!("{e}");
+                }
+            }
+        }
+        if let Some(now) = self.settings.get(PRESET).cloned() {
+            self.synced = Some((now, singles(&self.targets)));
+        }
+    }
+
+    /// Sets each single graphics setting to `values`' and applies it.
+    fn set_singles(&mut self, values: GraphicsSettings) {
+        let whole = |n: u8| SettingValue::Whole(n.into());
+        let choice = |n: &str| SettingValue::Choice(n.to_owned());
+        let changes = [
+            (RENDER_SCALE, whole(values.render_scale)),
+            (
+                ANTI_ALIASING,
+                choice(name_of(&ANTI_ALIASING_MODES, values.anti_aliasing)),
+            ),
+            (SHADOW_CASCADES, whole(values.shadow_cascades)),
+            (SHADOWED_LOCAL_LIGHTS, whole(values.shadowed_local_lights)),
+            (SSAO, SettingValue::Toggle(values.ssao)),
+            (BLOOM, SettingValue::Toggle(values.bloom)),
+            (
+                TEXTURE_QUALITY,
+                choice(name_of(&TEXTURE_QUALITIES, values.texture_quality)),
+            ),
+            (DRAW_DISTANCE, whole(values.draw_distance)),
+        ];
+        for (name, value) in changes {
+            if let Err(e) = self.settings.set(&mut self.targets, name, value) {
+                log::error!("{e}");
+            }
+        }
     }
 
     /// The binding overrides the settings file holds; an override that can't be read is

@@ -11,9 +11,9 @@ use mudwright_content::{KindRegistry, LogicRegistry, bindings_kind, cook_content
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
-    ActionRegistry, ActionSetId, AudioOut, Bindings, Dirs, Environment, FrameCap, FramePacer,
-    GameDir, InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError,
-    PlatformEvent, WindowConfig, show_error_box, sleep_until,
+    ActionRegistry, ActionSetId, AudioOut, Bindings, Dirs, Environment, FramePacer, GameDir,
+    InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError, PlatformEvent,
+    WindowConfig, show_error_box, sleep_until,
 };
 
 use mudwright_screens::{
@@ -396,6 +396,15 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         Ok(parsed) => parsed,
         Err(e) => return fatal_early(&game.title, &e),
     };
+    // Render's `--vsync` overrides the vsync setting for one run (ENG-REN, Presentation).
+    let (render_options, rest) = match mudwright_render::Options::parse(rest) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("{}: {e}", game.title);
+            show_error_box(&game.title, &e.to_string());
+            return 1;
+        }
+    };
     let (hooks, _rest) = TestHooks::parse(rest);
     let dirs = match Environment::with_process(|env| {
         Ok(Dirs::resolve(&game.dir, options.user_data.as_deref(), env))
@@ -438,6 +447,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         dirs.user_data.join(SETTINGS_FILE),
     );
     player.load();
+    // Render isn't created by the main loop yet; the run's vsync is logged for it.
+    let vsync = render_options.vsync(&player.targets.graphics);
+    let cap = options
+        .frame_cap
+        .unwrap_or_else(|| player.targets.frame_cap());
+    log::info!(
+        "this run: vsync {}, frame cap {} (0 for unlimited)",
+        if vsync { "on" } else { "off" },
+        cap.value()
+    );
 
     let mut pool: WorkerPool<()> = WorkerPool::new();
     let config = WindowConfig {
@@ -747,9 +766,10 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if exit.is_none() {
             sink.submit_writer(&mut pool);
         }
+        // `--frame-cap` overrides the player's cap for this run (ENG-PLAT, Timing).
         let cap = options
             .frame_cap
-            .unwrap_or(FrameCap::Unlimited)
+            .unwrap_or_else(|| player.targets.frame_cap())
             .effective(platform.is_hidden());
         if let Some(until) = pacer.end_frame(Instant::now(), cap) {
             sleep_until(until);

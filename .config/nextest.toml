@@ -36,3 +36,7 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=animation::vfx_tests::an_instance_keeps_to_4096_particles_and_a_frame_to_60000_nearest_first)"
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "binary(mudwright_screens) & test(=budget_scene::navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms)"
+threads-required = "num-test-threads"

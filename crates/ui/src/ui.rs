@@ -9,11 +9,11 @@ use mudwright_core::math::Vec2;
 use mudwright_platform::{MouseButton, PointerEvent};
 
 use crate::atlas::{GLYPH_PAGE_SIZE, GlyphAtlas, GlyphKey};
-use crate::decl::Decl;
+use crate::decl::{Decl, Length};
 use crate::draw::{DrawList, DrawTexture, Quad};
 use crate::font::{FontError, FontId};
 use crate::id::{Key, WidgetId};
-use crate::layout::Layouter;
+use crate::layout::{Changed, Layouter};
 use crate::nav::{self, Dir};
 use crate::raster;
 use crate::rect::Rect;
@@ -78,6 +78,8 @@ struct Node {
     decl: Decl,
     /// A second widget with an ID already declared this frame: drawn, never focused.
     duplicate: bool,
+    /// A list: its descendants are drawn and hit only inside its rectangle.
+    clip: bool,
 }
 
 impl Node {
@@ -168,6 +170,9 @@ struct State {
     look: Option<WidgetState>,
     look_from: Option<WidgetState>,
     look_age: f32,
+    /// For a list: the first row in view, and the first row it declared.
+    first: u32,
+    from: u32,
 }
 
 #[derive(Debug)]
@@ -184,6 +189,10 @@ struct ScreenData {
     pressed: Option<WidgetId>,
     states: HashMap<WidgetId, State>,
     duplicates: Vec<WidgetId>,
+    layouter: Layouter,
+    /// The scale and the number of fonts the shown tree was laid out with; a change in
+    /// either changes what text measures.
+    laid_out_with: (f32, usize),
 }
 
 impl ScreenData {
@@ -198,7 +207,37 @@ impl ScreenData {
             pressed: None,
             states: HashMap::new(),
             duplicates: Vec::new(),
+            layouter: Layouter::new(),
+            laid_out_with: (0.0, 0),
         }
+    }
+
+    /// When the tree being built has the shape of the shown one, laid out with the same
+    /// scale and fonts, what changed in each node for layout.
+    fn changes(&self, with: (f32, usize)) -> Option<Vec<Changed>> {
+        let (old, new) = (&self.shown, &self.building);
+        if with != self.laid_out_with || old.nodes.len() != new.nodes.len() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(new.nodes.len());
+        for (a, b) in old.nodes.iter().zip(&new.nodes) {
+            let content = match (a.kind, b.kind) {
+                (Kind::Label(la), Kind::Label(lb)) => {
+                    let (la, lb) = (&old.labels[la as usize], &new.labels[lb as usize]);
+                    la.text != lb.text || la.style != lb.style
+                }
+                (Kind::Label(_), _) | (_, Kind::Label(_)) => return None,
+                _ => false,
+            };
+            if a.parent != b.parent {
+                return None;
+            }
+            out.push(Changed {
+                decl: !a.decl.lays_out_as(&b.decl),
+                content,
+            });
+        }
+        Some(out)
     }
 
     /// Focuses node `i` of `tree`, and remembers it in the focus groups around it.
@@ -293,9 +332,12 @@ impl ScreenData {
     /// The topmost focusable widget of the shown tree under `p`, in UI units.
     fn hit(&self, p: Vec2) -> Option<u32> {
         let t = &self.shown;
-        t.all()
-            .rev()
-            .find(|&i| t.node(i).focusable() && t.rect(i).contains(p))
+        t.all().rev().find(|&i| {
+            t.node(i).focusable()
+                && t.rect(i).contains(p)
+                && t.ancestors(i)
+                    .all(|a| !t.node(a).clip || t.rect(a).contains(p))
+        })
     }
 
     /// Activates node `i` of the shown tree, which was in `state`, unless it is disabled, and
@@ -432,7 +474,6 @@ pub struct Ui {
     /// The scale of the shown layout, which pointer input is mapped through.
     shown_scale: f32,
     cursor_visible: bool,
-    layouter: Layouter,
     text: TextSystem,
     atlas: GlyphAtlas,
     draw: DrawList,
@@ -466,7 +507,6 @@ impl Ui {
             viewport,
             shown_scale: viewport.scale(),
             cursor_visible: true,
-            layouter: Layouter::new(),
             text,
             atlas: GlyphAtlas::new(),
             draw: DrawList::default(),
@@ -553,12 +593,14 @@ impl Ui {
             kind: Kind::Panel,
             decl: Decl::new(),
             duplicate: false,
+            clip: false,
         });
         let mut root = Screen {
             data: &mut *data,
             theme: &self.theme,
             frame_time: self.frame_time,
             parent: 0,
+            ids: 0,
             next_index: 0,
         };
         body(&mut root);
@@ -573,7 +615,9 @@ impl Ui {
         let size = self.viewport.size_units();
         let scale = self.viewport.scale();
         self.draw.quads.clear();
+        let with = (scale, self.text.fonts.families.len());
         for s in &mut self.screens {
+            let same = s.changes(with);
             let tree = &s.building;
             let text = &mut self.text;
             let nodes = tree
@@ -588,13 +632,16 @@ impl Ui {
                 let width = wrap.map(|w| w * scale);
                 text.shape(&label.text, &label.style, width, scale).size / scale
             };
-            let rects = match self.layouter.layout(size, nodes, measure) {
+            let rects = match s.layouter.layout(size, nodes, same.as_deref(), measure) {
                 Ok(rects) => rects,
                 Err(e) => {
                     log::error!("screen `{}`: layout failed: {e}", s.name);
+                    // The next frame builds taffy's tree anew.
+                    s.layouter = Layouter::new();
                     vec![Rect::default(); s.building.nodes.len()]
                 }
             };
+            s.laid_out_with = with;
             s.building.rects = rects;
             s.settle_focus();
             let index = &s.building.index;
@@ -794,6 +841,9 @@ pub struct Screen<'a> {
     theme: &'a Theme,
     frame_time: f32,
     parent: u32,
+    /// The node whose ID the IDs of the next widgets derive from: the parent, except in a
+    /// list, whose rows' IDs derive from the list's.
+    ids: u32,
     next_index: u32,
 }
 
@@ -816,7 +866,7 @@ impl Screen<'_> {
 
     /// The ID of the container the next widget goes into.
     pub fn parent_id(&self) -> WidgetId {
-        self.data.building.node(self.parent).id
+        self.data.building.node(self.ids).id
     }
 
     fn push(&mut self, kind: Kind, mut decl: Decl) -> u32 {
@@ -845,6 +895,7 @@ impl Screen<'_> {
             kind,
             decl,
             duplicate,
+            clip: false,
         });
         if duplicate && !self.data.duplicates.contains(&id) {
             self.data.duplicates.push(id);
@@ -868,6 +919,7 @@ impl Screen<'_> {
             theme: self.theme,
             frame_time: self.frame_time,
             parent: i,
+            ids: i,
             next_index: 0,
         };
         body(&mut inner);
@@ -875,6 +927,105 @@ impl Screen<'_> {
         let end = tree.nodes.len() as u32;
         tree.nodes[i as usize].end = end;
         tree.nodes[i as usize].id
+    }
+
+    /// A list of `rows` rows that declares only the rows in view and one past each edge, so
+    /// navigation can move into them, which keeps long lists within the UI budget (ENG-UI,
+    /// Toolkit model). `row` declares row `i` as one widget, `row_height` UI units tall; rows
+    /// are the list's gap apart, and their widgets' IDs are children of the list's. A list
+    /// whose height is in units, or a fraction, shows the rows that fit it; one of auto height
+    /// declares every row. Focus moving into a row out of view scrolls that row into view, and
+    /// the list clips its rows to its rectangle.
+    pub fn list(
+        &mut self,
+        decl: Decl,
+        rows: usize,
+        row_height: f32,
+        mut row: impl FnMut(&mut Screen<'_>, usize),
+    ) -> WidgetId {
+        let decl = decl.column();
+        let (gap, height) = (decl.gap, decl.height);
+        let i = self.push(Kind::Panel, decl);
+        let node = &mut self.data.building.nodes[i as usize];
+        node.clip = true;
+        let (id, padding) = (node.id, node.decl.padding);
+        let rows = u32::try_from(rows).unwrap_or(u32::MAX);
+        let pitch = (row_height + gap).max(1.0);
+        let shown = &self.data.shown;
+        let inner = match height {
+            Length::Units(h) => Some(h),
+            Length::Fraction(_) => shown.index.get(&id).map(|&s| shown.rect(s).size().y),
+            Length::Auto => None,
+        };
+        let visible = inner.map_or(rows, |h| {
+            (((h - 2.0 * padding + gap) / pitch).floor() as u32).max(1)
+        });
+        let st = self.data.states.get(&id).copied().unwrap_or_default();
+        let mut first = st.first;
+        match self.focused_row(i, st.from) {
+            Some(r) if r < first => first = r,
+            Some(r) if r >= first.saturating_add(visible) => first = r + 1 - visible,
+            _ => {}
+        }
+        let first = first.min(rows.saturating_sub(visible));
+        let from = first.saturating_sub(1);
+        let to = rows.min(first.saturating_add(visible).saturating_add(1));
+        let st = self.data.states.entry(id).or_default();
+        (st.first, st.from) = (first, from);
+
+        let shift = -((first - from) as f32) * pitch;
+        let held = Decl {
+            shift,
+            ..Decl::new().key(Key::Name("list rows")).gap(gap)
+        };
+        let mut list = Screen {
+            data: &mut *self.data,
+            theme: self.theme,
+            frame_time: self.frame_time,
+            parent: i,
+            ids: i,
+            next_index: 0,
+        };
+        let j = list.push(Kind::Panel, held);
+        // The rows sit at the pitch, whatever padding the theme gives panels.
+        list.data.building.nodes[j as usize].decl.padding = 0.0;
+        let mut inner = Screen {
+            data: &mut *list.data,
+            theme: self.theme,
+            frame_time: self.frame_time,
+            parent: j,
+            ids: i,
+            next_index: 0,
+        };
+        for r in from..to {
+            row(&mut inner, r as usize);
+        }
+        let tree = &mut self.data.building;
+        let end = tree.nodes.len() as u32;
+        tree.nodes[j as usize].end = end;
+        tree.nodes[i as usize].end = end;
+        id
+    }
+
+    /// The row of the list, node `list` of the tree being built, that holds the focused
+    /// widget in the shown tree, whose first declared row was `from`.
+    fn focused_row(&self, list: u32, from: u32) -> Option<u32> {
+        let t = &self.data.shown;
+        let id = self.data.building.node(list).id;
+        let f = *t.index.get(&self.data.focused?)?;
+        let rows = *t.index.get(&id)? + 1;
+        if rows >= t.nodes.len() as u32 || !t.contains(rows, f) {
+            return None;
+        }
+        let (mut c, mut n) = (rows + 1, 0);
+        while c < t.node(rows).end {
+            if f < t.node(c).end {
+                return Some(from + n);
+            }
+            c = t.node(c).end;
+            n += 1;
+        }
+        None
     }
 
     /// A label: text in the text style its look names, wrapped at the label's width.
@@ -920,6 +1071,7 @@ impl Screen<'_> {
             theme,
             frame_time: self.frame_time,
             parent: i,
+            ids: i,
             next_index: 0,
         };
         inner.label_in(Decl::new(), text, theme.text_style(look));
@@ -1053,6 +1205,9 @@ fn draw_tree(
 ) {
     // The opacities of the widgets whose subtrees enclose the current one, with their ends.
     let mut opacities: Vec<(u32, f32)> = Vec::new();
+    // The rectangles of the lists that enclose the current widget, each within the one
+    // before, with their ends.
+    let mut clips: Vec<(u32, Rect)> = Vec::new();
     // The root is the screen itself, not a widget, and draws nothing.
     for i in 1..tree.nodes.len() {
         let rect = tree.rect(i as u32).scaled(scale);
@@ -1060,12 +1215,30 @@ fn draw_tree(
         while opacities.last().is_some_and(|&(end, _)| end <= i as u32) {
             opacities.pop();
         }
+        while clips.last().is_some_and(|&(end, _)| end <= i as u32) {
+            clips.pop();
+        }
+        let clip = clips.last().map(|&(_, c)| c);
+        if node.clip {
+            let own = clip.map_or(rect, |c| intersect(&rect, &c));
+            clips.push((node.end, own));
+        }
         let outer = opacities.last().map_or(1.0, |&(_, o)| o);
         let opacity = outer * node.decl.opacity.unwrap_or(1.0);
         if node.end > i as u32 + 1 {
             opacities.push((node.end, opacity));
         }
         let first = out.quads.len();
+        // A widget wholly outside its list draws nothing, its text unshaped.
+        let hidden = clip.is_some_and(|c| {
+            rect.max.x <= c.min.x
+                || rect.min.x >= c.max.x
+                || rect.max.y <= c.min.y
+                || rect.min.y >= c.max.y
+        });
+        if hidden {
+            continue;
+        }
         if let Some(d) = looks.get(i) {
             draw_look(d, rect, theme, scale, out);
             let fill = match node.kind {
@@ -1082,10 +1255,48 @@ fn draw_tree(
         if let Kind::Label(l) = node.kind {
             draw_label(&tree.labels[l as usize], rect, scale, text, atlas, out);
         }
+        if let Some(c) = clip {
+            clip_quads(&mut out.quads, first, &c);
+        }
         if opacity < 1.0 {
             fade(&mut out.quads[first..], opacity);
         }
     }
+}
+
+/// The overlap of two rectangles; empty, with its maximum at its minimum, if none.
+fn intersect(a: &Rect, b: &Rect) -> Rect {
+    let min = a.min.max(b.min);
+    Rect {
+        min,
+        max: a.max.min(b.max).max(min),
+    }
+}
+
+/// Cuts the quads from `first` on to `clip`, their texture coordinates with them, and drops
+/// those outside it.
+fn clip_quads(quads: &mut Vec<Quad>, first: usize, clip: &Rect) {
+    let mut kept = first;
+    for k in first..quads.len() {
+        let q = quads[k];
+        let cut = intersect(&q.rect, clip);
+        let size = q.rect.size();
+        if cut.max.x <= cut.min.x || cut.max.y <= cut.min.y || size.x <= 0.0 || size.y <= 0.0 {
+            continue;
+        }
+        let uv = q.uv.size();
+        let at = |p: Vec2| q.uv.min + (p - q.rect.min) / size * uv;
+        quads[kept] = Quad {
+            rect: cut,
+            uv: Rect {
+                min: at(cut.min),
+                max: at(cut.max),
+            },
+            ..q
+        };
+        kept += 1;
+    }
+    quads.truncate(kept);
 }
 
 /// Scales the quads' premultiplied colors by an opacity.

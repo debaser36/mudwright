@@ -10,11 +10,23 @@ use taffy::prelude::{
 use crate::decl::{Axis, Decl, Length};
 use crate::rect::Rect;
 
-/// Lays out widget trees; keeps taffy's node storage from frame to frame. A measured leaf
+/// What changed in a node since the last layout of a tree of the same shape.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Changed {
+    /// A declaration field that layout reads.
+    pub(crate) decl: bool,
+    /// What a measured node measures, such as a label's text.
+    pub(crate) content: bool,
+}
+
+/// Lays out one screen's widget trees; keeps taffy's tree from frame to frame, so a tree of
+/// the same shape lays out again only where it changed, from taffy's cache. A measured leaf
 /// carries its node's index.
 pub(crate) struct Layouter {
     tree: TaffyTree<u32>,
     ids: Vec<NodeId>,
+    /// The area the tree was last laid out in.
+    size: Vec2,
 }
 
 impl std::fmt::Debug for Layouter {
@@ -48,7 +60,11 @@ fn style(d: &Decl) -> Style {
             Position::Relative,
             TRect {
                 left: LengthPercentageAuto::auto(),
-                top: LengthPercentageAuto::auto(),
+                top: if d.shift == 0.0 {
+                    LengthPercentageAuto::auto()
+                } else {
+                    LengthPercentageAuto::length(d.shift)
+                },
                 right: LengthPercentageAuto::auto(),
                 bottom: LengthPercentageAuto::auto(),
             },
@@ -89,6 +105,7 @@ impl Layouter {
         Self {
             tree,
             ids: Vec::new(),
+            size: Vec2::ZERO,
         }
     }
 
@@ -96,33 +113,62 @@ impl Layouter {
     /// is measured, its root first, in an area of `size` UI units; returns each node's
     /// rectangle in UI units, from the area's top-left corner. `measure` gives a measured
     /// node's content size in UI units when it wraps at a width, or doesn't wrap without one.
+    /// `same` is given when the tree has the shape of the last one laid out, with what changed
+    /// in each node; otherwise the tree is built anew.
     pub(crate) fn layout<'a>(
         &mut self,
         size: Vec2,
         nodes: impl ExactSizeIterator<Item = (Option<u32>, &'a Decl, bool)>,
+        same: Option<&[Changed]>,
         mut measure: impl FnMut(u32, Option<f32>) -> Vec2,
     ) -> Result<Vec<Rect>, taffy::TaffyError> {
-        self.tree.clear();
-        self.ids.clear();
+        let root_style = |decl: &Decl| Style {
+            size: Size {
+                width: Dimension::length(size.x),
+                height: Dimension::length(size.y),
+            },
+            ..style(decl)
+        };
         let mut parents = Vec::with_capacity(nodes.len());
-        for (i, (parent, decl, measured)) in nodes.enumerate() {
-            let mut s = style(decl);
-            if i == 0 {
-                s.size = Size {
-                    width: Dimension::length(size.x),
-                    height: Dimension::length(size.y),
+        let reuse = same.filter(|c| {
+            size == self.size && c.len() == nodes.len() && self.ids.len() == nodes.len()
+        });
+        if let Some(changed) = reuse {
+            for (i, (parent, decl, _)) in nodes.enumerate() {
+                let id = self.ids[i];
+                if changed[i].decl {
+                    let s = if i == 0 {
+                        root_style(decl)
+                    } else {
+                        style(decl)
+                    };
+                    self.tree.set_style(id, s)?;
+                } else if changed[i].content {
+                    self.tree.mark_dirty(id)?;
+                }
+                parents.push(parent);
+            }
+        } else {
+            self.tree.clear();
+            self.ids.clear();
+            self.size = size;
+            for (i, (parent, decl, measured)) in nodes.enumerate() {
+                let s = if i == 0 {
+                    root_style(decl)
+                } else {
+                    style(decl)
                 };
+                let id = if measured {
+                    self.tree.new_leaf_with_context(s, i as u32)?
+                } else {
+                    self.tree.new_leaf(s)?
+                };
+                if let Some(p) = parent {
+                    self.tree.add_child(self.ids[p as usize], id)?;
+                }
+                self.ids.push(id);
+                parents.push(parent);
             }
-            let id = if measured {
-                self.tree.new_leaf_with_context(s, i as u32)?
-            } else {
-                self.tree.new_leaf(s)?
-            };
-            if let Some(p) = parent {
-                self.tree.add_child(self.ids[p as usize], id)?;
-            }
-            self.ids.push(id);
-            parents.push(parent);
         }
         let Some(&root) = self.ids.first() else {
             return Ok(Vec::new());

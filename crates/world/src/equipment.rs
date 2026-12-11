@@ -40,11 +40,7 @@ impl Streaming {
     /// The slot an item is equipped in, if any.
     pub fn equipped_slot(&self, world: &World, id: u64) -> Option<String> {
         let v = match self.resolve(id) {
-            Resolved::Live(e) => world
-                .serialize_entity(e)
-                .into_iter()
-                .find(|(n, _)| *n == "equipped")
-                .map(|(_, v)| v),
+            Resolved::Live(e) => return world.get::<Equipped>(e).map(|q| q.slot.clone()),
             Resolved::NotLoaded => self.stored_component(id, "equipped"),
             _ => None,
         };

@@ -23,6 +23,8 @@ mod theme;
 mod ui;
 
 #[cfg(test)]
+mod list_tests;
+#[cfg(test)]
 mod testing;
 #[cfg(test)]
 mod tests;

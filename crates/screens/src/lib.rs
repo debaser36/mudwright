@@ -10,6 +10,8 @@
 //! It is a layer 4 front end (ENG-ARCH, Crate layering); the facade owns the stack and the
 //! settings and carries out what they report.
 
+#[cfg(test)]
+mod budget_scene;
 mod dialogue_screen;
 mod inventory_screen;
 mod menu;

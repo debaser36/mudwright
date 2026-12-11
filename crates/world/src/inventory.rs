@@ -102,6 +102,10 @@ impl Streaming {
 
     /// A stack's count; 1 if it has none.
     pub fn count_of(&self, world: &World, id: u64) -> u32 {
+        // A live stack's component is read as it is, not serialized with the others.
+        if let Resolved::Live(e) = self.resolve(id) {
+            return world.get::<Stack>(e).map_or(1, |s| s.count);
+        }
         self.component(world, id, "stack")
             .and_then(|v| Stack::from_value(&v))
             .map_or(1, |s| s.count)

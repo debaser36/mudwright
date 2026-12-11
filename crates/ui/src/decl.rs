@@ -55,12 +55,38 @@ pub struct Decl {
     pub(crate) style: Option<String>,
     /// The opacity of the widget and its descendants; `None` draws them as the theme does.
     pub(crate) opacity: Option<f32>,
+    /// Moves the widget up or down from its place in the parent's flow by this many UI units,
+    /// as a list scrolls its rows.
+    pub(crate) shift: f32,
 }
 
 impl Decl {
     /// A widget with the default key, its position among its siblings.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether layout reads the same from both declarations.
+    pub(crate) fn lays_out_as(&self, other: &Self) -> bool {
+        (
+            self.width,
+            self.height,
+            self.axis,
+            self.gap,
+            self.padding,
+            self.grow,
+            self.at,
+            self.shift,
+        ) == (
+            other.width,
+            other.height,
+            other.axis,
+            other.gap,
+            other.padding,
+            other.grow,
+            other.at,
+            other.shift,
+        )
     }
 
     /// Keys the widget, for example by its data, instead of by position.

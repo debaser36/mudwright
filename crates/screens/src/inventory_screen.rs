@@ -49,6 +49,12 @@ const MARK: Key = Key::Name("mark");
 const DETAILS: Key = Key::Name("details");
 const LINES: Key = Key::Name("lines");
 const ACTIONS: Key = Key::Name("actions");
+const ROWS: Key = Key::Name("rows");
+/// A row's height in UI units: a button's text and padding.
+const ROW_HEIGHT: f32 = 48.0;
+const ROW_GAP: f32 = 4.0;
+/// A list's height in UI units: 12 rows.
+const LIST_HEIGHT: f32 = 12.0 * (ROW_HEIGHT + ROW_GAP) - ROW_GAP;
 
 /// A function giving the text a game's column or detail line shows for a stack, by its
 /// persistent ID, such as its weight or value, which the engine doesn't have (ENG-ENT).
@@ -205,7 +211,11 @@ pub fn inventory_tab(name: &str) -> WidgetId {
 }
 
 fn row(stack: u64) -> WidgetId {
-    body().child(MAIN).child(LIST).child(Key::Data(stack))
+    body()
+        .child(MAIN)
+        .child(LIST)
+        .child(ROWS)
+        .child(Key::Data(stack))
 }
 
 /// The ID of a stack's row: the button showing its name, which takes focus.
@@ -218,6 +228,7 @@ pub fn transfer_row(stack: u64) -> WidgetId {
     body()
         .child(MAIN)
         .child(OTHER)
+        .child(ROWS)
         .child(Key::Data(stack))
         .child(NAME)
 }
@@ -477,16 +488,19 @@ impl ScreenCode for InventoryScreen {
                         self.inside.pop();
                     }
                     self.headings(s);
-                    for (i, r) in rows.iter().enumerate() {
+                    let mut selected = None;
+                    s.list(rows_decl(), rows.len(), ROW_HEIGHT, |s, i| {
+                        let r = &rows[i];
                         let cells = self.cells(world, r.id);
                         let response = declare_row(s, r, &cells, i == 0);
                         if response.focused {
-                            self.selected = Some(r.id);
+                            selected = Some(r.id);
                         }
                         if response.activated && r.container {
                             opened = Some(r.id);
                         }
-                    }
+                    });
+                    self.selected = selected.or(self.selected);
                 });
                 if let Some(c) = opened {
                     self.inside.push(c);
@@ -494,12 +508,15 @@ impl ScreenCode for InventoryScreen {
                 if transfer.is_some() {
                     s.panel(Decl::new().key(OTHER).gap(4.0).grow(1.0), |s| {
                         self.headings(s);
-                        for r in &other {
+                        let mut selected = None;
+                        s.list(rows_decl(), other.len(), ROW_HEIGHT, |s, i| {
+                            let r = &other[i];
                             let cells = self.cells(world, r.id);
                             if declare_row(s, r, &cells, false).focused {
-                                self.selected = Some(r.id);
+                                selected = Some(r.id);
                             }
-                        }
+                        });
+                        self.selected = selected.or(self.selected);
                     });
                 }
                 // The details show the latest focused stack, else the first of the player's.
@@ -537,6 +554,14 @@ impl ScreenCode for InventoryScreen {
     }
 }
 
+/// A list of stacks: 12 rows in view, the rest scrolled to.
+fn rows_decl() -> Decl {
+    Decl::new()
+        .key(ROWS)
+        .gap(ROW_GAP)
+        .height(Length::Units(LIST_HEIGHT))
+}
+
 /// Declares a stack's row: its name as a button, its count when above one, its equipped
 /// mark, and the game's cells. The first row is the default focus.
 fn declare_row(
@@ -546,7 +571,12 @@ fn declare_row(
     first: bool,
 ) -> mudwright_ui::Response {
     let mut response = None;
-    s.panel(Decl::new().key(Key::Data(r.id)).row().gap(12.0), |s| {
+    let decl = Decl::new()
+        .key(Key::Data(r.id))
+        .row()
+        .gap(12.0)
+        .height(Length::Units(ROW_HEIGHT));
+    s.panel(decl, |s| {
         let mut name = Decl::new().key(NAME).grow(1.0);
         if first {
             name = name.default_focus();

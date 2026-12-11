@@ -201,7 +201,7 @@ The actions are use, equip or unequip, drop, and, in a transfer, move. Equip put
 
 Opening a container or a body shows a **transfer view**: the player's list and the other carrier's list side by side, with move and move all. A game adds columns to the rows and lines to the details panel through registered functions that return text for an item, such as weight or value, since the engine has neither (ENG-ENT).
 
-Moving a stack moves all of it; a separate action asks for a count with a slider.
+Game code starts a transfer by naming the other carrier in the world, such as when the player opens a chest; the inventory screen then opens as the transfer view, and closing it, or back from it, ends the transfer. Moving a stack moves all of it to the other list; a separate action asks for a count with a slider, and move all moves every stack the focused stack's list shows.
 
 #### Mod list
 

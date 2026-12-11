@@ -9,10 +9,11 @@ use mudwright_platform::{
 use mudwright_ui::{Ui, Viewport};
 
 use super::*;
-use crate::menu::MenuActions;
+use crate::menu::{MenuActions, NavRepeat};
 use crate::settings::Settings;
 use crate::settings_screen::{SETTINGS_SCREEN, bindings_tab, register_settings_screens};
 use crate::stack::{StateClass, Views};
+use std::time::Duration;
 
 const KM: DeviceType = DeviceType::KeyboardMouse;
 const PAD: DeviceType = DeviceType::Gamepad;
@@ -103,7 +104,12 @@ impl Harness {
         for e in events {
             input.device(e);
         }
-        self.menu.route(&mut self.mapper, &mut input);
+        self.menu.route(
+            &mut NavRepeat::default(),
+            Duration::ZERO,
+            &mut self.mapper,
+            &mut input,
+        );
         self.mapper.route();
         self.ui.begin_frame(Viewport::new(1920, 1080));
         let views = Views::new(&self.settings).with_rebinding(&self.rebinding);

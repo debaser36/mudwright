@@ -1,15 +1,18 @@
 //! The engine's inventory screen (ENG-UI, Default screens, Inventory): the player's carried
 //! stacks in a list sorted by name and filtered by tabs, a container item opening as a nested
 //! list, a details panel for the focused stack, and the use, equip or unequip, and drop
-//! actions. Every action is a UI command, and a refused one shows the check's reason. A game
-//! adds tabs, columns, and detail lines when it registers the screen. The screen reads the
-//! world with its streaming state lent, as a tick does, and shows text by its text key until
-//! localization looks keys up.
+//! actions. Every action is a UI command, and a refused one shows the check's reason. While a
+//! transfer runs, the screen is the transfer view: the other carrier's list beside the
+//! player's, with move, move with a count slider, and move all. A game adds tabs, columns, and
+//! detail lines when it registers the screen. The screen reads the world with its streaming
+//! state lent, as a tick does, and shows text by its text key until localization looks keys
+//! up.
 
 use mudwright_ecs::World;
 use mudwright_ui::{Decl, FocusGroup, Key, Length, Screen, WidgetId};
 use mudwright_world::{
-    Streaming, UiCommand, drop_stack, equip_stack, unequip_stack, use_available, use_stack,
+    Streaming, UiCommand, drop_stack, equip_stack, move_stack, unequip_stack, use_available,
+    use_stack,
 };
 
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
@@ -27,6 +30,10 @@ const UNEQUIP_TEXT: &str = "text.inventory_unequip";
 const DROP_TEXT: &str = "text.inventory_drop";
 const UP_TEXT: &str = "text.inventory_up";
 const CLOSE_TEXT: &str = "text.inventory_close";
+const MOVE_TEXT: &str = "text.inventory_move";
+const MOVE_COUNT_TEXT: &str = "text.inventory_move_count";
+const MOVE_ALL_TEXT: &str = "text.inventory_move_all";
+const CANCEL_TEXT: &str = "text.inventory_cancel";
 /// The text key of a row's equipped mark.
 pub const EQUIPPED_TEXT: &str = "text.inventory_equipped";
 
@@ -34,6 +41,7 @@ const BODY: Key = Key::Name("body");
 const TABS: Key = Key::Name("tabs");
 const MAIN: Key = Key::Name("main");
 const LIST: Key = Key::Name("list");
+const OTHER: Key = Key::Name("other");
 const HEADINGS: Key = Key::Name("headings");
 const NAME: Key = Key::Name("name");
 const COUNT: Key = Key::Name("count");
@@ -73,6 +81,33 @@ pub struct InventorySetup {
     pub details: Vec<ItemText>,
 }
 
+/// A running transfer: the carrier whose stacks the transfer view lists beside the player's,
+/// such as a chest or a body. A world resource that game code sets through [`open_transfer`],
+/// and that closing the transfer view removes; it isn't saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transfer {
+    /// The other carrier's persistent ID.
+    pub carrier: u64,
+}
+
+/// Starts a transfer with `carrier`, from a tick or a UI command: the next step 4 opens the
+/// inventory screen as its transfer view.
+pub fn open_transfer(world: &mut World, carrier: u64) {
+    world.insert_resource(Transfer { carrier });
+}
+
+/// The end of step 4, in Play and Paused: opens the inventory screen when a transfer starts,
+/// before the stack applies its requests.
+pub fn follow_transfer(screens: &mut Screens, world: Option<&World>) {
+    let carrier = world
+        .and_then(|w| w.try_resource::<Transfer>())
+        .map(|t| t.carrier);
+    if carrier.is_some() && carrier != screens.transfer && !screens.is_open(INVENTORY_SCREEN) {
+        screens.open(INVENTORY_SCREEN);
+    }
+    screens.transfer = carrier;
+}
+
 /// Registers the inventory screen with what the game adds; registering it again replaces
 /// it, so a game passes its own tabs, columns, and detail lines, and decides through `decl`
 /// whether it pauses.
@@ -97,8 +132,23 @@ pub enum InventoryWidget {
     Reason,
     /// Leaves the open container item.
     Up,
-    /// Closes the screen.
+    /// Closes the screen, and ends a transfer.
     Close,
+    /// In the transfer view: moves the whole stack to the other list.
+    Move,
+    /// In the transfer view: asks for a count to move with a slider.
+    MoveCount,
+    /// In the transfer view: moves every stack of the stack's list to the other list.
+    MoveAll,
+    /// The count slider, from 1 to the stack's count. It takes the place of the move-count
+    /// action, whose ID and focus it keeps.
+    CountSlider,
+    /// The count the slider is at.
+    Count,
+    /// Moves the count the slider is at.
+    CountConfirm,
+    /// Leaves the count slider, moving nothing.
+    CountCancel,
 }
 
 fn body() -> WidgetId {
@@ -120,6 +170,12 @@ impl InventoryWidget {
             Self::Reason => "reason",
             Self::Up => "up",
             Self::Close => "close",
+            Self::Move => "move",
+            Self::MoveCount | Self::CountSlider => "move_count",
+            Self::MoveAll => "move_all",
+            Self::Count => "count",
+            Self::CountConfirm => "count_confirm",
+            Self::CountCancel => "count_cancel",
         })
     }
 
@@ -127,7 +183,16 @@ impl InventoryWidget {
     pub fn id(self) -> WidgetId {
         match self {
             Self::Title | Self::Description | Self::Reason => details().child(self.key()),
-            Self::Use | Self::Equip | Self::Drop => details().child(ACTIONS).child(self.key()),
+            Self::Use
+            | Self::Equip
+            | Self::Drop
+            | Self::Move
+            | Self::MoveCount
+            | Self::MoveAll
+            | Self::CountSlider
+            | Self::Count
+            | Self::CountConfirm
+            | Self::CountCancel => details().child(ACTIONS).child(self.key()),
             Self::Up => body().child(MAIN).child(LIST).child(self.key()),
             Self::Close => body().child(self.key()),
         }
@@ -146,6 +211,15 @@ fn row(stack: u64) -> WidgetId {
 /// The ID of a stack's row: the button showing its name, which takes focus.
 pub fn inventory_row(stack: u64) -> WidgetId {
     row(stack).child(NAME)
+}
+
+/// The ID of a row of the transfer view's other list: the button showing the stack's name.
+pub fn transfer_row(stack: u64) -> WidgetId {
+    body()
+        .child(MAIN)
+        .child(OTHER)
+        .child(Key::Data(stack))
+        .child(NAME)
 }
 
 /// The ID of a row's count, shown when the stack holds more than one.
@@ -254,6 +328,23 @@ fn offer(world: &World, row: Row, nested: bool) -> Option<Offer> {
     })
 }
 
+/// The count slider of a move: the stack, and the count it is at, from 1 to the stack's.
+#[derive(Debug, Clone, Copy)]
+struct Counting {
+    stack: u64,
+    count: u32,
+}
+
+/// Where the selected stack is listed in the transfer view, and the carrier of the list
+/// opposite it, where its moves go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// The player's list, or the open container item's.
+    Own { to: Option<u64> },
+    /// The other carrier's list.
+    Other { to: u64 },
+}
+
 struct InventoryScreen {
     setup: InventorySetup,
     /// The tab shown: 0 for "all", then the game's tabs.
@@ -264,6 +355,8 @@ struct InventoryScreen {
     selected: Option<u64>,
     /// The reason the latest refused action shows, until the next action.
     reason: Option<String>,
+    /// The count slider shown in place of the actions.
+    counting: Option<Counting>,
 }
 
 impl InventoryScreen {
@@ -274,6 +367,7 @@ impl InventoryScreen {
             inside: Vec::new(),
             selected: None,
             reason: None,
+            counting: None,
         }
     }
 
@@ -282,8 +376,9 @@ impl InventoryScreen {
         self.setup.tabs.get(tab).map(|t| t.tags.as_slice())
     }
 
-    /// The rows of the list shown, after dropping the open containers that left the chain.
-    fn list(&mut self, world: &World) -> Option<Vec<Row>> {
+    /// The carrier of the list shown and its rows, after dropping the open containers that
+    /// left the chain.
+    fn list(&mut self, world: &World) -> Option<(u64, Vec<Row>)> {
         let s = world.try_resource::<Streaming>()?;
         let player = s.player_id()?;
         let mut carrier = player;
@@ -296,7 +391,15 @@ impl InventoryScreen {
             kept += 1;
         }
         self.inside.truncate(kept);
-        Some(rows(world, &s, carrier, self.tags()))
+        Some((carrier, rows(world, &s, carrier, self.tags())))
+    }
+
+    /// The rows of the transfer's other carrier.
+    fn other_list(&self, world: &World, carrier: u64) -> Vec<Row> {
+        let Some(s) = world.try_resource::<Streaming>() else {
+            return Vec::new();
+        };
+        rows(world, &s, carrier, self.tags())
     }
 
     /// The text of each of the game's columns for a stack.
@@ -307,30 +410,59 @@ impl InventoryScreen {
         let columns = self.setup.columns.iter();
         columns.map(|c| (c.text)(world, stack)).collect()
     }
+
+    /// Back leaves the count slider, then the open container item, then ends the transfer;
+    /// without any of them, it closes the screen.
+    fn back(&mut self, cx: &mut ScreenCx<'_>, transfer: bool) {
+        if self.counting.take().is_none() && self.inside.pop().is_none() && transfer {
+            end_transfer(cx);
+        }
+    }
+}
+
+/// Ends the transfer and closes the screen.
+fn end_transfer(cx: &mut ScreenCx<'_>) {
+    cx.command(UiCommand::new("end_transfer", |w| {
+        w.remove_resource::<Transfer>();
+        Ok(())
+    }));
+    cx.close(INVENTORY_SCREEN);
 }
 
 impl ScreenCode for InventoryScreen {
     fn declare(&mut self, cx: &mut ScreenCx<'_>, s: &mut Screen<'_>) {
+        if cx.opened() {
+            self.counting = None;
+        }
         if let Some(reason) = cx.refusal() {
             self.reason = Some(reason);
         }
-        if cx.back() {
-            self.inside.pop();
-        }
         let world = cx.world();
+        let transfer = world
+            .and_then(|w| w.try_resource::<Transfer>())
+            .map(|t| t.carrier);
+        if cx.back() {
+            self.back(cx, transfer.is_some());
+        }
         let body = Decl::new()
             .key(BODY)
             .style("box")
             .gap(16.0)
-            .width(Length::Units(1400.0));
+            .width(Length::Units(if transfer.is_some() {
+                1840.0
+            } else {
+                1400.0
+            }));
         s.panel(body, |s| {
             s.label(Decl::new().style("heading"), TITLE);
             self.tabs(s);
-            let rows = world.and_then(|w| self.list(w)).unwrap_or_default();
+            let (carrier, rows) = world.and_then(|w| self.list(w)).unwrap_or((0, Vec::new()));
+            let other = transfer
+                .zip(world)
+                .map(|(c, w)| self.other_list(w, c))
+                .unwrap_or_default();
             let nested = !self.inside.is_empty();
-            let cells: Vec<Vec<String>> = rows.iter().map(|r| self.cells(world, r.id)).collect();
-            // Back leaves an open container before it closes the screen.
-            if !self.inside.is_empty() {
+            if self.counting.is_some() || nested || transfer.is_some() {
                 cx.handle_back();
             }
             let main = Decl::new().key(MAIN).row().gap(24.0);
@@ -345,8 +477,9 @@ impl ScreenCode for InventoryScreen {
                         self.inside.pop();
                     }
                     self.headings(s);
-                    for (i, (r, cells)) in rows.iter().zip(&cells).enumerate() {
-                        let response = declare_row(s, r, cells, i == 0);
+                    for (i, r) in rows.iter().enumerate() {
+                        let cells = self.cells(world, r.id);
+                        let response = declare_row(s, r, &cells, i == 0);
                         if response.focused {
                             self.selected = Some(r.id);
                         }
@@ -358,19 +491,47 @@ impl ScreenCode for InventoryScreen {
                 if let Some(c) = opened {
                     self.inside.push(c);
                 }
-                // The details show the latest focused stack, else the first.
-                let row = self
+                if transfer.is_some() {
+                    s.panel(Decl::new().key(OTHER).gap(4.0).grow(1.0), |s| {
+                        self.headings(s);
+                        for r in &other {
+                            let cells = self.cells(world, r.id);
+                            if declare_row(s, r, &cells, false).focused {
+                                self.selected = Some(r.id);
+                            }
+                        }
+                    });
+                }
+                // The details show the latest focused stack, else the first of the player's.
+                let own = self
                     .selected
-                    .and_then(|id| rows.iter().find(|r| r.id == id))
-                    .or(rows.first());
+                    .and_then(|id| rows.iter().find(|r| r.id == id));
+                let theirs = self
+                    .selected
+                    .and_then(|id| other.iter().find(|r| r.id == id));
+                let (row, side, list) = match (own, theirs, transfer) {
+                    (None, Some(r), Some(_)) => (Some(r), Side::Other { to: carrier }, &other),
+                    _ => (own.or(rows.first()), Side::Own { to: transfer }, &rows),
+                };
+                if self
+                    .counting
+                    .is_some_and(|c| Some(c.stack) != row.map(|r| r.id))
+                {
+                    self.counting = None;
+                }
                 let offer = row
                     .zip(world)
                     .and_then(|(r, w)| offer(w, r.clone(), nested));
-                self.details(cx, s, world, offer.as_ref());
+                let all: Vec<(u64, u32)> = list.iter().map(|r| (r.id, r.count)).collect();
+                self.details(cx, s, world, offer.as_ref(), side, all);
             });
             let close = Decl::new().key(InventoryWidget::Close.key());
             if s.text_button(close, CLOSE_TEXT).activated {
-                cx.close(INVENTORY_SCREEN);
+                if transfer.is_some() {
+                    end_transfer(cx);
+                } else {
+                    cx.close(INVENTORY_SCREEN);
+                }
             }
         });
     }
@@ -446,13 +607,16 @@ impl InventoryScreen {
     }
 
     /// The details panel: the stack's name, description, and the game's lines, its actions,
-    /// and the latest refusal's reason.
+    /// and the latest refusal's reason. `all` is every stack of the selected stack's list,
+    /// for move all.
     fn details(
         &mut self,
         cx: &mut ScreenCx<'_>,
         s: &mut Screen<'_>,
         world: Option<&World>,
         offer: Option<&Offer>,
+        side: Side,
+        all: Vec<(u64, u32)>,
     ) {
         let panel = Decl::new()
             .key(DETAILS)
@@ -482,8 +646,58 @@ impl InventoryScreen {
                 }
             });
             let mut command = None;
-            s.panel(Decl::new().key(ACTIONS).row().gap(8.0), |s| {
+            // The count slider stacks its widgets, so left and right stay with the slider.
+            let mut actions = Decl::new().key(ACTIONS).gap(8.0);
+            if self.counting.is_none() {
+                actions = actions.row();
+            }
+            s.panel(actions, |s| {
                 let id = o.row.id;
+                let to = match side {
+                    Side::Own { to } => to,
+                    Side::Other { to } => Some(to),
+                };
+                if let (Some(to), Some(counting)) = (to, &mut self.counting) {
+                    match count_slider(s, counting, o.row.count, to) {
+                        Slid::Stay => {}
+                        Slid::Move(c) => {
+                            command = Some(c);
+                            self.counting = None;
+                        }
+                        Slid::Cancel => self.counting = None,
+                    }
+                    return;
+                }
+                if let Some(to) = to {
+                    let count = o.row.count;
+                    if s.text_button(key(InventoryWidget::Move), MOVE_TEXT)
+                        .activated
+                    {
+                        command = Some(UiCommand::new("move", move |w| {
+                            move_stack(w, id, to, count)
+                        }));
+                    }
+                    if count > 1
+                        && s.text_button(key(InventoryWidget::MoveCount), MOVE_COUNT_TEXT)
+                            .activated
+                    {
+                        self.counting = Some(Counting {
+                            stack: id,
+                            count: 1,
+                        });
+                    }
+                    if s.text_button(key(InventoryWidget::MoveAll), MOVE_ALL_TEXT)
+                        .activated
+                    {
+                        command = Some(UiCommand::new("move_all", move |w| {
+                            all.iter()
+                                .try_for_each(|&(stack, count)| move_stack(w, stack, to, count))
+                        }));
+                    }
+                }
+                if matches!(side, Side::Other { .. }) {
+                    return;
+                }
                 if let Some(available) = o.usable {
                     let decl = key(InventoryWidget::Use).disabled(!available);
                     if s.text_button(decl, USE_TEXT).activated {
@@ -518,6 +732,40 @@ impl InventoryScreen {
             }
         });
     }
+}
+
+/// What the player did with the count slider in a frame.
+enum Slid {
+    Stay,
+    Move(UiCommand),
+    Cancel,
+}
+
+/// The count slider in place of the actions: left and right step the count between 1 and
+/// the stack's `max`, confirm moves it to `to`, and cancel leaves the slider.
+fn count_slider(s: &mut Screen<'_>, counting: &mut Counting, max: u32, to: u64) -> Slid {
+    let key = |w: InventoryWidget| Decl::new().key(w.key());
+    counting.count = counting.count.clamp(1, max.max(1));
+    let slider = key(InventoryWidget::CountSlider).width(Length::Units(240.0));
+    let step = s.slider(slider, counting.count, max).step;
+    let stepped = i64::from(counting.count) + i64::from(step);
+    counting.count = u32::try_from(stepped.clamp(1, i64::from(max.max(1)))).unwrap_or(1);
+    s.label(key(InventoryWidget::Count), &counting.count.to_string());
+    let mut slid = Slid::Stay;
+    if s.text_button(key(InventoryWidget::CountConfirm), MOVE_TEXT)
+        .activated
+    {
+        let (stack, count) = (counting.stack, counting.count);
+        slid = Slid::Move(UiCommand::new("move", move |w| {
+            move_stack(w, stack, to, count)
+        }));
+    }
+    if s.text_button(key(InventoryWidget::CountCancel), CANCEL_TEXT)
+        .activated
+    {
+        slid = Slid::Cancel;
+    }
+    slid
 }
 
 #[cfg(test)]

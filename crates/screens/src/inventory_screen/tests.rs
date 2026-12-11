@@ -37,6 +37,11 @@ const CONTENT: &str = r#"
 [[region]]
 id = "vale"
 
+[[character]]
+id = "guard"
+name = "Guard"
+body = "bodies/guard"
+
 [[slot]]
 id = "hand"
 name = "Hand"
@@ -196,6 +201,7 @@ impl Harness {
         let views = Views::new(&self.settings).with_world(&self.world);
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
+        follow_transfer(&mut self.screens, Some(&self.world));
         self.screens.end_update(StateClass::Paused, false);
         let commands = self.screens.take_commands();
         queue_ui_commands(&mut self.world, commands);
@@ -536,3 +542,5 @@ fn an_item_added_in_a_tick_shows_in_the_list_in_the_same_frame() {
     );
     assert_eq!(h.text(inventory_row(bow)), Some("item.bow.name"));
 }
+
+mod transfer;

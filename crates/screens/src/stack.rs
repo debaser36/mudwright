@@ -400,6 +400,8 @@ pub struct Screens {
     paused: bool,
     /// The screens every state shows above its own, such as the notification overlay.
     every_state: Vec<String>,
+    /// The transfer's carrier the latest step 4 saw, so a transfer opens the inventory once.
+    pub(crate) transfer: Option<u64>,
 }
 
 impl Screens {

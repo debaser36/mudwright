@@ -26,9 +26,10 @@ use mudwright_world::{
 };
 
 use super::*;
-use crate::menu::MenuActions;
+use crate::menu::{MenuActions, NavRepeat};
 use crate::settings::Settings;
 use crate::stack::{StateClass, Views};
+use std::time::Duration;
 
 const PLAYER: u64 = 1;
 
@@ -198,7 +199,12 @@ impl Harness {
             self.mapper.handle(e);
         }
         let mut input = self.screens.input(&mut self.ui);
-        self.menu.route(&mut self.mapper, &mut input);
+        self.menu.route(
+            &mut NavRepeat::default(),
+            Duration::ZERO,
+            &mut self.mapper,
+            &mut input,
+        );
         self.actions.route(&mut self.mapper, &mut input);
         self.mapper.route();
         self.ui.begin_frame(Viewport::new(1920, 1080));

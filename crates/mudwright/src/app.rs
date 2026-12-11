@@ -18,8 +18,8 @@ use mudwright_platform::{
 
 use mudwright_screens::{
     DialogueActions, InventorySetup, MAIN_MENU_SCREEN, MenuActions, MenuRequest, MenuSetup,
-    Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput, Screens, Settings,
-    SubtitleSetup, Views, register_dialogue_screen, register_inventory_screen,
+    NavRepeat, Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput, Screens,
+    Settings, SubtitleSetup, Views, register_dialogue_screen, register_inventory_screen,
     register_menu_screens, register_notification_screen, register_rebinding_screens,
     register_save_screens, register_settings_screens, register_subtitle_screen,
 };
@@ -515,6 +515,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     let mut pacer = FramePacer::new();
     let mut baseline: Option<Instant> = None;
     let mut frame: u64 = 0;
+    let mut nav = NavRepeat::default();
     let code = loop {
         let start = Instant::now();
         let frame_time = baseline.map_or(Duration::ZERO, |b| start - b);
@@ -525,6 +526,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         let mut steps = AppSteps {
             platform: &mut platform,
             menu: game.menu,
+            nav: &mut nav,
+            frame_time,
             dialogue: game.dialogue_actions,
             events: Vec::new(),
             pool: &mut pool,
@@ -728,6 +731,8 @@ pub fn fatal(message: &str) -> Request {
 struct AppSteps<'a> {
     platform: &'a mut Platform,
     menu: MenuActions,
+    nav: &'a mut NavRepeat,
+    frame_time: Duration,
     dialogue: DialogueActions,
     events: Vec<PlatformEvent>,
     pool: &'a mut WorkerPool<()>,
@@ -747,7 +752,7 @@ impl FrameSteps for AppSteps<'_> {
                 _ => {}
             }
         }
-        self.menu.route(mapper, input);
+        self.menu.route(self.nav, self.frame_time, mapper, input);
         self.dialogue.route(mapper, input);
     }
 

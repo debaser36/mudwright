@@ -2,9 +2,10 @@
 //! goal as the engine implements it (ENG-GOAL-039). Its registration is a library, so its
 //! tests start from the game the binary runs.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-use mudwright::{EventCx, Game, StateId};
+use mudwright::{EventCx, Game, Request, StateDecl, StateId};
 use mudwright_content::{ContentKind, Field, FieldType, Schema};
 use mudwright_platform::{ActionId, ActionRegistry, PlatformEvent, ValueType};
 use mudwright_screens::{
@@ -63,6 +64,36 @@ pub fn interact_prompt() -> WidgetId {
 
 /// The message shown when a gamepad is disconnected (ENG-PLAT-009).
 pub const PAD_DISCONNECTED: &str = "text.pad_disconnected";
+
+/// The test game's cutscene state, entered from Play and left back to it: ticks run, so
+/// NPCs keep moving, but it enables no action set of the player's, and its screen takes the
+/// input (ENG-ARCH-028).
+pub const CUTSCENE: &str = "cutscene";
+
+/// The cutscene state's screen: a skip button, and back, which skip the cutscene.
+pub const CUTSCENE_SCREEN: &str = "testgame.cutscene";
+
+/// The cutscene screen's skip button.
+pub fn skip_button() -> WidgetId {
+    WidgetId::root(CUTSCENE_SCREEN)
+        .child(Key::Index(0))
+        .child(Key::Name("skip"))
+}
+
+/// The cutscene screen's code: confirm on the skip button or back asks the next tick to
+/// leave the cutscene.
+fn cutscene_screen(skip: Rc<Cell<bool>>) -> impl FnMut(&mut ScreenCx<'_>, &mut Screen<'_>) {
+    move |cx, s| {
+        cx.handle_back();
+        let back = cx.back();
+        s.panel(Decl::new().at(860.0, 980.0), |s| {
+            let button = Decl::new().key(Key::Name("skip")).default_focus();
+            if s.text_button(button, "text.skip").activated || back {
+                skip.set(true);
+            }
+        });
+    }
+}
 
 fn hud(interact: ActionId) -> impl FnMut(&mut ScreenCx<'_>, &mut Screen<'_>) {
     move |cx, s| {
@@ -168,12 +199,34 @@ pub fn game() -> Game {
         StateId::EXIT,
         Box::new(|_| log::info!("testgame: exit hook")),
     );
+    let skip = Rc::new(Cell::new(false));
+    let cutscene = register_cutscene(&mut game, Rc::clone(&skip));
     game.simulation = Box::new(move |cx| {
         if cx.input.button(jump).presses > 0 {
             log::info!("testgame: jump at tick {}", cx.tick);
         }
+        if skip.take() && cx.states.current() == cutscene {
+            log::info!("testgame: cutscene skipped at tick {}", cx.tick);
+            cx.requests
+                .push(Request::to(StateId::PLAY, "testgame cutscene").0);
+        }
     });
     game
+}
+
+/// Registers the cutscene state and its screen, which sets `skip`; returns the state.
+fn register_cutscene(game: &mut Game, skip: Rc<Cell<bool>>) -> StateId {
+    let mut decl = StateDecl::new(CUTSCENE, true);
+    decl.world_required = true;
+    let state = game.states.register(decl);
+    game.states.allow("play", CUTSCENE);
+    game.states.allow(CUTSCENE, "play");
+    game.states.set_screens(state, &[CUTSCENE_SCREEN]);
+    // Only the menu set: the player's sets stay off while the cutscene runs.
+    let screen = ScreenDecl::modal().sets(vec![game.menu.set]);
+    game.screens
+        .register(CUTSCENE_SCREEN, screen, cutscene_screen(skip));
+    state
 }
 
 /// The on-foot actions the engine's player-movement system moves the character by

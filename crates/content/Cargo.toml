@@ -16,6 +16,11 @@ mudwright-assets.workspace = true
 twox-hash.workspace = true
 log.workspace = true
 toml.workspace = true
+icu_plurals.workspace = true
+icu_decimal.workspace = true
+icu_locale_core.workspace = true
+icu_provider.workspace = true
+fixed_decimal.workspace = true
 
 [lints]
 workspace = true

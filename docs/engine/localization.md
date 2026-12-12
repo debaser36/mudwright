@@ -73,8 +73,8 @@ The engine accepts this subset of ICU MessageFormat 1:
 | Syntax | Accepted |
 | --- | --- |
 | `{name}` | A placeholder. A number is formatted with the language's CLDR decimal and grouping separators, and so is `#` in a plural. |
-| `{name, plural, …}` | With CLDR categories and exact matches such as `=0`; `other` is required. |
-| `{name, select, …}` | With any form names; `other` is required. |
+| `{name, plural, …}` | With CLDR categories and exact matches such as `=0`; `other` is required, and no form may be given twice. |
+| `{name, select, …}` | With any form names; `other` is required, and no form may be given twice. |
 | Nesting | Plurals and selects nest up to 4 levels deep. |
 | Apostrophe | ICU's default "double optional" rule: `'` quotes only before `{`, `}`, or `#`, and `''` is one apostrophe, so "Don't" needs no escaping, and `'{'` is a literal brace (ADR-0030). |
 | `selectordinal`, `offset`, and the `number`, `date`, `time`, and other formatters | Not accepted: invalid content, reported with the position. |
@@ -160,7 +160,7 @@ No localization failure ends the process or stops play (ENG-GOAL-032).
 | A PO file for a language tag no language entry declares | Skipped with one warning. |
 | A translation of a key its root doesn't have | Skipped with one warning per file. |
 | A stale translation | Shown; a development build warns once per translation. |
-| A value missing at run time, for example code that doesn't pass `{count}` | The placeholder shows as `{count}`, and an error naming the key and value is logged once. |
+| A value missing at run time, for example code that doesn't pass `{count}`, or a plural's value that isn't a finite number | The placeholder shows as `{count}`, a plural or select without its value takes its `other` form, and an error naming the key and value is logged once. |
 | A missing voice clip or voice package | No clip plays, and the subtitle shows. Not an error. |
 
 Invalid translations are an exception to ENG-DATA's rule that invalid content disables a mod as a whole: a fan translation with one broken string keeps the rest. A dropped translation leaves nothing inconsistent, because the default-language message is always valid.

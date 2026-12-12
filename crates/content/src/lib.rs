@@ -7,8 +7,10 @@ pub mod bindings;
 pub mod condition;
 pub mod cooked;
 pub mod index;
+pub mod language;
 pub mod lines;
 pub mod logic;
+pub mod message;
 pub mod mod_cook;
 pub mod overrides;
 pub mod parse;
@@ -17,6 +19,8 @@ mod robust;
 pub mod schema;
 pub mod stack;
 pub mod strings;
+#[cfg(test)]
+mod testlog;
 pub mod validate;
 pub mod value;
 
@@ -30,11 +34,16 @@ pub use cooked::{
     entry_key, read_all, read_entry, read_root,
 };
 pub use index::{RootReport, check_root};
+pub use language::{LanguageRules, Number, PluralCategory};
 pub use lines::LineIndex;
 pub use logic::{
     ArgCheckFn, Compiled, CompiledCondition, CompiledEffect, EffectSig, EntityName, Env,
     LogicError, LogicRegistry, Names, PLACE_ENTITY_KIND, PLAYER_ENTITY, QuerySig, RunValue, Scope,
     Type, compile_condition, compile_effect, eval, report_non_finite,
+};
+pub use message::{
+    Arg, MAX_NESTING, Message, MessageError, MessageFormatter, NoValues, ValueProblem, Values,
+    parse_message,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
 pub use overrides::{overrides_from_toml, overrides_to_toml};

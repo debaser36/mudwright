@@ -1,0 +1,43 @@
+use super::*;
+use crate::testlog::{capture_log, take_logged};
+
+#[test]
+fn languages_have_their_cldr_categories() {
+    use PluralCategory::{Few, Many, One, Other};
+    assert_eq!(
+        LanguageRules::new("ru").categories(),
+        [One, Few, Many, Other]
+    );
+    assert_eq!(LanguageRules::new("en").categories(), [One, Other]);
+    assert_eq!(LanguageRules::new("de-AT").categories(), [One, Other]);
+    assert_eq!(LanguageRules::new("ja").categories(), [Other]);
+}
+
+#[test]
+fn a_tag_without_cldr_rules_uses_other_with_one_warning() {
+    capture_log();
+    for tag in ["ja", "zh-Hant", "de-AT", "pt-PT"] {
+        let _ = LanguageRules::new(tag);
+    }
+    assert_eq!(take_logged(), []);
+    let rules = LanguageRules::new("tlh");
+    assert_eq!(rules.categories(), [PluralCategory::Other]);
+    assert_eq!(rules.category(Number::Int(1)), PluralCategory::Other);
+    let logged = take_logged();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].1.contains("`tlh`"), "{logged:?}");
+}
+
+#[test]
+fn numbers_round_trip_and_reject_non_finite() {
+    let en = LanguageRules::new("en");
+    let mut out = String::new();
+    assert!(en.write_number(Number::Float(0.1 + 0.2), &mut out));
+    assert_eq!(out, "0.30000000000000004");
+    out.clear();
+    assert!(en.write_number(Number::Int(-1234), &mut out));
+    assert_eq!(out, "-1,234");
+    assert!(!en.write_number(Number::Float(f64::INFINITY), &mut String::new()));
+    // A float with no fraction shows, and selects, as an integer.
+    assert_eq!(en.category(Number::Float(1.0)), PluralCategory::One);
+}

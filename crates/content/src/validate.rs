@@ -13,6 +13,7 @@ use crate::logic::{
     Compiled, CompiledCondition, CompiledEffect, EntityName, LogicError, LogicRegistry, Names,
     PLACE_ENTITY_KIND, Scope, Type, compile_condition, compile_effect,
 };
+use crate::message::parse_message;
 use crate::parse::{ContentError, Entry, is_valid_id};
 use crate::schema::{CONDITION_KIND, FieldType, KindRegistry, Schema};
 use crate::strings::decode_map;
@@ -344,6 +345,17 @@ fn logic_value(
                 }
             }
             checked.effects.push((path.to_owned(), list));
+        }
+        // Player-visible text is a message (ENG-LOC, Message syntax).
+        (FieldType::PlayerText, ValueKind::String(text)) => {
+            if let Err(e) = parse_message(text) {
+                let at = located(p, value, e.at);
+                p.fail(
+                    entry,
+                    Some(at),
+                    format!("message syntax error: {}", e.message),
+                );
+            }
         }
         (FieldType::EntryRef(kind), ValueKind::String(id)) => {
             refs.fields

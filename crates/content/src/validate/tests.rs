@@ -401,3 +401,42 @@ fn a_component_s_logic_compiles_where_a_component_table_sets_it_with_its_own_nam
     );
     assert_eq!(v.errors.len(), 1, "{:?}", v.errors);
 }
+
+// req: ENG-LOC-026
+#[test]
+fn a_message_outside_the_subset_fails_validation_at_its_position() {
+    let cases = [
+        ("Hi {count, plural, one {# arrow}}", 4),
+        (
+            "{a, select, x {{b, select, x {{c, select, x {{d, select, x {{e, select, x {5} \
+             other {e}}} other {d}}} other {c}}} other {b}}} other {a}}",
+            61,
+        ),
+        ("You came {n, selectordinal, one {#st} other {#th}}", 14),
+        ("Count: {count, number}", 16),
+    ];
+    for (message, column) in cases {
+        let text = format!("[[quest]]\nid = \"q\"\nscene = {{ title = '{message}' }}\n");
+        let v = run(&[("q.toml", &text)]);
+        assert_eq!(v.errors.len(), 1, "{message}: {:?}", v.errors);
+        assert!(v.get("quest", "q").is_none(), "{message}");
+        // `scene = { title = '` is 19 characters.
+        assert_eq!(
+            line_col(&v.errors[0]),
+            (3, 19 + column),
+            "{message}: {}",
+            v.errors[0]
+        );
+        assert!(
+            v.errors[0].message.contains("message syntax"),
+            "{}",
+            v.errors[0]
+        );
+    }
+    // The accepted forms pass.
+    for message in ["{count, plural, =0 {none} other {#}}", "Don't", "'{'"] {
+        let text = format!("[[quest]]\nid = \"q\"\nscene = {{ title = \"{message}\" }}\n");
+        let v = run(&[("q.toml", &text)]);
+        assert!(v.errors.is_empty(), "{message}: {:?}", v.errors);
+    }
+}

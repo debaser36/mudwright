@@ -154,10 +154,10 @@ No localization failure ends the process or stops play (ENG-GOAL-032).
 | --- | --- |
 | A key missing in the default language | The key is shown, and an error naming it is logged once (ENG-GOAL-024). |
 | A message missing in the current language | The default language's message shows. Not an error. |
-| An invalid translation: a syntax error, an unknown value, or a plural category the language doesn't have | Reported with its file position and treated as missing, in every build. Cook mode fails if the translation is in the game's own files. |
-| A PO file that can't be parsed, or whose `Language` header doesn't match its path, compared without regard to case and with `_` read as `-` | Every translation in it is treated as missing, with one error naming the file and position. Cook mode fails for the game's own files. |
+| An invalid translation: a syntax error, an unknown value, a plural category the language doesn't have, gettext's own plurals (`msgid_plural`), or an entry without `msgctxt` | Reported with its file position and treated as missing, in every build. Cook mode fails if the translation is in the game's own files. |
+| A PO file that can't be parsed, or whose `Language` header is missing or doesn't match its path, compared without regard to case and with `_` read as `-` | Every translation in it is treated as missing, with one error naming the file and position. Cook mode fails for the game's own files. |
 | A language's table over 16 MiB | Cook mode fails for the game's own files; in a mod, that language's translations from the mod are treated as missing, with one error. |
-| A PO file for a language tag no language entry declares | Skipped with one warning. |
+| A PO file for a language tag no language entry declares, or not at `lang/<language tag>/<root name>.po` | Skipped with one warning. |
 | A translation of a key its root doesn't have | Skipped with one warning per file. |
 | A stale translation | Shown; a development build warns once per translation. |
 | A value missing at run time, for example code that doesn't pass `{count}`, or a plural's value that isn't a finite number | The placeholder shows as `{count}`, a plural or select without its value takes its `other` form, and an error naming the key and value is logged once. |

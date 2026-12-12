@@ -14,6 +14,7 @@ pub mod message;
 pub mod mod_cook;
 pub mod overrides;
 pub mod parse;
+pub mod po;
 pub mod reload;
 mod robust;
 pub mod schema;
@@ -21,6 +22,7 @@ pub mod stack;
 pub mod strings;
 #[cfg(test)]
 mod testlog;
+pub mod translation;
 pub mod validate;
 pub mod value;
 
@@ -51,6 +53,7 @@ pub use parse::{
     ContentError, Entry, KEYWORDS, ParsedFile, SOURCE_EXTENSIONS, SubEntry, check_parsed,
     is_valid_id, parse_file, parse_source,
 };
+pub use po::{PoEntry, PoError, PoFile, parse_po};
 pub use reload::{
     BatchWindow, ContentStore, LONGEST, QUIET, ReloadReport, SourceWatcher, initial_value,
 };
@@ -59,5 +62,9 @@ pub use schema::{
     FieldType, FormatFn, KindError, KindRegistry, MarkFn, RESERVED_KEYS, Schema, VARS_KIND,
 };
 pub use stack::{Layer, ModStatus, StackReport, validate_mods_over, validate_stack};
+pub use translation::{
+    DefaultMessages, LanguageTable, LocProblem, Localizer, PoSource, Translated, check_po_files,
+    po_path, same_tag,
+};
 pub use validate::{Checked, Validated, Variable, validate, validate_entries};
 pub use value::{Value, ValueKind};

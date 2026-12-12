@@ -346,19 +346,37 @@ impl MessageFormatter {
         globals: &dyn Values,
         out: &mut String,
     ) {
-        let reported = &mut self.reported;
-        message.format(&self.rules, passed, globals, out, &mut |name, problem| {
-            if reported.contains(&(key.to_owned(), name.to_owned())) {
-                return;
-            }
-            reported.insert((key.to_owned(), name.to_owned()));
-            let what = match problem {
-                ValueProblem::Missing => "isn't passed",
-                ValueProblem::NotANumber => "isn't a number",
-                ValueProblem::NotFinite => "isn't a finite number",
-            };
-            log::error!("the message `{key}` reads the value `{name}`, which {what}");
-        });
+        report(
+            &mut self.reported,
+            &self.rules,
+            key,
+            message,
+            passed,
+            globals,
+            out,
+        );
+    }
+
+    /// Appends the message named `key`, formatted in another language, such as a
+    /// translation's, to `out`; problems are logged once per key and value as before.
+    pub fn format_with(
+        &mut self,
+        rules: &LanguageRules,
+        key: &str,
+        message: &Message,
+        passed: &dyn Values,
+        globals: &dyn Values,
+        out: &mut String,
+    ) {
+        report(
+            &mut self.reported,
+            rules,
+            key,
+            message,
+            passed,
+            globals,
+            out,
+        );
     }
 
     /// The message named `key`, formatted in the current language.
@@ -373,6 +391,31 @@ impl MessageFormatter {
         self.format_into(key, message, passed, globals, &mut out);
         out
     }
+}
+
+/// Formats a message in a language, logging each problem with a value once per key and
+/// value in `reported`.
+fn report(
+    reported: &mut HashSet<(String, String)>,
+    rules: &LanguageRules,
+    key: &str,
+    message: &Message,
+    passed: &dyn Values,
+    globals: &dyn Values,
+    out: &mut String,
+) {
+    message.format(rules, passed, globals, out, &mut |name, problem| {
+        if reported.contains(&(key.to_owned(), name.to_owned())) {
+            return;
+        }
+        reported.insert((key.to_owned(), name.to_owned()));
+        let what = match problem {
+            ValueProblem::Missing => "isn't passed",
+            ValueProblem::NotANumber => "isn't a number",
+            ValueProblem::NotFinite => "isn't a finite number",
+        };
+        log::error!("the message `{key}` reads the value `{name}`, which {what}");
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

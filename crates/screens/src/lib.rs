@@ -18,6 +18,7 @@ mod inventory_screen;
 mod menu;
 mod menu_screens;
 mod notification_screen;
+mod prompt;
 mod rebinding;
 mod rebinding_screen;
 mod save_screen;
@@ -51,6 +52,7 @@ pub use notification_screen::{
     NOTIFICATION_FADE, NOTIFICATION_SCREEN, NOTIFICATION_TIME, NOTIFICATIONS_SHOWN,
     notification_opacity, notification_text, notification_widget, register_notification_screen,
 };
+pub use prompt::{input_prompt, prompt_glyph};
 pub use rebinding::{BindingRequest, Conflict, Pressed, Rebinding, is_reserved};
 pub use rebinding_screen::{
     CONFLICT_SCREEN, REBINDING_SCREEN, action_key, binding_slot, binding_text,

@@ -190,3 +190,31 @@ fn a_widget_shows_its_labels_text_or_that_of_the_label_inside_it() {
     assert_eq!(ui.text("s", panel.unwrap()), None);
     assert_eq!(ui.text("other", label.unwrap()), None);
 }
+
+#[test]
+fn an_input_prompt_shows_its_glyph_in_the_text_style_of_its_own_look() {
+    use crate::{Look, TextStyle, Theme, WidgetKind, WidgetStyle};
+    let mut theme = Theme::built_in(None);
+    theme
+        .text_styles
+        .insert("key".to_owned(), TextStyle::new(Vec::new(), 48.0));
+    let look = Look {
+        text: Some("key".to_owned()),
+        ..Look::default()
+    };
+    theme.set_style(
+        WidgetKind::InputPrompt,
+        "default",
+        WidgetStyle::uniform(look),
+    );
+    let mut ui = Ui::new();
+    ui.set_theme(theme);
+    let (mut prompt, mut label) = (None, None);
+    frame(&mut ui, "s", |s| {
+        prompt = Some(s.input_prompt(Decl::new(), "E"));
+        label = Some(s.label(Decl::new(), "E"));
+    });
+    assert_eq!(ui.text("s", prompt.unwrap()), Some("E"));
+    let height = |id| ui.rect("s", id).unwrap().size().y;
+    assert!(height(prompt.unwrap()) > 1.5 * height(label.unwrap()));
+}

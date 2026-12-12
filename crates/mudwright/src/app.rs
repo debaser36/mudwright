@@ -29,6 +29,7 @@ use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
 use crate::audio::{AudioStateSettings, audio_mode};
 use crate::content::{DevContent, content_bindings, touches_bindings};
+use crate::events::{EventCx, EventHandler, pass_events};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 use crate::player_settings::{PlayerSettings, SettingTargets, register_engine_settings};
 use crate::runner::{DEVELOPMENT, FrameSteps, Runner, TickCx};
@@ -76,6 +77,8 @@ pub struct Game {
     pub simulation: Simulation,
     /// The close handler; without one, a close request requests Exit (ENG-PLAT-033).
     pub close_handler: Option<CloseHandler>,
+    /// The handler of the window and device events, such as focus loss, if any.
+    pub on_event: Option<EventHandler>,
     /// The packages the game ships, opened at Boot from the install directory.
     pub packages: Vec<ShippedPackage>,
     /// The data content kinds, the engine's included.
@@ -140,6 +143,7 @@ impl Game {
             screens,
             simulation: Box::new(|_| {}),
             close_handler: None,
+            on_event: None,
             packages: Vec::new(),
             content_kinds: KindRegistry::with_engine_kinds(),
             logic: LogicRegistry::new(),
@@ -615,6 +619,17 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         };
         let report = runner.frame(frame_time, &mut steps);
         let events = steps.events;
+        // The game's handler sees the window and device events before step 4, so a screen
+        // it opens opens in this frame. The process runs no world session yet, so it has no
+        // world for messages.
+        if let Some(handler) = &mut game.on_event {
+            let mut cx = EventCx {
+                state: runner.states.current(),
+                screens: &mut runner.screens,
+                world: None,
+            };
+            pass_events(handler, &events, &mut cx);
+        }
         // The focus and activation sounds of step 1's screen input (ENG-UI, Themes).
         for event in runner.ui.take_sounds() {
             audio.play_event(&event, None);

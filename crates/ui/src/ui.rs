@@ -1093,15 +1093,24 @@ impl Screen<'_> {
 
     /// A label: text in the text style its look names, wrapped at the label's width.
     pub fn label(&mut self, decl: Decl, text: &str) -> WidgetId {
+        self.text_widget(WidgetKind::Label, decl, text)
+    }
+
+    /// An input prompt: the glyph of an input, such as an action's binding, in the text
+    /// style of the input prompt's look. The glyph is the input's name, until themes map
+    /// inputs to glyph images, which are each game's content (ENG-PLAT, Input devices).
+    pub fn input_prompt(&mut self, decl: Decl, glyph: &str) -> WidgetId {
+        self.text_widget(WidgetKind::InputPrompt, decl, glyph)
+    }
+
+    fn text_widget(&mut self, kind: WidgetKind, decl: Decl, text: &str) -> WidgetId {
         let state = if decl.disabled {
             WidgetState::Disabled
         } else {
             WidgetState::Normal
         };
         let theme = self.theme;
-        let look = theme
-            .style(WidgetKind::Label, decl.style.as_deref())
-            .look(state);
+        let look = theme.style(kind, decl.style.as_deref()).look(state);
         self.label_in(decl, text, theme.text_style(look))
     }
 

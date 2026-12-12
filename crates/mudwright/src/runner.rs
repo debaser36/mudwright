@@ -297,13 +297,16 @@ impl Runner {
         report
     }
 
-    /// Step 4: the open screens declare their widgets from the bottom up, reading `views`, and
-    /// are laid out, then the open and close requests made so far apply (ENG-UI, Screens and
-    /// focus). The settings and binding changes they asked for wait in
+    /// Step 4: the open screens declare their widgets from the bottom up, reading `views` with
+    /// the device type the player last used, and are laid out, then the open and close
+    /// requests made so far apply (ENG-UI, Screens and focus). The settings and binding
+    /// changes they asked for wait in
     /// [`Screens::take_setting_requests`] and [`Screens::take_binding_requests`].
     pub fn ui_update<'v>(&mut self, viewport: Viewport, views: impl Into<Views<'v>>) {
         self.viewport = viewport;
         self.ui.begin_frame(viewport);
+        // Input prompts show the device type the player last used (ENG-PLAT-014).
+        let views = views.into().with_device(self.mapper.last_used());
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
         let state = match self.states.current() {

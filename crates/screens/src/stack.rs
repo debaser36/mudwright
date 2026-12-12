@@ -5,8 +5,8 @@
 use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::World;
 use mudwright_platform::{
-    ActionId, ActionSetId, DeviceEvent, DeviceId, JoystickGuid, PlatformEvent, PointerEvent,
-    Scancode,
+    ActionId, ActionSetId, DeviceEvent, DeviceId, DeviceType, JoystickGuid, PlatformEvent,
+    PointerEvent, Scancode,
 };
 use mudwright_ui::{Clipboard, Edit, Screen, Ui};
 use mudwright_world::{UiCommand, take_refusal};
@@ -125,6 +125,8 @@ pub struct Views<'a> {
     pub camera: Option<ViewCamera>,
     /// The save list and the save check, where the facade has them.
     pub saves: Option<&'a SaveView>,
+    /// The device type the player last used, which input prompts show (ENG-PLAT-014).
+    pub device: DeviceType,
 }
 
 impl<'a> Views<'a> {
@@ -136,6 +138,7 @@ impl<'a> Views<'a> {
             world: None,
             camera: None,
             saves: None,
+            device: DeviceType::KeyboardMouse,
         }
     }
 
@@ -160,6 +163,12 @@ impl<'a> Views<'a> {
     /// The same views with the save list and the save check.
     pub fn with_saves(mut self, saves: &'a SaveView) -> Self {
         self.saves = Some(saves);
+        self
+    }
+
+    /// The same views with the device type the player last used.
+    pub fn with_device(mut self, device: DeviceType) -> Self {
+        self.device = device;
         self
     }
 }
@@ -222,6 +231,11 @@ impl<'a> ScreenCx<'a> {
     /// The main view's camera, as of the frame's last tick, where the world is drawn.
     pub fn camera(&self) -> Option<ViewCamera> {
         self.views.camera
+    }
+
+    /// The device type the player last used, as of the frame's step 1.
+    pub fn last_used(&self) -> DeviceType {
+        self.views.device
     }
 
     /// Asks for a change of the bindings, which the facade carries out at the end of step 4.

@@ -4,12 +4,14 @@
 
 use std::cell::RefCell;
 
-use mudwright::{Game, StateId};
+use mudwright::{EventCx, Game, StateId};
 use mudwright_content::{ContentKind, Field, FieldType, Schema};
-use mudwright_platform::{ActionRegistry, ValueType};
-use mudwright_screens::{ScreenCx, ScreenDecl, SettingDef, SettingValue};
+use mudwright_platform::{ActionId, ActionRegistry, PlatformEvent, ValueType};
+use mudwright_screens::{
+    PAUSE_MENU_SCREEN, ScreenCx, ScreenDecl, SettingDef, SettingValue, input_prompt,
+};
 use mudwright_ui::{Decl, Key, Screen, WidgetId};
-use mudwright_world::PlayerActions;
+use mudwright_world::{Notice, PlayerActions, notify};
 
 /// The test game's own player setting: a toggle on the settings screen's gameplay page
 /// (ENG-UI-031).
@@ -48,9 +50,58 @@ pub fn note_field() -> WidgetId {
         .child(Key::Name("note"))
 }
 
+/// The test game's HUD in Play: the interact prompt, which shows the binding of the device
+/// type the player last used (ENG-PLAT-014).
+pub const HUD_SCREEN: &str = "testgame.hud";
+
+/// The HUD's input prompt of interact.
+pub fn interact_prompt() -> WidgetId {
+    WidgetId::root(HUD_SCREEN)
+        .child(Key::Name("hint"))
+        .child(Key::Name("prompt"))
+}
+
+/// The message shown when a gamepad is disconnected (ENG-PLAT-009).
+pub const PAD_DISCONNECTED: &str = "text.pad_disconnected";
+
+fn hud(interact: ActionId) -> impl FnMut(&mut ScreenCx<'_>, &mut Screen<'_>) {
+    move |cx, s| {
+        let hint = Decl::new()
+            .key(Key::Name("hint"))
+            .at(860.0, 960.0)
+            .row()
+            .gap(12.0);
+        s.panel(hint, |s| {
+            input_prompt(cx, s, Decl::new().key(Key::Name("prompt")), interact);
+            s.label(Decl::new(), "text.hud_interact");
+        });
+    }
+}
+
+/// The test game's handler of the window and device events: losing focus in Play opens the
+/// pause menu (ENG-PLAT, OS events), and a gamepad disconnected shows a message.
+fn on_event(cx: &mut EventCx<'_>, event: &PlatformEvent) {
+    match event {
+        PlatformEvent::FocusLost if cx.state == StateId::PLAY => {
+            log::info!("testgame: focus lost in Play, pausing");
+            cx.screens.open(PAUSE_MENU_SCREEN);
+        }
+        PlatformEvent::GamepadConnected(info) => {
+            log::info!("testgame: gamepad {} connected: {}", info.pad.0, info.name);
+        }
+        PlatformEvent::GamepadDisconnected(pad) => {
+            log::info!("testgame: gamepad {} disconnected", pad.0);
+            if let Some(world) = cx.world {
+                notify(world, Notice::new(PAD_DISCONNECTED));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The test game's registration: on-foot and tool actions with keyboard and gamepad
-/// bindings, the engine's close confirmation as its close handler, and a simulation that logs
-/// the actions it sees.
+/// bindings, a HUD in Play, the engine's close confirmation as its close handler, an event
+/// handler that pauses on focus loss, and a simulation that logs the actions it sees.
 pub fn game() -> Game {
     let mut game = Game::new("mudwright-testgame", "Mudwright Test Game");
     let on_foot = game.registry.add_set("on_foot");
@@ -64,10 +115,17 @@ pub fn game() -> Game {
     game.registry
         .add_action(on_foot, "run", ValueType::Button, false);
     // E also picks the first reply in the dialogue set (ENG-PLAT-020).
-    game.registry
+    let interact = game
+        .registry
         .add_action(on_foot, "interact", ValueType::Button, false);
     game.registry
         .add_action(on_foot, "attack", ValueType::Button, false);
+    game.registry
+        .add_action(on_foot, "aim", ValueType::Button, false);
+    game.screens
+        .register(HUD_SCREEN, ScreenDecl::overlay(), hud(interact));
+    game.states.set_screens(StateId::PLAY, &[HUD_SCREEN]);
+    game.on_event = Some(Box::new(on_event));
     let mut note = NOTE_DEFAULT.to_owned();
     let notes = ScreenDecl::modal().sets(vec![game.menu.set, on_foot]);
     let code = move |_: &mut ScreenCx<'_>, s: &mut Screen<'_>| {

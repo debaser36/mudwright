@@ -27,6 +27,10 @@ gamepad = [{ button = "west" }]
 keyboard_mouse = [{ key = "F", match = "position" }]
 gamepad = [{ button = "right_shoulder" }]
 
+[bindings.actions.aim]
+keyboard_mouse = [{ mouse_button = "right" }]
+gamepad = [{ trigger = "left" }]
+
 # Play enables this set after the on-foot set, so F attacks (ENG-PLAT-020).
 [[bindings]]
 id = "tools"

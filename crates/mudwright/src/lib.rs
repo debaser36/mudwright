@@ -4,6 +4,7 @@
 pub mod app;
 pub mod audio;
 pub mod content;
+pub mod events;
 pub mod exit;
 pub mod player_settings;
 pub mod renderer;
@@ -19,6 +20,7 @@ pub use app::{
 };
 pub use audio::{AudioStateSettings, audio_mode};
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
+pub use events::{EventCx, EventHandler, for_game, pass_events};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 pub use player_settings::{
     DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SettingTargets, UI_SCALE,

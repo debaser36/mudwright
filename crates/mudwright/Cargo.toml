@@ -15,6 +15,7 @@ mudwright-audio.workspace = true
 mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-ecs.workspace = true
+mudwright-physics.workspace = true
 mudwright-platform.workspace = true
 mudwright-render.workspace = true
 mudwright-screens.workspace = true
@@ -23,7 +24,6 @@ mudwright-world.workspace = true
 log.workspace = true
 
 [dev-dependencies]
-mudwright-physics.workspace = true
 mudwright-terrain = { workspace = true, features = ["testkit"] }
 
 [lints]

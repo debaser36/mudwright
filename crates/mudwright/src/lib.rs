@@ -2,6 +2,7 @@
 //! (ENG-LOOP, ENG-ARCH).
 
 pub mod app;
+pub mod asset_kinds;
 pub mod audio;
 pub mod content;
 pub mod events;
@@ -18,6 +19,7 @@ pub use app::{
     COOK_CONTENT, CloseHandler, Game, RAM_BUDGET, Simulation, TAG_LINES, TEST_HOOKS, TestHooks,
     confirm_close, fatal, game_settings, run, run_with_args,
 };
+pub use asset_kinds::{engine_asset_kinds, register_engine_asset_kinds};
 pub use audio::{AudioStateSettings, audio_mode};
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
 pub use events::{EventCx, EventHandler, for_game, pass_events};

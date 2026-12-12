@@ -28,6 +28,10 @@ pub struct TextField {
     pub text: String,
     /// The byte offset of the message in the entry's file.
     pub at: usize,
+    /// The values code passes to the message by name, where its kind declares them.
+    pub values: Vec<String>,
+    /// Context for translators that the export writes, such as a dialogue line's speaker.
+    pub notes: Vec<String>,
 }
 
 /// The `text` kind: a message, and the names of the values code passes to it (ENG-LOC,
@@ -52,10 +56,20 @@ pub(crate) fn text_entry_keys(entry: &Entry) -> Vec<TextField> {
     let Some(text) = message.as_str() else {
         return Vec::new();
     };
+    let values = match entry.fields.get("values").map(|v| &v.kind) {
+        Some(ValueKind::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
     vec![TextField {
         key: format!("{TEXT_KIND}.{}", entry.id),
         text: text.to_owned(),
         at: message.span.start,
+        values,
+        notes: Vec::new(),
     }]
 }
 
@@ -89,6 +103,8 @@ fn derive(prefix: &str, fields: &Value, schema: &Schema, out: &mut Vec<TextField
                 key: format!("{prefix}.{}", field.name),
                 text: text.clone(),
                 at: value.span.start,
+                values: Vec::new(),
+                notes: Vec::new(),
             }),
             (FieldType::Table(s), _) => derive(&format!("{prefix}.{}", field.name), value, s, out),
             (FieldType::SubEntries(s), ValueKind::Array(items)) => {

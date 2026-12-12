@@ -50,6 +50,13 @@ pub(super) fn line_texts(entry: &Entry) -> Vec<TextField> {
                 key: tag.to_owned(),
                 text: message.to_owned(),
                 at: text.span.start,
+                values: Vec::new(),
+                notes: element
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(|speaker| format!("speaker: {speaker}"))
+                    .into_iter()
+                    .collect(),
             });
         }
     };

@@ -134,7 +134,9 @@ pub fn parse_po(text: &str) -> Result<PoFile, PoError> {
             Some(rest) => (true, rest.trim_start()),
             None => (false, line),
         };
-        let (previous, line) = match line.strip_prefix("#|") {
+        // An obsolete entry's previous message is `#~|`, so its `#~` leaves `|`.
+        let previous_mark = if obsolete { "|" } else { "#|" };
+        let (previous, line) = match line.strip_prefix(previous_mark) {
             Some(rest) => (true, rest.trim_start()),
             None => (false, line),
         };

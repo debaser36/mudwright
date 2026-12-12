@@ -55,6 +55,9 @@ pub struct Game {
     pub dir: GameDir,
     /// The game's name, the window title.
     pub title: String,
+    /// The default language's BCP 47 tag: the language of inline text in the game's
+    /// content and code (ENG-LOC, Languages). English unless the game sets another.
+    pub default_language: String,
     /// The timing settings.
     pub tick: TickSettings,
     /// The actions and action sets, the engine's menu set included.
@@ -133,6 +136,7 @@ impl Game {
         Self {
             dir: GameDir::new(dir),
             title: title.to_owned(),
+            default_language: "en".to_owned(),
             tick: TickSettings::default(),
             registry,
             menu,
@@ -382,6 +386,72 @@ fn tag_mode(args: &[OsString]) -> i32 {
     }
 }
 
+/// The command line of the export command: `--export-text <content root> [<mod ID>]`
+/// (ENG-LOC, Exchange format). Without a mod ID, the root is the game's.
+pub const EXPORT_TEXT: &str = "--export-text";
+
+/// The export command: refreshes the root's PO files and templates from its
+/// default-language messages, and for the game's root the `engine` root's too, writing each
+/// changed file atomically.
+fn export_mode(game: &Game, args: &[OsString]) -> i32 {
+    let (root, mod_id) = match args {
+        [root] => (root, None),
+        [root, id] => (root, id.to_str()),
+        _ => {
+            eprintln!("usage: {EXPORT_TEXT} <content root> [<mod ID>]");
+            return 2;
+        }
+    };
+    let root = std::path::Path::new(root);
+    let read = mudwright_content::read_root(root)
+        .and_then(|sources| Ok((sources, mudwright_content::read_lang_files(root)?)));
+    let (sources, lang_files) = match read {
+        Ok(read) => read,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    // The engine's own strings: none is a message yet, so its files hold only headers.
+    let engine: Vec<mudwright_content::ExportText> = Vec::new();
+    let exported = mudwright_content::export_root(
+        &sources,
+        &lang_files,
+        &game.content_kinds,
+        mod_id.unwrap_or(mudwright_content::GAME_ROOT),
+        &game.default_language,
+        mod_id.is_none().then_some(engine.as_slice()),
+        &mudwright_content::po_date(now),
+    );
+    let files = match exported {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    for (name, text) in &files {
+        let target = root.join(name);
+        let written = target
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                mudwright_platform::replace_file(&target, text.as_bytes(), &mut |_| {}, None)
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = written {
+            eprintln!("can't write {}: {e}", target.display());
+            return 1;
+        }
+    }
+    println!("{} translation files changed", files.len());
+    0
+}
+
 /// The process RAM budget the region reports check the worst case against (ENG-GOAL,
 /// Budgets).
 pub const RAM_BUDGET: u64 = 6 << 30;
@@ -423,6 +493,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     }
     if args.first().is_some_and(|a| a == TAG_LINES) {
         return tag_mode(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == EXPORT_TEXT) {
+        return export_mode(&game, &args[1..]);
     }
     // Startup order (ENG-PLAT, File system paths): options, directories, lock, log.
     let (options, rest) = match Options::parse(args) {

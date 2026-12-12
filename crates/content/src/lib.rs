@@ -6,6 +6,7 @@
 pub mod bindings;
 pub mod condition;
 pub mod cooked;
+pub mod export;
 pub mod index;
 pub mod language;
 pub mod lines;
@@ -36,8 +37,11 @@ pub use cooked::{
     CONTENT_PACKAGE_KIND, CookFailure, ReadError, cook_content_mode, cook_entries, decode, encode,
     entry_key, read_all, read_entry, read_root,
 };
+pub use export::{
+    ExportText, export_root, po_date, read_lang_files, refresh_po, template, write_po,
+};
 pub use index::{RootReport, check_root};
-pub use language::{LanguageRules, Number, PluralCategory};
+pub use language::{LANGUAGE_KIND, LanguageRules, Number, PluralCategory, language_kind};
 pub use lines::LineIndex;
 pub use logic::{
     ArgCheckFn, Compiled, CompiledCondition, CompiledEffect, EffectSig, EntityName, Env,

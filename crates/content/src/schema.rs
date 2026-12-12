@@ -260,6 +260,7 @@ impl KindRegistry {
             check: None,
         });
         kinds.register(crate::text_keys::text_kind());
+        kinds.register(crate::language::language_kind());
         kinds.register_text_keys(
             crate::text_keys::TEXT_KIND,
             std::sync::Arc::new(crate::text_keys::text_entry_keys),

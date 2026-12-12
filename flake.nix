@@ -48,6 +48,7 @@
             # Engine toolchain. Version and components are pinned in rust-toolchain.toml (ADR-0001).
             (rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
             cargo-nextest # test runner; `just test` prints only failures
+            gettext # msgfmt, which checks the PO files the export command writes (ENG-LOC-010)
 
             # Simulated GPU and display for `just test-devices` (tools/devices.sh): Mesa's
             # software Vulkan driver (lavapipe, referenced below), the validation layers,

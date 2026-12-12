@@ -206,5 +206,23 @@ fn has_cldr_rules(locale: &Locale) -> bool {
     }
 }
 
+/// The engine's content kind whose entries declare the languages a content root offers
+/// (ENG-LOC, Languages).
+pub const LANGUAGE_KIND: &str = "language";
+
+/// The `language` kind: a BCP 47 tag, and the language's name in itself.
+pub fn language_kind() -> crate::schema::ContentKind {
+    use crate::schema::{ContentKind, Field, FieldType, Schema};
+    ContentKind {
+        name: LANGUAGE_KIND.to_owned(),
+        schema: Schema::new(vec![
+            Field::required("tag", FieldType::Text),
+            Field::required("name", FieldType::Text),
+        ]),
+        cook_version: 1,
+        check: None,
+    }
+}
+
 #[cfg(test)]
 mod tests;

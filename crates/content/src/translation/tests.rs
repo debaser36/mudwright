@@ -263,19 +263,32 @@ fn a_stale_translation_shows_and_warns_once_until_its_flag_is_cleared() {
     assert!(logged[0].1.contains("text.greeting"));
 
     // What the export leaves: the new `msgid` and the fuzzy flag, which alone keeps it stale.
-    let fuzzy = format!(
-        "{}\n#, fuzzy\n#| msgid \"Hello!\"\nmsgctxt \"text.greeting\"\nmsgid \"Hello there!\"\n\
-         msgstr \"Hallo!\"\n",
-        po("de", &[])
+    let greeting = crate::export::ExportText {
+        key: "text.greeting".to_owned(),
+        text: "Hello there!".to_owned(),
+        notes: Vec::new(),
+    };
+    let exported = crate::export::write_po(&crate::export::refresh_po(
+        Some(&parse_po(&file).unwrap()),
+        "game",
+        "de",
+        &[greeting],
+        "2026-12-13 00:00+0000",
+    ));
+    assert!(
+        exported.contains("#, fuzzy\n#| msgid \"Hello!\"\n"),
+        "{exported}"
     );
-    let (mut l, _) = localizer("de", changed(), &[own("lang/de/game.po", &fuzzy)], &[]);
+    assert!(exported.contains("msgid \"Hello there!\"\nmsgstr \"Hallo!\""));
+    let (mut l, _) = localizer("de", changed(), &[own("lang/de/game.po", &exported)], &[]);
     take_logged();
     for _ in 0..3600 {
         assert_eq!(show(&mut l, "game", "text.greeting"), "Hallo!");
     }
     assert_eq!(take_logged().len(), 1);
 
-    let reviewed = po("de", &[("text.greeting", "Hello there!", "Hallo!")]);
+    // A translator clears the flag.
+    let reviewed = exported.replace("#, fuzzy\n", "");
     let (mut l, _) = localizer("de", changed(), &[own("lang/de/game.po", &reviewed)], &[]);
     take_logged();
     assert_eq!(show(&mut l, "game", "text.greeting"), "Hallo!");
@@ -285,7 +298,7 @@ fn a_stale_translation_shows_and_warns_once_until_its_flag_is_cleared() {
     let defaults = changed();
     let (table, _) = LanguageTable::build(
         LanguageRules::new("de"),
-        &[own("lang/de/game.po", &fuzzy)],
+        &[own("lang/de/game.po", &exported)],
         &defaults,
         &[],
     );

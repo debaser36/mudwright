@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mudwright_assets::{KindRegistry, PackageStack, step2};
 use mudwright_audio::{AudioMode, Listener, MixConfig, Mixer, SoundData, SoundSource, sound_kind};
-use mudwright_content::RunValue;
+use mudwright_content::{RunValue, VoiceChoice, installed_voices, voice_language};
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Quat;
 use mudwright_physics::{BodyDesc, BodyKind, Layer, Layers, Owner, PhysicsWorld, Pose, Shape};
@@ -117,7 +117,9 @@ impl Kit {
     fn with_content(dialogue: &str, clips: &[(&str, Vec<u8>)], more: &str, toml: &str) -> Self {
         let src = Dir::new();
         for (tag, bytes) in clips {
-            let path = src.0.join(format!("voice/en/game/{tag}.wav"));
+            // A tag `de/<tag>` is a clip of another voice language.
+            let (language, tag) = tag.split_once('/').unwrap_or(("en", tag));
+            let path = src.0.join(format!("voice/{language}/game/{tag}.wav"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, bytes).unwrap();
         }
@@ -404,6 +406,111 @@ fn a_line_whose_clip_failed_to_cook_lasts_its_reading_time_and_one_error_names_t
         .collect();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("voice/en/game/vvvvv1"), "{errors:?}");
+}
+
+/// The voice language a player's choice plays, given the clip paths installed.
+fn voice_of(choice: &VoiceChoice, text: &str, paths: &[&str]) -> Option<String> {
+    let installed = installed_voices(paths.iter().copied(), &["en", "de"]);
+    voice_language(choice, text, &installed)
+}
+
+/// Whether most samples have the sign of `level`: which language's clip plays.
+fn plays(out: &[f32], level: i16) -> bool {
+    let heard = out.iter().filter(|&&s| audible(s)).count();
+    let matching = out
+        .iter()
+        .filter(|&&s| audible(s) && (s > 0.0) == (level > 0))
+        .count();
+    heard > 0 && matching == heard
+}
+
+// req: ENG-LOC-024
+#[test]
+fn with_english_text_and_german_voice_a_line_plays_the_german_clip_until_english_is_set() {
+    // English clips have a positive level, German ones a negative one.
+    let clips = [
+        ("vvvvv1", wav(2.0, LEVEL)),
+        ("vvvvv2", wav(2.0, LEVEL)),
+        ("de/vvvvv1", wav(2.0, -LEVEL)),
+        ("de/vvvvv2", wav(2.0, -LEVEL)),
+    ];
+    let paths = [
+        "voice/en/game/vvvvv1",
+        "voice/en/game/vvvvv2",
+        "voice/de/game/vvvvv1",
+        "voice/de/game/vvvvv2",
+    ];
+    let mut kit = Kit::new(VOICED, &clips);
+    let german = VoiceChoice::Language("de".into());
+    kit.vo
+        .set_language(voice_of(&german, "en", &paths).as_deref());
+    kit.talk("Speak");
+    kit.until_next(30);
+    // The English subtitle shows, with `voice/de/game/vvvvv1` playing.
+    assert_eq!(line(&kit), "A voiced line.");
+    let mut out = Vec::new();
+    for _ in 0..30 {
+        out.extend(kit.frame(DT));
+    }
+    assert!(plays(&out, -LEVEL), "the German clip plays");
+    // Setting English mid-line lets the German clip play to its end; the next line is
+    // English.
+    let english = VoiceChoice::Language("en".into());
+    kit.vo
+        .set_language(voice_of(&english, "en", &paths).as_deref());
+    let (frames, out) = kit.until_next(400);
+    assert_eq!(line(&kit), "After it.");
+    // The output of the frames before the next line shows, about 1.5 s.
+    let frame = (DT * f64::from(RATE)).round() as usize;
+    let before = &out[..out.len() - frame];
+    assert!(frames > 80, "the line lasts its clip: {frames} frames");
+    assert!(plays(before, -LEVEL), "the German clip plays to its end");
+    let mut out = Vec::new();
+    for _ in 0..30 {
+        out.extend(kit.frame(DT));
+    }
+    assert!(plays(&out, LEVEL), "the next line's English clip plays");
+}
+
+// req: ENG-LOC-025
+#[test]
+fn same_as_text_plays_german_clips_for_english_text_until_the_english_package_is_installed() {
+    let clips = [("vvvvv1", wav(2.0, LEVEL)), ("de/vvvvv1", wav(2.0, -LEVEL))];
+    let same = VoiceChoice::SameAsText;
+    for (paths, level) in [
+        (&["voice/de/game/vvvvv1"][..], -LEVEL),
+        (&["voice/de/game/vvvvv1", "voice/en/game/vvvvv1"][..], LEVEL),
+    ] {
+        let mut kit = Kit::new(VOICED, &clips);
+        kit.vo.set_language(voice_of(&same, "en", paths).as_deref());
+        kit.talk("Speak");
+        kit.until_next(30);
+        let mut out = Vec::new();
+        for _ in 0..30 {
+            out.extend(kit.frame(DT));
+        }
+        assert!(plays(&out, level), "the clip of level {level} plays");
+    }
+}
+
+// req: ENG-LOC-019
+#[test]
+fn with_the_german_voice_package_missing_a_line_shows_its_subtitle_without_a_clip_or_a_report() {
+    logs::start();
+    // Only the English package is installed, and the player chose German voices.
+    let mut kit = Kit::new(VOICED, &[("vvvvv1", wav(2.0, LEVEL))]);
+    let german = VoiceChoice::Language("de".into());
+    kit.vo
+        .set_language(voice_of(&german, "de", &["voice/en/game/vvvvv1"]).as_deref());
+    kit.talk("Speak");
+    kit.until_next(30);
+    assert_eq!(line(&kit), "A voiced line.");
+    let (frames, out) = kit.until_next(400);
+    // The line lasts its reading time: 1 s plus 14 times 0.05 s, 102 frames ± one tick.
+    assert!((101..=103).contains(&frames), "{frames} frames");
+    assert!(out.iter().all(|&s| !audible(s)), "no clip plays");
+    assert!(logs::at(log::Level::Warn).is_empty());
+    assert!(logs::at(log::Level::Error).is_empty());
 }
 
 /// The lengths of the 100 lines: 1 s to 10 s, in tenths of a second.

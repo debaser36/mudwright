@@ -27,7 +27,7 @@ The game registers its **default language**: the language that inline text in it
 
 The engine bundles CLDR plural rules for all languages, which costs a few kilobytes. A tag CLDR has no rules for uses the single category `other`, with one warning. Two language entries with the same tag are invalid content naming both.
 
-On first start, the language setting takes the OS's preferred language if a declared language matches it, and the default language otherwise. A declared tag matches if it equals the OS's tag, or else if it equals the OS tag's primary language subtag, so an OS set to `de-DE` matches a declared `de`.
+On first start, the language setting takes the first of the OS's preferred languages, in the OS's order of preference, that a declared language matches, and the default language otherwise. A declared tag matches if it equals the OS's tag, or else if it equals the OS tag's primary language subtag, so an OS set to `de-DE` matches a declared `de`.
 
 ### Text keys
 

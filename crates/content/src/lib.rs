@@ -4,6 +4,7 @@
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod bindings;
+pub mod choice;
 pub mod condition;
 pub mod cooked;
 pub mod export;
@@ -29,6 +30,10 @@ pub mod validate;
 pub mod value;
 
 pub use bindings::{BINDINGS_KIND, bindings_kind, collect_bindings};
+pub use choice::{
+    VoiceChoice, first_start_language, installed_voices, installed_voices_in, voice_language,
+    voice_options,
+};
 pub use condition::{
     CompareOp, Effect, Expr, MAX_DEPTH, Node, Quantifier, SyntaxError, parse_condition,
     parse_effect,

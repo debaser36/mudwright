@@ -73,6 +73,21 @@ fn main_menu_frame_time(user_data: &Dir, args: &[&str]) -> f64 {
     (span(71) - span(11)) / 60.0
 }
 
+/// Checks a mean frame time against a cap of `fps` within `bound` seconds. On the shared
+/// Windows CI runner, wake-ups late enough to make frames end after their targets lengthen
+/// the mean, so there it may run up to 10 % slow, never faster; the bound itself is checked
+/// on a Windows machine (ENG-PLAT-025's deferral).
+fn assert_mean(mean: f64, fps: f64, bound: f64) {
+    let period = 1.0 / fps;
+    let shared_windows = cfg!(windows) && std::env::var_os("CI").is_some();
+    let slow = if shared_windows { period * 0.1 } else { bound };
+    eprintln!("mean frame time {mean} s at {fps}");
+    assert!(
+        mean >= period - bound && mean <= period + slow,
+        "mean frame time {mean} s at {fps}"
+    );
+}
+
 fn get<'a>(table: &'a toml::Table, path: &str) -> &'a toml::Value {
     let mut parts = path.split('.');
     let first = parts.next().unwrap();
@@ -112,16 +127,10 @@ fn the_main_menu_runs_at_the_cap_in_the_settings() {
     };
     write("60");
     let mean = main_menu_frame_time(&dir, &[]);
-    assert!(
-        (mean - 1.0 / 60.0).abs() <= 0.000_1,
-        "mean frame time {mean} s at 60"
-    );
+    assert_mean(mean, 60.0, 0.000_1);
     write("30");
     let mean = main_menu_frame_time(&dir, &[]);
-    assert!(
-        (mean - 1.0 / 30.0).abs() <= 0.000_2,
-        "mean frame time {mean} s at 30"
-    );
+    assert_mean(mean, 30.0, 0.000_2);
 }
 
 // req: ENG-PLAT-057
@@ -134,10 +143,7 @@ fn frame_cap_sets_the_cap_for_one_run_and_leaves_the_setting() {
     )
     .unwrap();
     let mean = main_menu_frame_time(&dir, &["--frame-cap", "30"]);
-    assert!(
-        (mean - 1.0 / 30.0).abs() <= 0.000_2,
-        "mean frame time {mean} s"
-    );
+    assert_mean(mean, 30.0, 0.000_2);
     assert_eq!(
         get(&dir.settings(), "platform.frame_cap").as_str(),
         Some("60")

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use mudwright_platform::ActionSetId;
-use mudwright_ui::{Decl, FocusGroup, Key, Length, Screen, WidgetId};
+use mudwright_ui::{Decl, Dir, FocusGroup, Key, Length, Screen, WidgetId};
 
 use crate::rebinding_screen::REBINDING_SCREEN;
 use crate::settings::{SettingDef, SettingRequest, SettingType, SettingValue};
@@ -63,6 +63,13 @@ pub fn settings_control(name: &str) -> WidgetId {
     rows.child(Key::text(name)).child(CONTROL)
 }
 
+/// The settings screen's back button.
+fn back_button() -> WidgetId {
+    WidgetId::root(SETTINGS_SCREEN)
+        .child(BODY)
+        .child(BACK_BUTTON)
+}
+
 /// The text key of a category's page title: `text.settings_` and the category.
 pub fn category_key(category: &str) -> String {
     format!("text.settings_{category}")
@@ -98,6 +105,16 @@ impl ScreenCode for SettingsScreen {
             Some(p) if categories.contains(&p) => p,
             _ => categories.first().copied().unwrap_or_default(),
         };
+        // The page's controls sit at the rows' right end, far across from the tabs and the
+        // back button, so spatial navigation would skip them: up and down go from the tabs
+        // through each control to back, and up again to the page's tab. A tab chosen this
+        // frame shows its page now, and its controls are the tabs' neighbors from the next.
+        let page_rows =
+            |page: &str| -> Vec<_> { all.iter().filter(|(d, _)| d.category == page).collect() };
+        let back = back_button();
+        let below_tabs = page_rows(page)
+            .first()
+            .map_or(back, |(d, _)| settings_control(&d.name));
         let body = Decl::new()
             .key(BODY)
             .style("box")
@@ -115,25 +132,40 @@ impl ScreenCode for SettingsScreen {
                 });
             s.panel(tabs, |s| {
                 for &c in &categories {
-                    let tab = Decl::new().key(Key::text(c));
+                    let tab = Decl::new()
+                        .key(Key::text(c))
+                        .neighbor(Dir::Down, below_tabs);
                     if s.text_button(tab, &category_key(c)).activated {
                         page = c;
                     }
                 }
                 // The page for bindings opens the rebinding screen (ENG-UI, Settings).
                 if cx.rebinding().is_some_and(|r| !r.rebindable().is_empty()) {
-                    let tab = Decl::new().key(BINDINGS_TAB);
+                    let tab = Decl::new()
+                        .key(BINDINGS_TAB)
+                        .neighbor(Dir::Down, below_tabs);
                     if s.text_button(tab, &category_key(BINDINGS_PAGE)).activated {
                         cx.open(REBINDING_SCREEN);
                     }
                 }
             });
+            let rows = page_rows(page);
+            let controls: Vec<WidgetId> = rows
+                .iter()
+                .map(|(d, _)| settings_control(&d.name))
+                .collect();
             s.panel(Decl::new().key(ROWS).gap(8.0), |s| {
-                for &(def, value) in all.iter().filter(|(d, _)| d.category == page) {
+                for (i, &&(def, value)) in rows.iter().enumerate() {
                     let row = Decl::new().key(Key::text(&def.name)).row().gap(20.0);
+                    let up = i.checked_sub(1).map_or(settings_tab(page), |j| controls[j]);
+                    let down = controls.get(i + 1).copied().unwrap_or(back);
+                    let decl = Decl::new()
+                        .key(CONTROL)
+                        .neighbor(Dir::Up, up)
+                        .neighbor(Dir::Down, down);
                     s.panel(row, |s| {
                         s.label(Decl::new().grow(1.0), &def.label);
-                        let Some(value) = control(s, def, value) else {
+                        let Some(value) = control(s, decl, def, value) else {
                             return;
                         };
                         let name = def.name.clone();
@@ -144,7 +176,9 @@ impl ScreenCode for SettingsScreen {
                     });
                 }
             });
-            if s.text_button(Decl::new().key(BACK_BUTTON), BACK).activated {
+            let above_back = controls.last().copied().unwrap_or(settings_tab(page));
+            let decl = Decl::new().key(BACK_BUTTON).neighbor(Dir::Up, above_back);
+            if s.text_button(decl, BACK).activated {
                 cx.close(SETTINGS_SCREEN);
             }
         });
@@ -152,10 +186,14 @@ impl ScreenCode for SettingsScreen {
     }
 }
 
-/// Declares a setting's control, and a number's value beside it; returns the value the
-/// player asked for, if they changed it.
-fn control(s: &mut Screen<'_>, def: &SettingDef, value: &SettingValue) -> Option<SettingValue> {
-    let decl = Decl::new().key(CONTROL);
+/// Declares a setting's control as `decl`, and a number's value beside it; returns the value
+/// the player asked for, if they changed it.
+fn control(
+    s: &mut Screen<'_>,
+    decl: Decl,
+    def: &SettingDef,
+    value: &SettingValue,
+) -> Option<SettingValue> {
     let response = match (&def.ty, value) {
         (SettingType::Toggle, &SettingValue::Toggle(on)) => {
             let r = s.toggle(decl.size(48.0, 48.0), on);

@@ -170,6 +170,65 @@ fn the_back_button_closes_the_settings_screen() {
     assert!(!h.screens.is_open(SETTINGS_SCREEN));
 }
 
+/// Navigates the screen holding input focus with `inputs`, from the focus it has.
+fn keys(h: &mut Harness, inputs: &[Vec2]) {
+    for &input in inputs {
+        h.screens.input(&mut h.ui).navigate(input);
+    }
+}
+
+fn focused(h: &Harness) -> Option<WidgetId> {
+    h.ui.focused(SETTINGS_SCREEN)
+}
+
+// req: ENG-UI-001, ENG-UI-002, ENG-UI-007
+#[test]
+fn up_and_down_go_from_the_tabs_through_every_control_to_back_and_return() {
+    let mut h = Harness::new(vec![
+        SettingDef::decimal(MUSIC, 0.0, 1.0, 0.05, 1.0),
+        SettingDef::toggle(HINTS, true).category("audio"),
+        SettingDef::decimal(MASTER, 0.0, 1.0, 0.05, 1.0),
+        SettingDef::choice(MODE, &["windowed", "borderless_fullscreen"], "windowed")
+            .category("display"),
+    ]);
+    h.open();
+    let back = back_button();
+    assert_eq!(focused(&h), Some(settings_tab("audio")));
+    // A toggle sits further right than a slider, and back across the whole body: spatial
+    // navigation alone would go from the tabs to back.
+    for (input, to) in [
+        (Vec2::NEG_Y, settings_control(MUSIC)),
+        (Vec2::NEG_Y, settings_control(HINTS)),
+        (Vec2::NEG_Y, settings_control(MASTER)),
+        (Vec2::NEG_Y, back),
+        (Vec2::Y, settings_control(MASTER)),
+        (Vec2::Y, settings_control(HINTS)),
+        (Vec2::Y, settings_control(MUSIC)),
+        (Vec2::Y, settings_tab("audio")),
+    ] {
+        keys(&mut h, &[input]);
+        assert_eq!(focused(&h), Some(to));
+    }
+    // The display page, by keys alone: its tab, its one control, which steps, and back.
+    keys(&mut h, &[RIGHT]);
+    assert_eq!(focused(&h), Some(settings_tab("display")));
+    h.screens.input(&mut h.ui).confirm();
+    h.frame();
+    h.frame();
+    keys(&mut h, &[Vec2::NEG_Y]);
+    assert_eq!(focused(&h), Some(settings_control(MODE)));
+    keys(&mut h, &[RIGHT]);
+    h.frame();
+    let borderless = SettingValue::Choice("borderless_fullscreen".to_owned());
+    assert_eq!(h.settings.get(MODE), Some(&borderless));
+    h.screens.close(CONFIRM_SCREEN);
+    h.frame();
+    keys(&mut h, &[Vec2::NEG_Y]);
+    assert_eq!(focused(&h), Some(back));
+    keys(&mut h, &[Vec2::Y, Vec2::Y]);
+    assert_eq!(focused(&h), Some(settings_tab("display")));
+}
+
 fn confirm_button(key: Key) -> WidgetId {
     let body = WidgetId::root(CONFIRM_SCREEN).child(BODY);
     body.child(BUTTONS).child(key)

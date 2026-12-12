@@ -601,7 +601,12 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         for (at, name) in &hooks.keys_at_frames {
             if *at == frame || *at + 1 == frame {
                 match scancode_from_name(name) {
-                    Some(key) => platform.push_key(key, *at == frame),
+                    Some(key) => {
+                        if *at == frame {
+                            log::info!("test hook: {name} pressed at frame {frame}");
+                        }
+                        platform.push_key(key, *at == frame);
+                    }
                     None if *at == frame => log::warn!("test hook: no key is named `{name}`"),
                     None => {}
                 }
@@ -677,6 +682,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         player.update(&mut runner.screens, frame_time, !report.applied.is_empty());
         if let Some(mode) = player.window_mode_change(platform.mode()) {
             platform.set_mode(mode);
+            let ((w, h), (x, y)) = (platform.window_size(), platform.window_position());
+            log::info!("window mode {:?}: {w}x{h} at ({x}, {y})", platform.mode());
         }
         if let Some(captured) = runner.take_capture_change() {
             platform.set_capture(&mut runner.mapper, captured);

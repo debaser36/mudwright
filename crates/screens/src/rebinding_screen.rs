@@ -122,6 +122,7 @@ fn input_text(input: Input) -> String {
         Input::GamepadAxis(a) => format!("{a:?}"),
         Input::GamepadStick(s) => format!("{s:?} Stick"),
         Input::GamepadStickDirection(s, d) => format!("{s:?} Stick {d:?}"),
+        Input::GamepadDpad => "D-pad".to_owned(),
         Input::JoystickButton { index, .. } => format!("Joystick Button {index}"),
         Input::JoystickAxis { index, .. } => format!("Joystick Axis {index}"),
         Input::JoystickHat {

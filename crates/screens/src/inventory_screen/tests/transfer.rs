@@ -60,6 +60,11 @@ impl Driver {
             Some(Binding::input(Input::GamepadStick(Stick::Left))),
         );
         b.set(
+            menu.navigate,
+            Slot::Secondary,
+            Some(Binding::input(Input::GamepadDpad)),
+        );
+        b.set(
             menu.confirm,
             Slot::Primary,
             Some(Binding::key(Scancode::RETURN)),
@@ -327,6 +332,43 @@ fn move_moves_a_whole_stack_move_all_the_whole_list_and_a_refusal_shows_its_reas
     d.frame(&[]);
     assert_eq!(d.h.text(InventoryWidget::Reason.id()), Some("too heavy"));
     assert_eq!(count(&d.h, guard, "pebble"), 1);
+}
+
+// req: ENG-PLAT-038
+#[test]
+fn a_held_d_pad_moves_focus_once_then_at_the_toolkits_repeat_rate() {
+    let (mut d, _, _) = looting(Device::Gamepad);
+    let dpad = |down| DeviceEvent::GamepadButton {
+        pad: PAD,
+        button: GamepadButton::DpadDown,
+        down,
+    };
+    // A tap moves focus one step, as the stick does.
+    let start = d.focused();
+    d.tap(dpad(true), dpad(false));
+    let first = d.focused();
+    assert_ne!(first, start);
+    let mut stick = looting(Device::Gamepad).0;
+    stick.nav(DOWN);
+    assert_eq!(stick.focused(), first);
+    assert!(d.only_from_device(), "{:?}", d.sent);
+    // Held, it moves at the toolkit's repeat rate: nothing more before the delay, then again.
+    let mut d = looting(Device::Gamepad).0;
+    let before = d.focused();
+    d.frame(&[dpad(true)]);
+    let pressed = d.focused();
+    assert_ne!(pressed, before);
+    let frames = |t: Duration| (t.as_micros() / FRAME.as_micros()) as usize;
+    for _ in 1..frames(NAV_REPEAT_DELAY) {
+        d.frame(&[]);
+    }
+    assert_eq!(d.focused(), pressed, "no repeat before the delay");
+    for _ in 0..2 {
+        d.frame(&[]);
+    }
+    assert_ne!(d.focused(), pressed, "a repeat after the delay");
+    d.frame(&[dpad(false)]);
+    assert!(d.only_from_device(), "{:?}", d.sent);
 }
 
 // req: ENG-PLAT-038

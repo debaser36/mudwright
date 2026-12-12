@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use mudwright_core::math::Vec2;
 use parley::{
-    FontFamily, FontFamilyName, Layout, LayoutContext, LineHeight, PositionedLayoutItem,
-    StyleProperty,
+    FontFamily, FontFamilyName, Layout, LayoutContext, LineHeight, OverflowWrap,
+    PositionedLayoutItem, StyleProperty,
 };
 
 use crate::font::{FontId, Fonts};
@@ -173,16 +173,27 @@ impl TextSystem {
             .filter_map(|f| families.get(f.index()))
             .map(|name| FontFamilyName::Named(Cow::Borrowed(name.as_str())))
             .collect();
-        let mut b = self.lcx.ranged_builder(cx, text, 1.0, true);
-        b.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Owned(
-            chain,
-        ))));
-        b.push_default(StyleProperty::FontSize(font_px));
-        b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
-            style.line_height,
-        )));
-        b.build_into(&mut self.layout, text);
-        self.layout.break_all_lines(width);
+        // A word wider than its line breaks between characters (ENG-UI, Shaping and line
+        // breaking): text that overflows its width is laid out again with overflow wrap.
+        // A width of 0 is the layout's min-content probe, which measures the widest word, as
+        // CSS's `break-word` leaves min-content sizing alone; breaking there would squeeze
+        // every label in a row to one character.
+        for wrap in [OverflowWrap::Normal, OverflowWrap::BreakWord] {
+            let mut b = self.lcx.ranged_builder(cx, text, 1.0, true);
+            b.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Borrowed(
+                &chain,
+            ))));
+            b.push_default(StyleProperty::FontSize(font_px));
+            b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
+                style.line_height,
+            )));
+            b.push_default(StyleProperty::OverflowWrap(wrap));
+            b.build_into(&mut self.layout, text);
+            self.layout.break_all_lines(width);
+            if width.is_none_or(|w| w <= 0.0 || self.layout.width() <= w) {
+                break;
+            }
+        }
 
         let mut out = Shaped {
             size: Vec2::new(self.layout.width(), self.layout.height()),

@@ -181,7 +181,7 @@ fn focused(h: &Harness) -> Option<WidgetId> {
     h.ui.focused(SETTINGS_SCREEN)
 }
 
-// req: ENG-UI-001, ENG-UI-002, ENG-UI-007
+// req: ENG-UI-007
 #[test]
 fn up_and_down_go_from_the_tabs_through_every_control_to_back_and_return() {
     let mut h = Harness::new(vec![

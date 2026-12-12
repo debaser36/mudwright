@@ -351,6 +351,16 @@ fn a_press_makes_a_binding_only_for_a_slot_it_fits() {
         Some(Source::Input(Input::GamepadAxis(GamepadAxis::RightY)))
     );
     assert!(up.binding(PAD, button, None).is_some());
+    // A d-pad button pressed for a 2D axis binds the whole d-pad, and for a button itself.
+    let down = Pressed::Input(Input::GamepadButton(GamepadButton::DpadDown));
+    assert_eq!(
+        down.binding(PAD, ValueType::Axis2, None).map(|b| b.source),
+        Some(Source::Input(Input::GamepadDpad))
+    );
+    assert_eq!(
+        down.binding(PAD, button, None).map(|b| b.source),
+        Some(Source::Input(Input::GamepadButton(GamepadButton::DpadDown)))
+    );
     assert!(!Pressed::Input(Input::GamepadButton(GamepadButton::North)).is_reserved());
     assert!(Pressed::Input(Input::GamepadButton(GamepadButton::Start)).is_reserved());
 }

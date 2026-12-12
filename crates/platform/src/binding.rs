@@ -46,6 +46,9 @@ pub enum Input {
     GamepadStick(Stick),
     /// One direction of a gamepad stick, bound to a button action.
     GamepadStickDirection(Stick, Direction),
+    /// A gamepad's d-pad as a 2D axis, on any gamepad: its four buttons form a vector, as
+    /// four keys do.
+    GamepadDpad,
     /// A button of every connected joystick with the GUID.
     JoystickButton { guid: JoystickGuid, index: u8 },
     /// An axis of every connected joystick with the GUID.
@@ -71,7 +74,8 @@ impl Input {
             Self::GamepadButton(_)
             | Self::GamepadAxis(_)
             | Self::GamepadStick(_)
-            | Self::GamepadStickDirection(..) => DeviceType::Gamepad,
+            | Self::GamepadStickDirection(..)
+            | Self::GamepadDpad => DeviceType::Gamepad,
             Self::JoystickButton { .. } | Self::JoystickAxis { .. } | Self::JoystickHat { .. } => {
                 DeviceType::Joystick
             }
@@ -89,6 +93,14 @@ impl Input {
         )
     }
 }
+
+/// The d-pad's buttons, in the order up, down, left, right.
+pub const DPAD: [GamepadButton; 4] = [
+    GamepadButton::DpadUp,
+    GamepadButton::DpadDown,
+    GamepadButton::DpadLeft,
+    GamepadButton::DpadRight,
+];
 
 /// What one binding drives its action from: a single input, or a key group for an axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -134,6 +146,10 @@ impl Source {
                     InputIdentity::Other(Input::GamepadAxis(y)),
                 ]
             }
+            Self::Input(Input::GamepadDpad) => DPAD
+                .into_iter()
+                .map(|b| InputIdentity::Other(Input::GamepadButton(b)))
+                .collect(),
             Self::Input(input) => vec![InputIdentity::Other(input)],
             Self::KeyAxis { negative, positive } => {
                 negative.into_iter().chain([positive]).map(key).collect()
@@ -489,12 +505,14 @@ pub(crate) fn check_one(
         (Source::KeyAxis { .. }, _) | (Source::KeyVector { .. }, _) => false,
         (Source::Input(input), ValueType::Button) => !matches!(
             input,
-            Input::MouseMotion | Input::Wheel | Input::GamepadStick(_)
+            Input::MouseMotion | Input::Wheel | Input::GamepadStick(_) | Input::GamepadDpad
         ),
         (Source::Input(input), ValueType::Axis1(_)) => {
             matches!(input, Input::GamepadAxis(_) | Input::JoystickAxis { .. })
         }
-        (Source::Input(input), ValueType::Axis2) => matches!(input, Input::GamepadStick(_)),
+        (Source::Input(input), ValueType::Axis2) => {
+            matches!(input, Input::GamepadStick(_) | Input::GamepadDpad)
+        }
         (Source::Input(input), ValueType::Delta2) => {
             matches!(input, Input::MouseMotion | Input::Wheel)
         }

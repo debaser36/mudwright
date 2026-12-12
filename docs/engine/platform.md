@@ -121,7 +121,7 @@ Raw device input reaches only these readers: the UI toolkit's pointer input, tex
 | --- | --- | --- |
 | Button | Down or not, the number of presses and of releases since the previous tick, and the held count | A key, mouse button, or gamepad button |
 | 1D axis | −1 to 1, or 0 to 1, as the action declares at registration | A trigger, one stick axis, or two opposing keys |
-| 2D axis | A vector of length at most 1 | A stick, or four keys |
+| 2D axis | A vector of length at most 1 | A stick, the d-pad, or four keys |
 | 2D delta | The sum of motion since the previous tick, zero on a tick without motion | Mouse motion, the wheel, or a gamepad's gyroscope |
 
 **Input range**: a 1D axis action declares −1 to 1 or 0 to 1, and analog inputs map to it before analog tuning:
@@ -148,7 +148,7 @@ Device input is turned into action values in step 1 of the frame sequence:
 
 - **Combining inputs**: an action can be driven by several inputs at once, through its primary and secondary bindings, keyboard and gamepad together, or several gamepads.
   - A button is down while any of its inputs is down. It is pressed when the first input goes down, and released when the last one goes up. Its edges are those of this combined state: one input pressed 5 times while another is held gives no edge, two inputs going down in one frame give one press, and a single input pressed and released 5 times gives 5 presses and 5 releases.
-  - Four keys bound to a 2D axis form a vector: opposing keys cancel, and a diagonal is normalized to length 1. Two opposing keys bound to a 1D axis cancel the same way.
+  - Four keys bound to a 2D axis form a vector: opposing keys cancel, and a diagonal is normalized to length 1. The d-pad bound to a 2D axis forms one the same way from its four directions. Two opposing keys bound to a 1D axis cancel the same way.
   - For 1D and 2D axes, the input with the largest magnitude after analog tuning wins; values from different inputs are not added.
   - 2D deltas from several inputs are added.
 - **Ticks**: following ENG-ARCH's routing rules, held values come from the held state read once per frame, and press and release edges and deltas go to the first tick that runs after them.
@@ -169,7 +169,7 @@ Patterns such as tap versus hold or double taps are game code built on the held 
 
 **Player overrides** are stored with the settings in the user data directory, and an invalid one is dropped with a warning (ENG-UI, Storage). They replace the default binding of an action without changing the content. A rebound key keeps the match kind of the binding it replaces, and a label binding takes the rebound key's position as its fallback. An override replaces one slot, the primary or the secondary binding of one device type, and can set it to unbound, which differs from having no override. On load, an override that names an action no longer registered is dropped with a warning. An override that conflicts within a set with a default binding added later, by a game update or a mod, keeps the player's binding and unbinds the conflicting default, with a warning.
 
-A **binding** is one source: a single input, or a group of keys that drives an axis, one or two for a 1D axis (see Input range) and four for a 2D axis. Each action can have up to two bindings, a primary and a secondary, per device type: keyboard and mouse, gamepad, and joystick. Binding one input to both slots of one action is reported as a conflict, like a duplicate within a set. Key combinations such as Ctrl+S are not supported, so a modifier key, such as Shift for sprinting, is never ambiguous. A **combination** is a binding whose source is more than one input, other than the key groups of a 1D or 2D axis. Code that needs a modifier, such as the editor's camera, reads two actions and combines them itself.
+A **binding** is one source: a single input, or a group of keys that drives an axis, one or two for a 1D axis (see Input range) and four for a 2D axis. A stick and the d-pad each count as one input; the d-pad drives a 2D axis whole, and each of its directions a button action, and binding both within one set is a conflict. Each action can have up to two bindings, a primary and a secondary, per device type: keyboard and mouse, gamepad, and joystick. Binding one input to both slots of one action is reported as a conflict, like a duplicate within a set. Key combinations such as Ctrl+S are not supported, so a modifier key, such as Shift for sprinting, is never ambiguous. A **combination** is a binding whose source is more than one input, other than the key groups of a 1D or 2D axis. Code that needs a modifier, such as the editor's camera, reads two actions and combines them itself.
 
 **Analog tuning** applies, in the order of the table, to 1D and 2D axis bindings of analog inputs; 2D deltas get only sensitivity and invert, and keys bound to an axis only invert:
 

@@ -54,7 +54,7 @@ ENG-UI owns text layout: fonts, shaping, line breaking, and the glyph cache. The
 
 **Fonts**: a **font** asset kind holds TrueType and OpenType fonts. Screens use only the fonts a game or mod ships, never the OS's fonts, so text looks the same on every machine. A theme names **text styles**, each with a chain of fonts, a size in UI units, a color, a line height, and an optional outline and shadow (see Themes).
 
-**Shaping and line breaking**: parley shapes text, orders mixed-direction runs, and breaks lines (ADR-0029). Line breaking follows the Unicode line breaking algorithm, which doesn't depend on spaces between words. When the first font of a style's chain has no glyph for a character, the next font is tried; when none has it, a placeholder box is drawn and a warning is logged once per font chain and character.
+**Shaping and line breaking**: parley shapes text, orders mixed-direction runs, and breaks lines (ADR-0029). Line breaking follows the Unicode line breaking algorithm, which doesn't depend on spaces between words. A word with no break opportunity that is wider than its line, such as a long name or path, breaks between characters instead of overflowing its label. When the first font of a style's chain has no glyph for a character, the next font is tried; when none has it, a placeholder box is drawn and a warning is logged once per font chain and character.
 
 **Rasterizing**: glyphs are rasterized at their final size in physical pixels, with grayscale antialiasing, into the **glyph atlas**. An outline is a separately rasterized, widened glyph drawn below the glyph; a shadow is the glyph drawn again at an offset. A changed UI scale rasterizes the visible glyphs again at their new size.
 
@@ -236,7 +236,7 @@ The bark subtitle distance defaults to 15 m. Text sizes are 28, 36, and 46 UI un
 
 The notification screen is an overlay that shows short messages, such as "Journal updated" or "Received: 3 arrows". Engine code, game code, and the engine's `notify(key, values)` effect post them, with a text key and optional passed values. Code passes values by name; the effect names a `text` entry and passes its values after it, in the order the entry declares them, since effect calls have no named arguments (ENG-DATA, Condition language). Every poster puts the message in a transient queue in the world, which the overlay reads, since the world layer can't call screens (ENG-ARCH, Crate layering). Messages are transient: a save drops them.
 
-Up to 4 messages show at once, each for 4 s and then fading out over 0.5 s; further messages wait in order. The notification screen is shown in every state, above the state's own screens, so a message posted in Paused shows at once.
+Up to 4 messages show at once, each for 4 s and then fading out over 0.5 s; further messages wait in order. At most 64 wait, more than a minute of messages; one posted while 64 wait is dropped, with a warning in the log. The notification screen is shown in every state, above the state's own screens, so a message posted in Paused shows at once.
 
 ### Hot reload
 

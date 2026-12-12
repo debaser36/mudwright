@@ -1267,3 +1267,87 @@ fn new_default_bindings_apply_while_running() {
     let j = t.button(f.jump);
     assert_eq!((j.presses, j.releases), (1, 0));
 }
+
+// req: ENG-PLAT-038
+#[test]
+fn the_d_pad_drives_a_2d_axis_as_four_keys_do_and_its_buttons_conflict_within_its_set() {
+    let mut r = ActionRegistry::new();
+    let menu = r.add_set("menu");
+    let navigate = r.add_action(menu, "navigate", ValueType::Axis2, true);
+    let confirm = r.add_action(menu, "confirm", ValueType::Button, false);
+    let mut b = Bindings::new(&r);
+    b.set(
+        navigate,
+        Slot::Primary,
+        Some(Binding::input(Input::GamepadStick(Stick::Left))),
+    );
+    b.set(
+        navigate,
+        Slot::Secondary,
+        Some(Binding::input(Input::GamepadDpad)),
+    );
+    b.set(
+        confirm,
+        Slot::Primary,
+        Some(Binding::input(Input::GamepadButton(GamepadButton::South))),
+    );
+    // A d-pad button bound to another action of the set conflicts with the d-pad.
+    let mut clash = b.clone();
+    clash.set(
+        confirm,
+        Slot::Secondary,
+        Some(Binding::input(Input::GamepadButton(
+            GamepadButton::DpadDown,
+        ))),
+    );
+    let mut m = InputMapper::new(r);
+    assert!(matches!(
+        m.set_bindings(clash).unwrap_err().as_slice(),
+        [BindingError::Conflict { .. }]
+    ));
+    m.set_bindings(b).unwrap();
+    m.enable(&EnabledSets {
+        screens: vec![vec![menu]],
+        state: vec![],
+    });
+    let button = |button, down| DeviceEvent::GamepadButton {
+        pad: PAD1,
+        button,
+        down,
+    };
+    m.handle(&DeviceEvent::GamepadConnected { pad: PAD1 });
+    let read = |m: &mut InputMapper, events: &[DeviceEvent]| {
+        for e in events {
+            m.handle(e);
+        }
+        let v = m.read(navigate).value;
+        m.route();
+        v
+    };
+    assert_eq!(
+        read(&mut m, &[button(GamepadButton::DpadDown, true)]),
+        ActionValue::Axis2(Vec2::NEG_Y)
+    );
+    assert_eq!(m.last_used(), DeviceType::Gamepad);
+    // Held, it stays down: the d-pad has no OS repeat, the UI toolkit repeats it.
+    assert_eq!(read(&mut m, &[]), ActionValue::Axis2(Vec2::NEG_Y));
+    let ActionValue::Axis2(diagonal) = read(&mut m, &[button(GamepadButton::DpadRight, true)])
+    else {
+        panic!("navigate is a 2D axis");
+    };
+    assert!(
+        close(diagonal.x, 0.71) && close(diagonal.y, -0.71),
+        "{diagonal:?}"
+    );
+    assert_eq!(
+        read(&mut m, &[button(GamepadButton::DpadLeft, true)]),
+        ActionValue::Axis2(Vec2::NEG_Y),
+        "opposing directions cancel"
+    );
+    let released = [
+        button(GamepadButton::DpadDown, false),
+        button(GamepadButton::DpadLeft, false),
+        button(GamepadButton::DpadRight, false),
+    ];
+    assert_eq!(read(&mut m, &released), ActionValue::Axis2(Vec2::ZERO));
+}

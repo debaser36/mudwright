@@ -305,15 +305,22 @@ fn two_widgets_with_one_id_log_an_error_each_frame_and_the_first_keeps_its_focus
     for frame in 0..3 {
         let both = declare(&mut ui);
         assert_eq!(both[0].id, both[1].id);
-        if frame > 0 {
-            assert_eq!(focus_flags(&both), [true, false]);
-        }
+        // Nothing holds focus before the first navigation; after it, the first button does.
+        let want = if frame == 0 {
+            [false, false]
+        } else {
+            [true, false]
+        };
+        assert_eq!(focus_flags(&both), want);
         let logged = take_logged();
         if cfg!(debug_assertions) {
             assert_eq!(logged.len(), 1, "{logged:?}");
             assert_eq!(logged[0].0, Level::Error);
             assert!(logged[0].1.contains("screen `dup`"), "{}", logged[0].1);
             assert!(logged[0].1.contains("`buttons/ok`"), "{}", logged[0].1);
+        } else {
+            // A release build skips the check.
+            assert!(logged.is_empty(), "{logged:?}");
         }
         // The second takes no input: navigating toward it leaves focus on the first.
         ui.navigate("dup", DOWN);

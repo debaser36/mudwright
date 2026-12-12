@@ -88,8 +88,10 @@ fn line_breaks_follow_the_unicode_test_file_for_latin_cyrillic_and_greek() {
     use icu_properties::props::Script;
     use parley_engine::{Analysis, AnalysisDataSources, AnalysisOptions, Analyzer};
 
-    // parley 0.14 breaks lines with ICU4X 2.4's default segmenter, which follows Unicode 15.1;
-    // the toolkit sets no line breaking options, so text gets the defaults used here.
+    // parley 0.14 breaks lines with ICU4X 2.4's default segmenter, which follows Unicode 15.1.
+    // The toolkit's layout takes its break opportunities from this analysis with the default
+    // options; its one line breaking setting, overflow wrap, only adds breaks inside a word
+    // wider than its line.
     let file = include_str!("../testdata/LineBreakTest-15.1.txt");
     let (mut analyzer, mut analysis) = (Analyzer::new(), Analysis::new());
     let sources = AnalysisDataSources::new(None);
@@ -145,12 +147,21 @@ fn line_breaks_follow_the_unicode_test_file_for_latin_cyrillic_and_greek() {
 #[test]
 fn text_without_spaces_breaks_into_lines_within_the_label_width() {
     // Ideographs have a break opportunity between any two of them, and no spaces.
-    let chars: Vec<char> = (0..200)
+    let ideographs: Vec<char> = (0..200)
         .map(|i| char::from_u32(0x4E00 + i).unwrap())
         .collect();
+    breaks_within_300_units(&ideographs);
+    // A Latin word of 200 letters has no break opportunity, and breaks between characters.
+    let word: Vec<char> = ('a'..='z').cycle().take(200).collect();
+    breaks_within_300_units(&word);
+}
+
+/// Lays `chars` out in a label 300 UI units wide and checks it takes several lines, none
+/// wider than the label.
+fn breaks_within_300_units(chars: &[char]) {
     let text: String = chars.iter().collect();
     let mut ui = Ui::new();
-    let f = ui.add_font(test_font(&chars)).unwrap();
+    let f = ui.add_font(test_font(chars)).unwrap();
     let style = TextStyle::new(vec![f], 24.0);
     let mut id = None;
     frame(&mut ui, "text", |s| {

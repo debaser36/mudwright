@@ -82,7 +82,7 @@ id = "menu"
 
 [bindings.actions.navigate]
 keyboard_mouse = [{ keys = { up = "Up", down = "Down", left = "Left", right = "Right" }, match = "position" }]
-gamepad = [{ stick = "left" }]
+gamepad = [{ stick = "left" }, { dpad = true }]
 
 [bindings.actions.confirm]
 keyboard_mouse = [{ key = "Return", match = "position" }]

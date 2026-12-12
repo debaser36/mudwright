@@ -131,7 +131,7 @@ A binding names one source:
 | A key | `key`, `match` (`position` or `label`), and for `label` a fallback `position` |
 | A key group | `keys`, with `negative` and `positive` for a 1D axis, or `up`, `down`, `left`, and `right` for a 2D axis, and `match` as for a key |
 | Mouse | `mouse_button` (`left`, `right`, `middle`, `x1`, `x2`); `wheel`: `up` or `down` as a button, or `x` or `y` as an axis; or `mouse_motion = true` |
-| Gamepad | `button` (SDL's standard layout names, such as `south` or `left_shoulder`); `trigger` (`left` or `right`); `stick` (`left` or `right`), with an optional `direction` (`up`, `down`, `left`, or `right`) that binds one direction of the stick to a button action; or `axis` (`left_x`, `left_y`, `right_x`, `right_y`) |
+| Gamepad | `button` (SDL's standard layout names, such as `south` or `left_shoulder`); `trigger` (`left` or `right`); `stick` (`left` or `right`), with an optional `direction` (`up`, `down`, `left`, or `right`) that binds one direction of the stick to a button action; `dpad = true`, the d-pad's four directions as a 2D axis; or `axis` (`left_x`, `left_y`, `right_x`, `right_y`) |
 | Joystick | `guid`, and one of `axis` or `button`, each an index from 0, or `hat`, an index from 0, with `direction` (`up`, `down`, `left`, or `right`) |
 
 Analog sources add the tuning fields `dead_zone`, `press`, and `release`, floats from 0 to 1, and `curve` (`linear` or `squared`); `press` and `release` only when bound to a button action. Missing tuning fields take ENG-PLAT's defaults. A `position` names a key by SDL's scancode name, such as `W` or `Left Shift`, and a `label` key by SDL's key name; both are only names in the content, which the platform crate maps, so no SDL type leaves it.

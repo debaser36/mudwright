@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use mudwright_core::math::Vec2;
 
 use crate::action::{ActionId, ActionRegistry, ActionSetId, AxisRange, ValueType};
-use crate::binding::{Binding, BindingError, Bindings, Input, KeyMatch, Source};
+use crate::binding::{Binding, BindingError, Bindings, DPAD, Input, KeyMatch, Source};
 use crate::device::{
     DeviceEvent, DeviceId, DeviceType, Direction, GamepadAxis, GamepadButton, JoystickGuid,
     Keycode, MouseButton, Scancode, Stick,
@@ -632,6 +632,7 @@ impl InputMapper {
                 vec![Owned::PadAxis(x), Owned::PadAxis(y)]
             }
             Input::GamepadStickDirection(s, d) => vec![Owned::PadDirection(s, d)],
+            Input::GamepadDpad => DPAD.into_iter().map(Owned::PadButton).collect(),
             Input::JoystickButton { guid, index } => vec![Owned::JoyButton(guid, index)],
             Input::JoystickAxis { guid, index } => vec![Owned::JoyAxis(guid, index)],
             Input::JoystickHat {
@@ -708,7 +709,10 @@ impl InputMapper {
                     } => self.joysticks.iter().any(|j| {
                         j.guid == guid && j.hats.get(&index).is_some_and(|d| d.contains(&direction))
                     }),
-                    Input::MouseMotion | Input::Wheel | Input::GamepadStick(_) => false,
+                    Input::MouseMotion
+                    | Input::Wheel
+                    | Input::GamepadStick(_)
+                    | Input::GamepadDpad => false,
                 }
             })
     }
@@ -878,6 +882,14 @@ impl InputMapper {
                         let read = j.axes.get(&index).copied().unwrap_or(0.0);
                         let raw = map_range(read, range, false, binding);
                         consider(tune_axis1(raw, binding, range, tuning));
+                    }
+                }
+                (Source::Input(Input::GamepadDpad), ValueType::Axis2) => {
+                    for pad in &self.pads {
+                        let [up, down, left, right] =
+                            DPAD.map(|b| f32::from(u8::from(pad.buttons.contains(&b))));
+                        let v = Vec2::new(right - left, up - down);
+                        consider(invert(v.normalize_or_zero(), tuning));
                     }
                 }
                 (Source::Input(Input::GamepadStick(stick)), ValueType::Axis2) => {

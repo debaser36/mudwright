@@ -290,6 +290,7 @@ fn binding_table(b: &Binding) -> Option<Table> {
             put(key, name.into());
         }
         Source::Input(Input::GamepadStick(s)) => put("stick", stick_name(s).into()),
+        Source::Input(Input::GamepadDpad) => put("dpad", true.into()),
         Source::Input(Input::GamepadStickDirection(s, d)) => {
             put("stick", stick_name(s).into());
             put("direction", direction_name(d).into());

@@ -5,9 +5,9 @@
 //! carries out the requests the rebinding screens make.
 
 use mudwright_platform::{
-    ActionId, ActionRegistry, ActionSetId, Binding, Bindings, DeviceEvent, DeviceId, DeviceType,
-    Direction, GamepadAxis, GamepadButton, Input, JoystickGuid, KeyMatch, Keycode, OverrideValue,
-    Overrides, Scancode, Slot, Source, Stick, ValueType, rebound_key,
+    ActionId, ActionRegistry, ActionSetId, Binding, Bindings, DPAD, DeviceEvent, DeviceId,
+    DeviceType, Direction, GamepadAxis, GamepadButton, Input, JoystickGuid, KeyMatch, Keycode,
+    OverrideValue, Overrides, Scancode, Slot, Source, Stick, ValueType, rebound_key,
 };
 
 /// The share of an axis's range past which a listening screen counts it as pressed.
@@ -148,6 +148,9 @@ impl Pressed {
             }
             (Self::Input(Input::GamepadStickDirection(stick, _)), ValueType::Axis2) => {
                 Input::GamepadStick(stick)
+            }
+            (Self::Input(Input::GamepadButton(b)), ValueType::Axis2) if DPAD.contains(&b) => {
+                Input::GamepadDpad
             }
             (Self::Input(Input::GamepadStickDirection(stick, d)), ValueType::Axis1(_)) => {
                 let (x, y) = stick.axes();

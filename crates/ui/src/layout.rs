@@ -189,6 +189,7 @@ impl Layouter {
                         };
                         let wrap = known.width.or(match available.width {
                             AvailableSpace::Definite(w) => Some(w),
+                            // Text shaping treats 0 as the min-content probe.
                             AvailableSpace::MinContent => Some(0.0),
                             AvailableSpace::MaxContent => None,
                         });

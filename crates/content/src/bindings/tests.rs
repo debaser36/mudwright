@@ -210,3 +210,39 @@ fn a_mod_patches_one_actions_bindings_for_one_device_type() {
         }
     }
 }
+
+// req: ENG-PLAT-038
+#[test]
+fn the_d_pad_binds_a_2d_axis_and_only_as_true() {
+    let r = registry();
+    let text = ON_FOOT.replace(
+        r#"gamepad = [{ stick = "left", dead_zone = 0.2, curve = "squared" }]"#,
+        r#"gamepad = [{ stick = "left" }, { dpad = true }]"#,
+    );
+    let v = validate(
+        &[("b.toml".to_owned(), text)],
+        &kinds(&r),
+        &LogicRegistry::new(),
+    );
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
+    let b = collect_bindings(v.entries.values().map(|c| &c.entry), &r);
+    let set = r.set("on_foot").unwrap();
+    let dpad = b
+        .of(r.action(set, "move").unwrap())
+        .get(DeviceType::Gamepad, Slot::Secondary)
+        .map(|b| b.source);
+    assert_eq!(dpad, Some(Source::Input(Input::GamepadDpad)));
+    // The d-pad drives no button action, and `dpad = false` names no source.
+    for wrong in [
+        r#"gamepad = [{ dpad = true }]"#,
+        r#"gamepad = [{ dpad = false }]"#,
+    ] {
+        let text = ON_FOOT.replacen(r#"gamepad = [{ button = "south" }]"#, wrong, 1);
+        let v = validate(
+            &[("b.toml".to_owned(), text)],
+            &kinds(&r),
+            &LogicRegistry::new(),
+        );
+        assert_eq!(v.errors.len(), 1, "{wrong}: {:?}", v.errors);
+    }
+}

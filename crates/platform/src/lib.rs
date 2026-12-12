@@ -25,7 +25,7 @@ pub use audio::{
     AudioOut, AudioSource, OutputConfig, OutputDevice, OutputFormat, OutputStats, SILENT_FORMAT,
 };
 pub use binding::{
-    ActionBindings, Binding, BindingError, Bindings, Curve, Input, KeyMatch, Slot, Source,
+    ActionBindings, Binding, BindingError, Bindings, Curve, DPAD, Input, KeyMatch, Slot, Source,
 };
 pub use device::{
     DeviceEvent, DeviceId, DeviceType, Direction, GamepadAxis, GamepadButton, JoystickGuid,

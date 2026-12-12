@@ -50,6 +50,7 @@ fn schema() -> Schema {
         text("button"),
         text("trigger"),
         text("stick"),
+        Field::optional("dpad", FieldType::Bool),
         text("axis"),
         text("direction"),
     ];
@@ -147,7 +148,7 @@ fn key_match(name: &str, by: Option<&str>, position: Option<&str>) -> Result<Key
 pub(crate) fn binding(device: DeviceType, t: &Value) -> Result<Binding, String> {
     let sources: &[&str] = match device {
         DeviceType::KeyboardMouse => &["key", "keys", "mouse_button", "wheel", "mouse_motion"],
-        DeviceType::Gamepad => &["button", "trigger", "stick", "axis"],
+        DeviceType::Gamepad => &["button", "trigger", "stick", "dpad", "axis"],
         DeviceType::Joystick => &["axis", "button", "hat"],
     };
     let named: Vec<&str> = sources
@@ -228,6 +229,14 @@ pub(crate) fn binding(device: DeviceType, t: &Value) -> Result<Binding, String> 
                 None => Source::Input(Input::GamepadStick(stick)),
             }
         }
+        (DeviceType::Gamepad, "dpad") => match t.get("dpad").map(|v| &v.kind) {
+            Some(ValueKind::Bool(true)) => Source::Input(Input::GamepadDpad),
+            _ => {
+                return Err(
+                    "`dpad` is `true`: the d-pad's four directions drive a 2D axis".to_owned(),
+                );
+            }
+        },
         (DeviceType::Gamepad, _) => Source::Input(Input::GamepadAxis(match str_of(t, "axis") {
             Some("left_x") => GamepadAxis::LeftX,
             Some("left_y") => GamepadAxis::LeftY,

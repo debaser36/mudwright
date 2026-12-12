@@ -20,7 +20,7 @@ use crate::stream::{Resolved, Streaming};
 
 /// The root name of the game's content root, under which its clips lie (ENG-LOC, Voice clips
 /// and language packages).
-pub const GAME_ROOT: &str = "game";
+pub use mudwright_content::GAME_ROOT;
 
 /// The socket a speaker's lines play from, if its skeleton has one.
 pub const HEAD_SOCKET: &str = "head";

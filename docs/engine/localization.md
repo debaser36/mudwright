@@ -45,7 +45,7 @@ Code never holds player-visible text, only keys, so the `text` kind gives code s
 
 **Replaced entries**: a mod's replacement entry belongs to the mod's root, so its text fields have the mod's keys. When a replacement's default-language message is identical to the message it replaces, the replaced root's translations still apply to it. So a mod that only changes a sword's damage keeps the sword's name in every language. Once the mod changes the text, only translations for the mod's root apply. A patch (ADR-0031) is simpler: the text fields it sets have the mod's keys, and the others keep the root and translations they had.
 
-The engine's own strings, such as the labels of its default screens and settings, live in a built-in `engine` root, compiled into the engine in English like the built-in font (ENG-UI, Failures). A game whose default language isn't English translates the `engine` root like any other, and the `engine` root's missing translations fall back to its English messages. The key format joins kind, IDs, and field with dots.
+The engine's own strings, such as the labels of its default screens and settings, live in a built-in `engine` root, compiled into the engine in English like the built-in font (ENG-UI, Failures). They aren't entries of the game's content, so a game's `text` entry may have the same key as an engine string. A mod's entry, by contrast, can't share an ID with an earlier one except by replacing or patching it (ENG-DATA, Files and entries). A game whose default language isn't English translates the `engine` root like any other, and the `engine` root's missing translations fall back to its English messages. The key format joins kind, IDs, and field with dots.
 
 ### Message syntax
 
@@ -181,7 +181,7 @@ A language's table takes at most 16 MiB, which fits about a million words of Cyr
   - Accept: In a test language that prefixes every message with `@`, a scripted visit of every default screen of ENG-UI shows no string without the prefix, other than those exceptions.
   - Refs: ENG-GOAL-023
 - **ENG-LOC-002** (MUST): A message is found by its content root and its text key, so equal keys in different roots never clash.
-  - Accept: A test game and a test mod each have a `text` entry `greeting` with different messages and German translations. In German, each shows its own translation.
+  - Accept: The test game has a `text` entry `greeting`, and the `engine` root a string with the same key `text.greeting`, with different messages and German translations. In German, each shows its own translation.
 - **ENG-LOC-003** (MUST): A replacement entry whose default-language message is identical to the replaced one keeps the replaced root's translations, and one whose message differs doesn't.
   - Accept: A test mod replaces two items, keeping one's name and changing the other's. In German, the first shows the game's translation and the second the mod's default-language name.
 - **ENG-LOC-004** (MUST): A plural picks its form by the current language's CLDR plural categories.

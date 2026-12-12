@@ -190,7 +190,13 @@ pub struct KindRegistry {
     bound: Vec<(String, Vec<(String, crate::logic::Type)>)>,
     uncooked: Vec<(String, String)>,
     component_logic: Vec<(String, ComponentLogic)>,
+    text_keys: Vec<(String, TextKeysFn)>,
 }
+
+/// A kind's own text keys, for kinds whose player-visible text isn't keyed by kind, entry,
+/// sub-entry, and field (ENG-LOC, Text keys), such as dialogue lines keyed by line tag.
+pub type TextKeysFn =
+    std::sync::Arc<dyn Fn(&crate::parse::Entry) -> Vec<crate::text_keys::TextField> + Send + Sync>;
 
 /// The logic in a component's content form: its condition and effect-list fields, and the
 /// names they bind (ADR-0013), such as a trigger's entering entity.
@@ -236,8 +242,9 @@ impl KindRegistry {
     }
 
     /// The engine's own kinds: `condition`, whose entries are named conditions held in
-    /// `when`, and `vars`, whose entries declare variables that belong to no single entry
-    /// and have no fields besides their `vars` table (ENG-DATA, World-state variables).
+    /// `when`, `vars`, whose entries declare variables that belong to no single entry
+    /// and have no fields besides their `vars` table (ENG-DATA, World-state variables), and
+    /// `text`, whose entries hold the messages code shows (ENG-LOC, Text keys).
     pub fn with_engine_kinds() -> Self {
         let mut kinds = Self::new();
         kinds.register(ContentKind {
@@ -252,6 +259,11 @@ impl KindRegistry {
             cook_version: 1,
             check: None,
         });
+        kinds.register(crate::text_keys::text_kind());
+        kinds.register_text_keys(
+            crate::text_keys::TEXT_KIND,
+            std::sync::Arc::new(crate::text_keys::text_entry_keys),
+        );
         kinds
     }
 
@@ -265,6 +277,23 @@ impl KindRegistry {
         );
         check_reserved(&kind.name, &kind.schema, false);
         self.kinds.push(kind);
+    }
+
+    /// Gives a registered kind its own text keys in place of the derived ones.
+    pub fn register_text_keys(&mut self, kind: &str, keys: TextKeysFn) {
+        assert!(
+            self.get(kind).is_some(),
+            "content kind `{kind}` isn't registered"
+        );
+        self.text_keys.push((kind.to_owned(), keys));
+    }
+
+    /// A kind's own text keys, if it has them.
+    pub fn text_keys(&self, kind: &str) -> Option<&TextKeysFn> {
+        self.text_keys
+            .iter()
+            .find(|(k, _)| k == kind)
+            .map(|(_, f)| f)
     }
 
     /// A kind by name.

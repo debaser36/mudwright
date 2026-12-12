@@ -505,3 +505,21 @@ fn an_unknown_name_in_the_dialogue_syntax_reports_its_line_and_column() {
     ));
     assert_eq!(pos, (5, 6));
 }
+
+#[test]
+fn dialogue_lines_choices_and_menus_are_keyed_by_their_tags_in_their_root() {
+    let body = "topic gossip for smith\n  menu \"Gossip?\"  #line:mmmmm1\n  speaker: Hush.  #line:mmmmm2\n";
+    let report = stack(&format!("dialogue other_talk\n{body}"));
+    assert!(report.mods[0].active, "{:?}", report.mods[0].errors);
+    let game = ["game".to_owned()];
+    let m = ["m".to_owned()];
+    for tag in ["p2x8rm", "k3f9qa", "a81bz0"] {
+        assert_eq!(report.texts.roots(tag), Some(&game[..]), "{tag}");
+    }
+    assert_eq!(report.texts.roots("mmmmm1"), Some(&m[..]));
+    assert_eq!(report.texts.text("m", "mmmmm2"), Some("Hush."));
+    assert_eq!(
+        report.texts.text("game", "p2x8rm"),
+        Some("Any work for me?")
+    );
+}

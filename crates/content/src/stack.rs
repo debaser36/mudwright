@@ -8,6 +8,8 @@ use crate::index::{RootReport, check_root};
 use crate::logic::LogicRegistry;
 use crate::parse::{ContentError, Entry};
 use crate::schema::{FieldType, KindRegistry, Schema};
+use crate::text_keys::{GAME_ROOT, StackTexts};
+use crate::translation::DefaultMessages;
 use crate::validate::{Checked, Validated, validate_entries};
 use crate::value::{Value, ValueKind};
 
@@ -38,6 +40,9 @@ pub struct StackReport {
     pub content: Validated,
     /// Each mod in load order, active or disabled with its errors.
     pub mods: Vec<ModStatus>,
+    /// The default-language messages of the game's root and each active mod's, and the
+    /// roots each key of the active content shows from (ENG-LOC, Text keys).
+    pub texts: DefaultMessages,
 }
 
 /// Merges a patch into the entry it patches (ADR-0031): tables merge key by key, lists of
@@ -180,6 +185,7 @@ fn stack(
     let mut base_errors: Vec<ContentError> = Vec::new();
     // Entries of disabled mods, to name the cause when a later mod refers to them.
     let mut disabled_entries: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut texts = StackTexts::default();
     for (mod_id, root, layer_files) in prepared {
         let mut errors = root.errors;
         // What the game's sources only warn about in a development build disables a mod,
@@ -233,6 +239,11 @@ fn stack(
         match &mod_id {
             None => {
                 // The game's content: invalid entries are dropped, the rest stay.
+                for (key, entry) in &root.entries {
+                    if validated.entries.contains_key(key) {
+                        texts.put(GAME_ROOT, entry, kinds);
+                    }
+                }
                 base_errors = validated.errors.clone();
                 active = validated
                     .entries
@@ -261,6 +272,13 @@ fn stack(
                     }
                 }
                 if new.is_empty() {
+                    for entry in root.entries.values() {
+                        if entry.patch {
+                            texts.patch(mod_id, entry, kinds);
+                        } else {
+                            texts.put(mod_id, entry, kinds);
+                        }
+                    }
                     active = validated
                         .entries
                         .iter()
@@ -305,6 +323,7 @@ fn stack(
             }
         }
     }
+    report.texts = texts.into_messages();
     report
 }
 

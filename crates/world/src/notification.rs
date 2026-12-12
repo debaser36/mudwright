@@ -13,7 +13,7 @@ use crate::effects::LogicFns;
 
 /// The engine's content kind whose entries hold the messages that code shows (ENG-LOC, Text
 /// keys); the `notify` effect names one.
-pub const TEXT_KIND: &str = "text";
+pub use mudwright_content::TEXT_KIND;
 
 /// The most messages that wait for the overlay; a message posted while this many wait is
 /// dropped with a warning.

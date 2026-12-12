@@ -125,6 +125,8 @@ struct Source {
 #[derive(Debug, Default)]
 pub struct DefaultMessages {
     map: HashMap<(String, String), Source>,
+    /// The roots each key of the active content shows from, its own first.
+    shown: HashMap<String, Vec<String>>,
 }
 
 impl DefaultMessages {
@@ -154,6 +156,17 @@ impl DefaultMessages {
     /// The text of a root's key, as written.
     pub fn text(&self, root: &str, key: &str) -> Option<&str> {
         self.source(root, key).map(|s| s.text.as_str())
+    }
+
+    /// Sets the roots a key of the active content shows from: its own root first, then
+    /// roots whose translations still apply, as for a replacement with unchanged text.
+    pub fn show_from(&mut self, key: &str, roots: Vec<String>) {
+        self.shown.insert(key.to_owned(), roots);
+    }
+
+    /// The roots a key of the active content shows from, its own first.
+    pub fn roots(&self, key: &str) -> Option<&[String]> {
+        self.shown.get(key).map(Vec::as_slice)
     }
 
     /// How many messages there are.
@@ -401,34 +414,71 @@ impl Localizer {
         globals: &dyn Values,
         out: &mut String,
     ) {
-        if let Some(table) = &self.current
-            && let Some(t) = table.get(root, key)
-        {
-            if t.stale && self.development && self.warned.insert((root.to_owned(), key.to_owned()))
-            {
-                log::warn!(
-                    "{}:{}: the `{}` translation of `{key}` is stale; it shows until a \
-                     translator reviews it",
-                    t.file,
-                    t.line,
-                    table.rules.tag()
-                );
-            }
-            self.formatter
-                .format_with(&table.rules, key, &t.message, passed, globals, out);
-            return;
+        self.show(std::slice::from_ref(&root), key, passed, globals, out);
+    }
+
+    /// Appends the message of a key of the active content to `out`, from the root it shows
+    /// from (see [`DefaultMessages::roots`]): that root's translation, else the translation
+    /// of a root it keeps, else its default-language message. A key the active content
+    /// lacks shows itself, with one error.
+    pub fn format_text_into(
+        &mut self,
+        key: &str,
+        passed: &dyn Values,
+        globals: &dyn Values,
+        out: &mut String,
+    ) {
+        let Self {
+            defaults,
+            formatter,
+            current,
+            development,
+            warned,
+        } = self;
+        match defaults.shown.get(key) {
+            Some(roots) => show(
+                defaults,
+                formatter,
+                current.as_ref(),
+                *development,
+                warned,
+                roots,
+                key,
+                passed,
+                globals,
+                out,
+            ),
+            None => missing(warned, None, key, out),
         }
-        match self.defaults.source(root, key) {
-            Some(s) => self
-                .formatter
-                .format_into(key, &s.message, passed, globals, out),
-            None => {
-                if self.warned.insert((root.to_owned(), key.to_owned())) {
-                    log::error!("the root `{root}` has no message `{key}`, so the key shows");
-                }
-                out.push_str(key);
-            }
-        }
+    }
+
+    /// The message of a key of the active content, formatted in the current language.
+    pub fn format_text(&mut self, key: &str, passed: &dyn Values, globals: &dyn Values) -> String {
+        let mut out = String::new();
+        self.format_text_into(key, passed, globals, &mut out);
+        out
+    }
+
+    fn show(
+        &mut self,
+        roots: &[&str],
+        key: &str,
+        passed: &dyn Values,
+        globals: &dyn Values,
+        out: &mut String,
+    ) {
+        show(
+            &self.defaults,
+            &mut self.formatter,
+            self.current.as_ref(),
+            self.development,
+            &mut self.warned,
+            roots,
+            key,
+            passed,
+            globals,
+            out,
+        );
     }
 
     /// A root's message, formatted in the current language.
@@ -443,6 +493,63 @@ impl Localizer {
         self.format_into(root, key, passed, globals, &mut out);
         out
     }
+}
+
+/// Shows a key from the first of its roots the current language translates, else from its
+/// first root's default-language message.
+#[allow(clippy::too_many_arguments)]
+fn show<R: AsRef<str>>(
+    defaults: &DefaultMessages,
+    formatter: &mut MessageFormatter,
+    current: Option<&LanguageTable>,
+    development: bool,
+    warned: &mut HashSet<(String, String)>,
+    roots: &[R],
+    key: &str,
+    passed: &dyn Values,
+    globals: &dyn Values,
+    out: &mut String,
+) {
+    if let Some(table) = current
+        && let Some((root, t)) = roots
+            .iter()
+            .find_map(|r| table.get(r.as_ref(), key).map(|t| (r.as_ref(), t)))
+    {
+        if t.stale && development && warned.insert((root.to_owned(), key.to_owned())) {
+            log::warn!(
+                "{}:{}: the `{}` translation of `{key}` is stale; it shows until a \
+                 translator reviews it",
+                t.file,
+                t.line,
+                table.rules.tag()
+            );
+        }
+        formatter.format_with(&table.rules, key, &t.message, passed, globals, out);
+        return;
+    }
+    let first = roots.first().map(AsRef::as_ref);
+    match first.and_then(|r| defaults.source(r, key)) {
+        Some(s) => formatter.format_into(key, &s.message, passed, globals, out),
+        None => missing(warned, first, key, out),
+    }
+}
+
+/// Shows a key that has no message, with one error per root and key.
+fn missing(
+    warned: &mut HashSet<(String, String)>,
+    root: Option<&str>,
+    key: &str,
+    out: &mut String,
+) {
+    let root = root.unwrap_or_default();
+    if warned.insert((root.to_owned(), key.to_owned())) {
+        if root.is_empty() {
+            log::error!("the content has no message `{key}`, so the key shows");
+        } else {
+            log::error!("the root `{root}` has no message `{key}`, so the key shows");
+        }
+    }
+    out.push_str(key);
 }
 
 #[cfg(test)]

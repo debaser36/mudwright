@@ -22,6 +22,7 @@ pub mod stack;
 pub mod strings;
 #[cfg(test)]
 mod testlog;
+pub mod text_keys;
 pub mod translation;
 pub mod validate;
 pub mod value;
@@ -59,9 +60,11 @@ pub use reload::{
 };
 pub use schema::{
     CONDITION_KIND, CheckAllFn, CheckFn, CheckKindsFn, ComponentLogic, ContentKind, Field,
-    FieldType, FormatFn, KindError, KindRegistry, MarkFn, RESERVED_KEYS, Schema, VARS_KIND,
+    FieldType, FormatFn, KindError, KindRegistry, MarkFn, RESERVED_KEYS, Schema, TextKeysFn,
+    VARS_KIND,
 };
 pub use stack::{Layer, ModStatus, StackReport, validate_mods_over, validate_stack};
+pub use text_keys::{ENGINE_ROOT, GAME_ROOT, TEXT_KIND, TextField, entry_texts, text_kind};
 pub use translation::{
     DefaultMessages, LanguageTable, LocProblem, Localizer, PoSource, Translated, check_po_files,
     po_path, same_tag,

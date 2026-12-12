@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mudwright_content::{Entry, KindError, Value, ValueKind};
+use mudwright_content::{Entry, KindError, TextField, Value, ValueKind};
 
 use super::DIALOGUE_EXTENSION;
 use super::syntax::tag_state;
@@ -29,6 +29,47 @@ pub(super) fn taggables(fields: &Value) -> Vec<(&'static str, usize, Option<&Val
                     Some("line") => out.push(("line", e.span.start, e.get("tag"))),
                     Some("choice") => out.push(("choice", e.span.start, e.get("tag"))),
                     _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The texts of a `dialogue` entry, each keyed by its line tag (ENG-LOC, Text keys). An
+/// untagged element has no key; the cook warns about it.
+pub(super) fn line_texts(entry: &Entry) -> Vec<TextField> {
+    let mut out = Vec::new();
+    let mut push = |element: &Value| {
+        let tag = element.get("tag").and_then(Value::as_str);
+        let text = element.get("text");
+        if let (Some(tag), Some(text)) = (tag, text)
+            && let Some(message) = text.as_str()
+        {
+            out.push(TextField {
+                key: tag.to_owned(),
+                text: message.to_owned(),
+                at: text.span.start,
+            });
+        }
+    };
+    for list in ["topics", "nodes"] {
+        let Some(ValueKind::Array(subs)) = entry.fields.get(list).map(|v| &v.kind) else {
+            continue;
+        };
+        for sub in subs {
+            if let Some(menu) = sub.get("menu") {
+                push(menu);
+            }
+            let Some(ValueKind::Array(body)) = sub.get("body").map(|b| &b.kind) else {
+                continue;
+            };
+            for e in body {
+                if matches!(
+                    e.get("kind").and_then(Value::as_str),
+                    Some("line" | "choice")
+                ) {
+                    push(e);
                 }
             }
         }

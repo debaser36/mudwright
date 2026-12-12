@@ -127,6 +127,7 @@ pub fn register_dialogue_kind(kinds: &mut KindRegistry) {
     kinds.register_check_kinds(Arc::new(bark::check_says));
     kinds.register_format(DIALOGUE_EXTENSION, Arc::new(syntax::parse_dialogue));
     kinds.register_check_root(DIALOGUE_KIND, Arc::new(tags::check_tags));
+    kinds.register_text_keys(DIALOGUE_KIND, Arc::new(tags::line_texts));
 }
 
 /// Registers conversations: the game's settings, the conversation and the told set as

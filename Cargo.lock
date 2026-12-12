@@ -972,6 +972,7 @@ dependencies = [
  "etagere",
  "icu_properties",
  "log",
+ "mudwright-assets",
  "mudwright-core",
  "mudwright-platform",
  "parley",

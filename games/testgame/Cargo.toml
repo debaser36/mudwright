@@ -21,6 +21,8 @@ mudwright-world.workspace = true
 log.workspace = true
 
 [dev-dependencies]
+mudwright-assets.workspace = true
+mudwright-audio.workspace = true
 mudwright-physics.workspace = true
 toml.workspace = true
 

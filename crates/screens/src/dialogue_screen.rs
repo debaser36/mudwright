@@ -8,8 +8,8 @@ use mudwright_ecs::World;
 use mudwright_platform::{ActionId, ActionRegistry, ActionSetId, InputMapper, ValueType};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
 use mudwright_world::dialogue::{
-    Conversation, Logged, Shown, advance_line, conversation_log, line_has_clip, pick_choice, shown,
-    skip_line,
+    Conversation, Logged, Shown, advance_line, conversation_log, freeze_line, line_has_clip,
+    pass_line_time, pick_choice, shown, skip_line, step_conversation_ui,
 };
 use mudwright_world::{Streaming, UiCommand};
 
@@ -99,6 +99,28 @@ pub fn follow_conversation(screens: &mut Screens, world: Option<&World>) {
         screens.open(DIALOGUE_SCREEN);
     } else if !running && open {
         screens.close(DIALOGUE_SCREEN);
+    }
+}
+
+/// The end of step 4, after the UI update's commands were queued or applied: the frame's real
+/// time `real` counts for the shown line in a state that runs ticks, and outside Hold in
+/// another state while the dialogue screen holds input focus; otherwise the line freezes, and
+/// its clip with it. In a state that runs no ticks, the runtime then steps (ENG-DLG, Running
+/// a conversation). The caller lends the world what the runtime reads, such as streaming.
+pub fn conversation_frame(
+    screens: &Screens,
+    world: &mut World,
+    runs_ticks: bool,
+    hold: bool,
+    real: std::time::Duration,
+) {
+    if runs_ticks || (!hold && screens.focus_holder() == Some(DIALOGUE_SCREEN)) {
+        pass_line_time(world, real);
+    } else {
+        freeze_line(world);
+    }
+    if !runs_ticks {
+        step_conversation_ui(world);
     }
 }
 

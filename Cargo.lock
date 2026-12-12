@@ -1880,6 +1880,8 @@ version = "0.1.0"
 dependencies = [
  "log",
  "mudwright",
+ "mudwright-assets",
+ "mudwright-audio",
  "mudwright-content",
  "mudwright-core",
  "mudwright-ecs",

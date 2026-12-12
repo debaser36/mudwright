@@ -10,6 +10,7 @@ use mudwright_content::{ContentKind, Field, FieldType, Schema};
 use mudwright_platform::{ActionId, ActionRegistry, PlatformEvent, ValueType};
 use mudwright_screens::{
     PAUSE_MENU_SCREEN, ScreenCx, ScreenDecl, SettingDef, SettingValue, input_prompt,
+    register_dialogue_screen,
 };
 use mudwright_ui::{Decl, Key, Screen, WidgetId};
 use mudwright_world::{Notice, PlayerActions, notify};
@@ -181,6 +182,7 @@ pub fn game() -> Game {
         check: None,
     });
     game.dialogue.leave_text = Some("leave".to_owned());
+    set_dialogue_pausing(&mut game, true);
     let hints = SettingDef::toggle(HINTS, true).category("gameplay");
     let apply = |_: &mut _, v: &SettingValue| {
         let on = matches!(v, SettingValue::Toggle(true));
@@ -212,6 +214,14 @@ pub fn game() -> Game {
         }
     });
     game
+}
+
+/// Registers the dialogue screen again, pausing ticks or not; the test game's pauses
+/// (ENG-DLG-017).
+pub fn set_dialogue_pausing(game: &mut Game, pausing: bool) {
+    let decl = ScreenDecl::modal().sets(vec![game.menu.set, game.dialogue_actions.set]);
+    let decl = if pausing { decl.pausing() } else { decl };
+    register_dialogue_screen(&mut game.screens, decl, game.dialogue_actions);
 }
 
 /// Registers the cutscene state and its screen, which sets `skip`; returns the state.

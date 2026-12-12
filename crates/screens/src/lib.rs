@@ -32,8 +32,8 @@ mod theme;
 
 pub use dialogue_screen::{
     CHOICE_KEYS, CONTINUE_TEXT, DIALOGUE_SCREEN, DIALOGUE_SET, DialogueActions, DialogueWidget,
-    LOG_TEXT, PLAYER_TEXT, dialogue_log_name, dialogue_log_text, dialogue_option,
-    follow_conversation, option_text, register_dialogue_screen, speaker_key,
+    LOG_TEXT, PLAYER_TEXT, conversation_frame, dialogue_log_name, dialogue_log_text,
+    dialogue_option, follow_conversation, option_text, register_dialogue_screen, speaker_key,
 };
 pub use hold_screen::{HOLD_INDICATOR_DELAY, HOLD_INDICATOR_SIZE, HoldFade};
 pub use inventory_screen::{

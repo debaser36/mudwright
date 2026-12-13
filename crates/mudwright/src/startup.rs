@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use mudwright_assets::{PackageError, RequiredPackageError};
 use mudwright_content::{
     Arg, ExportText, LanguageRules, Message, NoValues, Values, first_start_language, parse_message,
     parse_po, same_tag,
@@ -13,6 +14,7 @@ use mudwright_content::{
 use mudwright_platform::PlatformError;
 use mudwright_screens::SCREEN_TEXTS;
 
+use crate::exit::EXIT_TEXTS;
 use crate::localization::LANGUAGE;
 use crate::player_settings::SETTINGS_TEXTS;
 
@@ -43,6 +45,18 @@ pub const STARTUP_TEXTS: &[(&str, &str)] = &[
     (
         "text.startup_window",
         "the window can't be created: {cause}",
+    ),
+    (
+        "text.startup_package_unreadable",
+        "the game file {path} is missing or can't be read: {cause}",
+    ),
+    (
+        "text.startup_package_damaged",
+        "the game file {path} is damaged: {cause}",
+    ),
+    (
+        "text.startup_package_corrupt",
+        "the game file {path} is damaged: the asset `{asset}` fails its checksum",
     ),
 ];
 
@@ -168,6 +182,31 @@ impl StartupMessages {
         out
     }
 
+    /// The startup message of a required shipped package that is missing or damaged, naming
+    /// it (ENG-LOOP-048).
+    pub fn package_error(&self, error: &RequiredPackageError) -> String {
+        let path = |p: &Path| p.display().to_string();
+        let (key, values) = match &error.0 {
+            PackageError::Io { package, source } => (
+                "text.startup_package_unreadable",
+                [("path", path(package)), ("cause", source.to_string())],
+            ),
+            PackageError::Damaged { package, problem } => (
+                "text.startup_package_damaged",
+                [("path", path(package)), ("cause", problem.clone())],
+            ),
+            PackageError::Corrupt { asset, package } => (
+                "text.startup_package_corrupt",
+                [("path", path(package)), ("asset", asset.clone())],
+            ),
+        };
+        let args: Vec<(&str, Arg<'_>)> = values
+            .iter()
+            .map(|(n, v)| (*n, Arg::Text(v.as_str())))
+            .collect();
+        self.format(key, &args)
+    }
+
     /// The startup message of a platform error.
     pub fn platform_error(&self, error: &PlatformError) -> String {
         let text = |name, value: &str| (name, value.to_owned());
@@ -250,15 +289,17 @@ fn overlay(
 
 /// The `engine` root's messages as the export writes them to its files: the startup
 /// messages, then the messages of the engine's screens, then those of the settings the
-/// facade registers (ENG-LOC-001).
+/// facade registers, then those of Exit's reports (ENG-LOC-001).
 pub fn engine_export_texts() -> Vec<ExportText> {
     let startup = "a startup message, shown before the game's content loads";
     let screens = "shown on the engine's screens";
     let settings = "an engine setting's page, label, or choice on the settings screen";
+    let exit = "a report shown when the game closes: a save that wasn't written, or an error";
     let texts = STARTUP_TEXTS.iter().map(|t| (t, startup));
     texts
         .chain(SCREEN_TEXTS.iter().map(|t| (t, screens)))
         .chain(SETTINGS_TEXTS.iter().map(|t| (t, settings)))
+        .chain(EXIT_TEXTS.iter().map(|t| (t, exit)))
         .map(|(&(key, text), note)| {
             let mut notes = vec![note.to_owned()];
             if let Ok(message) = parse_message(text) {

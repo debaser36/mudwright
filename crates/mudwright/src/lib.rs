@@ -25,7 +25,10 @@ pub use asset_kinds::{engine_asset_kinds, register_engine_asset_kinds};
 pub use audio::{AudioStateSettings, audio_mode};
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
 pub use events::{EventCx, EventHandler, for_game, pass_events};
-pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
+pub use exit::{
+    CLOSE_GRACE, CloseAction, CloseRequests, EXIT_TEXTS, ExitLifecycle, ExitReport, ExitStep,
+    gpu_failure,
+};
 pub use localization::{
     EngineTexts, LANGUAGE, LangFile, LangFiles, Localization, SAME_AS_TEXT, TableMemory,
     VOICE_LANGUAGE, add_engine_messages, register_language_settings,

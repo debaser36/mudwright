@@ -153,7 +153,7 @@ fn the_export_writes_every_startup_message_with_its_values() {
     let settings = crate::SETTINGS_TEXTS;
     assert_eq!(
         texts.len(),
-        STARTUP_TEXTS.len() + screens.len() + settings.len()
+        STARTUP_TEXTS.len() + screens.len() + settings.len() + crate::EXIT_TEXTS.len()
     );
     assert!(
         texts[..STARTUP_TEXTS.len()]
@@ -173,4 +173,52 @@ fn the_export_writes_every_startup_message_with_its_values() {
     for (key, text) in STARTUP_TEXTS {
         assert!(parse_message(text).is_ok(), "{key}");
     }
+}
+
+// req: ENG-LOC-001
+#[test]
+fn a_missing_or_damaged_required_package_shows_a_startup_message_naming_it() {
+    use mudwright_assets::{PackageError, RequiredPackageError, ShippedPackage, open_shipped};
+    // The test language prefixes every startup message.
+    let mut po = String::from("msgid \"\"\nmsgstr \"\"\n\"Language: de\\n\"\n");
+    for (key, text) in STARTUP_TEXTS {
+        let text = text.replace('"', "\\\"");
+        po.push_str(&format!(
+            "\nmsgctxt \"{key}\"\nmsgid \"{text}\"\nmsgstr \"@{text}\"\n"
+        ));
+    }
+    let t = [StartupTranslation {
+        tag: "de",
+        po: Box::leak(po.into_boxed_str()),
+    }];
+    let german = StartupMessages::new("de", "en", &t);
+    // A package that isn't there, as boot meets it.
+    let install = std::env::temp_dir().join(format!("mudwright-no-install-{}", std::process::id()));
+    let shipped = [ShippedPackage {
+        name: "base.mwp".to_owned(),
+        required: true,
+    }];
+    let Err(missing) = open_shipped(&install, &shipped) else {
+        panic!("a missing required package opens");
+    };
+    let text = german.package_error(&missing);
+    assert!(text.starts_with("@the game file "), "{text}");
+    assert!(text.contains("base.mwp"), "{text}");
+    let package = std::path::PathBuf::from("base.mwp");
+    let damaged = RequiredPackageError(PackageError::Damaged {
+        package: package.clone(),
+        problem: "bad magic".to_owned(),
+    });
+    assert_eq!(
+        german.package_error(&damaged),
+        "@the game file base.mwp is damaged: bad magic"
+    );
+    let corrupt = RequiredPackageError(PackageError::Corrupt {
+        asset: "tex/a".to_owned(),
+        package,
+    });
+    assert_eq!(
+        german.package_error(&corrupt),
+        "@the game file base.mwp is damaged: the asset `tex/a` fails its checksum"
+    );
 }

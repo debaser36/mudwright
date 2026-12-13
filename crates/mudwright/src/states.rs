@@ -51,9 +51,33 @@ pub enum LoadTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownError(pub String);
 
-/// The optional payload of an Exit request: a fatal error, shown after any pending save.
+/// The optional payload of an Exit request: a fatal error, shown after any pending save. It
+/// holds a message by text key (ENG-LOC-001), shown from the `engine` root if that root has
+/// the key, else from the active content, and the text values the message passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FatalError(pub String);
+pub struct FatalError {
+    /// The message's text key, such as `text.save_disk_full`.
+    pub key: String,
+    /// The values passed to the message, by name.
+    pub values: Vec<(String, String)>,
+}
+
+impl FatalError {
+    /// The message `key`, without values.
+    pub fn new(key: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            values: Vec::new(),
+        }
+    }
+
+    /// Passes `value` as the message's value `name`.
+    #[must_use]
+    pub fn with(mut self, name: &str, value: &str) -> Self {
+        self.values.push((name.to_owned(), value.to_owned()));
+        self
+    }
+}
 
 /// The payload a state declares for requests that enter it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

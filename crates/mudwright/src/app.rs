@@ -21,10 +21,10 @@ use mudwright_platform::{
 use mudwright_screens::{
     CLOSE_CONFIRM_SCREEN, DialogueActions, InventorySetup, LocalizerTexts, MAIN_MENU_SCREEN,
     MenuActions, MenuRequest, MenuSetup, NavRepeat, Rebinding, SETTINGS_FILE, SaveScreenSetup,
-    ScreenDecl, ScreenInput, Screens, Settings, SubtitleSetup, Views, register_dialogue_screen,
-    register_inventory_screen, register_menu_screens, register_notification_screen,
-    register_rebinding_screens, register_save_screens, register_settings_screens,
-    register_subtitle_screen,
+    ScreenDecl, ScreenInput, Screens, Settings, ShownTexts, SubtitleSetup, Views,
+    register_dialogue_screen, register_inventory_screen, register_menu_screens,
+    register_notification_screen, register_rebinding_screens, register_save_screens,
+    register_settings_screens, register_subtitle_screen,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
@@ -612,8 +612,15 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             stack
         }
         Err(e) => {
-            log::error!("{e}");
-            show_error_box(&game.title, &e.to_string());
+            // Before content loads, so as a startup message.
+            let messages = StartupMessages::for_start(
+                Some(&settings_path),
+                &game.default_language,
+                &game.startup_translations,
+            );
+            let text = messages.package_error(&e);
+            log::error!("{text}");
+            show_error_box(&game.title, &text);
             drop(audio_out);
             drop(platform);
             sink.flush();
@@ -904,12 +911,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
 
         // Exit.
         if report.applied.iter().any(|a| a.to == StateId::EXIT) {
-            let fatal: Vec<String> = runner
-                .states
-                .exit_errors()
-                .iter()
-                .map(|e| e.0.clone())
-                .collect();
+            let fatal = runner.states.exit_errors().to_vec();
             exit = Some(ExitLifecycle::enter(Instant::now(), fatal));
             pool.shutdown();
             platform.stop_rumble();
@@ -921,21 +923,15 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                 .filter(|r| matches!(r, ExitReport::Fatal(_)))
                 .count();
             for e in runner.states.exit_errors().iter().skip(known) {
-                x.add_fatal(e.0.clone());
+                x.add_fatal(e.clone());
             }
             match x.step(false, pool.pending() > 0) {
                 ExitStep::Wait => {}
                 ExitStep::Show(reports) => {
-                    let text: Vec<String> = reports
-                        .iter()
-                        .map(|r| match r {
-                            ExitReport::SaveFailed(s) => {
-                                format!("The save {s} couldn't be written.")
-                            }
-                            ExitReport::SaveDropped(s) => format!("The save {s} was not written."),
-                            ExitReport::Fatal(m) => m.clone(),
-                        })
-                        .collect();
+                    // In the current language, as the screens show text (ENG-LOC-001).
+                    let texts = LocalizerTexts::new(localization.localizer(), &NoValues);
+                    let shown = ShownTexts::new(&texts);
+                    let text: Vec<String> = reports.iter().map(|r| r.shown(shown)).collect();
                     for line in &text {
                         log::error!("{line}");
                     }
@@ -998,10 +994,10 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
 }
 
 /// Requests Exit with a fatal error, as a hook that meets one it can't handle does.
-pub fn fatal(message: &str) -> Request {
+pub fn fatal(error: FatalError) -> Request {
     Request::to(StateId::EXIT, "fatal error")
         .0
-        .with_payload(FatalError(message.to_owned()))
+        .with_payload(error)
 }
 
 struct AppSteps<'a> {

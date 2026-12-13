@@ -7,9 +7,11 @@ use mudwright_content::{
 };
 use mudwright_core::WorkerPool;
 use mudwright_screens::{LocalizerTexts, SettingType, SettingsView, ShownTexts};
-use mudwright_world::{VoiceOver, VoiceSettings};
+use mudwright_world::{Slot, VoiceOver, VoiceSettings};
 
 use super::*;
+use crate::exit::ExitReport;
+use crate::states::FatalError;
 
 struct Dir(PathBuf);
 
@@ -511,7 +513,8 @@ fn prefixed_engine_po(language: &str) -> String {
     let all = STARTUP_TEXTS
         .iter()
         .chain(SCREEN_TEXTS)
-        .chain(crate::SETTINGS_TEXTS);
+        .chain(crate::SETTINGS_TEXTS)
+        .chain(crate::EXIT_TEXTS);
     for &(key, text) in all {
         let (k, t) = (quote(key), quote(text));
         po.push_str(&format!(
@@ -576,4 +579,61 @@ fn every_engine_setting_shows_its_page_label_and_choices_as_engine_messages() {
         .filter(|s| !s.starts_with('@') && !names.contains(s))
         .collect();
     assert_eq!(unprefixed, Vec::<&String>::new());
+}
+
+// req: ENG-LOC-001
+#[test]
+fn exits_reports_show_as_messages_but_a_manual_saves_name() {
+    let dir = Dir::new();
+    let lang = dir.0.join("lang/de");
+    std::fs::create_dir_all(&lang).unwrap();
+    std::fs::write(lang.join("engine.po"), prefixed_engine_po("de")).unwrap();
+    std::fs::write(lang.join("game.po"), po("de", "@Hallo")).unwrap();
+    let kinds = KindRegistry::with_engine_kinds();
+    let files = vec![("game.toml".to_owned(), GAME.to_owned())];
+    let (store, errors) = ContentStore::load(files, &kinds, &LogicRegistry::new());
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut l = Localization::for_content("en", Some((&store, &kinds, &dir.0)), &[], |_| {
+        vec!["de".to_owned()]
+    });
+    let targets = SettingTargets {
+        language: Some("de".to_owned()),
+        ..SettingTargets::default()
+    };
+    let mut pool = WorkerPool::new();
+    l.carry_out_language(&targets, &mut pool);
+    settle(&mut l, &mut pool);
+
+    let texts = LocalizerTexts::new(l.localizer(), &NoValues);
+    let t = ShownTexts::new(&texts);
+    let shown = |r: ExitReport| r.shown(t);
+    // Each save that wasn't written, named by its kind's message or its file name.
+    assert_eq!(
+        shown(ExitReport::SaveFailed(Slot::Quick)),
+        "@The save @Quicksave couldn't be written."
+    );
+    assert_eq!(
+        shown(ExitReport::SaveDropped(Slot::Auto)),
+        "@The save @Autosave wasn't written."
+    );
+    assert_eq!(
+        shown(ExitReport::SaveFailed(Slot::NewManual)),
+        "@The save @Save couldn't be written."
+    );
+    assert_eq!(
+        shown(ExitReport::SaveDropped(Slot::Manual("slot3".to_owned()))),
+        "@The save slot3 wasn't written."
+    );
+    // The facade's fatal error, with render's description of the failure as its cause.
+    assert_eq!(
+        shown(ExitReport::Fatal(crate::gpu_failure(
+            "the GPU device was lost"
+        ))),
+        "@The graphics device failed, so the game has to close: the GPU device was lost"
+    );
+    // A game's fatal error shows its key from the active content.
+    assert_eq!(
+        shown(ExitReport::Fatal(FatalError::new("text.greeting"))),
+        "@Hallo"
+    );
 }

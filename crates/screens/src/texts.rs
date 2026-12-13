@@ -143,8 +143,14 @@ impl<'a> ShownTexts<'a> {
     /// A message the engine or the game may supply, such as a setting's label or an action
     /// set's heading: from the `engine` root if it has the key, else from the active content.
     pub fn either(&self, key: &str) -> String {
+        self.either_with(key, &mudwright_content::NoValues)
+    }
+
+    /// A message the engine or the game may supply, with passed values, such as a fatal
+    /// error's: from the `engine` root if it has the key, else from the active content.
+    pub fn either_with(&self, key: &str, passed: &dyn Values) -> String {
         let engine = self.texts.is_some_and(|t| t.engine_has(key));
-        self.shown(engine, key, &mudwright_content::NoValues)
+        self.shown(engine, key, passed)
     }
 }
 

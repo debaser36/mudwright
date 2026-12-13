@@ -3,7 +3,30 @@
 
 use std::time::{Duration, Instant};
 
-use crate::states::StateId;
+use mudwright_content::Arg;
+use mudwright_screens::ShownTexts;
+use mudwright_world::Slot;
+
+use crate::states::{FatalError, StateId};
+
+/// The `engine` root's messages of Exit's reports, in English: text key and message.
+pub const EXIT_TEXTS: &[(&str, &str)] = &[
+    (
+        "text.exit_save_failed",
+        "The save {save} couldn't be written.",
+    ),
+    ("text.exit_save_dropped", "The save {save} wasn't written."),
+    (
+        "text.exit_gpu_failed",
+        "The graphics device failed, so the game has to close: {cause}",
+    ),
+];
+
+/// The fatal error of a GPU failure render reported (ENG-REN, Failures): `cause` is render's
+/// description of it.
+pub fn gpu_failure(cause: &str) -> FatalError {
+    FatalError::new("text.exit_gpu_failed").with("cause", cause)
+}
 
 /// How long Exit ignores close requests, so a double-click never abandons a save.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(2);
@@ -75,11 +98,39 @@ impl CloseRequests {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExitReport {
     /// A save whose write failed.
-    SaveFailed(String),
+    SaveFailed(Slot),
     /// A save held back because the surroundings weren't loaded, dropped on entering Exit.
-    SaveDropped(String),
+    SaveDropped(Slot),
     /// A fatal error.
-    Fatal(String),
+    Fatal(FatalError),
+}
+
+impl ExitReport {
+    /// The report as the player reads it, in the current language (ENG-LOC-001). A save is
+    /// named by its kind's message, or a manual save by its file name.
+    pub fn shown(&self, texts: ShownTexts<'_>) -> String {
+        let save = |key: &str, slot: &Slot| {
+            let name = match slot {
+                Slot::Quick => texts.engine("text.saves_quick"),
+                Slot::Auto => texts.engine("text.saves_auto"),
+                Slot::NewManual => texts.engine("text.saves_manual"),
+                Slot::Manual(file) => file.clone(),
+            };
+            texts.engine_with(key, &[("save", Arg::Text(&name))])
+        };
+        match self {
+            Self::SaveFailed(slot) => save("text.exit_save_failed", slot),
+            Self::SaveDropped(slot) => save("text.exit_save_dropped", slot),
+            Self::Fatal(e) => {
+                let values: Vec<(&str, Arg<'_>)> = e
+                    .values
+                    .iter()
+                    .map(|(n, v)| (n.as_str(), Arg::Text(v)))
+                    .collect();
+                texts.either_with(&e.key, &values)
+            }
+        }
+    }
 }
 
 /// What Exit does this frame.
@@ -104,7 +155,7 @@ pub struct ExitLifecycle {
 
 impl ExitLifecycle {
     /// Exit entered at `now`, with the fatal errors it carries.
-    pub fn enter(now: Instant, fatal: impl IntoIterator<Item = String>) -> Self {
+    pub fn enter(now: Instant, fatal: impl IntoIterator<Item = FatalError>) -> Self {
         Self {
             entered: now,
             saves: Vec::new(),
@@ -114,8 +165,8 @@ impl ExitLifecycle {
     }
 
     /// Adds a fatal error received in Exit.
-    pub fn add_fatal(&mut self, message: String) {
-        self.fatal.push(ExitReport::Fatal(message));
+    pub fn add_fatal(&mut self, error: FatalError) {
+        self.fatal.push(ExitReport::Fatal(error));
     }
 
     /// A save pending or being written when Exit was entered failed, or was dropped.
@@ -273,13 +324,13 @@ mod tests {
         assert_eq!(exit.step(false, false), ExitStep::Done(0));
         // A fatal error is shown after the pending save is written, and exits non-zero
         // only once confirmed.
-        let mut exit = ExitLifecycle::enter(now, ["the GPU device was lost".to_owned()]);
+        let mut exit = ExitLifecycle::enter(now, [gpu_failure("the GPU device was lost")]);
         assert_eq!(exit.step(true, false), ExitStep::Wait);
         assert_eq!(
             exit.step(false, false),
-            ExitStep::Show(vec![ExitReport::Fatal(
-                "the GPU device was lost".to_owned()
-            )])
+            ExitStep::Show(vec![ExitReport::Fatal(gpu_failure(
+                "the GPU device was lost"
+            ))])
         );
         exit.confirm();
         assert_eq!(exit.step(false, false), ExitStep::Done(1));
@@ -291,8 +342,8 @@ mod tests {
         let now = Instant::now();
         assert_eq!(ExitLifecycle::enter(now, None).exit_code(), 0);
         for report in [
-            ExitReport::SaveFailed("slot1".to_owned()),
-            ExitReport::SaveDropped("slot1".to_owned()),
+            ExitReport::SaveFailed(Slot::Quick),
+            ExitReport::SaveDropped(Slot::Quick),
         ] {
             let mut exit = ExitLifecycle::enter(now, None);
             exit.save_not_written(report);
@@ -301,15 +352,18 @@ mod tests {
         // A close request abandoning a write.
         assert_eq!(ExitLifecycle::enter(now, None).abandoned_code(true), 1);
         // A fatal error.
-        assert_eq!(ExitLifecycle::enter(now, ["x".to_owned()]).exit_code(), 1);
+        assert_eq!(
+            ExitLifecycle::enter(now, [FatalError::new("x")]).exit_code(),
+            1
+        );
         // Saves are reported before fatal errors.
-        let mut exit = ExitLifecycle::enter(now, ["fatal".to_owned()]);
-        exit.save_not_written(ExitReport::SaveFailed("slot".to_owned()));
+        let mut exit = ExitLifecycle::enter(now, [FatalError::new("fatal")]);
+        exit.save_not_written(ExitReport::SaveFailed(Slot::Auto));
         assert_eq!(
             exit.reports(),
             [
-                ExitReport::SaveFailed("slot".to_owned()),
-                ExitReport::Fatal("fatal".to_owned())
+                ExitReport::SaveFailed(Slot::Auto),
+                ExitReport::Fatal(FatalError::new("fatal"))
             ]
         );
     }

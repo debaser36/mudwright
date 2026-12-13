@@ -390,7 +390,7 @@ impl Session {
             self.serialize(Slot::Auto);
             self.pump_writes();
         }
-        crate::app::fatal(problem)
+        crate::app::fatal(crate::exit::gpu_failure(problem))
     }
 
     /// Saves requested and not yet serialized.

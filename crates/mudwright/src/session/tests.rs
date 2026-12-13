@@ -2320,7 +2320,8 @@ mod exit_with_saves {
     use std::time::Instant;
 
     use super::*;
-    use crate::exit::{CloseAction, ExitLifecycle, ExitReport, ExitStep};
+    use crate::exit::{CloseAction, ExitLifecycle, ExitReport, ExitStep, gpu_failure};
+    use crate::states::FatalError;
     use mudwright_world::{BuildInfo, SaveStore, Slot};
 
     fn enable(h: &Harness, dir: &Dir) {
@@ -2349,15 +2350,16 @@ mod exit_with_saves {
     ) -> (ExitLifecycle, Vec<ExitStep>) {
         h.runner.request(Request::to(StateId::EXIT, "quit").0);
         h.frame();
-        let mut exit = ExitLifecycle::enter(Instant::now(), fatal.iter().map(|f| (*f).to_owned()));
+        let mut exit =
+            ExitLifecycle::enter(Instant::now(), fatal.iter().map(|f| FatalError::new(f)));
         let mut steps = Vec::new();
         for _ in 0..max {
             for o in h.session.borrow_mut().take_save_outcomes() {
                 if let Err(e) = o.result {
                     let report = if e.contains("wasn't written") {
-                        ExitReport::SaveDropped(e)
+                        ExitReport::SaveDropped(o.slot)
                     } else {
-                        ExitReport::SaveFailed(e)
+                        ExitReport::SaveFailed(o.slot)
                     };
                     exit.save_not_written(report);
                 }
@@ -2385,13 +2387,7 @@ mod exit_with_saves {
         h.runner.request(request);
         h.frame();
         assert_eq!(h.state(), StateId::EXIT);
-        let fatal: Vec<String> = h
-            .runner
-            .states
-            .exit_errors()
-            .iter()
-            .map(|e| e.0.clone())
-            .collect();
+        let fatal = h.runner.states.exit_errors().to_vec();
         let mut exit = ExitLifecycle::enter(Instant::now(), fatal);
         let mut steps = Vec::new();
         for _ in 0..500 {
@@ -2436,7 +2432,7 @@ mod exit_with_saves {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(shown, [vec![ExitReport::Fatal(problem.clone())]]);
+            assert_eq!(shown, [vec![ExitReport::Fatal(gpu_failure(&problem))]]);
             assert!(problem.contains("the GPU device was lost"));
             assert!(!h.session.borrow().saves_pending());
             assert!(matches!(steps.last(), Some(ExitStep::Done(c)) if *c != 0));
@@ -2537,8 +2533,8 @@ mod exit_with_saves {
         assert_eq!(
             shown,
             Some(vec![
-                ExitReport::Fatal("the GPU was lost".to_owned()),
-                ExitReport::Fatal("a second error".to_owned())
+                ExitReport::Fatal(FatalError::new("the GPU was lost")),
+                ExitReport::Fatal(FatalError::new("a second error"))
             ])
         );
         assert!(
@@ -2562,7 +2558,7 @@ mod exit_with_saves {
         h.runner.request(Request::to(StateId::EXIT, "quit").0);
         h.frame();
         let entered = Instant::now();
-        let exit = ExitLifecycle::enter(entered, Vec::<String>::new());
+        let exit = ExitLifecycle::enter(entered, Vec::<FatalError>::new());
         assert_eq!(
             exit.close_request(entered + Duration::from_millis(500)),
             CloseAction::Ignore

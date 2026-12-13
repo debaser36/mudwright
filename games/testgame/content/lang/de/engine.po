@@ -57,6 +57,24 @@ msgctxt "text.startup_window"
 msgid "the window can't be created: {cause}"
 msgstr "Das Fenster kann nicht erstellt werden: {cause}"
 
+#. a startup message, shown before the game's content loads
+#. values: path, cause
+msgctxt "text.startup_package_unreadable"
+msgid "the game file {path} is missing or can't be read: {cause}"
+msgstr "Die Spieldatei {path} fehlt oder kann nicht gelesen werden: {cause}"
+
+#. a startup message, shown before the game's content loads
+#. values: path, cause
+msgctxt "text.startup_package_damaged"
+msgid "the game file {path} is damaged: {cause}"
+msgstr "Die Spieldatei {path} ist beschädigt: {cause}"
+
+#. a startup message, shown before the game's content loads
+#. values: path, asset
+msgctxt "text.startup_package_corrupt"
+msgid "the game file {path} is damaged: the asset `{asset}` fails its checksum"
+msgstr "Die Spieldatei {path} ist beschädigt: das Asset `{asset}` besteht seine Prüfsumme nicht"
+
 #. shown on the engine's screens
 msgctxt "text.menu_continue"
 msgid "Continue"
@@ -1084,4 +1102,22 @@ msgstr ""
 #. an engine setting's page, label, or choice on the settings screen
 msgctxt "localization.voice_language.same_as_text"
 msgid "Same as text"
+msgstr ""
+
+#. a report shown when the game closes: a save that wasn't written, or an error
+#. values: save
+msgctxt "text.exit_save_failed"
+msgid "The save {save} couldn't be written."
+msgstr ""
+
+#. a report shown when the game closes: a save that wasn't written, or an error
+#. values: save
+msgctxt "text.exit_save_dropped"
+msgid "The save {save} wasn't written."
+msgstr ""
+
+#. a report shown when the game closes: a save that wasn't written, or an error
+#. values: cause
+msgctxt "text.exit_gpu_failed"
+msgid "The graphics device failed, so the game has to close: {cause}"
 msgstr ""

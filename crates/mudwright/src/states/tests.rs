@@ -397,17 +397,17 @@ fn a_fatal_error_is_never_lost_to_another_exit_request() {
     let fatal = |text: &str| {
         Request::to(StateId::EXIT, "test")
             .0
-            .with_payload(FatalError(text.to_owned()))
+            .with_payload(FatalError::new(text))
     };
     s.resolve(vec![
         Request::to(StateId::EXIT, "quit").0,
         fatal("disk full"),
     ]);
     assert_eq!(s.current(), StateId::EXIT);
-    assert_eq!(s.exit_errors(), [FatalError("disk full".to_owned())]);
+    assert_eq!(s.exit_errors(), [FatalError::new("disk full")]);
     // One made in Exit is added.
     let (r, t) = Request::to(StateId::EXIT, "test");
-    s.resolve(vec![r.with_payload(FatalError("device lost".to_owned()))]);
+    s.resolve(vec![r.with_payload(FatalError::new("device lost"))]);
     assert_eq!(t.status(), RequestStatus::Applied);
     assert_eq!(s.exit_errors().len(), 2);
     // Two in one batch are kept in request order.
@@ -415,10 +415,7 @@ fn a_fatal_error_is_never_lost_to_another_exit_request() {
     s.resolve(vec![fatal("first"), fatal("second")]);
     assert_eq!(
         s.exit_errors(),
-        [
-            FatalError("first".to_owned()),
-            FatalError("second".to_owned())
-        ]
+        [FatalError::new("first"), FatalError::new("second")]
     );
 }
 

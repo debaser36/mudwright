@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use mudwright_content::{KindRegistry, LogicRegistry, validate};
+use mudwright_content::{KindRegistry, LogicRegistry, RunValue, validate};
 use mudwright_core::math::Vec3;
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{ScheduleBuilder, Transform, World};
@@ -21,8 +21,9 @@ use mudwright_world::dialogue::{
 };
 use mudwright_world::effects::SharedLogic;
 use mudwright_world::{
-    AreaTable, ComponentTypes, EffectQueue, EntityKinds, LogicFns, NoBounds, apply_ui_commands,
-    queue_ui_commands, register_components, register_entity_logic, register_world_kinds,
+    AreaTable, ComponentTypes, EffectQueue, EntityKinds, GlobalValue, LogicFns, NoBounds,
+    WorldVars, apply_ui_commands, queue_ui_commands, register_components, register_entity_logic,
+    register_message_global, register_world_kinds,
 };
 
 use super::*;
@@ -33,6 +34,10 @@ use crate::texts::tests::{TestTexts, en, unprefixed};
 use std::time::Duration;
 
 const PLAYER: u64 = 1;
+/// The game's leave text.
+const LEAVE: &str = "text.leave";
+/// The variable the `player_gender` message global reads.
+const FEMININE: &str = "vars.player.feminine";
 
 const PEOPLE: &str = r#"
 [[region]]
@@ -111,7 +116,7 @@ impl Harness {
         register_components(&mut world);
         let mut schedule = ScheduleBuilder::new();
         let dialogue = DialogueSettings {
-            leave_text: Some("Goodbye.".to_owned()),
+            leave_text: Some(LEAVE.to_owned()),
             ..DialogueSettings::default()
         };
         register_conversations(&mut world, &mut schedule, dialogue);
@@ -124,6 +129,12 @@ impl Harness {
         let mut fns = LogicFns::default();
         register_dialogue_logic(&mut logic, &mut fns);
         register_entity_logic(&mut logic, &mut fns, &["character".to_owned()]);
+        register_message_global(&mut logic, &mut fns, "player_gender", |w| {
+            let vars = w.try_resource::<WorldVars>()?;
+            let feminine = vars.0.get(FEMININE) == Some(&RunValue::Bool(true));
+            let name = if feminine { "feminine" } else { "masculine" };
+            Some(GlobalValue::Name(name.to_owned()))
+        });
         let files = [
             ("people.toml".to_owned(), PEOPLE.to_owned()),
             ("talk.dlg".to_owned(), talk.to_owned()),
@@ -146,6 +157,7 @@ impl Harness {
         let (smith, _) = s.spawn_defined(&mut world, &mut ids, &entry, at).unwrap();
         world.insert_resource(s);
         world.insert_resource(EffectQueue::default());
+        world.insert_resource(WorldVars::default());
         world.insert_resource(SharedLogic(Rc::new(fns)));
         set_dialogues(&world, Arc::new(DialogueTable::of(v.entries.values())));
 
@@ -315,7 +327,7 @@ fn the_log_shows_this_conversations_lines_and_picks_and_the_next_one_starts_empt
     h.frame(&key(Scancode::SPACE, ' '));
     assert_eq!(h.last_issued(), ["skip"]);
     h.frame(&[]);
-    assert_eq!(h.options(), ["1. More", "2. Goodbye."]);
+    assert_eq!(h.options(), ["1. More", "2. text.leave"]);
 
     // The log action opens the log: 4 lines and 1 choice, in order; back closes it.
     assert!(h.log().is_empty());
@@ -344,7 +356,7 @@ fn the_log_shows_this_conversations_lines_and_picks_and_the_next_one_starts_empt
 
     // A second conversation's log starts empty.
     h.talk();
-    assert_eq!(h.options(), ["1. More", "2. Goodbye."]);
+    assert_eq!(h.options(), ["1. More", "2. text.leave"]);
     h.frame(&key(L, 'l'));
     h.frame(&[]);
     assert!(h.log().is_empty());
@@ -365,6 +377,7 @@ topic greet for smith
 #[test]
 fn with_conversation_subtitles_off_only_a_line_without_a_clip_shows_its_text() {
     let mut h = Harness::with(VOICED);
+    h.texts = TestTexts::english(&[("uuuuu1", "Unvoiced."), ("vvvvv1", "Voiced.")]);
     h.world
         .insert_resource(mudwright_world::dialogue::VoiceClips::from_lengths(
             Box::new(|tag| (tag == "vvvvv1").then(|| std::time::Duration::from_secs(4))),
@@ -392,26 +405,134 @@ fn with_conversation_subtitles_off_only_a_line_without_a_clip_shows_its_text() {
     assert_eq!(h.text(speaker), None);
 }
 
+/// The dialogue of [`TALK`] with every line, choice, and topic tagged.
+const TAGGED: &str = r#"dialogue talk
+topic greet for smith
+  opening
+  menu "Greet" #line:ttttt1
+  speaker: One. #line:ttttt2
+  player: Two. #line:ttttt3
+  choice "Left" #line:ttttt4
+    speaker: Went left. #line:ttttt5
+  choice "Middle" #line:ttttt6
+    speaker: Went middle. #line:ttttt7
+  speaker: Four. #line:ttttt8
+topic more for smith
+  repeatable
+  menu "More" #line:ttttt9
+  speaker: More. #line:tttt10
+"#;
+
+/// The messages of [`TAGGED`], the smith's name, and the leave text, by text key.
+const TAGGED_TEXTS: &[(&str, &str)] = &[
+    ("ttttt1", "Greet"),
+    ("ttttt2", "One."),
+    ("ttttt3", "Two."),
+    ("ttttt4", "Left"),
+    ("ttttt5", "Went left."),
+    ("ttttt6", "Middle"),
+    ("ttttt7", "Went middle."),
+    ("ttttt8", "Four."),
+    ("ttttt9", "More"),
+    ("tttt10", "More."),
+    ("character.smith.name", "Smith"),
+    (LEAVE, "Goodbye."),
+];
+
 // req: ENG-LOC-001
 #[test]
 fn in_a_language_that_prefixes_every_message_the_dialogue_screen_shows_only_messages() {
-    let mut h = Harness::new();
-    h.texts = TestTexts::prefixed(&[("character.smith.name", "Smith")]);
-    // The lines and choices are the dialogue's text, which reaches the screen through the
-    // dialogue runtime, as it shows it (impl/deferred.toml, ENG-LOC-001).
-    let lines = ["One.", "Two.", "Left", "Went left."];
+    let mut h = Harness::with(TAGGED);
+    h.texts = TestTexts::prefixed(TAGGED_TEXTS);
     h.talk();
-    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &lines), [""; 0]);
+    assert_eq!(h.line(), Some("@One."));
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &[]), [""; 0]);
     h.confirm();
     h.frame(&[]);
-    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &lines), [""; 0]);
+    assert_eq!(h.line(), Some("@Two."));
+    assert_eq!(h.text(DialogueWidget::Speaker.id()), Some("@You"));
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &[]), [""; 0]);
     h.confirm();
     h.frame(&[]);
-    assert_eq!(h.options()[0], "@1. Left");
-    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &lines), [""; 0]);
+    assert_eq!(h.options(), ["@1. @Left", "@2. @Middle"]);
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &[]), [""; 0]);
     h.frame(&key(digit(1), '1'));
+    h.frame(&[]);
+    assert_eq!(h.line(), Some("@Went left."));
+    // The log: the lines and the pick.
     h.frame(&key(L, 'l'));
     h.frame(&[]);
     assert_eq!(h.log().len(), 4);
-    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &lines), [""; 0]);
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &[]), [""; 0]);
+    // The topic menu with the leave text.
+    h.frame(&key(L, 'l'));
+    h.confirm();
+    h.frame(&[]);
+    h.confirm();
+    h.frame(&[]);
+    assert_eq!(h.options(), ["@1. @More", "@2. @Goodbye."]);
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &[]), [""; 0]);
+}
+
+/// A line that selects on the `player_gender` message global, then a plain one.
+const GREET: &str = r#"dialogue talk
+topic greet for smith
+  opening
+  menu "Greet" #line:ggggg1
+  speaker: {player_gender, select, feminine {Welcome, sister.} other {Welcome, brother.}} #line:ggggg2
+  speaker: Well met. #line:ggggg3
+"#;
+
+fn set_feminine(h: &Harness, feminine: bool) {
+    let mut vars = h.world.resource_mut::<WorldVars>();
+    vars.0.insert(FEMININE.to_owned(), RunValue::Bool(feminine));
+}
+
+// req: ENG-LOC-007
+#[test]
+fn a_line_selecting_on_a_message_global_shows_the_form_for_its_value_when_it_started() {
+    let line = GREET.lines().nth(4).unwrap();
+    let message = line
+        .trim_start_matches("  speaker: ")
+        .trim_end_matches(" #line:ggggg2");
+    let texts = [
+        ("ggggg1", "Greet"),
+        ("ggggg2", message),
+        ("ggggg3", "Well met."),
+    ];
+    for (feminine, form) in [(true, "Welcome, sister."), (false, "Welcome, brother.")] {
+        let mut h = Harness::with(GREET);
+        h.texts = TestTexts::english(&texts);
+        set_feminine(&h, feminine);
+        h.talk();
+        assert_eq!(h.line(), Some(form));
+        // A global that changes while the line shows doesn't change it, nor its log entry.
+        set_feminine(&h, !feminine);
+        h.frame(&[]);
+        assert_eq!(h.line(), Some(form));
+        h.frame(&key(L, 'l'));
+        h.frame(&[]);
+        assert_eq!(h.log()[0].1, form);
+    }
+}
+
+// req: ENG-LOC-019
+#[test]
+fn without_the_german_voice_package_a_german_line_shows_its_subtitle_without_a_clip() {
+    let mut h = Harness::with(TAGGED);
+    // German text and voices, whose package is missing: no line has a clip.
+    h.texts = TestTexts::prefixed(TAGGED_TEXTS);
+    h.world
+        .insert_resource(mudwright_world::dialogue::VoiceClips::from_lengths(
+            Box::new(|_| None),
+        ));
+    crate::subtitle_screen::register_subtitle_settings(&mut h.settings).unwrap();
+    let off = crate::settings::SettingValue::Toggle(false);
+    h.settings
+        .set(&mut (), crate::CONVERSATION_SUBTITLES, off)
+        .unwrap();
+    h.talk();
+    assert!(!mudwright_world::dialogue::line_has_clip(&h.world));
+    // Even with conversation subtitles off, the line without a clip shows its German text.
+    assert_eq!(h.line(), Some("@One."));
 }

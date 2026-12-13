@@ -317,6 +317,7 @@ fn conversation_participants_look_at_each_other_and_code_takes_precedence() {
         by,
         text: "Mind the forge.".into(),
         tag: None,
+        globals: Default::default(),
     };
     world.insert_resource(ConversationUi::default());
     world.resource_mut::<ConversationUi>().shown = line(Some(8));

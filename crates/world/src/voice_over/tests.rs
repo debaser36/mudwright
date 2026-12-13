@@ -211,8 +211,8 @@ impl Kit {
     /// Step 6 of a frame of `dt`: voice-over, the listener's work if the test runs it, the
     /// flush, and the mix; and the bark subtitles shown in the frame are counted.
     fn step6(&mut self, dt: f64) -> Vec<f32> {
-        for (npc, _, _) in barks(&self.s.f.world) {
-            *self.bark_frames.entry(npc).or_default() += 1;
+        for bark in barks(&self.s.f.world) {
+            *self.bark_frames.entry(bark.by).or_default() += 1;
         }
         let start = std::time::Instant::now();
         let d = Duration::from_secs_f64(dt);

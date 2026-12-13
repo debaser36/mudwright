@@ -139,6 +139,14 @@ impl TestTexts {
         }
     }
 
+    /// The screens' and `content`'s English messages.
+    pub(crate) fn english(content: &[(&str, &str)]) -> Self {
+        Self {
+            localizer: RefCell::new(english(content)),
+            content: true,
+        }
+    }
+
     /// The test language, which prefixes every message, the screens' and `content`'s.
     pub(crate) fn prefixed(content: &[(&str, &str)]) -> Self {
         Self {

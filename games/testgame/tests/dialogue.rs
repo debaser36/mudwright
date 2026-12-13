@@ -11,15 +11,18 @@ use std::time::Duration;
 use mudwright::{AudioStateSettings, FrameSteps, Runner, StateId, TickCx, audio_mode};
 use mudwright_assets::{Assets, PackageStack, step2};
 use mudwright_audio::{Audio, Listener, MixConfig, Mixer, sound_kind};
-use mudwright_content::{KindRegistry, LogicRegistry, RunValue, validate};
+use mudwright_content::{
+    DefaultMessages, GAME_ROOT, KindRegistry, LanguageRules, Localizer, LogicRegistry,
+    MessageFormatter, RunValue, entry_texts, validate,
+};
 use mudwright_core::WorkerPool;
 use mudwright_core::math::Vec3;
 use mudwright_core::serial::EntryRef;
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, World};
 use mudwright_platform::InputMapper;
 use mudwright_screens::{
-    DIALOGUE_SCREEN, PAUSE_MENU_SCREEN, ScreenInput, Settings, Views, conversation_frame,
-    dialogue_option, follow_conversation,
+    DIALOGUE_SCREEN, LocalizerTexts, PAUSE_MENU_SCREEN, ScreenInput, Settings, Views,
+    conversation_frame, dialogue_option, follow_conversation,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{
@@ -29,8 +32,8 @@ use mudwright_world::dialogue::{
 use mudwright_world::effects::SharedLogic;
 use mudwright_world::{
     AreaTable, ComponentTypes, EntityKinds, LogicFns, NoBounds, Streaming, VoiceOver,
-    VoiceSettings, WorldVars, install_effects, queue_ui_commands, register_components,
-    register_entity_logic, register_world_kinds,
+    VoiceSettings, WorldVars, install_effects, message_globals, queue_ui_commands,
+    register_components, register_entity_logic, register_world_kinds,
 };
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -117,7 +120,9 @@ impl Drop for Dir {
 
 /// A world with the player and the keeper 1 m from them, who owns [`TALK`], under the test
 /// game's dialogue settings with `advance`; its schedule and the keeper's ID.
-fn world(game: &mudwright::Game, advance: LineAdvance) -> (World, Schedule, u64) {
+/// The world, its schedule, the keeper's ID, and a localizer showing the `engine` root's
+/// messages and the content's in English, as the main loop's localization does.
+fn world(game: &mudwright::Game, advance: LineAdvance) -> (World, Schedule, u64, Localizer) {
     let mut world = World::new();
     register_components(&mut world);
     let mut schedule = ScheduleBuilder::new();
@@ -141,6 +146,16 @@ fn world(game: &mudwright::Game, advance: LineAdvance) -> (World, Schedule, u64)
     ];
     let v = validate(&files, &kinds, &logic);
     assert!(v.errors.is_empty(), "{:?}", v.errors);
+    let mut defaults = DefaultMessages::new();
+    mudwright::add_engine_messages(&mut defaults);
+    for c in v.entries.values() {
+        for t in entry_texts(&c.entry, &kinds) {
+            defaults.insert(GAME_ROOT, &t.key, &t.text).unwrap();
+            defaults.show_from(&t.key, vec![GAME_ROOT.to_owned()]);
+        }
+    }
+    let formatter = MessageFormatter::new(LanguageRules::new("en"));
+    let localizer = Localizer::new(defaults, formatter, false);
     let mut s = Streaming::new(AreaTable::default(), BTreeSet::new());
     s.set_definitions(Arc::new(entity_kinds.definitions(v.entries.values())));
     s.spawn_player(&mut world, PLAYER, Transform::default());
@@ -162,7 +177,7 @@ fn world(game: &mudwright::Game, advance: LineAdvance) -> (World, Schedule, u64)
     ));
     world.insert_resource(VoiceClips::new());
     set_dialogues(&world, Arc::new(DialogueTable::of(v.entries.values())));
-    (world, schedule, keeper)
+    (world, schedule, keeper, localizer)
 }
 
 /// The world's tick phases, and game code that starts a conversation with the keeper when
@@ -210,6 +225,7 @@ struct Game {
     world: World,
     schedule: Schedule,
     keeper: u64,
+    localizer: Localizer,
     talk: bool,
     ticks: usize,
     _src: Dir,
@@ -233,7 +249,7 @@ impl Game {
             game.tick,
         );
         runner.set_screens(std::mem::take(&mut game.screens));
-        let (world, schedule, keeper) = world(&game, advance);
+        let (world, schedule, keeper, localizer) = world(&game, advance);
         let src = Dir::new();
         let clip = src.0.join("voice/en/game/voice1.wav");
         std::fs::create_dir_all(clip.parent().unwrap()).unwrap();
@@ -258,6 +274,7 @@ impl Game {
             world,
             schedule,
             keeper,
+            localizer,
             talk: false,
             ticks: 0,
             _src: src,
@@ -317,7 +334,13 @@ impl Game {
         };
         self.runner.frame(FRAME, &mut steps);
         follow_conversation(&mut self.runner.screens, Some(&self.world));
-        let views = Views::new(&self.settings).with_world(&self.world);
+        // The screens show text through the content's localizer, with the message globals'
+        // values read from the world.
+        let globals = message_globals(&self.world);
+        let texts = LocalizerTexts::new(&mut self.localizer, &globals);
+        let views = Views::new(&self.settings)
+            .with_world(&self.world)
+            .with_texts(&texts);
         self.runner.ui_update(Viewport::new(1920, 1080), views);
         let commands = self.runner.screens.take_commands();
         let states = &self.runner.states;

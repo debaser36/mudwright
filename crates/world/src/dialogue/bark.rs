@@ -13,6 +13,7 @@ use super::conversation::{
 };
 use super::voice::{Cue, LineVoice, Wanter, line_start, send, want};
 use crate::effects::WorldEnv;
+use crate::message_global::{GlobalValues, message_globals};
 use crate::npc::Inert;
 use crate::stream::{Resolved, Streaming};
 
@@ -22,7 +23,7 @@ pub struct Barking {
     entry: String,
     node: String,
     at: Option<usize>,
-    line: Option<(LineTime, String, Option<String>)>,
+    line: Option<(LineTime, ShownBark)>,
     /// How long it has waited at a line whose clip is loading.
     waited: Option<Duration>,
 }
@@ -171,7 +172,7 @@ pub(super) fn cut(world: &World, e: Entity, apply: &mut dyn FnMut(Change)) {
     let Some(bark) = world.get::<Barking>(e).map(|b| b.clone()) else {
         return;
     };
-    if let Some((time, _, Some(tag))) = &bark.line
+    if let Some((time, ShownBark { tag: Some(tag), .. })) = &bark.line
         && time.clip.is_some_and(|c| time.elapsed < c)
     {
         let by = world.get::<crate::stream::Persistent>(e).map(|p| p.0);
@@ -198,7 +199,7 @@ pub(super) fn pass_bark_time(world: &World, dt: Duration) {
         .collect();
     for e in barking {
         if let Some(mut b) = world.get_mut::<Barking>(e) {
-            if let Some((time, _, _)) = b.line.as_mut() {
+            if let Some((time, _)) = b.line.as_mut() {
                 time.elapsed += dt;
             }
             if let Some(waited) = b.waited.as_mut() {
@@ -240,7 +241,7 @@ pub(super) fn step_barks(world: &World, apply: &mut dyn FnMut(Change)) {
             mudwright_content::RunValue::Entity(npc),
         )];
         // A bark always advances on its own.
-        if let Some((time, _, tag)) = &bark.line {
+        if let Some((time, ShownBark { tag, .. })) = &bark.line {
             if time.elapsed < time.clip.unwrap_or(time.reading) {
                 wants.extend(tag.iter().cloned());
                 wants.extend(bark.at.and_then(|i| next_line(&body, i)));
@@ -277,14 +278,20 @@ pub(super) fn step_barks(world: &World, apply: &mut dyn FnMut(Change)) {
                         settings.reading_base
                             + settings.reading_per_char * element.text.chars().count() as f32,
                     );
+                    // A bark's line, like a conversation's, is formatted with the globals'
+                    // values when it starts (ENG-LOC, Message syntax).
                     bark.line = Some((
                         LineTime {
                             elapsed: Duration::ZERO,
                             clip,
                             reading,
                         },
-                        element.text.clone(),
-                        element.tag.clone(),
+                        ShownBark {
+                            by: npc,
+                            text: element.text.clone(),
+                            tag: element.tag.clone(),
+                            globals: message_globals(world),
+                        },
                     ));
                     break;
                 }
@@ -330,15 +337,23 @@ fn next_line(body: &[Element], i: usize) -> Option<String> {
         .and_then(|e| e.tag.clone())
 }
 
-/// The barks being shown: each NPC's persistent ID, its line's text, and its tag, for
-/// subtitles.
-pub fn barks(world: &World) -> Vec<(u64, String, Option<String>)> {
+/// A bark's shown line, for subtitles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownBark {
+    /// The persistent ID of the NPC that barks it.
+    pub by: u64,
+    /// Its text in the default language, as its source has it.
+    pub text: String,
+    /// Its tag, its text key (ENG-LOC, Text keys).
+    pub tag: Option<String>,
+    /// The message globals' values when it started, which it is formatted with.
+    pub globals: GlobalValues,
+}
+
+/// The barks being shown, one line per NPC, for subtitles.
+pub fn barks(world: &World) -> Vec<ShownBark> {
     world
-        .query::<(&Barking, &crate::stream::Persistent)>()
-        .filter_map(|(b, p)| {
-            b.line
-                .as_ref()
-                .map(|(_, text, tag)| (p.0, text.clone(), tag.clone()))
-        })
+        .query::<&Barking>()
+        .filter_map(|b| b.line.as_ref().map(|(_, line)| line.clone()))
         .collect()
 }

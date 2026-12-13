@@ -6,6 +6,7 @@
 use mudwright_core::math::Vec3;
 use mudwright_ecs::{Transform, World};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
+use mudwright_world::GlobalValues;
 use mudwright_world::dialogue::barks;
 use mudwright_world::{Resolved, Streaming};
 
@@ -154,19 +155,25 @@ pub(crate) fn toggle(settings: &dyn SettingsView, name: &str, default: bool) -> 
     }
 }
 
-/// A bark's shown line.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A bark's shown line: its text, tag, and globals' values, which it is formatted with.
+#[derive(Debug, Clone, PartialEq)]
 struct BarkLine {
     speaker: u64,
     text: String,
     tag: Option<String>,
+    globals: GlobalValues,
 }
 
 /// Every bark's shown line, and those whose speakers the camera sees, each by speaker ID.
 fn bark_lines(world: &World, view: Option<(ViewCamera, f32)>) -> (Vec<BarkLine>, Vec<BarkLine>) {
     let mut all: Vec<BarkLine> = barks(world)
         .into_iter()
-        .map(|(speaker, text, tag)| BarkLine { speaker, text, tag })
+        .map(|b| BarkLine {
+            speaker: b.by,
+            text: b.text,
+            tag: b.tag,
+            globals: b.globals,
+        })
         .collect();
     all.sort_by_key(|l| l.speaker);
     let streaming = world.try_resource::<Streaming>();
@@ -268,7 +275,8 @@ impl ScreenCode for SubtitleScreen {
                                 let name = speaker_name(t, world, "speaker", Some(line.speaker));
                                 s.label_in(Decl::new().key(NAME), &name, &style);
                             }
-                            s.label_in(Decl::new().key(LINE), &line.text, &style);
+                            let text = t.dialogue(&line.text, line.tag.as_deref(), &line.globals);
+                            s.label_in(Decl::new().key(LINE), &text, &style);
                         });
                     }
                 });

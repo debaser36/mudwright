@@ -4,7 +4,7 @@
 //! reads the conversation from the world and drives it only through UI commands (ENG-DLG,
 //! Running a conversation); it opens when a conversation starts and closes when it ends.
 
-use mudwright_content::{Arg, Number};
+use mudwright_content::{Arg, NoValues, Number};
 use mudwright_ecs::World;
 use mudwright_platform::{ActionId, ActionRegistry, ActionSetId, InputMapper, ValueType};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
@@ -226,15 +226,35 @@ impl DialogueScreen {
     }
 }
 
+/// What an option shows: a choice's or topic's text and tag, or the leave text's key.
+enum OptionText<'a> {
+    Element(&'a str, Option<&'a str>),
+    Leave(&'a str),
+}
+
+impl OptionText<'_> {
+    /// The text in the current language. A choice or topic reads the message globals' current
+    /// values, since it is formatted each frame it shows (ENG-LOC, Message syntax).
+    fn shown(&self, t: ShownTexts<'_>) -> String {
+        match *self {
+            Self::Element(text, tag) => t.dialogue(text, tag, &NoValues),
+            Self::Leave(key) => t.content(key),
+        }
+    }
+}
+
 /// What the options are: each one's text and whether it can be picked.
-fn options(shown: &Shown) -> Vec<(String, bool)> {
+fn options(shown: &Shown) -> Vec<(OptionText<'_>, bool)> {
     match shown {
         Shown::Nothing | Shown::Line { .. } => Vec::new(),
-        Shown::Choices(items) => items.iter().map(|(t, _, ok)| (t.clone(), *ok)).collect(),
+        Shown::Choices(items) => items
+            .iter()
+            .map(|(t, tag, ok)| (OptionText::Element(t, tag.as_deref()), *ok))
+            .collect(),
         Shown::Menu(items, leave) => items
             .iter()
-            .map(|(t, _)| (t.clone(), true))
-            .chain(std::iter::once((leave.clone(), true)))
+            .map(|(t, tag)| (OptionText::Element(t, tag.as_deref()), true))
+            .chain(std::iter::once((OptionText::Leave(leave), true)))
             .collect(),
     }
 }
@@ -296,7 +316,11 @@ impl ScreenCode for DialogueScreen {
             }
             s.panel(Decl::new().key(TALK).gap(16.0).grow(1.0), |s| {
                 if let Shown::Line {
-                    label, by, text, ..
+                    label,
+                    by,
+                    text,
+                    tag,
+                    globals,
                 } = &shown
                 {
                     if names {
@@ -304,7 +328,8 @@ impl ScreenCode for DialogueScreen {
                         s.label(Decl::new().key(NAME).style("heading"), &name);
                     }
                     if subtitles || !line_has_clip(world) {
-                        s.label(Decl::new().key(TEXT), text);
+                        let text = t.dialogue(text, tag.as_deref(), globals);
+                        s.label(Decl::new().key(TEXT), &text);
                     }
                 }
                 s.panel(Decl::new().key(OPTIONS).gap(8.0), |s| {
@@ -322,7 +347,8 @@ impl ScreenCode for DialogueScreen {
                         if i == 0 {
                             decl = decl.default_focus();
                         }
-                        if s.text_button(decl, &option_text(t, i, text)).activated {
+                        let text = text.shown(t);
+                        if s.text_button(decl, &option_text(t, i, &text)).activated {
                             command = Some(pick(i));
                         }
                     }
@@ -347,13 +373,21 @@ fn declare_log(s: &mut Screen<'_>, t: ShownTexts<'_>, world: &World) {
             s.panel(
                 Decl::new().key(Key::Index(n as u32)).gap(2.0),
                 |s| match entry {
-                    Logged::Line { label, by, text } => {
+                    Logged::Line {
+                        label,
+                        by,
+                        text,
+                        tag,
+                        globals,
+                    } => {
                         let name = speaker_name(t, world, label, *by);
                         s.label(Decl::new().key(NAME).style("heading"), &name);
-                        s.label(Decl::new().key(TEXT), text);
+                        let text = t.dialogue(text, tag.as_deref(), globals);
+                        s.label(Decl::new().key(TEXT), &text);
                     }
-                    Logged::Choice(text) => {
-                        s.label(Decl::new().key(TEXT).style("log_choice"), text);
+                    Logged::Choice(text, tag) => {
+                        let text = t.dialogue(text, tag.as_deref(), &NoValues);
+                        s.label(Decl::new().key(TEXT).style("log_choice"), &text);
                     }
                 },
             );

@@ -1092,7 +1092,7 @@ fn say_plays_a_node_as_a_bark_on_its_own_without_engaging_or_detaining() {
     while barking(&s, smith()) && frames < 1000 {
         frame(&mut s);
         frames += 1;
-        for (npc, text, _) in crate::dialogue::barks(&s.f.world) {
+        for crate::dialogue::ShownBark { by: npc, text, .. } in crate::dialogue::barks(&s.f.world) {
             assert_eq!(npc, smith());
             if lines.last() != Some(&text) {
                 lines.push(text);
@@ -1721,6 +1721,8 @@ fn said(by: Option<u64>, label: &str, text: &str) -> Logged {
         label: label.to_owned(),
         by,
         text: text.to_owned(),
+        tag: None,
+        globals: Default::default(),
     }
 }
 
@@ -1745,7 +1747,7 @@ fn the_log_holds_the_lines_and_picks_of_the_current_conversation_only() {
         [
             said(Some(smith()), "speaker", "One."),
             said(player, "player", "Two."),
-            Logged::Choice("Pick".to_owned()),
+            Logged::Choice("Pick".to_owned(), None),
             said(Some(smith()), "speaker", "Three."),
             said(Some(smith()), "speaker", "Four."),
         ]
@@ -1762,7 +1764,7 @@ fn the_log_holds_the_lines_and_picks_of_the_current_conversation_only() {
     assert_eq!(
         conversation_log(&s.f.world),
         [
-            Logged::Choice("More".to_owned()),
+            Logged::Choice("More".to_owned(), None),
             said(Some(smith()), "speaker", "More."),
         ]
     );

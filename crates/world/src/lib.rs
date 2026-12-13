@@ -26,6 +26,7 @@ pub mod inventory;
 pub mod item_use;
 pub mod items;
 pub mod listening;
+pub mod message_global;
 pub mod models;
 pub mod music;
 pub mod nav_link;
@@ -127,6 +128,9 @@ pub use items::{
     Carrier, ItemIndex, MAX_STACKS, Row, Stack, StartingStack, register_item_components,
 };
 pub use listening::{Listening, OCCLUSION_PERIOD, blocked, reverb_at};
+pub use message_global::{
+    GlobalValue, GlobalValues, MessageGlobalFn, message_globals, register_message_global,
+};
 pub use models::{MODEL_PRIORITY, ModelAsset, Models, USER_CHECKS};
 pub use mudwright_physics::{MovementIntent, MovementMode};
 pub use nav_link::{

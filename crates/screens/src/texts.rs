@@ -97,6 +97,17 @@ impl<'a> ShownTexts<'a> {
         self.shown(false, key, passed)
     }
 
+    /// A dialogue element's text (ENG-LOC, Text keys): the active content's message by its
+    /// tag, with `globals` passed, which a line passes as the message globals' values from
+    /// when it started. An untagged element, which only content not yet tagged has, or one
+    /// shown without the facade's texts, shows its source text.
+    pub fn dialogue(&self, text: &str, tag: Option<&str>, globals: &dyn Values) -> String {
+        match (self.texts, tag) {
+            (Some(_), Some(tag)) => self.content_with(tag, globals),
+            _ => text.to_owned(),
+        }
+    }
+
     /// A message the engine or the game may supply, such as a setting's label or an action
     /// set's heading: from the `engine` root if it has the key, else from the active content.
     pub fn either(&self, key: &str) -> String {

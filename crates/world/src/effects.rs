@@ -273,6 +273,8 @@ pub struct LogicFns {
     pub queries: Vec<QueryFn>,
     /// Effect types.
     pub effects: Vec<EffectFn>,
+    /// Message globals' names and readers (ENG-LOC, Message syntax).
+    pub message_globals: Vec<(String, crate::message_global::MessageGlobalFn)>,
 }
 
 /// A deferred effect as a save holds it: its type, the entry that queued it, and its

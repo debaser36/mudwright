@@ -246,6 +246,7 @@ fn a_content_effect_list_applies_in_written_order() {
     .collect();
     let fns = Rc::new(LogicFns {
         queries: Vec::new(),
+        message_globals: Vec::new(),
         effects: vec![Rc::new(|args: &[RunValue], cx: &mut EffectCx<'_, '_>| {
             if let [RunValue::Int(i)] = args {
                 cx.world.resource_mut::<Log>().0.push(i.to_string());

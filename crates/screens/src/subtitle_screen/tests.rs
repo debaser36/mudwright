@@ -39,7 +39,7 @@ body = "bodies/guard"
 
 const BARKS: &str = r#"dialogue bk
 node call
-  speaker: Halt there.
+  speaker: Halt there. #line:hhhhh1
 "#;
 
 struct Harness {
@@ -355,17 +355,18 @@ fn the_subtitle_settings_have_their_page_and_defaults() {
 #[test]
 fn in_a_language_that_prefixes_every_message_subtitles_show_only_messages() {
     let mut h = Harness::new();
-    h.texts = Some(TestTexts::prefixed(&[("character.guard.name", "Guard")]));
+    h.texts = Some(TestTexts::prefixed(&[
+        ("character.guard.name", "Guard"),
+        ("hhhhh1", "Halt there."),
+    ]));
     let guard = h.guard(Vec3::new(0.0, 0.0, -10.0));
     h.bark(guard);
     h.frame();
     assert_eq!(h.shown(&[guard]), [guard]);
     let name = h.ui.text(SUBTITLE_SCREEN, subtitle_name(guard));
     assert_eq!(name, Some("@Guard"));
-    // The line is the dialogue's text, which reaches the overlay through the dialogue
-    // runtime, as it shows it (impl/deferred.toml, ENG-LOC-001).
-    assert_eq!(
-        unprefixed(&h.ui, SUBTITLE_SCREEN, &["Halt there."]),
-        [""; 0]
-    );
+    // The line shows by its tag, in the current language.
+    let line = h.ui.text(SUBTITLE_SCREEN, subtitle_line(guard));
+    assert_eq!(line, Some("@Halt there."));
+    assert_eq!(unprefixed(&h.ui, SUBTITLE_SCREEN, &[]), [""; 0]);
 }

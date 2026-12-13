@@ -25,7 +25,7 @@ mod syntax;
 mod tags;
 mod voice;
 
-pub use bark::{Barking, barks, say};
+pub use bark::{Barking, ShownBark, barks, say};
 #[cfg(test)]
 pub(crate) use conversation::ConversationUi;
 pub use conversation::{

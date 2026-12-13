@@ -15,6 +15,7 @@ use mudwright_ecs::{Entity, Transform, World};
 use super::DIALOGUE_KIND;
 use super::voice::{Cue, LineVoice, Wanter, line_start, send, want};
 use crate::effects::{Effect, LogicFns, SharedLogic, WorldEnv, content_effects_bound};
+use crate::message_global::{GlobalValues, message_globals};
 use crate::npc::{Inert, disengage, engage};
 use crate::stream::{Resolved, Streaming};
 
@@ -319,16 +320,19 @@ pub enum Shown {
     /// Nothing waits for the player.
     #[default]
     Nothing,
-    /// A line: its label, the persistent ID of whoever speaks it, its text, and its tag.
+    /// A line: its label, the persistent ID of whoever speaks it, its text, its tag, and the
+    /// message globals' values from when it started.
     Line {
         /// Its label.
         label: String,
         /// Who speaks it; `None` for a label no participant has.
         by: Option<u64>,
-        /// Its text.
+        /// Its text in the default language, as its source has it.
         text: String,
-        /// Its tag.
+        /// Its tag, its text key (ENG-LOC, Text keys).
         tag: Option<String>,
+        /// The message globals' values when it started, which it is formatted with.
+        globals: GlobalValues,
     },
     /// A choice group: each choice's text, tag, and whether it can be picked.
     Choices(Vec<(String, Option<String>, bool)>),
@@ -339,17 +343,22 @@ pub enum Shown {
 /// An entry of the conversation log (ENG-UI, Dialogue).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Logged {
-    /// A line shown: its label, the persistent ID of whoever speaks it, and its text.
+    /// A line shown: its label, the persistent ID of whoever speaks it, its text, its tag,
+    /// and the message globals' values from when it started.
     Line {
         /// Its label.
         label: String,
         /// Who speaks it; `None` for a label no participant has.
         by: Option<u64>,
-        /// Its text.
+        /// Its text in the default language, as its source has it.
         text: String,
+        /// Its tag, its text key.
+        tag: Option<String>,
+        /// The message globals' values when it started.
+        globals: GlobalValues,
     },
-    /// A choice or a topic the player picked: its text.
-    Choice(String),
+    /// A choice or a topic the player picked: its text and its tag.
+    Choice(String, Option<String>),
 }
 
 /// The UI commands waiting for the runtime's next step, and what the screen shows.
@@ -1014,7 +1023,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                 }
                 Some(Pick::Topic(entry, topic)) => {
                     if let Some(t) = table.topic(entry, topic) {
-                        logged.push(Logged::Choice(t.menu.0.clone()));
+                        logged.push(Logged::Choice(t.menu.0.clone(), t.menu.1.clone()));
                     }
                     c.entry.clone_from(entry);
                     c.sub.clone_from(topic);
@@ -1089,12 +1098,16 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     wants = Some(element.tag.iter().cloned().chain(next).collect());
                     break;
                 };
+                // A line is formatted with the globals' values when it starts (ENG-LOC,
+                // Message syntax).
+                let globals = message_globals(world);
                 shown = Some((
                     Shown::Line {
                         label: element.label.clone(),
                         by,
                         text: element.text.clone(),
                         tag: element.tag.clone(),
+                        globals: globals.clone(),
                     },
                     Vec::new(),
                 ));
@@ -1102,6 +1115,8 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
                     label: element.label.clone(),
                     by,
                     text: element.text.clone(),
+                    tag: element.tag.clone(),
+                    globals,
                 });
                 if let (Some(tag), Some(_)) = (&element.tag, clip) {
                     // A line that starts frozen starts its clip paused.
@@ -1194,7 +1209,7 @@ pub fn step_conversation(world: &World, apply: &mut dyn FnMut(Change)) -> Vec<Ef
             Kind::Choice => match pick.and_then(|n| picks.get(n)) {
                 Some(Pick::Element(g)) => {
                     let g = *g;
-                    logged.push(Logged::Choice(body[g].text.clone()));
+                    logged.push(Logged::Choice(body[g].text.clone(), body[g].tag.clone()));
                     go(&mut c, inside(&body, g).or_else(|| after(&body, g)));
                 }
                 // A disabled choice, or none, is ignored.

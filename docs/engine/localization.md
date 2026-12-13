@@ -112,7 +112,7 @@ The export writes, as `#.` comments, the kind and entry ID, the speaker of a dia
 
 ### Switching language and fallback
 
-Localization, part of the content crate (ENG-ARCH, Crate layering), registers the language setting (ENG-UI, Settings mechanism). A changed language applies at once, without a restart (ENG-GOAL-023): messages are looked up when they are shown, so the next frame draws every screen in the new language. Journal text already follows the current language (ENG-DLG, Journal).
+Localization, part of the content crate (ENG-ARCH, Crate layering), owns the language setting (ENG-UI, Settings mechanism); the facade registers it, and the voice language setting, once the active content's languages are known, since the settings registry lies above the content crate. The setting lists each declared language by its name in itself. A changed language applies at once, without a restart (ENG-GOAL-023): messages are looked up when they are shown, so the next frame draws every screen in the new language. Journal text already follows the current language (ENG-DLG, Journal).
 
 A message missing in the current language falls back straight to the default language, with no chain of parent languages. A key missing in the default language shows the key itself and logs an error naming it (ENG-GOAL-024). A language may be partial; its untranslated messages show in the default language.
 

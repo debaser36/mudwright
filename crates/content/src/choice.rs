@@ -5,7 +5,57 @@
 
 use mudwright_assets::PackageStack;
 
+use crate::language::LANGUAGE_KIND;
+use crate::parse::Entry;
+use crate::stack::Layer;
 use crate::translation::same_tag;
+use crate::value::Value;
+
+/// A declared language: an entry of the `language` kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Language {
+    /// Its BCP 47 tag.
+    pub tag: String,
+    /// Its name in itself, such as "Deutsch", which the language setting lists.
+    pub name: String,
+}
+
+/// The languages the active content declares, in declaration order: by layer in load
+/// order, entries that no layer holds, such as the game's cooked entries under mods, first;
+/// then by file and position. Of two entries with the same tag, the first counts.
+pub fn declared_languages<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
+    layers: &[Layer],
+) -> Vec<Language> {
+    let rank = |file: &str| {
+        layers
+            .iter()
+            .position(|l| l.files.iter().any(|(name, _)| name == file))
+            .map_or(0, |i| i + 1)
+    };
+    let mut found: Vec<((usize, &str, usize), Language)> = entries
+        .into_iter()
+        .filter(|e| e.kind == LANGUAGE_KIND)
+        .filter_map(|e| {
+            let tag = e.fields.get("tag")?;
+            let name = e.fields.get("name").and_then(Value::as_str)?;
+            let order = (rank(&e.file), e.file.as_str(), tag.span.start);
+            let language = Language {
+                tag: tag.as_str()?.to_owned(),
+                name: name.to_owned(),
+            };
+            Some((order, language))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out: Vec<Language> = Vec::new();
+    for (_, language) in found {
+        if !out.iter().any(|l| same_tag(&l.tag, &language.tag)) {
+            out.push(language);
+        }
+    }
+    out
+}
 
 /// The language a first start takes: the declared language that the first matching of the
 /// OS's preferred languages, most preferred first, matches, else the default language. A

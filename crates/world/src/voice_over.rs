@@ -125,6 +125,11 @@ impl VoiceOver {
         self.language = language.map(str::to_owned);
     }
 
+    /// The voice language's tag, `None` for no clips.
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
     /// Test hook: a clip counts as loading until `delay` of frame time after it was first
     /// wanted, as when its first read is slow (ENG-AUD-047).
     pub fn set_read_delay(&mut self, delay: Duration) {

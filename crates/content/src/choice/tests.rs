@@ -187,3 +187,55 @@ fn only_assets_under_a_language_folder_count_as_its_voice_package() {
     ];
     assert_eq!(installed_voices(paths, &["de", "en"]), ["en"]);
 }
+
+fn layer(mod_id: Option<&str>, file: &str, text: &str) -> Layer {
+    Layer {
+        mod_id: mod_id.map(str::to_owned),
+        files: vec![(file.to_owned(), text.to_owned())],
+    }
+}
+
+fn language(id: &str, tag: &str, name: &str) -> String {
+    format!("[[language]]\nid = \"{id}\"\ntag = \"{tag}\"\nname = \"{name}\"\n\n")
+}
+
+// req: ENG-LOC-015
+#[test]
+fn a_mods_language_is_declared_after_the_games_in_load_order() {
+    let game = format!(
+        "{}{}",
+        language("german", "de", "Deutsch"),
+        language("english", "en", "English")
+    );
+    let layers = [
+        layer(None, "languages.toml", &game),
+        layer(
+            Some("fan_pl"),
+            "fan_pl/a.toml",
+            &language("polish", "pl", "Polski"),
+        ),
+        // A second mod declaring a tag again, spelled otherwise, adds nothing.
+        layer(
+            Some("again"),
+            "again/a.toml",
+            &language("polish_2", "PL", "Polnisch"),
+        ),
+    ];
+    let kinds = crate::schema::KindRegistry::with_engine_kinds();
+    let report = crate::stack::validate_stack(&layers, &kinds, &crate::logic::LogicRegistry::new());
+    assert!(
+        report.content.errors.is_empty(),
+        "{:?}",
+        report.content.errors
+    );
+    let entries = report.content.entries.values().map(|c| &c.entry);
+    let declared = declared_languages(entries, &layers);
+    let tags: Vec<(&str, &str)> = declared
+        .iter()
+        .map(|l| (l.tag.as_str(), l.name.as_str()))
+        .collect();
+    assert_eq!(
+        tags,
+        [("de", "Deutsch"), ("en", "English"), ("pl", "Polski")]
+    );
+}

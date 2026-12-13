@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mudwright_audio::{Audio, Bus};
-use mudwright_content::{overrides_from_toml, overrides_to_toml};
+use mudwright_content::{VoiceChoice, overrides_from_toml, overrides_to_toml};
 use mudwright_platform::{ActionRegistry, FrameCap, Overrides, WindowMode};
 use mudwright_render::residency::MIB;
 use mudwright_render::{
@@ -124,6 +124,10 @@ pub struct SettingTargets {
     pub frame_cap_choice: Option<FrameCap>,
     /// The custom frame cap's rate.
     pub custom_frame_cap: u32,
+    /// The language setting's tag, `None` before the setting first applies.
+    pub language: Option<String>,
+    /// The voice language setting's choice.
+    pub voice: VoiceChoice,
 }
 
 impl SettingTargets {
@@ -146,6 +150,8 @@ impl Default for SettingTargets {
             graphics: GraphicsSettings::default(),
             frame_cap_choice: Some(FrameCap::Unlimited),
             custom_frame_cap: DEFAULT_CUSTOM_FRAME_CAP,
+            language: None,
+            voice: VoiceChoice::SameAsText,
         }
     }
 }

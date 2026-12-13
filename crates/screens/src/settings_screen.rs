@@ -80,6 +80,15 @@ pub fn choice_key(def: &SettingDef, choice: &str) -> String {
     format!("{}.{choice}", def.label)
 }
 
+/// What a cycle shows for a choice: the text the setting shows for it, if it isn't a
+/// message, else its text key ([`choice_key`]).
+pub fn choice_text(def: &SettingDef, choice: &str) -> String {
+    match def.shown.iter().find(|(c, _)| c == choice) {
+        Some((_, text)) => text.clone(),
+        None => choice_key(def, choice),
+    }
+}
+
 /// The seconds a confirmation's countdown shows: whole seconds left, rounded up.
 pub fn countdown_text(left: Duration) -> String {
     let millis = left.as_millis();
@@ -200,7 +209,7 @@ fn control(
             return r.activated.then_some(SettingValue::Toggle(!on));
         }
         (SettingType::Choice(_), SettingValue::Choice(choice)) => {
-            s.cycle(decl.width(Length::Units(360.0)), &choice_key(def, choice))
+            s.cycle(decl.width(Length::Units(360.0)), &choice_text(def, choice))
         }
         (ty, value) => {
             let (at, steps) = ty.position(value).unwrap_or_default();

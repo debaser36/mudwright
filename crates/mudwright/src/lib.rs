@@ -7,6 +7,7 @@ pub mod audio;
 pub mod content;
 pub mod events;
 pub mod exit;
+pub mod localization;
 pub mod player_settings;
 pub mod renderer;
 pub mod runner;
@@ -24,6 +25,9 @@ pub use audio::{AudioStateSettings, audio_mode};
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
 pub use events::{EventCx, EventHandler, for_game, pass_events};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
+pub use localization::{
+    LANGUAGE, LangFile, Localization, SAME_AS_TEXT, VOICE_LANGUAGE, register_language_settings,
+};
 pub use player_settings::{
     DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SettingTargets, UI_SCALE,
     WINDOW_MODE, register_engine_settings, volume_setting,

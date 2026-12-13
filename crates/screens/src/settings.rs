@@ -169,6 +169,9 @@ pub struct SettingDef {
     pub label: String,
     /// Whether a change waits for confirmation and reverts without it.
     pub risky: bool,
+    /// The text a choice shows when it isn't a message, such as a language's name in itself
+    /// (ENG-LOC-001), by choice; any other choice shows its text key.
+    pub shown: Vec<(String, String)>,
 }
 
 impl SettingDef {
@@ -181,6 +184,7 @@ impl SettingDef {
             category: name.split('.').next().unwrap_or_default().to_owned(),
             label: name.to_owned(),
             risky: false,
+            shown: Vec::new(),
         }
     }
 
@@ -222,6 +226,13 @@ impl SettingDef {
     /// The same setting, risky.
     pub fn risky(mut self) -> Self {
         self.risky = true;
+        self
+    }
+
+    /// The same setting, with choices that show these texts, as (choice, text) pairs,
+    /// instead of their text keys.
+    pub fn shown_as(mut self, shown: Vec<(String, String)>) -> Self {
+        self.shown = shown;
         self
     }
 }

@@ -71,7 +71,7 @@ pub use settings::{
 };
 pub use settings_screen::{
     BINDINGS_PAGE, CONFIRM_SCREEN, SETTINGS_SCREEN, bindings_tab, category_key, choice_key,
-    countdown_text, register_settings_screens, settings_control, settings_tab,
+    choice_text, countdown_text, register_settings_screens, settings_control, settings_tab,
 };
 pub use stack::{
     Changes, Pause, ScreenCode, ScreenCx, ScreenDecl, ScreenInput, ScreenKind, ScreenSets, Screens,

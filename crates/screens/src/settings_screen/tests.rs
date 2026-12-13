@@ -369,3 +369,30 @@ fn a_slider_position_counts_steps_from_the_minimum() {
     let flipped = SettingType::Toggle.stepped(&SettingValue::Toggle(true), -1);
     assert_eq!(flipped, Some(SettingValue::Toggle(false)));
 }
+
+#[test]
+fn a_choice_shown_as_a_name_shows_that_name_and_other_choices_their_keys() {
+    const LANGUAGE: &str = "localization.language";
+    let shown = vec![
+        ("en".to_owned(), "English".to_owned()),
+        ("de".to_owned(), "Deutsch".to_owned()),
+    ];
+    let def = SettingDef::choice(LANGUAGE, &["en", "de", "xx"], "de").shown_as(shown);
+    assert_eq!(choice_text(&def, "de"), "Deutsch");
+    assert_eq!(choice_text(&def, "xx"), "localization.language.xx");
+    let mut h = Harness::new(vec![def]);
+    h.open();
+    let control = settings_control(LANGUAGE);
+    assert_eq!(h.ui.text(SETTINGS_SCREEN, control), Some("Deutsch"));
+    h.navigate(control, &[RIGHT]);
+    h.frame();
+    h.frame();
+    assert_eq!(
+        h.settings.get(LANGUAGE),
+        Some(&SettingValue::Choice("xx".into()))
+    );
+    assert_eq!(
+        h.ui.text(SETTINGS_SCREEN, control),
+        Some("localization.language.xx")
+    );
+}

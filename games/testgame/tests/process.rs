@@ -47,12 +47,19 @@ fn make_writable(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The locale variables SDL reads the OS's UI language from on Linux.
+const LOCALE_VARIABLES: [&str; 4] = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"];
+
+/// A run with no OS UI language, so startup messages are in English unless a test sets one.
 fn game(user_data: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_testgame"));
     cmd.arg("--user-data")
         .arg(user_data)
         .args(args)
         .env("SDL_VIDEO_DRIVER", "dummy");
+    for key in LOCALE_VARIABLES {
+        cmd.env_remove(key);
+    }
     cmd
 }
 
@@ -230,6 +237,58 @@ fn a_second_instance_shows_a_message_and_writes_nothing() {
         &["--test-hooks", "--test-quit-at-frame", "5"],
     ));
     assert!(third.status.success());
+}
+
+const RUNNING_DE: &str = "Das Spiel läuft bereits mit dem Benutzerdatenordner";
+const RUNNING_EN: &str = "the game is already running with the user data folder";
+
+/// The already-running message of a second instance, from its standard error.
+fn second_instance(dir: &Path, lang: Option<&str>) -> String {
+    let mut cmd = game(dir, &["--test-hooks", "--test-quit-at-frame", "5"]);
+    if let Some(lang) = lang {
+        cmd.env("LANG", lang);
+    }
+    let out = run(&mut cmd);
+    assert!(!out.status.success());
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+// req: ENG-PLAT-053
+#[test]
+fn the_already_running_message_shows_in_the_saved_language_else_the_os_one_else_the_default() {
+    let dir = Dir::new("language");
+    let settings = dir.0.join("settings.toml");
+    std::fs::write(&settings, "[localization]\nlanguage = \"de\"\n").unwrap();
+    let first = game(
+        &dir.0,
+        &[
+            "--frame-cap",
+            "20",
+            "--test-hooks",
+            "--test-quit-at-frame",
+            "400",
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    assert!(wait_for_log(&dir.0, "main_menu"));
+    // The saved language, over an OS set to English.
+    let saved = second_instance(&dir.0, Some("en_US.UTF-8"));
+    // An unreadable settings file: the OS's UI language, then with none, the default.
+    std::fs::remove_file(&settings).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    // Only Linux's OS language can be set per process; Windows CI runners use English.
+    let os = cfg!(unix).then(|| second_instance(&dir.0, Some("de_DE.UTF-8")));
+    let neither = second_instance(&dir.0, None);
+    kill(first);
+    assert!(saved.contains(RUNNING_DE), "{saved}");
+    if let Some(os) = os {
+        assert!(os.contains(RUNNING_DE), "{os}");
+    }
+    assert!(neither.contains(RUNNING_EN), "{neither}");
+    assert!(!neither.contains(RUNNING_DE), "{neither}");
 }
 
 // req: ENG-PLAT-065

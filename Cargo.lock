@@ -880,6 +880,7 @@ dependencies = [
  "mudwright-terrain",
  "mudwright-ui",
  "mudwright-world",
+ "toml",
 ]
 
 [[package]]

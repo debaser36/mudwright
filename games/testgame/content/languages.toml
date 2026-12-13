@@ -1,0 +1,12 @@
+# The test game's languages: English, its default, and German, whose `engine` translations
+# give its startup messages (ENG-PLAT-053).
+
+[[language]]
+id = "english"
+tag = "en"
+name = "English"
+
+[[language]]
+id = "german"
+tag = "de"
+name = "Deutsch"

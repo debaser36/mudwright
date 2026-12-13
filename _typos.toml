@@ -10,5 +10,6 @@ toi = "toi"
 loca = "loca"
 
 [files]
-# Generated fixtures of hashes, which hold random letter runs.
-extend-exclude = ["flake.lock", "crates/navigation/vendor", "crates/assets/src/identity/ids.txt", "crates/world/src/ids/xxh3_reference.tsv"]
+# Generated fixtures of hashes, which hold random letter runs; and translation files, whose
+# messages are in other languages (templates, `lang/*.pot`, stay checked).
+extend-exclude = ["flake.lock", "**/lang/*/*.po", "crates/navigation/vendor", "crates/assets/src/identity/ids.txt", "crates/world/src/ids/xxh3_reference.tsv"]

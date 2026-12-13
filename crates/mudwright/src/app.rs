@@ -33,6 +33,7 @@ use crate::events::{EventCx, EventHandler, pass_events};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 use crate::player_settings::{PlayerSettings, SettingTargets, register_engine_settings};
 use crate::runner::{DEVELOPMENT, FrameSteps, Runner, TickCx};
+use crate::startup::{StartupMessages, StartupTranslation, startup_export_texts};
 use crate::states::{FatalError, Request, StateId, States};
 use crate::timing::TickSettings;
 
@@ -58,6 +59,9 @@ pub struct Game {
     /// The default language's BCP 47 tag: the language of inline text in the game's
     /// content and code (ENG-LOC, Languages). English unless the game sets another.
     pub default_language: String,
+    /// The `engine` root's translations the startup messages use, compiled in with
+    /// [`startup_translations!`](crate::startup_translations) (ENG-PLAT-053).
+    pub startup_translations: Vec<StartupTranslation>,
     /// The timing settings.
     pub tick: TickSettings,
     /// The actions and action sets, the engine's menu set included.
@@ -137,6 +141,7 @@ impl Game {
             dir: GameDir::new(dir),
             title: title.to_owned(),
             default_language: "en".to_owned(),
+            startup_translations: Vec::new(),
             tick: TickSettings::default(),
             registry,
             menu,
@@ -299,10 +304,14 @@ pub fn run(game: Game) -> i32 {
 }
 
 /// A fatal environment error before the log file opens: standard error and the native
-/// message box, which can't be shown without a display server.
-fn fatal_early(title: &str, error: &PlatformError) -> i32 {
-    eprintln!("{title}: {error}");
-    show_error_box(title, &error.to_string());
+/// message box, which can't be shown without a display server. The message is in the
+/// language the settings file at `settings` saves, if there is one (ENG-PLAT-053).
+fn fatal_early(game: &Game, settings: Option<&std::path::Path>, error: &PlatformError) -> i32 {
+    let messages =
+        StartupMessages::for_start(settings, &game.default_language, &game.startup_translations);
+    let text = messages.platform_error(error);
+    eprintln!("{}: {text}", game.title);
+    show_error_box(&game.title, &text);
     1
 }
 
@@ -415,8 +424,8 @@ fn export_mode(game: &Game, args: &[OsString]) -> i32 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    // The engine's own strings: none is a message yet, so its files hold only headers.
-    let engine: Vec<mudwright_content::ExportText> = Vec::new();
+    // The engine's own strings that are messages so far: the startup messages.
+    let engine = startup_export_texts();
     let exported = mudwright_content::export_root(
         &sources,
         &lang_files,
@@ -500,7 +509,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     // Startup order (ENG-PLAT, File system paths): options, directories, lock, log.
     let (options, rest) = match Options::parse(args) {
         Ok(parsed) => parsed,
-        Err(e) => return fatal_early(&game.title, &e),
+        Err(e) => return fatal_early(&game, None, &e),
     };
     // Render's `--vsync` overrides the vsync setting for one run (ENG-REN, Presentation).
     let (render_options, rest) = match mudwright_render::Options::parse(rest) {
@@ -516,18 +525,19 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         Ok(Dirs::resolve(&game.dir, options.user_data.as_deref(), env))
     }) {
         Ok(Ok(dirs)) => dirs,
-        Ok(Err(e)) => return fatal_early(&game.title, &e),
+        Ok(Err(e)) => return fatal_early(&game, None, &e),
         Err(e) => {
             eprintln!("{}: can't find the executable's folder: {e}", game.title);
             return 1;
         }
     };
+    let settings_path = dirs.user_data.join(SETTINGS_FILE);
     if let Err(e) = dirs.create() {
-        return fatal_early(&game.title, &e);
+        return fatal_early(&game, Some(&settings_path), &e);
     }
     let _lock = match InstanceLock::acquire(&dirs.user_data) {
         Ok(lock) => lock,
-        Err(e) => return fatal_early(&game.title, &e),
+        Err(e) => return fatal_early(&game, Some(&settings_path), &e),
     };
     let sink = LogSink::start(LogConfig::new(log_dir(&dirs.user_data, &hooks), false));
     logging::install(sink.clone());
@@ -548,10 +558,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     }
 
     // The player settings, read before the subsystems they set start (ENG-UI, Storage).
-    let mut player = PlayerSettings::new(
-        std::mem::take(&mut game.settings),
-        dirs.user_data.join(SETTINGS_FILE),
-    );
+    let mut player = PlayerSettings::new(std::mem::take(&mut game.settings), settings_path.clone());
     player.load();
     // Render isn't created by the main loop yet; the run's vsync is logged for it.
     let vsync = render_options.vsync(&player.targets.graphics);
@@ -574,8 +581,14 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     let mut platform = match Platform::init(&config) {
         Ok(p) => p,
         Err(e) => {
-            log::error!("{e}");
-            show_error_box(&game.title, &e.to_string());
+            let messages = StartupMessages::for_start(
+                Some(&settings_path),
+                &game.default_language,
+                &game.startup_translations,
+            );
+            let text = messages.platform_error(&e);
+            log::error!("{text}");
+            show_error_box(&game.title, &text);
             sink.flush();
             return 1;
         }

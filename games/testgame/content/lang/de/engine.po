@@ -1,0 +1,58 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: engine\n"
+"PO-Revision-Date: 2026-12-13 15:15+0000\n"
+"Last-Translator: \n"
+"Language-Team: \n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. a startup message, shown before the game's content loads
+#. values: option, problem
+msgctxt "text.startup_option"
+msgid "option `{option}`: {problem}"
+msgstr "Option `{option}`: {problem}"
+
+#. a startup message, shown before the game's content loads
+#. values: variable
+msgctxt "text.startup_no_home"
+msgid "can't find the user data folder: `{variable}` is not set"
+msgstr "Der Benutzerdatenordner ist nicht zu finden: `{variable}` ist nicht gesetzt"
+
+#. a startup message, shown before the game's content loads
+#. values: path, cause
+msgctxt "text.startup_create_dir"
+msgid "can't create the folder {path}: {cause}"
+msgstr "Der Ordner {path} kann nicht angelegt werden: {cause}"
+
+#. a startup message, shown before the game's content loads
+#. values: path, cause
+msgctxt "text.startup_lock_file"
+msgid "can't create the lock file in the folder {path}: {cause}"
+msgstr "Die Sperrdatei im Ordner {path} kann nicht angelegt werden: {cause}"
+
+#. a startup message, shown before the game's content loads
+#. values: path
+msgctxt "text.startup_already_running"
+msgid "the game is already running with the user data folder {path}"
+msgstr "Das Spiel läuft bereits mit dem Benutzerdatenordner {path}"
+
+#. a startup message, shown before the game's content loads
+#. values: cause
+msgctxt "text.startup_sdl_init"
+msgid "SDL failed to initialize: {cause}"
+msgstr "SDL konnte nicht gestartet werden: {cause}"
+
+#. a startup message, shown before the game's content loads
+#. values: cause
+msgctxt "text.startup_no_display"
+msgid "no display server is reachable: {cause}"
+msgstr "Kein Anzeigeserver ist erreichbar: {cause}"
+
+#. a startup message, shown before the game's content loads
+#. values: cause
+msgctxt "text.startup_window"
+msgid "the window can't be created: {cause}"
+msgstr "Das Fenster kann nicht erstellt werden: {cause}"

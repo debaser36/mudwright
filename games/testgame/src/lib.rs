@@ -172,6 +172,9 @@ pub fn game() -> Game {
         .add_action(tools, "lantern", ValueType::Button, false);
     // The default bindings are data content (ENG-PLAT-017).
     game.content_sources = Some(content_root());
+    // Startup messages show before content loads, so their German is compiled in
+    // (ENG-PLAT-053).
+    game.startup_translations = mudwright::startup_translations!("content", "de");
     game.content_kinds.register(ContentKind {
         name: "item".to_owned(),
         schema: Schema::new(vec![

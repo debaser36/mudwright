@@ -12,6 +12,7 @@ pub mod player_settings;
 pub mod renderer;
 pub mod runner;
 pub mod session;
+pub mod startup;
 pub mod states;
 pub mod timing;
 pub mod view;
@@ -37,6 +38,10 @@ pub use renderer::Renderer;
 pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, FrameSteps, Runner, TickCx};
 pub use session::{
     Focus, GATE_WARNING, LOAD_SET_TICKS, PLAY_SLICE, PLAYER_ID, ReadyGate, Session, WorldSource,
+};
+pub use startup::{
+    STARTUP_TEXTS, StartupMessages, StartupTranslation, saved_language, startup_export_texts,
+    startup_language,
 };
 pub use states::{
     Applied, FatalError, Hook, HookCx, LoadTarget, PayloadDecl, Request, RequestKind,

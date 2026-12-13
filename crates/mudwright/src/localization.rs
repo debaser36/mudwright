@@ -16,9 +16,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mudwright_content::{
-    DefaultMessages, ENGINE_ROOT, Language, LanguageRules, LanguageTable, Localizer,
-    MessageFormatter, NoValues, PoSource, SourceWatcher, Values, VoiceChoice, check_po_files,
-    first_start_language, po_path, same_tag, voice_language,
+    ContentStore, DefaultMessages, ENGINE_ROOT, GAME_ROOT, KindRegistry, Language, LanguageRules,
+    LanguageTable, Localizer, MessageFormatter, NoValues, PoSource, SourceWatcher, Values,
+    VoiceChoice, check_po_files, declared_languages, entry_texts, first_start_language, po_path,
+    same_tag, voice_language,
 };
 use mudwright_core::{JobClass, JobHandle, WorkerPool};
 use mudwright_screens::{SCREEN_TEXTS, SettingDef, SettingValue, Settings, SettingsError, Texts};
@@ -26,6 +27,7 @@ use mudwright_world::VoiceOver;
 
 use crate::content::POLL_INTERVAL;
 use crate::player_settings::SettingTargets;
+use crate::runner::DEVELOPMENT;
 use crate::startup::STARTUP_TEXTS;
 
 /// The language setting: a declared language's tag.
@@ -46,8 +48,9 @@ pub fn add_engine_messages(defaults: &mut DefaultMessages) {
     }
 }
 
-/// What screens show until the main loop holds the active content's [`Localization`]: the
-/// `engine` root's English messages, and the keys of the active content's texts.
+/// What screens show when the views bring no texts, as in tests that run frames without the
+/// main loop's [`Localization`]: the `engine` root's English messages, and the keys of the
+/// active content's texts.
 #[derive(Debug)]
 pub struct EngineTexts(RefCell<Localizer>);
 
@@ -277,6 +280,50 @@ impl Localization {
             last_poll: None,
         });
         self
+    }
+
+    /// The main loop's localization: of the data content a development build loads from
+    /// the sources at `root`, or of the engine's messages alone without content. The default
+    /// language's messages are the `engine` root's and the active entries' texts; the PO
+    /// files under the root are watched for hot reload. `voices` answers which of the
+    /// declared tags it is given have their voice package installed.
+    pub fn for_content(
+        default: &str,
+        content: Option<(&ContentStore, &KindRegistry, &Path)>,
+        globals: &[&str],
+        voices: impl FnOnce(&[&str]) -> Vec<String>,
+    ) -> Self {
+        let mut defaults = DefaultMessages::new();
+        add_engine_messages(&mut defaults);
+        let Some((store, kinds, root)) = content else {
+            let voices = voices(&[default]);
+            let files = LangFiles::none();
+            return Self::new(default, Vec::new(), defaults, files, voices, DEVELOPMENT)
+                .with_globals(globals);
+        };
+        for checked in store.entries() {
+            for t in entry_texts(&checked.entry, kinds) {
+                // Validation checked the syntax of every accepted entry's text.
+                let _ = defaults.insert(GAME_ROOT, &t.key, &t.text);
+                defaults.show_from(&t.key, vec![GAME_ROOT.to_owned()]);
+            }
+        }
+        let languages = declared_languages(store.entries().map(|c| &c.entry), &[]);
+        let tags: Vec<&str> = languages.iter().map(|l| l.tag.as_str()).collect();
+        let voices = voices(&tags);
+        let files = LangFiles::under(root, true);
+        Self::new(default, languages, defaults, files, voices, DEVELOPMENT)
+            .with_globals(globals)
+            .watching(root, true)
+    }
+
+    /// Chooses the language the language setting holds, if it holds one: see
+    /// [`Self::set_language`]. The voice language waits for a world session's voice-over
+    /// ([`Self::carry_out`]).
+    pub fn carry_out_language<C>(&mut self, targets: &SettingTargets, pool: &mut WorkerPool<C>) {
+        if let Some(tag) = &targets.language {
+            self.set_language(tag, pool);
+        }
     }
 
     /// The declared languages, the default language first, then in declaration order.

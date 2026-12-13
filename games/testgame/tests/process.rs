@@ -437,6 +437,85 @@ fn editing_the_bindings_file_while_running_reloads_the_bindings_within_2_s() {
     assert!(!log.contains("ERROR"), "{log}");
 }
 
+/// Copies a directory's files and folders to `to`.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+/// The test game's German `engine` translations with the main menu's "New game" as `shown`.
+fn german_new_game(content: &Path, shown: &str) {
+    let path = content.join("lang/de/engine.po");
+    // A checkout may have Windows line ends.
+    let text = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let start = text.find("msgctxt \"text.menu_new_game\"").unwrap();
+    // The entry ends at the blank line before the next one.
+    let end = start + text[start..].find("\n\n").unwrap() + 1;
+    let translated =
+        format!("msgctxt \"text.menu_new_game\"\nmsgid \"New game\"\nmsgstr \"{shown}\"\n");
+    let text = format!("{}{translated}{}", &text[..start], &text[end..]);
+    std::fs::write(&path, text).unwrap();
+}
+
+// req: ENG-LOC-021, ENG-LOC-001
+#[test]
+fn a_saved_german_translation_shows_on_the_main_menu_within_1_s() {
+    let dir = Dir::new("po-reload");
+    let content = dir.0.join("content");
+    copy_dir(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/content")),
+        &content,
+    );
+    german_new_game(&content, "Neues Spiel");
+    std::fs::write(
+        dir.0.join("settings.toml"),
+        "[localization]\nlanguage = \"de\"\n",
+    )
+    .unwrap();
+    let child = game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-content-root",
+            content.to_str().unwrap(),
+            "--test-log-texts",
+            "main_menu",
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    // The main menu draws its text through the active content's localizer, in German.
+    let german = wait_for_log(&dir.0, "Neues Spiel");
+    let log = log_of(&dir.0);
+    if !german {
+        kill(child);
+        panic!("{log}");
+    }
+
+    // The translator saves one changed German translation.
+    let saved = Instant::now();
+    german_new_game(&content, "Neues Abenteuer");
+    let shown = wait_for_log(&dir.0, "Neues Abenteuer");
+    let elapsed = saved.elapsed();
+    let log = log_of(&dir.0);
+    kill(child);
+    assert!(shown, "{log}");
+    assert!(elapsed <= Duration::from_secs(1), "{elapsed:?}");
+    assert!(!log.contains("ERROR"), "{log}");
+}
+
 /// The text of the one crash report in `dir`.
 fn crash_report(dir: &Path) -> String {
     let reports: Vec<PathBuf> = std::fs::read_dir(dir)

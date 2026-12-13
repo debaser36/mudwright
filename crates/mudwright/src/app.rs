@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use mudwright_assets::{ShippedPackage, open_shipped};
 use mudwright_audio::{Audio, MixConfig};
-use mudwright_content::{KindRegistry, LogicRegistry, bindings_kind, cook_content_mode};
+use mudwright_content::{
+    KindRegistry, LogicRegistry, NoValues, bindings_kind, cook_content_mode, installed_voices_in,
+};
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
@@ -17,9 +19,9 @@ use mudwright_platform::{
 };
 
 use mudwright_screens::{
-    CLOSE_CONFIRM_SCREEN, DialogueActions, InventorySetup, MAIN_MENU_SCREEN, MenuActions,
-    MenuRequest, MenuSetup, NavRepeat, Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl,
-    ScreenInput, Screens, Settings, SubtitleSetup, Views, register_dialogue_screen,
+    CLOSE_CONFIRM_SCREEN, DialogueActions, InventorySetup, LocalizerTexts, MAIN_MENU_SCREEN,
+    MenuActions, MenuRequest, MenuSetup, NavRepeat, Rebinding, SETTINGS_FILE, SaveScreenSetup,
+    ScreenDecl, ScreenInput, Screens, Settings, SubtitleSetup, Views, register_dialogue_screen,
     register_inventory_screen, register_menu_screens, register_notification_screen,
     register_rebinding_screens, register_save_screens, register_settings_screens,
     register_subtitle_screen,
@@ -31,6 +33,7 @@ use crate::audio::{AudioStateSettings, audio_mode};
 use crate::content::{DevContent, content_bindings, touches_bindings};
 use crate::events::{EventCx, EventHandler, pass_events};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
+use crate::localization::{Localization, register_language_settings};
 use crate::player_settings::{PlayerSettings, SettingTargets, register_engine_settings};
 use crate::runner::{DEVELOPMENT, FrameSteps, Runner, TickCx};
 use crate::startup::{StartupMessages, StartupTranslation, engine_export_texts};
@@ -221,6 +224,8 @@ pub struct TestHooks {
     /// Keys, by SDL's scancode name, pressed through SDL's event queue at a frame and
     /// released at the next.
     pub keys_at_frames: Vec<(u64, String)>,
+    /// Screens whose drawn texts are logged whenever they change, to see what a screen shows.
+    pub log_texts: Vec<String>,
     /// The hook options given without [`TEST_HOOKS`], ignored.
     pub ignored: Vec<String>,
 }
@@ -265,6 +270,11 @@ impl TestHooks {
                 }
                 "--test-content-root" => {
                     hooks.content_root = args.next().and_then(|v| v.into_string().ok());
+                }
+                "--test-log-texts" => {
+                    if let Some(screen) = args.next().and_then(|v| v.into_string().ok()) {
+                        hooks.log_texts.push(screen);
+                    }
                 }
                 _ => {
                     rest.push(arg);
@@ -556,20 +566,6 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
     }
 
-    // The player settings, read before the subsystems they set start (ENG-UI, Storage).
-    let mut player = PlayerSettings::new(std::mem::take(&mut game.settings), settings_path.clone());
-    player.load();
-    // Render isn't created by the main loop yet; the run's vsync is logged for it.
-    let vsync = render_options.vsync(&player.targets.graphics);
-    let cap = options
-        .frame_cap
-        .unwrap_or_else(|| player.targets.frame_cap());
-    log::info!(
-        "this run: vsync {}, frame cap {} (0 for unlimited)",
-        if vsync { "on" } else { "off" },
-        cap.value()
-    );
-
     let mut pool: WorkerPool<()> = WorkerPool::new();
     let config = WindowConfig {
         title: game.title.clone(),
@@ -608,7 +604,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             name: name.clone(),
             required: true,
         }));
-    let _packages = match open_shipped(&install, &game.packages) {
+    let packages = match open_shipped(&install, &game.packages) {
         Ok((stack, mismatches)) => {
             for m in mismatches {
                 log::error!("{m}");
@@ -649,6 +645,35 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         game.bindings = b;
     }
 
+    // The active content's languages and translations (ENG-LOC, Languages). Its language
+    // settings are registered once they are known, before the settings file is read.
+    let mut localization = Localization::for_content(
+        &game.default_language,
+        content
+            .as_ref()
+            .and_then(|c| Some((c.store()?, &*kinds, c.root()))),
+        &logic.message_globals(),
+        |declared| installed_voices_in(&packages, declared),
+    );
+    let os = mudwright_platform::preferred_languages();
+    if let Err(e) = register_language_settings(&mut game.settings, &localization, &os) {
+        log::error!("the language settings can't be registered: {e:?}");
+    }
+    // The player settings, read before the main loop carries them out (ENG-UI, Storage).
+    let mut player = PlayerSettings::new(std::mem::take(&mut game.settings), settings_path.clone());
+    player.load();
+    localization.carry_out_language(&player.targets, &mut pool);
+    // Render isn't created by the main loop yet; the run's vsync is logged for it.
+    let vsync = render_options.vsync(&player.targets.graphics);
+    let cap = options
+        .frame_cap
+        .unwrap_or_else(|| player.targets.frame_cap());
+    log::info!(
+        "this run: vsync {}, frame cap {} (0 for unlimited)",
+        if vsync { "on" } else { "off" },
+        cap.value()
+    );
+
     let states = std::mem::take(&mut game.states);
     let mut runner = Runner::new(states, game.registry.clone(), game.tick);
     // The bindings in use: the defaults with the player's overrides (ENG-UI, Rebinding).
@@ -675,6 +700,11 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     let mut baseline: Option<Instant> = None;
     let mut frame: u64 = 0;
     let mut nav = NavRepeat::default();
+    let mut logged_texts: Vec<(String, String)> = hooks
+        .log_texts
+        .iter()
+        .map(|screen| (screen.clone(), String::new()))
+        .collect();
     let code = loop {
         let start = Instant::now();
         let frame_time = baseline.map_or(Duration::ZERO, |b| start - b);
@@ -682,6 +712,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if let Some(c) = &mut content {
             c.poll(start, &mut pool);
         }
+        // A development build's changed PO files (ENG-LOC, Hot reload).
+        localization.poll(start, &mut pool);
         // The key hook's events, queued before step 1 reads the OS events.
         for (at, name) in &hooks.keys_at_frames {
             if *at == frame || *at + 1 == frame {
@@ -705,6 +737,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             dialogue: game.dialogue_actions,
             events: Vec::new(),
             pool: &mut pool,
+            localization: &mut localization,
             simulation: &mut game.simulation,
         };
         let report = runner.frame(frame_time, &mut steps);
@@ -726,9 +759,21 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
         // Step 4: the screens. Mouse capture follows the modal screens (ENG-UI-046).
         let (width, height) = platform.size_in_pixels();
-        let views = Views::new(&player.settings).with_rebinding(&rebinding);
+        // The screens show text in the current language; the process runs no world session
+        // yet, so the message globals have no values.
+        let texts = LocalizerTexts::new(localization.localizer(), &NoValues);
+        let views = Views::new(&player.settings)
+            .with_rebinding(&rebinding)
+            .with_texts(&texts);
         let viewport = Viewport::new(width, height).with_scale_setting(player.targets.ui_scale);
         runner.ui_update(viewport, views);
+        for (screen, last) in &mut logged_texts {
+            let shown = runner.ui.texts(screen).join(" | ");
+            if shown != *last {
+                log::info!("test hook: {screen} shows: {shown}");
+                *last = shown;
+            }
+        }
         // The game process runs no world session yet, so UI commands have nothing to apply
         // to; the session applies them where one runs (`Session::ui_commands`).
         drop(runner.screens.take_commands());
@@ -765,6 +810,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             }
         }
         player.update(&mut runner.screens, frame_time, !report.applied.is_empty());
+        // A changed language shows once its table arrives (ENG-LOC, Switching language and
+        // fallback).
+        localization.carry_out_language(&player.targets, &mut pool);
         if let Some(mode) = player.window_mode_change(platform.mode()) {
             platform.set_mode(mode);
             let ((w, h), (x, y)) = (platform.window_size(), platform.window_position());
@@ -964,6 +1012,7 @@ struct AppSteps<'a> {
     dialogue: DialogueActions,
     events: Vec<PlatformEvent>,
     pool: &'a mut WorkerPool<()>,
+    localization: &'a mut Localization,
     simulation: &'a mut Simulation,
 }
 
@@ -987,6 +1036,9 @@ impl FrameSteps for AppSteps<'_> {
 
     fn results(&mut self) {
         self.pool.apply_results(&mut (), || true);
+        if self.localization.apply_loaded() {
+            log::info!("language {} shown", self.localization.language());
+        }
     }
 
     fn tick(&mut self, cx: &mut TickCx<'_>) {

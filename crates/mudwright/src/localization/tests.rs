@@ -6,7 +6,7 @@ use mudwright_content::{
     KindRegistry, Layer, LogicRegistry, NoValues, declared_languages, po_path, validate_stack,
 };
 use mudwright_core::WorkerPool;
-use mudwright_screens::{SettingType, SettingsView, ShownTexts};
+use mudwright_screens::{LocalizerTexts, SettingType, SettingsView, ShownTexts};
 use mudwright_world::{VoiceOver, VoiceSettings};
 
 use super::*;
@@ -456,4 +456,49 @@ fn a_changed_po_file_applies_without_a_restart_within_a_second() {
     l.set_language("fr", &mut pool);
     settle(&mut l, &mut pool);
     assert_eq!(greeting(&mut l), "Bonjour");
+}
+
+// req: ENG-LOC-001
+#[test]
+fn the_main_loops_localization_shows_the_engines_messages_and_the_contents_texts() {
+    let dir = Dir::new();
+    let lang = dir.0.join("lang/de");
+    std::fs::create_dir_all(&lang).unwrap();
+    std::fs::write(lang.join("game.po"), po("de", "Hallo")).unwrap();
+    let engine = "msgid \"\"\nmsgstr \"\"\n\"Language: de\\n\"\n\n\
+        msgctxt \"text.menu_quit\"\nmsgid \"Quit\"\nmsgstr \"Beenden\"\n";
+    std::fs::write(lang.join("engine.po"), engine).unwrap();
+    let kinds = KindRegistry::with_engine_kinds();
+    let files = vec![("game.toml".to_owned(), GAME.to_owned())];
+    let (store, errors) = ContentStore::load(files, &kinds, &LogicRegistry::new());
+    assert!(errors.is_empty(), "{errors:?}");
+    let asked = RefCell::new(Vec::new());
+    let mut l = Localization::for_content("en", Some((&store, &kinds, &dir.0)), &[], |tags| {
+        asked
+            .borrow_mut()
+            .extend(tags.iter().map(|&t| t.to_owned()));
+        vec!["de".to_owned()]
+    });
+    assert_eq!(*asked.borrow(), ["en", "de"]);
+    assert_eq!(l.installed_voices(), ["de"]);
+    let shown = |l: &mut Localization| {
+        let texts = LocalizerTexts::new(l.localizer(), &NoValues);
+        let t = ShownTexts::new(&texts);
+        (t.engine("text.menu_quit"), t.content("text.greeting"))
+    };
+    assert_eq!(shown(&mut l), ("Quit".to_owned(), "Hello".to_owned()));
+
+    let targets = SettingTargets {
+        language: Some("de".to_owned()),
+        ..SettingTargets::default()
+    };
+    let mut pool = WorkerPool::new();
+    l.carry_out_language(&targets, &mut pool);
+    settle(&mut l, &mut pool);
+    assert_eq!(shown(&mut l), ("Beenden".to_owned(), "Hallo".to_owned()));
+
+    // Without content, the engine's messages show in the default language.
+    let mut l = Localization::for_content("en", None, &[], |_| Vec::new());
+    assert_eq!(l.languages().len(), 1);
+    assert_eq!(shown(&mut l).0, "Quit");
 }

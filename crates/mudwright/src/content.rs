@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,6 +23,7 @@ type Applied = Rc<RefCell<Option<(ContentStore, ReloadReport)>>>;
 
 /// The data content of a development build, watched for changes.
 pub struct DevContent {
+    root: PathBuf,
     store: Option<ContentStore>,
     watcher: SourceWatcher,
     window: BatchWindow,
@@ -47,6 +48,7 @@ impl DevContent {
         });
         let (store, errors) = ContentStore::load(files, &kinds, &logic);
         let content = Self {
+            root: root.to_path_buf(),
             store: Some(store),
             watcher,
             window: BatchWindow::default(),
@@ -57,6 +59,11 @@ impl DevContent {
             applied: Rc::default(),
         };
         (content, errors)
+    }
+
+    /// The content root.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The active content, absent while a batch is being parsed.

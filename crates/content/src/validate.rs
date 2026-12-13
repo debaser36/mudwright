@@ -17,6 +17,7 @@ use crate::message::parse_message;
 use crate::parse::{ContentError, Entry, is_valid_id};
 use crate::schema::{CONDITION_KIND, FieldType, KindRegistry, Schema};
 use crate::strings::decode_map;
+use crate::text_keys::TEXT_KIND;
 use crate::value::{Value, ValueKind};
 
 /// A declared variable.
@@ -347,8 +348,8 @@ fn logic_value(
             checked.effects.push((path.to_owned(), list));
         }
         // Player-visible text is a message (ENG-LOC, Message syntax).
-        (FieldType::PlayerText, ValueKind::String(text)) => {
-            if let Err(e) = parse_message(text) {
+        (FieldType::PlayerText, ValueKind::String(text)) => match parse_message(text) {
+            Err(e) => {
                 let at = located(p, value, e.at);
                 p.fail(
                     entry,
@@ -356,7 +357,26 @@ fn logic_value(
                     format!("message syntax error: {}", e.message),
                 );
             }
-        }
+            // Only `text` entries take passed values; every other text reads message
+            // globals only (ENG-LOC, Message syntax).
+            Ok(message) if entry.kind != TEXT_KIND => {
+                let globals = logic.message_globals();
+                for (name, at) in message.names() {
+                    if !globals.contains(&name) {
+                        let at = located(p, value, at);
+                        p.fail(
+                            entry,
+                            Some(at),
+                            format!(
+                                "the message reads `{name}`, which isn't a message global; \
+                                 only a `text` entry's message takes passed values"
+                            ),
+                        );
+                    }
+                }
+            }
+            Ok(_) => {}
+        },
         (FieldType::EntryRef(kind), ValueKind::String(id)) => {
             refs.fields
                 .push((kind.clone(), id.clone(), None, value.span.start));

@@ -93,7 +93,11 @@ pub struct LogicRegistry {
     queries: Vec<QuerySig>,
     effects: Vec<EffectSig>,
     arg_checks: Vec<ArgCheck>,
+    message_globals: Vec<String>,
 }
+
+/// How many message globals a game may register (ENG-LOC, Message syntax).
+pub const MESSAGE_GLOBAL_LIMIT: usize = 16;
 
 impl LogicRegistry {
     /// No functions.
@@ -124,6 +128,26 @@ impl LogicRegistry {
             name: name.to_owned(),
             params,
         });
+    }
+
+    /// Registers the name of a message global, a value every message may read without its
+    /// caller passing it; the world layer supplies its value when a message is formatted.
+    /// A duplicate name, or more than [`MESSAGE_GLOBAL_LIMIT`], is a bug and panics.
+    pub fn message_global(&mut self, name: &str) {
+        assert!(
+            !self.message_globals.iter().any(|g| g == name),
+            "message global `{name}` registered twice"
+        );
+        assert!(
+            self.message_globals.len() < MESSAGE_GLOBAL_LIMIT,
+            "more than {MESSAGE_GLOBAL_LIMIT} message globals registered"
+        );
+        self.message_globals.push(name.to_owned());
+    }
+
+    /// The names of the message globals, in registration order.
+    pub fn message_globals(&self) -> Vec<&str> {
+        self.message_globals.iter().map(String::as_str).collect()
     }
 
     fn query_index(&self, name: &str) -> Option<usize> {

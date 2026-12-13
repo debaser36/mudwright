@@ -433,9 +433,9 @@ fn a_message_outside_the_subset_fails_validation_at_its_position() {
             v.errors[0]
         );
     }
-    // The accepted forms pass.
+    // The accepted forms pass, in a `text` entry, whose message may read passed values.
     for message in ["{count, plural, =0 {none} other {#}}", "Don't", "'{'"] {
-        let text = format!("[[quest]]\nid = \"q\"\nscene = {{ title = \"{message}\" }}\n");
+        let text = format!("[[text]]\nid = \"t\"\nmessage = \"{message}\"\nvalues = [\"count\"]\n");
         let v = run(&[("q.toml", &text)]);
         assert!(v.errors.is_empty(), "{message}: {:?}", v.errors);
     }

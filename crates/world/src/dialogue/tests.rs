@@ -523,3 +523,89 @@ fn dialogue_lines_choices_and_menus_are_keyed_by_their_tags_in_their_root() {
         Some("Any work for me?")
     );
 }
+
+const GREET: &str = "dialogue greet\ntopic hello for smith\n  menu \"Hello.\" #line:ggggg1\n  \
+    speaker: {player_gender, select, feminine {Welcome, sister.} other {Welcome, brother.}} \
+    #line:ggggg2\n";
+
+fn gendered_logic() -> LogicRegistry {
+    let mut logic = LogicRegistry::new();
+    logic.message_global("player_gender");
+    logic
+}
+
+// req: ENG-LOC-007
+#[test]
+fn a_line_selecting_on_a_message_global_takes_the_form_for_its_value() {
+    use mudwright_content::{
+        Arg, DefaultMessages, GAME_ROOT, LanguageRules, Localizer, MessageFormatter, NoValues,
+        entry_texts,
+    };
+    let kinds = kinds();
+    let files = pairs(&[("chars.toml", CHARACTERS), ("greet.dlg", GREET)]);
+    let v = validate(&files, &kinds, &gendered_logic());
+    assert!(v.errors.is_empty(), "{:?}", v.errors);
+    let mut defaults = DefaultMessages::new();
+    let mut line = None;
+    for c in v.entries.values() {
+        for t in entry_texts(&c.entry, &kinds) {
+            defaults.insert(GAME_ROOT, &t.key, &t.text).unwrap();
+            defaults.show_from(&t.key, vec![GAME_ROOT.to_owned()]);
+            if t.text.contains("select") {
+                line = Some(t.key);
+            }
+        }
+    }
+    let line = line.unwrap();
+    let rules = LanguageRules::new("en");
+    let mut localizer = Localizer::new(defaults, MessageFormatter::new(rules), false);
+    for (gender, form) in [
+        ("feminine", "Welcome, sister."),
+        ("masculine", "Welcome, brother."),
+    ] {
+        let globals = [("player_gender", Arg::Text(gender))];
+        assert_eq!(localizer.format_text(&line, &NoValues, &globals), form);
+    }
+}
+
+// req: ENG-LOC-007
+#[test]
+fn a_line_or_an_item_description_naming_a_passed_value_fails_the_cook_at_its_position() {
+    let owe = "dialogue owe\ntopic debt for smith\n  menu \"Debt?\" #line:ooooo1\n  \
+        speaker: You owe me {count} coins. #line:ooooo2\n";
+    let item = "[[item]]\nid = \"coin\"\nname = \"Coin\"\nmesh = \"models/coin\"\n\
+        description = \"Worth {count} pennies.\"\n";
+    let cases = [("owe.dlg", owe, (4, 24)), ("items.toml", item, (5, 23))];
+    for (name, text, at) in cases {
+        let root = Dir::new();
+        std::fs::write(root.0.join("chars.toml"), CHARACTERS).unwrap();
+        std::fs::write(root.0.join(name), text).unwrap();
+        let package = root.0.join("out.mwpk");
+        match mudwright_content::cook_content_mode(&root.0, &kinds(), &gendered_logic(), &package) {
+            Err(mudwright_content::CookFailure::Invalid(errors)) => {
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert!(errors[0].message.contains("`count`"), "{errors:?}");
+                assert!(errors[0].to_string().contains(name), "{errors:?}");
+                assert_eq!(line_column(&errors[0]), at, "{errors:?}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert!(!package.exists());
+    }
+    // A message global is fine in both.
+    let root = Dir::new();
+    std::fs::write(root.0.join("chars.toml"), CHARACTERS).unwrap();
+    std::fs::write(root.0.join("greet.dlg"), GREET).unwrap();
+    std::fs::write(
+        root.0.join("items.toml"),
+        item.replace(
+            "Worth {count} pennies.",
+            "{player_gender, select, other {Worth a penny.}}",
+        ),
+    )
+    .unwrap();
+    let package = root.0.join("out.mwpk");
+    let cooked =
+        mudwright_content::cook_content_mode(&root.0, &kinds(), &gendered_logic(), &package);
+    assert!(cooked.is_ok(), "{cooked:?}");
+}

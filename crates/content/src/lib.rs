@@ -39,8 +39,8 @@ pub use condition::{
     parse_effect,
 };
 pub use cooked::{
-    CONTENT_PACKAGE_KIND, CookFailure, ReadError, cook_content_mode, cook_entries, decode, encode,
-    entry_key, read_all, read_entry, read_root,
+    CONTENT_PACKAGE_KIND, CookFailure, ReadError, check_translations, cook_content_mode,
+    cook_entries, decode, encode, entry_key, read_all, read_entry, read_root,
 };
 pub use export::{
     ExportText, export_root, po_date, read_lang_files, refresh_po, template, write_po,
@@ -50,8 +50,8 @@ pub use language::{LANGUAGE_KIND, LanguageRules, Number, PluralCategory, languag
 pub use lines::LineIndex;
 pub use logic::{
     ArgCheckFn, Compiled, CompiledCondition, CompiledEffect, EffectSig, EntityName, Env,
-    LogicError, LogicRegistry, Names, PLACE_ENTITY_KIND, PLAYER_ENTITY, QuerySig, RunValue, Scope,
-    Type, compile_condition, compile_effect, eval, report_non_finite,
+    LogicError, LogicRegistry, MESSAGE_GLOBAL_LIMIT, Names, PLACE_ENTITY_KIND, PLAYER_ENTITY,
+    QuerySig, RunValue, Scope, Type, compile_condition, compile_effect, eval, report_non_finite,
 };
 pub use message::{
     Arg, MAX_NESTING, Message, MessageError, MessageFormatter, NoValues, ValueProblem, Values,

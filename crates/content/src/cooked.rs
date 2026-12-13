@@ -8,9 +8,15 @@ use mudwright_assets::{AssetId, CookedAsset, KindId, Package, write_package};
 use mudwright_core::Position;
 
 use crate::condition::{CompareOp, Quantifier};
+use crate::export::read_lang_files;
+use crate::language::{LANGUAGE_KIND, LanguageRules};
 use crate::logic::{Compiled, CompiledCondition, CompiledEffect, EntityName, LogicRegistry, Type};
 use crate::parse::{ContentError, Entry, SubEntry};
 use crate::schema::KindRegistry;
+use crate::text_keys::{GAME_ROOT, entry_texts};
+use crate::translation::{
+    DefaultMessages, LanguageTable, LocProblem, PoSource, check_po_files, same_tag,
+};
 use crate::validate::{Checked, Validated, Variable, validate};
 use crate::value::{Value, ValueKind};
 
@@ -611,6 +617,9 @@ pub fn cook_entries(validated: &Validated, kinds: &KindRegistry) -> Vec<CookedAs
 pub enum CookFailure {
     /// The content is invalid; every error is listed.
     Invalid(Vec<ContentError>),
+    /// The game's own translation files hold invalid translations; every error is listed
+    /// (ENG-LOC, Failures).
+    Translations(Vec<LocProblem>),
     /// A file couldn't be read or the package written.
     Io(String),
 }
@@ -620,6 +629,17 @@ impl fmt::Display for CookFailure {
         match self {
             Self::Invalid(errors) => {
                 writeln!(f, "the cook failed with {} errors:", errors.len())?;
+                for e in errors {
+                    writeln!(f, "{e}")?;
+                }
+                Ok(())
+            }
+            Self::Translations(errors) => {
+                writeln!(
+                    f,
+                    "the cook failed with {} translation errors:",
+                    errors.len()
+                )?;
                 for e in errors {
                     writeln!(f, "{e}")?;
                 }
@@ -676,10 +696,66 @@ pub fn cook_content_mode(
         errors.extend(validated.warnings);
         return Err(CookFailure::Invalid(errors));
     }
+    let lang_files = read_lang_files(root).map_err(CookFailure::Io)?;
+    let globals = logic.message_globals();
+    let translations: Vec<LocProblem> =
+        check_translations(&validated, kinds, &lang_files, &globals)
+            .into_iter()
+            .filter(|p| p.error)
+            .collect();
+    if !translations.is_empty() {
+        return Err(CookFailure::Translations(translations));
+    }
     let assets = cook_entries(&validated, kinds);
     write_package(package, &assets)
         .map_err(|e| CookFailure::Io(format!("can't write {}: {e}", package.display())))?;
     Ok(assets.len())
+}
+
+/// Checks the game root's translation files, given as (logical path, text) pairs, against
+/// its validated content, the way a language's table is built from them: each file for
+/// each language the root declares. Every problem is returned (ENG-LOC, Failures).
+pub fn check_translations(
+    validated: &Validated,
+    kinds: &KindRegistry,
+    lang_files: &[(String, String)],
+    globals: &[&str],
+) -> Vec<LocProblem> {
+    let mut defaults = DefaultMessages::new();
+    for checked in validated.entries.values() {
+        for t in entry_texts(&checked.entry, kinds) {
+            // Validation checked the syntax of every accepted entry's text.
+            let _ = defaults.insert(GAME_ROOT, &t.key, &t.text);
+        }
+    }
+    let declared: Vec<&str> = validated
+        .entries
+        .values()
+        .filter(|c| c.entry.kind == LANGUAGE_KIND)
+        .filter_map(|c| c.entry.fields.get("tag").and_then(Value::as_str))
+        .collect();
+    // Templates, `lang/<root name>.pot`, hold no translations.
+    let sources: Vec<PoSource<'_>> = lang_files
+        .iter()
+        .filter(|(path, _)| path.ends_with(".po"))
+        .map(|(path, text)| PoSource {
+            path,
+            text,
+            own: true,
+        })
+        .collect();
+    let mut problems = check_po_files(&sources, &declared);
+    let mut done: Vec<&str> = Vec::new();
+    for tag in declared {
+        if done.iter().any(|d| same_tag(d, tag)) {
+            continue;
+        }
+        done.push(tag);
+        let (_, found) =
+            LanguageTable::build(LanguageRules::new(tag), &sources, &defaults, globals);
+        problems.extend(found);
+    }
+    problems
 }
 
 /// A failed read of a cooked entry, naming it (ENG-ASSET-047).

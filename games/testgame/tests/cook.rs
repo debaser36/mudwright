@@ -172,3 +172,57 @@ fn a_seeded_tag_source_drawing_an_existing_tag_writes_an_unused_one() {
     assert_ne!(tag, taken);
     assert_eq!(tag.len(), 6);
 }
+
+// req: ENG-LOC-017
+#[test]
+fn cook_mode_fails_on_an_icu_syntax_error_in_the_games_own_po_file() {
+    let root = Dir::new();
+    std::fs::write(
+        root.0.join("languages.toml"),
+        "[[language]]\nid = \"english\"\ntag = \"en\"\nname = \"English\"\n\n\
+         [[language]]\nid = \"german\"\ntag = \"de\"\nname = \"Deutsch\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.0.join("texts.toml"),
+        "[[text]]\nid = \"hello\"\nmessage = \"Hello\"\n\n\
+         [[text]]\nid = \"arrows\"\nmessage = \"{count, plural, one {# arrow} other {# arrows}}\"\n\
+         values = [\"count\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.0.join("lang/de")).unwrap();
+    let po = |arrows: &str| {
+        format!(
+            "msgid \"\"\nmsgstr \"\"\n\"Language: de\\n\"\n\n\
+             msgctxt \"text.hello\"\nmsgid \"Hello\"\nmsgstr \"Hallo\"\n\n\
+             msgctxt \"text.arrows\"\nmsgid \"{{count, plural, one {{# arrow}} other {{# arrows}}}}\"\n\
+             msgstr \"{arrows}\"\n"
+        )
+    };
+    // Line 11 holds the broken translation: its plural lacks a closing brace.
+    std::fs::write(
+        root.0.join("lang/de/game.po"),
+        po("{count, plural, one {# Pfeil} other {# Pfeile}"),
+    )
+    .unwrap();
+    let out = Dir::new();
+    let package = out.0.join("content.mwpk");
+    let result = cook(&root, &package);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(result.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("lang/de/game.po:11:"), "{stderr}");
+    assert!(!package.exists(), "no package is created");
+    // With the translation fixed, the cook succeeds.
+    std::fs::write(
+        root.0.join("lang/de/game.po"),
+        po("{count, plural, one {# Pfeil} other {# Pfeile}}"),
+    )
+    .unwrap();
+    let result = cook(&root, &package);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}

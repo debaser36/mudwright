@@ -5,6 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::mem::size_of;
+use std::sync::Arc;
 
 use crate::language::LanguageRules;
 use crate::message::{Message, MessageError, MessageFormatter, Values, parse_message};
@@ -179,6 +181,36 @@ impl DefaultMessages {
         self.map.is_empty()
     }
 
+    /// The memory the messages hold, in bytes, for the memory report.
+    pub fn bytes(&self) -> usize {
+        let entry = size_of::<((String, String), Source)>();
+        let map: usize = self
+            .map
+            .iter()
+            .map(|((root, key), s)| {
+                root.capacity()
+                    + key.capacity()
+                    + s.text.capacity()
+                    + s.names.capacity() * size_of::<String>()
+                    + s.names.iter().map(String::capacity).sum::<usize>()
+                    + s.message.heap_bytes()
+            })
+            .sum();
+        let shown: usize = self
+            .shown
+            .iter()
+            .map(|(key, roots)| {
+                key.capacity()
+                    + roots.capacity() * size_of::<String>()
+                    + roots.iter().map(String::capacity).sum::<usize>()
+            })
+            .sum();
+        self.map.capacity() * entry
+            + map
+            + self.shown.capacity() * size_of::<(String, Vec<String>)>()
+            + shown
+    }
+
     fn source(&self, root: &str, key: &str) -> Option<&Source> {
         // A tuple of owned strings can't be looked up by borrowed parts, so the key is built.
         self.map.get(&(root.to_owned(), key.to_owned()))
@@ -196,6 +228,14 @@ pub struct Translated {
     pub file: String,
     /// The 1-based line of its `msgstr`.
     pub line: usize,
+}
+
+/// A language's table without its rules, which can't leave the thread that loaded them: how a
+/// table built on a worker reaches the main thread.
+#[derive(Debug)]
+pub struct SendableTable {
+    tag: String,
+    map: HashMap<(String, String), Translated>,
 }
 
 /// One language's translations of every root, by root and text key.
@@ -341,6 +381,23 @@ impl LanguageTable {
         Ok(message)
     }
 
+    /// The table without its rules, to send to another thread.
+    pub fn into_sendable(self) -> SendableTable {
+        SendableTable {
+            tag: self.rules.tag().to_owned(),
+            map: self.map,
+        }
+    }
+
+    /// The table again, with its rules loaded on this thread. The rules' warnings were
+    /// logged when the table was built, so they aren't logged again.
+    pub fn from_sendable(table: SendableTable) -> Self {
+        Self {
+            rules: LanguageRules::load(&table.tag, false),
+            map: table.map,
+        }
+    }
+
     /// The language's rules.
     pub fn rules(&self) -> &LanguageRules {
         &self.rules
@@ -349,6 +406,20 @@ impl LanguageTable {
     /// The translation of a root's key.
     pub fn get(&self, root: &str, key: &str) -> Option<&Translated> {
         self.map.get(&(root.to_owned(), key.to_owned()))
+    }
+
+    /// The memory the table holds, in bytes, for the memory report.
+    pub fn bytes(&self) -> usize {
+        let entries: usize = self
+            .map
+            .iter()
+            .map(|((root, key), t)| {
+                root.capacity() + key.capacity() + t.file.capacity() + t.message.heap_bytes()
+            })
+            .sum();
+        size_of::<Self>()
+            + self.map.capacity() * size_of::<((String, String), Translated)>()
+            + entries
     }
 
     /// How many translations there are.
@@ -366,7 +437,7 @@ impl LanguageTable {
 /// the default language (ENG-LOC, Switching language and fallback).
 #[derive(Debug)]
 pub struct Localizer {
-    defaults: DefaultMessages,
+    defaults: Arc<DefaultMessages>,
     formatter: MessageFormatter,
     current: Option<LanguageTable>,
     development: bool,
@@ -378,7 +449,7 @@ impl Localizer {
     /// once about each stale translation it shows.
     pub fn new(defaults: DefaultMessages, formatter: MessageFormatter, development: bool) -> Self {
         Self {
-            defaults,
+            defaults: Arc::new(defaults),
             formatter,
             current: None,
             development,
@@ -402,6 +473,16 @@ impl Localizer {
     /// The default-language messages.
     pub fn defaults(&self) -> &DefaultMessages {
         &self.defaults
+    }
+
+    /// The default-language messages, shared, so a worker can build a language's table.
+    pub fn shared_defaults(&self) -> Arc<DefaultMessages> {
+        Arc::clone(&self.defaults)
+    }
+
+    /// The current language's table, `None` for the default language.
+    pub fn table(&self) -> Option<&LanguageTable> {
+        self.current.as_ref()
     }
 
     /// Appends a root's message, formatted in the current language, to `out`. A key missing

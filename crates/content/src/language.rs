@@ -118,8 +118,17 @@ impl LanguageRules {
     /// The rules for a BCP 47 tag. A tag CLDR has no plural rules for uses the single
     /// category `other`, with one warning (ENG-LOC, Languages).
     pub fn new(tag: &str) -> Self {
+        Self::load(tag, true)
+    }
+
+    /// The same, logging the warning only if `warn`.
+    pub(crate) fn load(tag: &str, warn: bool) -> Self {
         let Ok(locale) = tag.parse::<Locale>() else {
-            log::warn!("the language tag `{tag}` isn't valid BCP 47; its plurals use `other` only");
+            if warn {
+                log::warn!(
+                    "the language tag `{tag}` isn't valid BCP 47; its plurals use `other` only"
+                );
+            }
             return Self {
                 tag: tag.to_owned(),
                 plurals: None,
@@ -130,7 +139,7 @@ impl LanguageRules {
                 .ok(),
             };
         };
-        if !has_cldr_rules(&locale) {
+        if warn && !has_cldr_rules(&locale) {
             log::warn!(
                 "CLDR has no plural rules for the language `{tag}`; its plurals use `other` only"
             );

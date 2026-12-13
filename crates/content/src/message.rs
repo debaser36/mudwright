@@ -123,6 +123,34 @@ pub fn parse_message(text: &str) -> Result<Message, MessageError> {
 }
 
 impl Message {
+    /// The heap memory the message holds, in bytes, for the memory report.
+    pub fn heap_bytes(&self) -> usize {
+        let parts = self.parts.capacity() * std::mem::size_of::<Part>();
+        parts
+            + self
+                .parts
+                .iter()
+                .map(|part| match part {
+                    Part::Text(text) => text.capacity(),
+                    Part::Number => 0,
+                    Part::Value { name, .. } => name.capacity(),
+                    Part::Plural { name, forms, .. } => {
+                        name.capacity()
+                            + forms.capacity() * std::mem::size_of::<PluralForm>()
+                            + forms.iter().map(|f| f.message.heap_bytes()).sum::<usize>()
+                    }
+                    Part::Select { name, forms, .. } => {
+                        name.capacity()
+                            + forms.capacity() * std::mem::size_of::<SelectForm>()
+                            + forms
+                                .iter()
+                                .map(|f| f.key.capacity() + f.message.heap_bytes())
+                                .sum::<usize>()
+                    }
+                })
+                .sum::<usize>()
+    }
+
     /// The names the message reads, with the byte offset of each use.
     pub fn names(&self) -> Vec<(&str, usize)> {
         let mut out = Vec::new();

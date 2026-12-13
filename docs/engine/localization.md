@@ -169,7 +169,7 @@ A `text` entry declares the passed values its message takes, so the cooker can c
 
 ### Budget
 
-Only the current language's table and the default language's table are in memory, apart from a switch. A language's table is merged at load from the per-root tables of every active package, in load order. A language switch loads the new table on a worker (ENG-ASSET, Background loading) and applies it in step 2 of the frame after it arrives, freeing the previous one then; until then, the previous language shows.
+Only the current language's table and the default language's table are in memory, apart from a switch. A language's table is merged at load from the per-root tables of every active package, in load order. A language switch loads the new table on a worker (ENG-ASSET, Background loading) and applies it in step 2 of the frame after it arrives, freeing the previous one then; until then, the previous language shows. Building a table runs longer than ENG-ASSET's job length, so it is an exempt job under the same limit as cook jobs. A switch made before the previous one's table arrives replaces it, and that table is dropped.
 
 Formatting runs on the main thread inside the UI update's budget (ENG-UI, Budget), since screens are rebuilt every frame. A message without plurals or selects is stored pre-split into text and placeholders, so formatting it is a copy.
 

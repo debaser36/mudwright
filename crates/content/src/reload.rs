@@ -54,14 +54,16 @@ impl BatchWindow {
 
 type Stamp = (u64, Option<SystemTime>);
 
-/// Polls a content root for changed, added, and removed `.toml` files.
+/// Polls a content root for changed, added, and removed source files: `.toml` and `.dlg`
+/// files, or files with other extensions, such as `.po` files.
 #[derive(Debug)]
 pub struct SourceWatcher {
     root: PathBuf,
+    extensions: &'static [&'static str],
     stamps: BTreeMap<String, Stamp>,
 }
 
-fn scan(root: &Path) -> BTreeMap<String, Stamp> {
+fn scan(root: &Path, extensions: &[&str]) -> BTreeMap<String, Stamp> {
     let mut out = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -74,7 +76,7 @@ fn scan(root: &Path) -> BTreeMap<String, Stamp> {
                 stack.push(path);
             } else if path
                 .extension()
-                .is_some_and(|e| crate::parse::SOURCE_EXTENSIONS.iter().any(|x| e == *x))
+                .is_some_and(|e| extensions.iter().any(|x| e == *x))
             {
                 let name = path
                     .strip_prefix(root)
@@ -92,17 +94,23 @@ fn scan(root: &Path) -> BTreeMap<String, Stamp> {
 }
 
 impl SourceWatcher {
-    /// Watches the root, starting from its current files.
+    /// Watches the root's data content files, starting from their current state.
     pub fn new(root: &Path) -> Self {
+        Self::with_extensions(root, &crate::parse::SOURCE_EXTENSIONS)
+    }
+
+    /// Watches the root's files with these extensions, starting from their current state.
+    pub fn with_extensions(root: &Path, extensions: &'static [&'static str]) -> Self {
         Self {
             root: root.to_path_buf(),
-            stamps: scan(root),
+            extensions,
+            stamps: scan(root, extensions),
         }
     }
 
     /// The files changed since the last poll: each with its new text, or `None` if removed.
     pub fn poll(&mut self) -> Vec<(String, Option<String>)> {
-        let now = scan(&self.root);
+        let now = scan(&self.root, self.extensions);
         let mut changed = Vec::new();
         for (name, stamp) in &now {
             if self.stamps.get(name) != Some(stamp) {

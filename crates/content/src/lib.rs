@@ -75,8 +75,8 @@ pub use schema::{
 pub use stack::{Layer, ModStatus, StackReport, validate_mods_over, validate_stack};
 pub use text_keys::{ENGINE_ROOT, GAME_ROOT, TEXT_KIND, TextField, entry_texts, text_kind};
 pub use translation::{
-    DefaultMessages, LanguageTable, LocProblem, Localizer, PoSource, Translated, check_po_files,
-    po_path, same_tag,
+    DefaultMessages, LanguageTable, LocProblem, Localizer, PoSource, SendableTable, Translated,
+    check_po_files, po_path, same_tag,
 };
 pub use validate::{Checked, Validated, Variable, validate, validate_entries};
 pub use value::{Value, ValueKind};

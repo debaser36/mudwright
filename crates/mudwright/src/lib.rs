@@ -26,7 +26,8 @@ pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings}
 pub use events::{EventCx, EventHandler, for_game, pass_events};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 pub use localization::{
-    LANGUAGE, LangFile, Localization, SAME_AS_TEXT, VOICE_LANGUAGE, register_language_settings,
+    LANGUAGE, LangFile, LangFiles, Localization, SAME_AS_TEXT, TableMemory, VOICE_LANGUAGE,
+    register_language_settings,
 };
 pub use player_settings::{
     DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SettingTargets, UI_SCALE,

@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
 
 use mudwright_content::{
-    KindRegistry, Layer, LogicRegistry, NoValues, declared_languages, validate_stack,
+    KindRegistry, Layer, LogicRegistry, NoValues, declared_languages, po_path, validate_stack,
 };
+use mudwright_core::WorkerPool;
 use mudwright_screens::{SettingType, SettingsView};
 use mudwright_world::{VoiceOver, VoiceSettings};
 
@@ -43,12 +45,25 @@ fn po(language: &str, text: &str) -> String {
     )
 }
 
-fn file(path: &str, text: String, own: bool) -> LangFile {
-    LangFile {
-        path: path.to_owned(),
-        text,
-        own,
+fn file(path: &str, text: String, own: bool) -> (LangFile, String) {
+    let path = path.to_owned();
+    (LangFile { path, own }, text)
+}
+
+/// Waits for the chosen language's table and applies it, as step 2 does.
+fn settle(l: &mut Localization, pool: &mut WorkerPool<()>) {
+    while l.loading() {
+        pool.wait_for_results(1);
+        pool.apply_results(&mut (), || true);
+        l.apply_loaded();
     }
+}
+
+/// Carries out the settings and waits for the chosen language's table.
+fn carry_out(l: &mut Localization, targets: &SettingTargets, voice: &mut VoiceOver) {
+    let mut pool = WorkerPool::new();
+    l.carry_out(targets, voice, &mut pool);
+    settle(l, &mut pool);
 }
 
 /// The test game's localization, with the test mod that adds Polish if `with_mod`, and the
@@ -80,6 +95,7 @@ fn localization(with_mod: bool, voices: &[&str]) -> Localization {
     let entries = report.content.entries.values().map(|c| &c.entry);
     let languages = declared_languages(entries, &layers);
     let voices = voices.iter().map(|&v| v.to_owned()).collect();
+    let files = LangFiles::in_memory(files);
     Localization::new("en", languages, report.texts, files, voices, true)
 }
 
@@ -131,14 +147,14 @@ fn a_mods_language_shows_in_the_language_setting_and_choosing_it_shows_its_trans
     let mut voice = VoiceOver::new(VoiceSettings::default());
     assert_eq!(greeting(&mut l), "Hello");
     choose(&mut settings, &mut targets, LANGUAGE, "pl");
-    l.carry_out(&targets, &mut voice);
+    carry_out(&mut l, &targets, &mut voice);
     assert_eq!(l.language(), "pl");
     assert_eq!(greeting(&mut l), "Cześć");
     choose(&mut settings, &mut targets, LANGUAGE, "de");
-    l.carry_out(&targets, &mut voice);
+    carry_out(&mut l, &targets, &mut voice);
     assert_eq!(greeting(&mut l), "Hallo");
     choose(&mut settings, &mut targets, LANGUAGE, "en");
-    l.carry_out(&targets, &mut voice);
+    carry_out(&mut l, &targets, &mut voice);
     assert_eq!(greeting(&mut l), "Hello");
 }
 
@@ -149,7 +165,11 @@ fn start(dir: &Dir, os: &[&str]) -> (Localization, Settings<SettingTargets>) {
     let mut settings = settings(&l, os);
     let mut targets = SettingTargets::default();
     settings.load(&mut targets, &dir.0.join("settings.toml"));
-    l.carry_out(&targets, &mut VoiceOver::new(VoiceSettings::default()));
+    carry_out(
+        &mut l,
+        &targets,
+        &mut VoiceOver::new(VoiceSettings::default()),
+    );
     (l, settings)
 }
 
@@ -199,25 +219,25 @@ fn the_voice_language_is_a_setting_apart_from_the_language_and_sets_the_voice_ov
     let mut targets = SettingTargets::default();
     let mut voice = VoiceOver::new(VoiceSettings::default());
     settings.load(&mut targets, &Dir::new().0.join("settings.toml"));
-    l.carry_out(&targets, &mut voice);
+    carry_out(&mut l, &targets, &mut voice);
     assert_eq!(voice.language(), Some("en"));
 
     // English text with German voice.
     choose(&mut settings, &mut targets, VOICE_LANGUAGE, "de");
-    l.carry_out(&targets, &mut voice);
+    carry_out(&mut l, &targets, &mut voice);
     assert_eq!(l.language(), "en");
     assert_eq!(greeting(&mut l), "Hello");
     assert_eq!(voice.language(), Some("de"));
 
     // Setting the voice language to English plays English clips from then on.
     choose(&mut settings, &mut targets, VOICE_LANGUAGE, "en");
-    l.carry_out(&targets, &mut voice);
+    carry_out(&mut l, &targets, &mut voice);
     assert_eq!(voice.language(), Some("en"));
 
     // Same as text follows the text language.
     choose(&mut settings, &mut targets, VOICE_LANGUAGE, SAME_AS_TEXT);
     choose(&mut settings, &mut targets, LANGUAGE, "de");
-    l.carry_out(&targets, &mut voice);
+    carry_out(&mut l, &targets, &mut voice);
     assert_eq!(voice.language(), Some("de"));
 }
 
@@ -225,7 +245,7 @@ fn the_voice_language_is_a_setting_apart_from_the_language_and_sets_the_voice_ov
 fn the_default_language_comes_first_and_an_undeclared_tag_changes_nothing() {
     let mut l = localization(true, &[]);
     assert_eq!(l.default_language(), "en");
-    l.set_language("pt");
+    l.set_language("pt", &mut WorkerPool::<()>::new());
     assert_eq!(l.language(), "en");
     let declared = vec![Language {
         tag: "de".to_owned(),
@@ -235,10 +255,199 @@ fn the_default_language_comes_first_and_an_undeclared_tag_changes_nothing() {
         "en",
         declared,
         DefaultMessages::new(),
-        Vec::new(),
+        LangFiles::none(),
         Vec::new(),
         true,
     );
     let tags: Vec<&str> = l.languages().iter().map(|g| g.tag.as_str()).collect();
     assert_eq!(tags, ["en", "de"]);
+}
+
+const MIB: usize = 1 << 20;
+/// Messages in a big test table: with the texts below, about 11 MiB per language.
+const BIG: usize = 19_000;
+
+fn english(i: usize) -> String {
+    format!("Message {i} of the test game, long enough that its table weighs what a real one does")
+}
+
+/// A big PO file for `tag` with the keys of [`big_defaults`].
+fn big_po(tag: &str) -> String {
+    let mut out = format!("msgid \"\"\nmsgstr \"\"\n\"Language: {tag}\\n\"\n\n");
+    for i in 0..BIG {
+        out.push_str(&format!(
+            "msgctxt \"text.m{i}\"\nmsgid \"{}\"\nmsgstr \"[{tag}] Nachricht {i} des Testspiels, \
+             lang genug, dass ihre Tabelle so viel wiegt wie eine echte\"\n\n",
+            english(i)
+        ));
+    }
+    out
+}
+
+fn big_defaults() -> DefaultMessages {
+    let mut defaults = DefaultMessages::new();
+    for i in 0..BIG {
+        defaults
+            .insert("game", &format!("text.m{i}"), &english(i))
+            .unwrap();
+    }
+    defaults
+}
+
+fn declared(tags: &[&str]) -> Vec<Language> {
+    tags.iter()
+        .map(|&tag| Language {
+            tag: tag.to_owned(),
+            name: tag.to_owned(),
+        })
+        .collect()
+}
+
+/// The localization of a game with big tables for `tags` after English, whose files are
+/// generated when read; every read is counted in `reads`.
+fn big(tags: &[&str], reads: &Arc<std::sync::Mutex<Vec<String>>>) -> Localization {
+    let list = tags
+        .iter()
+        .map(|t| LangFile {
+            path: format!("lang/{t}/game.po"),
+            own: true,
+        })
+        .collect();
+    let reads = Arc::clone(reads);
+    let files = LangFiles::new(list, move |path| {
+        reads.lock().unwrap().push(path.to_owned());
+        let (tag, _) = po_path(path).unwrap();
+        Ok(big_po(tag))
+    });
+    let mut languages = declared(&["en"]);
+    languages.extend(declared(tags));
+    Localization::new("en", languages, big_defaults(), files, Vec::new(), false)
+}
+
+fn shown(l: &mut Localization, i: usize) -> String {
+    l.localizer()
+        .format("game", &format!("text.m{i}"), &NoValues, &NoValues)
+}
+
+// req: ENG-LOC-012
+#[test]
+fn a_switch_to_a_language_with_a_10_mib_table_changes_every_string_within_half_a_second() {
+    let reads = Arc::default();
+    let mut l = big(&["de"], &reads);
+    let mut pool = WorkerPool::<()>::new();
+    // The strings a screen shows, as many as ENG-UI's budget scene has.
+    let visible: Vec<usize> = (0..500).map(|i| i * (BIG / 500)).collect();
+    assert!(visible.iter().all(|&i| shown(&mut l, i) == english(i)));
+
+    let start = Instant::now();
+    l.set_language("de", &mut pool);
+    // Until the table arrives, the previous language shows.
+    assert_eq!(l.language(), "en");
+    // The frames that follow: step 2 applies what arrived, then the screens are drawn.
+    loop {
+        pool.wait_for_results(1);
+        pool.apply_results(&mut (), || true);
+        if l.apply_loaded() {
+            break;
+        }
+    }
+    let german = visible
+        .iter()
+        .all(|&i| shown(&mut l, i).starts_with("[de] Nachricht"));
+    let elapsed = start.elapsed();
+    assert!(german);
+    assert_eq!(l.language(), "de");
+    let bytes = l.memory()[1].bytes;
+    assert!((10 * MIB..16 * MIB).contains(&bytes), "{bytes} bytes");
+    assert!(elapsed.as_secs_f64() <= 0.5, "the switch took {elapsed:?}");
+}
+
+// req: ENG-LOC-013
+#[test]
+fn only_the_current_and_the_default_languages_tables_are_in_memory() {
+    let reads = Arc::default();
+    let mut l = big(&["de", "fr", "it", "pl"], &reads);
+    let mut pool = WorkerPool::<()>::new();
+    let tags =
+        |l: &Localization| -> Vec<String> { l.memory().into_iter().map(|m| m.tag).collect() };
+    assert_eq!(tags(&l), ["en"]);
+
+    // A switch superseded before its table arrives never shows, and its table is dropped.
+    l.set_language("fr", &mut pool);
+    l.set_language("de", &mut pool);
+    settle(&mut l, &mut pool);
+    assert_eq!(l.language(), "de");
+    let memory = l.memory();
+    let tags_now: Vec<&str> = memory.iter().map(|m| m.tag.as_str()).collect();
+    assert_eq!(tags_now, ["en", "de"]);
+    assert!(memory.iter().all(|m| m.bytes >= 10 * MIB), "{memory:?}");
+    // Only the chosen languages' files were read, never Italian or Polish.
+    let read = reads.lock().unwrap().clone();
+    assert!(
+        read.iter()
+            .all(|p| p == "lang/fr/game.po" || p == "lang/de/game.po"),
+        "{read:?}"
+    );
+
+    // A switch frees the previous table once the new one shows.
+    l.set_language("pl", &mut pool);
+    settle(&mut l, &mut pool);
+    assert_eq!(tags(&l), ["en", "pl"]);
+    // Back to the default language, only its messages stay.
+    l.set_language("en", &mut pool);
+    assert_eq!(tags(&l), ["en"]);
+}
+
+// req: ENG-LOC-021
+#[test]
+fn a_changed_po_file_applies_without_a_restart_within_a_second() {
+    let dir = Dir::new();
+    let po_file = dir.0.join("lang/de/game.po");
+    std::fs::create_dir_all(po_file.parent().unwrap()).unwrap();
+    std::fs::write(&po_file, po("de", "Hallo")).unwrap();
+    std::fs::create_dir_all(dir.0.join("lang/fr")).unwrap();
+    let mut defaults = DefaultMessages::new();
+    defaults.insert("game", "text.greeting", "Hello").unwrap();
+    let files = LangFiles::under(&dir.0, true);
+    let languages = declared(&["en", "de", "fr"]);
+    let mut l = Localization::new("en", languages, defaults, files, Vec::new(), true)
+        .watching(&dir.0, true);
+    let mut pool = WorkerPool::<()>::new();
+    let greeting = |l: &mut Localization| {
+        l.localizer()
+            .format("game", "text.greeting", &NoValues, &NoValues)
+    };
+    l.set_language("de", &mut pool);
+    settle(&mut l, &mut pool);
+    assert_eq!(greeting(&mut l), "Hallo");
+
+    // A file of a language not shown is read when that language is chosen.
+    std::fs::write(dir.0.join("lang/fr/game.po"), po("fr", "Bonjour")).unwrap();
+    assert!(!l.poll(Instant::now(), &mut pool));
+    assert!(!l.loading());
+
+    // The translator saves one changed German translation.
+    let saved = Instant::now();
+    std::fs::write(&po_file, po("de", "Servus")).unwrap();
+    let mut now = saved + POLL_INTERVAL;
+    while !l.poll(now, &mut pool) {
+        assert!(
+            saved.elapsed().as_secs_f64() < 1.0,
+            "the change wasn't seen"
+        );
+        now += POLL_INTERVAL;
+    }
+    // Until the new table arrives, the previous one shows.
+    assert_eq!(greeting(&mut l), "Hallo");
+    settle(&mut l, &mut pool);
+    assert_eq!(greeting(&mut l), "Servus");
+    assert!(
+        saved.elapsed().as_secs_f64() <= 1.0,
+        "it took {:?}",
+        saved.elapsed()
+    );
+
+    l.set_language("fr", &mut pool);
+    settle(&mut l, &mut pool);
+    assert_eq!(greeting(&mut l), "Bonjour");
 }

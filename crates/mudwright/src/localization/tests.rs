@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mudwright_content::{
     KindRegistry, Layer, LogicRegistry, NoValues, declared_languages, po_path, validate_stack,
@@ -434,6 +434,8 @@ fn a_changed_po_file_applies_without_a_restart_within_a_second() {
     assert!(!l.poll(Instant::now(), &mut pool));
     assert!(!l.loading());
 
+    // The steps below advance a synthetic clock; the watch's real interval is what bounds the 1 s.
+    assert!(POLL_INTERVAL <= Duration::from_millis(500));
     // The translator saves one changed German translation.
     let saved = Instant::now();
     std::fs::write(&po_file, po("de", "Servus")).unwrap();

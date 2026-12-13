@@ -467,9 +467,10 @@ fn german_new_game(content: &Path, shown: &str) {
     std::fs::write(&path, text).unwrap();
 }
 
-// req: ENG-LOC-021, ENG-LOC-001
+// req: ENG-LOC-021
 #[test]
 fn a_saved_german_translation_shows_on_the_main_menu_within_1_s() {
+    // The `--test-log-texts` log line stands in for the drawn text until the test hook script (M22).
     let dir = Dir::new("po-reload");
     let content = dir.0.join("content");
     copy_dir(

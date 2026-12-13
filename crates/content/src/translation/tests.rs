@@ -342,6 +342,7 @@ fn mods_translate_any_root_and_the_later_one_wins() {
     assert_eq!(show(&mut l, "third", "text.map"), "Karte");
 }
 
+// req: ENG-LOC-002
 #[test]
 fn equal_keys_of_different_roots_keep_their_own_translations() {
     let d = defaults(&[

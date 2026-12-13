@@ -173,7 +173,14 @@ fn a_second_close_request_while_the_confirmation_shows_exits_also_within_one_fra
             log.contains("close request: requesting Exit"),
             "{name}: {log}"
         );
-        assert!(!log.contains("quitting at frame 2000"), "{name}: {log}");
+        // The close request, not the quit hook, ends the main menu. With no frame cap, the hook's
+        // frame may come while Exit shuts down, which ignores it.
+        let before_exit = log.split("main_menu -> exit").next().unwrap();
+        assert!(log.contains("main_menu -> exit"), "{name}: {log}");
+        assert!(
+            !before_exit.contains("quitting at frame 2000"),
+            "{name}: {log}"
+        );
     }
 }
 

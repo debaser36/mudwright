@@ -2,9 +2,14 @@
 //! the default screens and engine settings that screens register, and the handle screens
 //! format text keys through, in the current language.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use mudwright_content::{ENGINE_ROOT, Localizer, Values};
+
+/// The capture column of the detail timer that formatting counts toward (ENG-LOC, Budget):
+/// a breakdown of the UI update's row.
+pub const TEXT_FORMAT_COLUMN: &str = "text_format";
 
 /// Formats messages by text key in the current language: the facade's localizer.
 pub trait Texts {
@@ -15,10 +20,13 @@ pub trait Texts {
     fn engine_has(&self, key: &str) -> bool;
 }
 
-/// A localizer as screens format through it, with the message globals' current values.
+/// A localizer as screens format through it, with the message globals' current values. It
+/// times its formatting, for the detail timer [`TEXT_FORMAT_COLUMN`].
 pub struct LocalizerTexts<'a> {
     localizer: RefCell<&'a mut Localizer>,
     globals: &'a dyn Values,
+    spent: Cell<Duration>,
+    formatted: Cell<u32>,
 }
 
 impl<'a> LocalizerTexts<'a> {
@@ -27,26 +35,50 @@ impl<'a> LocalizerTexts<'a> {
         Self {
             localizer: RefCell::new(localizer),
             globals,
+            spent: Cell::new(Duration::ZERO),
+            formatted: Cell::new(0),
         }
+    }
+
+    /// The time spent formatting messages and looking up keys so far.
+    pub fn spent(&self) -> Duration {
+        self.spent.get()
+    }
+
+    /// How many messages were formatted so far.
+    pub fn formatted(&self) -> u32 {
+        self.formatted.get()
+    }
+
+    fn timed<R>(&self, f: impl FnOnce() -> R) -> R {
+        let start = Instant::now();
+        let r = f();
+        self.spent.set(self.spent.get() + start.elapsed());
+        r
     }
 }
 
 impl Texts for LocalizerTexts<'_> {
     fn format(&self, engine: bool, key: &str, passed: &dyn Values, out: &mut String) {
-        let mut localizer = self.localizer.borrow_mut();
-        if engine {
-            localizer.format_into(ENGINE_ROOT, key, passed, self.globals, out);
-        } else {
-            localizer.format_text_into(key, passed, self.globals, out);
-        }
+        self.formatted.set(self.formatted.get() + 1);
+        self.timed(|| {
+            let mut localizer = self.localizer.borrow_mut();
+            if engine {
+                localizer.format_into(ENGINE_ROOT, key, passed, self.globals, out);
+            } else {
+                localizer.format_text_into(key, passed, self.globals, out);
+            }
+        });
     }
 
     fn engine_has(&self, key: &str) -> bool {
-        self.localizer
-            .borrow()
-            .defaults()
-            .get(ENGINE_ROOT, key)
-            .is_some()
+        self.timed(|| {
+            self.localizer
+                .borrow()
+                .defaults()
+                .get(ENGINE_ROOT, key)
+                .is_some()
+        })
     }
 }
 

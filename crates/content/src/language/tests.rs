@@ -41,3 +41,21 @@ fn numbers_round_trip_and_reject_non_finite() {
     // A float with no fraction shows, and selects, as an integer.
     assert_eq!(en.category(Number::Float(1.0)), PluralCategory::One);
 }
+
+#[test]
+fn small_integers_write_as_the_decimal_formatter_writes_them() {
+    // Formatting skips the decimal formatter for the integers 0 to 999 where it writes them
+    // in ASCII digits; elsewhere, and in languages with other digits, it doesn't.
+    for tag in [
+        "en", "de", "fr", "ar", "ar-EG", "fa", "hi", "bn", "mr", "th", "tlh",
+    ] {
+        let rules = LanguageRules::new(tag);
+        for i in (0..1_100).chain([-1, -999, 12_345]) {
+            let (mut fast, mut slow) = (String::new(), String::new());
+            assert!(rules.write_number(Number::Int(i), &mut fast));
+            assert!(rules.write_number_slow(Number::Int(i), &mut slow));
+            assert_eq!(fast, slow, "{tag}: {i}");
+        }
+    }
+    assert!(LanguageRules::new("en").ascii_small);
+}

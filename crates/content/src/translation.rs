@@ -3,14 +3,61 @@
 //! table built from the PO files of every active package in load order, and the lookup by
 //! root and text key that falls back to the default language.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Borrow;
+use std::collections::HashSet;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::sync::Arc;
 
 use crate::language::LanguageRules;
 use crate::message::{Message, MessageError, MessageFormatter, Values, parse_message};
 use crate::po::{PoEntry, parse_po};
+
+/// The maps that formatting looks messages up in every frame (ENG-LOC, Budget): keyed by
+/// short strings from content, which a fast hasher suits, with no untrusted input to guard.
+type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::FixedState>;
+
+/// A root and a text key, owned or borrowed, so a map keyed by owned pairs is looked up
+/// without building one: formatting runs every frame (ENG-LOC, Budget).
+trait RootKey {
+    fn pair(&self) -> (&str, &str);
+}
+
+impl RootKey for (String, String) {
+    fn pair(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl RootKey for (&str, &str) {
+    fn pair(&self) -> (&str, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl<'a> Borrow<dyn RootKey + 'a> for (String, String) {
+    fn borrow(&self) -> &(dyn RootKey + 'a) {
+        self
+    }
+}
+
+impl Hash for dyn RootKey + '_ {
+    // Hashes as a `(String, String)` does: each part as its `str`.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (root, key) = self.pair();
+        root.hash(state);
+        key.hash(state);
+    }
+}
+
+impl PartialEq for dyn RootKey + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.pair() == other.pair()
+    }
+}
+
+impl Eq for dyn RootKey + '_ {}
 
 /// Whether two BCP 47 tags name the same language: compared without regard to case, with
 /// `_` read as `-`.
@@ -212,8 +259,7 @@ impl DefaultMessages {
     }
 
     fn source(&self, root: &str, key: &str) -> Option<&Source> {
-        // A tuple of owned strings can't be looked up by borrowed parts, so the key is built.
-        self.map.get(&(root.to_owned(), key.to_owned()))
+        self.map.get(&(root, key) as &dyn RootKey)
     }
 }
 
@@ -257,7 +303,7 @@ impl LanguageTable {
     ) -> (Self, Vec<LocProblem>) {
         let mut table = Self {
             rules,
-            map: HashMap::new(),
+            map: HashMap::default(),
         };
         let mut problems = Vec::new();
         for source in files {
@@ -405,7 +451,7 @@ impl LanguageTable {
 
     /// The translation of a root's key.
     pub fn get(&self, root: &str, key: &str) -> Option<&Translated> {
-        self.map.get(&(root.to_owned(), key.to_owned()))
+        self.map.get(&(root, key) as &dyn RootKey)
     }
 
     /// The memory the table holds, in bytes, for the memory report.
@@ -596,7 +642,7 @@ fn show<R: AsRef<str>>(
             .iter()
             .find_map(|r| table.get(r.as_ref(), key).map(|t| (r.as_ref(), t)))
     {
-        if t.stale && development && warned.insert((root.to_owned(), key.to_owned())) {
+        if t.stale && development && first_time(warned, root, key) {
             log::warn!(
                 "{}:{}: the `{}` translation of `{key}` is stale; it shows until a \
                  translator reviews it",
@@ -615,6 +661,13 @@ fn show<R: AsRef<str>>(
     }
 }
 
+/// Whether a root's key is new to `warned`, which it then holds; one already there costs no
+/// allocation, since a missing or stale message shows every frame.
+fn first_time(warned: &mut HashSet<(String, String)>, root: &str, key: &str) -> bool {
+    !warned.contains(&(root, key) as &dyn RootKey)
+        && warned.insert((root.to_owned(), key.to_owned()))
+}
+
 /// Shows a key that has no message, with one error per root and key.
 fn missing(
     warned: &mut HashSet<(String, String)>,
@@ -623,7 +676,7 @@ fn missing(
     out: &mut String,
 ) {
     let root = root.unwrap_or_default();
-    if warned.insert((root.to_owned(), key.to_owned())) {
+    if first_time(warned, root, key) {
         if root.is_empty() {
             log::error!("the content has no message `{key}`, so the key shows");
         } else {

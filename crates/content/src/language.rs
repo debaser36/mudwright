@@ -104,6 +104,9 @@ pub struct LanguageRules {
     tag: String,
     plurals: Option<PluralRules>,
     decimal: Option<DecimalFormatter>,
+    /// Whether the language writes the integers 0 to 999 in ASCII digits as Rust does, so
+    /// formatting them skips the decimal formatter (ENG-LOC, Budget).
+    ascii_small: bool,
 }
 
 impl std::fmt::Debug for LanguageRules {
@@ -137,7 +140,9 @@ impl LanguageRules {
                     DecimalFormatterOptions::default(),
                 )
                 .ok(),
-            };
+                ascii_small: false,
+            }
+            .with_small_check();
         };
         if warn && !has_cldr_rules(&locale) {
             log::warn!(
@@ -151,7 +156,20 @@ impl LanguageRules {
             tag: tag.to_owned(),
             plurals,
             decimal,
+            ascii_small: false,
         }
+        .with_small_check()
+    }
+
+    /// Checks whether the decimal formatter writes small integers as Rust does: each digit,
+    /// and 999, the largest, as no language groups digits below 1,000.
+    fn with_small_check(mut self) -> Self {
+        let mut out = String::new();
+        self.ascii_small = (0..10).chain([999]).all(|i| {
+            out.clear();
+            self.write_number_slow(Number::Int(i), &mut out) && out == i.to_string()
+        });
+        self
     }
 
     /// The language's BCP 47 tag.
@@ -180,6 +198,25 @@ impl LanguageRules {
     /// Writes a number with the language's decimal and grouping separators. Returns false,
     /// writing nothing, for a float that isn't finite.
     pub fn write_number(&self, n: Number, out: &mut String) -> bool {
+        match n {
+            Number::Int(i) if self.ascii_small && (0..1000).contains(&i) => {
+                // Up to 3 digits, without the formatting machinery.
+                let digits = [i / 100, i / 10 % 10, i % 10].map(|d| char::from(b'0' + d as u8));
+                let skip = if i >= 100 {
+                    0
+                } else if i >= 10 {
+                    1
+                } else {
+                    2
+                };
+                out.extend(&digits[skip..]);
+                true
+            }
+            _ => self.write_number_slow(n, out),
+        }
+    }
+
+    fn write_number_slow(&self, n: Number, out: &mut String) -> bool {
         let Some(d) = n.decimal() else {
             return false;
         };

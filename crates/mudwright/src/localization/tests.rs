@@ -502,3 +502,78 @@ fn the_main_loops_localization_shows_the_engines_messages_and_the_contents_texts
     assert_eq!(l.languages().len(), 1);
     assert_eq!(shown(&mut l).0, "Quit");
 }
+
+/// A PO file of `language` that translates every message of the `engine` root to itself
+/// with `@` before it (ENG-LOC-001's test language).
+fn prefixed_engine_po(language: &str) -> String {
+    let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut po = format!("msgid \"\"\nmsgstr \"\"\n\"Language: {language}\\n\"\n");
+    let all = STARTUP_TEXTS
+        .iter()
+        .chain(SCREEN_TEXTS)
+        .chain(crate::SETTINGS_TEXTS);
+    for &(key, text) in all {
+        let (k, t) = (quote(key), quote(text));
+        po.push_str(&format!(
+            "\nmsgctxt \"{k}\"\nmsgid \"{t}\"\nmsgstr \"@{t}\"\n"
+        ));
+    }
+    po
+}
+
+// req: ENG-LOC-001
+#[test]
+fn every_engine_setting_shows_its_page_label_and_choices_as_engine_messages() {
+    let dir = Dir::new();
+    let lang = dir.0.join("lang/de");
+    std::fs::create_dir_all(&lang).unwrap();
+    std::fs::write(lang.join("engine.po"), prefixed_engine_po("de")).unwrap();
+    let kinds = KindRegistry::with_engine_kinds();
+    let files = vec![("game.toml".to_owned(), GAME.to_owned())];
+    let (store, errors) = ContentStore::load(files, &kinds, &LogicRegistry::new());
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut l = Localization::for_content("en", Some((&store, &kinds, &dir.0)), &[], |_| {
+        vec!["de".to_owned()]
+    });
+    let mut settings = Settings::new();
+    crate::register_engine_settings(&mut settings).unwrap();
+    register_language_settings(&mut settings, &l, &[]).unwrap();
+    let targets = SettingTargets {
+        language: Some("de".to_owned()),
+        ..SettingTargets::default()
+    };
+    let mut pool = WorkerPool::new();
+    l.carry_out_language(&targets, &mut pool);
+    settle(&mut l, &mut pool);
+
+    // What the settings screen shows of each page and setting: the page's title, the
+    // setting's label, and each choice of a cycle (ENG-UI, Settings mechanism).
+    let texts = LocalizerTexts::new(l.localizer(), &NoValues);
+    let t = ShownTexts::new(&texts);
+    let mut shown = Vec::new();
+    for category in settings.categories() {
+        shown.push(t.either(&mudwright_screens::category_key(category)));
+    }
+    let mut names = Vec::new();
+    for def in settings.defs() {
+        names.extend(def.shown.iter().map(|(_, name)| name.clone()));
+        shown.push(t.either(&def.label));
+        if let SettingType::Choice(choices) = &def.ty {
+            for c in choices {
+                shown.push(mudwright_screens::choice_text(t, def, c));
+            }
+        }
+    }
+    // Every page of the engine's settings is there, the language page among them.
+    for page in ["@Audio", "@Display", "@Graphics", "@Language", "@Subtitles"] {
+        assert!(shown.iter().any(|s| s == page), "{page} in {shown:?}");
+    }
+    assert!(shown.iter().any(|s| s == "@Same as text"), "{shown:?}");
+    // The only texts without the prefix are the languages' names in themselves.
+    assert_eq!(names, ["English", "Deutsch", "Deutsch"]);
+    let unprefixed: Vec<&String> = shown
+        .iter()
+        .filter(|s| !s.starts_with('@') && !names.contains(s))
+        .collect();
+    assert_eq!(unprefixed, Vec::<&String>::new());
+}

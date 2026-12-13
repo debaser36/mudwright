@@ -148,9 +148,13 @@ fn messages_show_the_translation_else_the_default_languages_else_english() {
 #[test]
 fn the_export_writes_every_startup_message_with_its_values() {
     let texts = engine_export_texts();
-    // The startup messages come first, then the screens' (ENG-LOC-001).
+    // The startup messages come first, then the screens' and the settings' (ENG-LOC-001).
     let screens = mudwright_screens::SCREEN_TEXTS;
-    assert_eq!(texts.len(), STARTUP_TEXTS.len() + screens.len());
+    let settings = crate::SETTINGS_TEXTS;
+    assert_eq!(
+        texts.len(),
+        STARTUP_TEXTS.len() + screens.len() + settings.len()
+    );
     assert!(
         texts[..STARTUP_TEXTS.len()]
             .iter()

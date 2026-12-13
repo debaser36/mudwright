@@ -92,6 +92,67 @@ const WINDOW_MODES: [(&str, WindowMode); 2] = [
     ("borderless_fullscreen", WindowMode::BorderlessFullscreen),
 ];
 
+/// The `engine` root's messages of the settings the facade registers (ENG-LOC-001), in
+/// English: each page's title, each setting's label, and each choice a cycle shows, whose key
+/// is the label's and the choice's ([`mudwright_screens::choice_key`]). The language settings'
+/// choices show each language's name in itself, which is no message.
+pub const SETTINGS_TEXTS: &[(&str, &str)] = &[
+    // Pages.
+    ("text.settings_audio", "Audio"),
+    ("text.settings_display", "Display"),
+    ("text.settings_graphics", "Graphics"),
+    ("text.settings_localization", "Language"),
+    // Audio.
+    ("audio.volume.master", "Master volume"),
+    ("audio.volume.music", "Music volume"),
+    ("audio.volume.ambience", "Ambience volume"),
+    ("audio.volume.effects", "Effects volume"),
+    ("audio.volume.voice", "Voice volume"),
+    ("audio.volume.ui", "Interface volume"),
+    ("audio.play_unfocused", "Play audio in the background"),
+    // Display.
+    ("platform.window.mode", "Window mode"),
+    ("platform.window.mode.windowed", "Windowed"),
+    (
+        "platform.window.mode.borderless_fullscreen",
+        "Borderless fullscreen",
+    ),
+    ("ui.scale", "Interface scale"),
+    // Graphics.
+    ("render.preset", "Graphics preset"),
+    ("render.preset.low", "Low"),
+    ("render.preset.medium", "Medium"),
+    ("render.preset.high", "High"),
+    ("render.preset.custom", "Custom"),
+    ("render.render_scale", "Render scale"),
+    ("render.anti_aliasing", "Anti-aliasing"),
+    ("render.anti_aliasing.off", "Off"),
+    ("render.anti_aliasing.smaa", "SMAA"),
+    ("render.anti_aliasing.taa", "TAA"),
+    ("render.shadow_cascades", "Shadow cascades"),
+    ("render.shadowed_local_lights", "Shadowed lights"),
+    ("render.ssao", "Ambient occlusion"),
+    ("render.bloom", "Bloom"),
+    ("render.texture_quality", "Texture quality"),
+    ("render.texture_quality.1_5_gb", "1.5 GB"),
+    ("render.texture_quality.2_5_gb", "2.5 GB"),
+    ("render.texture_quality.full", "Full"),
+    ("render.draw_distance", "Draw distance"),
+    ("render.vsync", "Vsync"),
+    ("platform.frame_cap", "Frame cap"),
+    ("platform.frame_cap.unlimited", "Unlimited"),
+    ("platform.frame_cap.30", "30 FPS"),
+    ("platform.frame_cap.60", "60 FPS"),
+    ("platform.frame_cap.120", "120 FPS"),
+    ("platform.frame_cap.144", "144 FPS"),
+    ("platform.frame_cap.custom", "Custom"),
+    ("platform.frame_cap_custom", "Custom frame cap"),
+    // Language.
+    ("localization.language", "Language"),
+    ("localization.voice_language", "Voice language"),
+    ("localization.voice_language.same_as_text", "Same as text"),
+];
+
 /// The volume setting of a bus, such as `audio.volume.music`.
 pub fn volume_setting(bus: Bus) -> String {
     let name = match bus {

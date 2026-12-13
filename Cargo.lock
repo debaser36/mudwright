@@ -913,6 +913,7 @@ name = "mudwright-content"
 version = "0.1.0"
 dependencies = [
  "fixed_decimal",
+ "foldhash",
  "icu_decimal",
  "icu_locale_core",
  "icu_plurals",

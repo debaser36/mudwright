@@ -14,6 +14,7 @@ use mudwright_platform::PlatformError;
 use mudwright_screens::SCREEN_TEXTS;
 
 use crate::localization::LANGUAGE;
+use crate::player_settings::SETTINGS_TEXTS;
 
 /// The engine's startup messages, in the `engine` root: text key and English message.
 pub const STARTUP_TEXTS: &[(&str, &str)] = &[
@@ -248,13 +249,16 @@ fn overlay(
 }
 
 /// The `engine` root's messages as the export writes them to its files: the startup
-/// messages, then the messages of the engine's screens (ENG-LOC-001).
+/// messages, then the messages of the engine's screens, then those of the settings the
+/// facade registers (ENG-LOC-001).
 pub fn engine_export_texts() -> Vec<ExportText> {
     let startup = "a startup message, shown before the game's content loads";
     let screens = "shown on the engine's screens";
+    let settings = "an engine setting's page, label, or choice on the settings screen";
     let texts = STARTUP_TEXTS.iter().map(|t| (t, startup));
     texts
         .chain(SCREEN_TEXTS.iter().map(|t| (t, screens)))
+        .chain(SETTINGS_TEXTS.iter().map(|t| (t, settings)))
         .map(|(&(key, text), note)| {
             let mut notes = vec![note.to_owned()];
             if let Ok(message) = parse_message(text) {

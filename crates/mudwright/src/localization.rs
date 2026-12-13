@@ -26,7 +26,7 @@ use mudwright_screens::{SCREEN_TEXTS, SettingDef, SettingValue, Settings, Settin
 use mudwright_world::VoiceOver;
 
 use crate::content::POLL_INTERVAL;
-use crate::player_settings::SettingTargets;
+use crate::player_settings::{SETTINGS_TEXTS, SettingTargets};
 use crate::runner::DEVELOPMENT;
 use crate::startup::STARTUP_TEXTS;
 
@@ -37,10 +37,14 @@ pub const VOICE_LANGUAGE: &str = "localization.voice_language";
 /// The voice language setting's choice "same as text".
 pub const SAME_AS_TEXT: &str = "same_as_text";
 
-/// Adds the `engine` root's English messages, the startup messages and those of the
-/// engine's screens, to `defaults` (ENG-LOC, Text keys).
+/// Adds the `engine` root's English messages, the startup messages, those of the engine's
+/// screens, and those of the settings the facade registers, to `defaults` (ENG-LOC, Text keys).
 pub fn add_engine_messages(defaults: &mut DefaultMessages) {
-    for &(key, text) in STARTUP_TEXTS.iter().chain(SCREEN_TEXTS) {
+    for &(key, text) in STARTUP_TEXTS
+        .iter()
+        .chain(SCREEN_TEXTS)
+        .chain(SETTINGS_TEXTS)
+    {
         // The engine's own messages parse; its tests check each.
         if let Err(e) = defaults.insert(ENGINE_ROOT, key, text) {
             log::error!("the engine message `{key}` is invalid: {e:?}");

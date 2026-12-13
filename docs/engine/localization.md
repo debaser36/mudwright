@@ -171,9 +171,9 @@ A `text` entry declares the passed values its message takes, so the cooker can c
 
 Only the current language's table and the default language's table are in memory, apart from a switch. A language's table is merged at load from the per-root tables of every active package, in load order. A language switch loads the new table on a worker (ENG-ASSET, Background loading) and applies it in step 2 of the frame after it arrives, freeing the previous one then; until then, the previous language shows. Building a table runs longer than ENG-ASSET's job length, so it is an exempt job under the same limit as cook jobs. A switch made before the previous one's table arrives replaces it, and that table is dropped.
 
-Formatting runs on the main thread inside the UI update's budget (ENG-UI, Budget), since screens are rebuilt every frame. A message without plurals or selects is stored pre-split into text and placeholders, so formatting it is a copy.
+Formatting runs on the main thread inside the UI update's budget (ENG-UI, Budget), since screens are rebuilt every frame, and the detail timer `text_format` (ENG-CORE, Per-phase timers) times it. A message without plurals or selects is stored pre-split into text and placeholders, so formatting it is a copy.
 
-A language's table takes at most 16 MiB, which fits about a million words of Cyrillic text. A switch applies within 0.5 s. Formatting every message of ENG-UI's budget scene, about 500, takes at most 0.1 ms on the reference machine.
+A language's table takes at most 16 MiB, which fits about a million words of Cyrillic text. A switch applies within 0.5 s. Formatting every message of ENG-UI's budget scene, about 90 a frame since its lists declare only the rows in view, takes at most 0.1 ms on the reference machine.
 
 ## Requirements
 
@@ -226,7 +226,7 @@ A language's table takes at most 16 MiB, which fits about a million words of Cyr
 - **ENG-LOC-022** (SHOULD): On first start, the language setting takes the OS's preferred language if a declared language matches it.
   - Accept: With the OS set to German (`de-DE`) and `de` declared, a first start shows German; with the OS set to French, it shows the default language.
 - **ENG-LOC-023** (MUST): Formatting the messages of ENG-UI's budget scene stays within 0.1 ms of main-thread time per frame.
-  - Accept: On the reference machine, the per-phase timer for formatting shows at most 0.1 ms in the 99th percentile frame over 60 s of the budget scene.
+  - Accept: On the reference machine, the per-phase timers' `text_format` detail timer shows at most 0.1 ms in the 99th percentile frame over 60 s of the budget scene.
 - **ENG-LOC-024** (MUST): Dialogue lines play the clips of the voice language, which a player can set apart from the text language.
   - Accept: With English text and German voice set, and both voice packages installed, a test line shows its English subtitle and plays `voice/de/game/<tag>`. Setting the voice language to English plays the English clip from the next line on.
 - **ENG-LOC-025** (MUST): "Same as text" uses the text language's voice package when installed, and otherwise the first declared language whose voice package is installed.

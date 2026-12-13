@@ -31,8 +31,8 @@ pub use localization::{
     VOICE_LANGUAGE, add_engine_messages, register_language_settings,
 };
 pub use player_settings::{
-    DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SettingTargets, UI_SCALE,
-    WINDOW_MODE, register_engine_settings, volume_setting,
+    DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SETTINGS_TEXTS,
+    SettingTargets, UI_SCALE, WINDOW_MODE, register_engine_settings, volume_setting,
 };
 pub use renderer::Renderer;
 pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, FrameSteps, Runner, TickCx};

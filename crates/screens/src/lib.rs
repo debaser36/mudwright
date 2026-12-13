@@ -86,5 +86,5 @@ pub use subtitle_screen::{
     register_subtitle_screen, register_subtitle_settings, subtitle_backing, subtitle_line,
     subtitle_name, subtitle_size, subtitle_widget,
 };
-pub use texts::{LocalizerTexts, SCREEN_TEXTS, ShownTexts, Texts};
+pub use texts::{LocalizerTexts, SCREEN_TEXTS, ShownTexts, TEXT_FORMAT_COLUMN, Texts};
 pub use theme::{THEME_KIND, ThemeAssets, ThemeSource, Themes, resolve_theme, theme_kind};

@@ -182,3 +182,15 @@ pub(crate) fn en(key: &str) -> &'static str {
         .map(|(_, t)| *t)
         .unwrap_or_else(|| panic!("no screen text {key}"))
 }
+
+#[test]
+fn the_localizers_texts_count_and_time_what_they_format() {
+    let mut localizer = english(&[("text.greeting", "Hello")]);
+    let texts = LocalizerTexts::new(&mut localizer, &NoValues);
+    assert_eq!((texts.spent(), texts.formatted()), (Duration::ZERO, 0));
+    let t = ShownTexts::new(&texts);
+    assert_eq!(t.engine("text.menu_yes"), "Yes");
+    assert_eq!(t.either("text.greeting"), "Hello");
+    assert_eq!(texts.formatted(), 2);
+    assert!(texts.spent() > Duration::ZERO);
+}

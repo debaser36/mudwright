@@ -1,16 +1,20 @@
 //! ENG-UI's budget scene (ENG-UI, Budget): the inventory's transfer view with 200 stacks on
 //! each side, over a game HUD of 50 widgets, with 3 bark subtitles and 4 notifications
-//! showing, navigated with a gamepad while the per-phase timers time the UI update.
+//! showing, navigated with a gamepad while the per-phase timers time the UI update and,
+//! with a detail timer, the formatting of its messages through a localizer (ENG-LOC, Budget).
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mudwright_content::{KindRegistry, LogicRegistry, validate};
+use mudwright_content::{
+    Arg, DefaultMessages, ENGINE_ROOT, GAME_ROOT, KindRegistry, LanguageRules, Localizer,
+    LogicRegistry, MessageFormatter, NoValues, Number, validate,
+};
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_core::serial::EntryRef;
-use mudwright_core::{BudgetRow, Timers};
+use mudwright_core::{BudgetRow, DetailTimer, Timers};
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, World};
 use mudwright_platform::{
     ActionRegistry, Binding, Bindings, DeviceEvent, DeviceId, EnabledSets, GamepadAxis,
@@ -32,6 +36,7 @@ use mudwright_world::{
 use crate::menu::{MenuActions, NavRepeat};
 use crate::settings::Settings;
 use crate::stack::{ScreenDecl, Screens, StateClass, ViewCamera, Views};
+use crate::texts::{LocalizerTexts, SCREEN_TEXTS, TEXT_FORMAT_COLUMN};
 use crate::{
     INVENTORY_SCREEN, InventorySetup, NOTIFICATION_SCREEN, SUBTITLE_SCREEN, SubtitleSetup,
     follow_transfer, notification_widget, open_transfer, register_inventory_screen,
@@ -64,6 +69,44 @@ fn content() -> String {
 
 const BARKS: &str = "dialogue bk\nnode call\n  speaker: Halt there, who goes along the road?\n";
 
+/// The HUD's clock and stat lines.
+const HUD_CLOCK: &str = "text.hud_clock";
+const HUD_STAT: &str = "text.hud_stat";
+
+/// The notification messages the scene posts, more than 60 s of it shows.
+const QUEST_UPDATES: usize = 64;
+
+/// The scene's messages in English: the screens' and the content's texts.
+fn localizer() -> Localizer {
+    let mut defaults = DefaultMessages::new();
+    for &(key, text) in SCREEN_TEXTS {
+        defaults.insert(ENGINE_ROOT, key, text).unwrap();
+    }
+    let mut game = vec![
+        ("character.guard.name".to_owned(), "Guard".to_owned()),
+        (HUD_CLOCK.to_owned(), "Time {minutes}:{seconds}".to_owned()),
+        (
+            HUD_STAT.to_owned(),
+            "Stat {panel}.{line}: {value}".to_owned(),
+        ),
+    ];
+    for i in 0..ITEMS {
+        game.push((format!("item.item_{i}.name"), format!("Item number {i}")));
+    }
+    for i in 0..QUEST_UPDATES {
+        game.push((
+            format!("text.quest_update_{i}"),
+            format!("The journal has a new entry, number {i}"),
+        ));
+    }
+    for (key, text) in &game {
+        defaults.insert(GAME_ROOT, key, text).unwrap();
+        defaults.show_from(key, vec![GAME_ROOT.to_owned()]);
+    }
+    let formatter = MessageFormatter::new(LanguageRules::new("en"));
+    Localizer::new(defaults, formatter, false)
+}
+
 /// The scene's world, screens, and input, each frame run as the facade's steps 1 and 4 are.
 struct Scene {
     screens: Screens,
@@ -75,6 +118,11 @@ struct Scene {
     menu: MenuActions,
     nav: NavRepeat,
     timers: Timers,
+    localizer: Localizer,
+    /// The detail timer of formatting (ENG-LOC, Budget).
+    format_timer: DetailTimer,
+    /// The messages formatted in the last frame.
+    formatted: u32,
     guards: Vec<u64>,
     frames: u32,
 }
@@ -146,7 +194,8 @@ impl Scene {
         register_notification_screen(&mut screens);
         screens.register(HUD, ScreenDecl::overlay(), hud());
         screens.set_state(&[HUD.to_owned()], false, false);
-        let timers = Timers::new(std::env::temp_dir().join("mudwright-ui-budget"));
+        let mut timers = Timers::new(std::env::temp_dir().join("mudwright-ui-budget"));
+        let format_timer = timers.register_detail(TEXT_FORMAT_COLUMN).unwrap();
         let mut scene = Self {
             screens,
             ui: Ui::new(),
@@ -157,6 +206,9 @@ impl Scene {
             menu,
             nav: NavRepeat::default(),
             timers,
+            localizer: localizer(),
+            format_timer,
+            formatted: 0,
             guards: Vec::new(),
             frames: 0,
         };
@@ -227,10 +279,14 @@ impl Scene {
             position: Vec3::ZERO,
             rotation: Quat::IDENTITY,
         };
+        let texts = LocalizerTexts::new(&mut self.localizer, &NoValues);
         let views = Views::new(&self.settings)
             .with_world(&self.world)
-            .with_camera(camera);
+            .with_camera(camera)
+            .with_texts(&texts);
         self.screens.declare(&mut self.ui, views);
+        self.timers.add_detail(self.format_timer, texts.spent());
+        self.formatted = texts.formatted();
         self.ui.end_frame();
         follow_transfer(&mut self.screens, Some(&self.world));
         self.screens.end_update(StateClass::Paused, false);
@@ -288,23 +344,32 @@ impl Scene {
 }
 
 /// A game HUD of 50 widgets: 5 panels of 9 labels each, whose first label changes every
-/// frame, as a clock or a compass does.
+/// frame, as a clock or a compass does. Each label is a message of the game's.
 fn hud() -> impl FnMut(&mut crate::stack::ScreenCx<'_>, &mut mudwright_ui::Screen<'_>) {
     let mut frame = 0u64;
-    move |_cx, screen| {
+    move |cx, screen| {
         frame += 1;
+        let t = cx.texts();
+        let minutes = Number::Int(i64::try_from(frame / 3600).unwrap_or_default());
+        let seconds = format!("{:02}", frame / 60 % 60);
+        let clock = [
+            ("minutes", Arg::Number(minutes)),
+            ("seconds", Arg::Text(&seconds)),
+        ];
         for p in 0..5u32 {
             let decl = Decl::new()
                 .key(Key::Index(p))
                 .column()
                 .at(20.0 + 300.0 * p as f32, 20.0);
             screen.panel(decl, |screen| {
-                screen.label(
-                    Decl::new(),
-                    &format!("Time {}:{:02}", frame / 3600, frame / 60 % 60),
-                );
+                screen.label(Decl::new(), &t.content_with(HUD_CLOCK, &clock));
                 for l in 1..9 {
-                    screen.label(Decl::new(), &format!("Stat {p}.{l}: {}", 10 * l + p));
+                    let stat = [
+                        ("panel", Arg::Number(Number::Int(p.into()))),
+                        ("line", Arg::Number(Number::Int(l.into()))),
+                        ("value", Arg::Number(Number::Int((10 * l + p).into()))),
+                    ];
+                    screen.label(Decl::new(), &t.content_with(HUD_STAT, &stat));
                 }
             });
         }
@@ -318,9 +383,10 @@ fn p99(mut times: Vec<Duration>) -> Duration {
     times.get(at).copied().unwrap_or_default()
 }
 
-// req: ENG-UI-043
+// req: ENG-UI-043, ENG-LOC-023
 #[test]
-fn navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms() {
+fn navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms_and_formatting_within_0_1_ms()
+ {
     let mut s = Scene::new();
     let mut player = Vec::new();
     for i in 0..STACKS {
@@ -350,6 +416,16 @@ fn navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms() 
     };
     assert_eq!(declared(&s, &player, crate::inventory_row), 13);
     assert_eq!(declared(&s, &theirs, transfer_row), 13);
+    // Every text shows its message: none shows a key, as a message missing would.
+    for screen in [INVENTORY_SCREEN, SUBTITLE_SCREEN, NOTIFICATION_SCREEN, HUD] {
+        let texts = s.ui.texts(screen);
+        assert!(!texts.is_empty(), "{screen}");
+        let keys: Vec<&str> = texts
+            .into_iter()
+            .filter(|t| t.starts_with("text.") || t.starts_with("item."))
+            .collect();
+        assert_eq!(keys, [""; 0], "{screen}");
+    }
 
     // 60 s of navigating: in each 10 s, the stick taps sideways to the other list, then
     // holds down or up, the toolkit repeating its steps through the rows.
@@ -359,6 +435,8 @@ fn navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms() 
         value,
     };
     let mut times = Vec::new();
+    let mut formatting = Vec::new();
+    let mut formatted = 0u32;
     let mut moved = BTreeSet::new();
     for f in 0..3_600u32 {
         let phase = f / 600;
@@ -375,6 +453,8 @@ fn navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms() 
         s.keep_overlays();
         s.frame(&events);
         times.push(s.timers.last().row(BudgetRow::UiUpdate));
+        formatting.push(s.timers.last().detail(s.format_timer));
+        formatted = formatted.max(s.formatted);
         moved.insert(s.ui.focused(INVENTORY_SCREEN));
         if f % 600 == 300 {
             assert_eq!(s.subtitles(), 3, "frame {f}");
@@ -393,10 +473,20 @@ fn navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms() 
     );
     assert!(ours >= 90 && other >= 90, "{ours} and {other} rows focused");
 
+    // CI runners and parallel slots share their CPU, so they allow 3 times the bounds.
+    let shared = std::env::var_os("CI").is_some() || std::env::var_os("MUDWRIGHT_SLOT").is_some();
+    let factor = if shared { 3 } else { 1 };
     let measured = p99(times);
     let bound = Duration::from_millis(1);
-    let shared = std::env::var_os("CI").is_some() || std::env::var_os("MUDWRIGHT_SLOT").is_some();
-    let allowed = if shared { bound * 3 } else { bound };
     eprintln!("the budget scene's UI update: 99th percentile {measured:?} (bound {bound:?})");
-    assert!(measured <= allowed, "{measured:?} over {allowed:?}");
+    assert!(measured <= bound * factor, "{measured:?} over {bound:?}");
+    // ENG-LOC-023: the formatting detail timer, a part of the UI update.
+    let measured = p99(formatting);
+    let bound = Duration::from_micros(100);
+    eprintln!(
+        "the budget scene's formatting of up to {formatted} messages a frame: 99th percentile \
+         {measured:?} (bound {bound:?})"
+    );
+    assert!(formatted >= 80, "{formatted} messages formatted");
+    assert!(measured <= bound * factor, "{measured:?} over {bound:?}");
 }

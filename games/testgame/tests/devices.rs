@@ -370,9 +370,9 @@ fn the_hud_prompt_follows_the_device_last_used_and_a_stick_in_its_dead_zone_keep
     assert_eq!(g.prompt(), "E");
     let pad = DeviceId(7);
     g.frame(&[connected(pad), button(pad, GamepadButton::South, true)]);
-    assert_eq!(g.prompt(), "West");
+    assert_eq!(g.prompt(), "West button");
     g.frame(&[button(pad, GamepadButton::South, false)]);
-    assert_eq!(g.prompt(), "West");
+    assert_eq!(g.prompt(), "West button");
     // A key pressed after the pad's button switches to key glyphs in the same frame.
     g.frame(&device(&[key(Scancode::C, 'c', true)]));
     assert_eq!(g.prompt(), "E");

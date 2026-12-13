@@ -9,6 +9,7 @@ use mudwright_ui::{Ui, Viewport};
 use super::*;
 use crate::settings::Settings;
 use crate::stack::StateClass;
+use crate::texts::tests::in_english;
 
 const LEFT: Vec2 = Vec2::NEG_X;
 const RIGHT: Vec2 = Vec2::X;
@@ -251,7 +252,10 @@ fn a_risky_change_opens_its_confirmation_which_reverts_after_15_s_or_keeps_it() 
     h.frame();
     assert_eq!(h.ui.focused(CONFIRM_SCREEN), Some(confirm_button(REVERT)));
     let left = h.settings.confirmation().unwrap().left;
-    assert_eq!(countdown_text(left), "15");
+    assert_eq!(
+        in_english(|t| countdown_text(t, left)),
+        "Reverting in 15 seconds"
+    );
 
     // The countdown runs on frame time, which the facade passes in each frame.
     h.settings
@@ -322,24 +326,28 @@ fn texts_are_keys_and_numbers_show_the_steps_digits() {
     assert_eq!(category_key("audio"), "text.settings_audio");
     let def = SettingDef::choice(MODE, &["windowed"], "windowed").label("text.window_mode");
     assert_eq!(choice_key(&def, "windowed"), "text.window_mode.windowed");
-    assert_eq!(countdown_text(Duration::from_millis(14_100)), "15");
-    assert_eq!(countdown_text(Duration::from_millis(200)), "1");
-    assert_eq!(countdown_text(Duration::ZERO), "0");
-    let decimal = |step| SettingType::Decimal {
-        min: 0.0,
-        max: 1.0,
-        step,
-    };
-    let text = |step, v| number_text(&decimal(step), &SettingValue::Decimal(v));
-    assert_eq!(text(0.05, 0.5), "0.50");
-    assert_eq!(text(0.1, 0.1 + 0.2), "0.3");
-    assert_eq!(text(1.0, 1.0), "1");
-    let whole = SettingType::Whole {
-        min: 0,
-        max: 500,
-        step: 1,
-    };
-    assert_eq!(number_text(&whole, &SettingValue::Whole(144)), "144");
+    in_english(|t| {
+        let countdown = |ms| countdown_text(t, Duration::from_millis(ms));
+        assert_eq!(countdown(14_100), "Reverting in 15 seconds");
+        assert_eq!(countdown(200), "Reverting in 1 second");
+        assert_eq!(countdown(0), "Reverting in 0 seconds");
+        let decimal = |step| SettingType::Decimal {
+            min: 0.0,
+            max: 1.0,
+            step,
+        };
+        let text = |step, v| number_text(t, &decimal(step), &SettingValue::Decimal(v));
+        assert_eq!(text(0.05, 0.55), "0.55");
+        assert_eq!(text(0.05, 0.5), "0.5");
+        assert_eq!(text(0.1, 0.1 + 0.2), "0.3");
+        assert_eq!(text(1.0, 1.0), "1");
+        let whole = SettingType::Whole {
+            min: 0,
+            max: 5000,
+            step: 1,
+        };
+        assert_eq!(number_text(t, &whole, &SettingValue::Whole(1440)), "1,440");
+    });
 }
 
 #[test]
@@ -378,8 +386,9 @@ fn a_choice_shown_as_a_name_shows_that_name_and_other_choices_their_keys() {
         ("de".to_owned(), "Deutsch".to_owned()),
     ];
     let def = SettingDef::choice(LANGUAGE, &["en", "de", "xx"], "de").shown_as(shown);
-    assert_eq!(choice_text(&def, "de"), "Deutsch");
-    assert_eq!(choice_text(&def, "xx"), "localization.language.xx");
+    let t = ShownTexts::keys();
+    assert_eq!(choice_text(t, &def, "de"), "Deutsch");
+    assert_eq!(choice_text(t, &def, "xx"), "localization.language.xx");
     let mut h = Harness::new(vec![def]);
     h.open();
     let control = settings_control(LANGUAGE);

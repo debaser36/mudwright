@@ -4,8 +4,8 @@
 //! and quit the game, which ask for confirmation while progress is unsaved. The menus open
 //! the other default screens themselves and leave the state changes to the facade, which
 //! carries out their [`MenuRequest`]s. The close confirmation is the screen a game's close
-//! handler may open (ENG-PLAT, OS events). Text is shown by its text key until localization
-//! looks keys up.
+//! handler may open (ENG-PLAT, OS events). Text is shown by its text key in the
+//! current language (ENG-LOC-001).
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -18,6 +18,7 @@ use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
 use crate::save_screen::{LOAD_SCREEN, SAVE_SCREEN, SaveRequest, SaveView};
 use crate::settings_screen::SETTINGS_SCREEN;
 use crate::stack::{ScreenCx, ScreenDecl, Screens};
+use crate::texts::ShownTexts;
 
 /// The main menu's name: the Main menu state's screen.
 pub const MAIN_MENU_SCREEN: &str = "main_menu";
@@ -170,7 +171,7 @@ fn newest(view: &SaveView) -> Option<&Path> {
         .map(|(_, path)| path)
 }
 
-fn button(s: &mut Screen<'_>, widget: MenuWidget, disabled: bool) -> bool {
+fn button(s: &mut Screen<'_>, t: ShownTexts<'_>, widget: MenuWidget, disabled: bool) -> bool {
     let decl = Decl::new()
         .key(Key::Name(widget.name()))
         .width(Length::Units(480.0))
@@ -180,7 +181,7 @@ fn button(s: &mut Screen<'_>, widget: MenuWidget, disabled: bool) -> bool {
     } else {
         decl
     };
-    s.text_button(decl, widget.text()).activated
+    s.text_button(decl, &t.engine(widget.text())).activated
 }
 
 fn body(s: &mut Screen<'_>, f: impl FnOnce(&mut Screen<'_>)) {
@@ -198,6 +199,7 @@ impl crate::stack::ScreenCode for MainMenu {
         }
         let newest = cx.saves().and_then(newest).map(Path::to_owned);
         let mut chosen = None;
+        let t = cx.texts();
         body(s, |s| {
             let buttons = [
                 (MenuWidget::Continue, newest.is_none()),
@@ -208,7 +210,7 @@ impl crate::stack::ScreenCode for MainMenu {
                 (MenuWidget::Quit, false),
             ];
             for (widget, disabled) in buttons {
-                if button(s, widget, disabled) {
+                if button(s, t, widget, disabled) {
                     chosen = Some(widget);
                 }
             }
@@ -247,14 +249,18 @@ impl crate::stack::ScreenCode for PauseMenu {
             (Some(world), Some(f)) => f(world).map_err(Some),
         };
         let mut chosen = None;
+        let t = cx.texts();
         body(s, |s| {
             for widget in [MenuWidget::Resume, MenuWidget::Save] {
-                if button(s, widget, widget == MenuWidget::Save && allowed.is_err()) {
+                if button(s, t, widget, widget == MenuWidget::Save && allowed.is_err()) {
                     chosen = Some(widget);
                 }
             }
             if let Err(Some(reason)) = &allowed {
-                s.label(Decl::new().key(Key::Name("save_reason")), reason);
+                s.label(
+                    Decl::new().key(Key::Name("save_reason")),
+                    &t.content(reason),
+                );
             }
             for widget in [
                 MenuWidget::Load,
@@ -262,7 +268,7 @@ impl crate::stack::ScreenCode for PauseMenu {
                 MenuWidget::MainMenu,
                 MenuWidget::QuitGame,
             ] {
-                if button(s, widget, false) {
+                if button(s, t, widget, false) {
                     chosen = Some(widget);
                 }
             }
@@ -344,17 +350,17 @@ fn yes_no(cx: &mut ScreenCx<'_>, s: &mut Screen<'_>, question: &str) -> Option<b
         return Some(false);
     }
     let mut answer = None;
+    let t = cx.texts();
     body(s, |s| {
-        s.label(Decl::new().style("heading"), question);
+        s.label(Decl::new().style("heading"), &t.engine(question));
         s.panel(Decl::new().key(BUTTONS).row().gap(16.0), |s| {
-            if s.text_button(Decl::new().key(Key::Name("yes")), "text.menu_yes")
-                .activated
-            {
+            let yes = Decl::new().key(Key::Name("yes"));
+            if s.text_button(yes, &t.engine("text.menu_yes")).activated {
                 answer = Some(true);
             }
             // No is the default, so confirming blindly loses no progress.
             let no = Decl::new().key(Key::Name("no")).default_focus();
-            if s.text_button(no, "text.menu_no").activated {
+            if s.text_button(no, &t.engine("text.menu_no")).activated {
                 answer = Some(false);
             }
         });

@@ -16,7 +16,7 @@ pub fn prompt_glyph(cx: &ScreenCx<'_>, action: ActionId) -> Option<String> {
     [Slot::Primary, Slot::Secondary]
         .into_iter()
         .find_map(|slot| bindings.get(device, slot))
-        .map(binding_text)
+        .map(|b| binding_text(cx.texts(), b))
 }
 
 /// Declares the input prompt of `action` for the device type the player last used; an
@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(frame(DeviceType::KeyboardMouse), (e.clone(), space));
         // The secondary binding stands in for a missing primary; no binding shows nothing.
         let empty = Some(String::new());
-        let pad = (Some("West".to_owned()), empty.clone());
+        let pad = (Some("text.input_button_west".to_owned()), empty.clone());
         assert_eq!(frame(DeviceType::Gamepad), pad);
         assert_eq!(frame(DeviceType::Joystick), (empty.clone(), empty));
         assert_eq!(frame(DeviceType::KeyboardMouse).0, e);

@@ -16,16 +16,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mudwright_content::{
-    DefaultMessages, Language, LanguageRules, LanguageTable, Localizer, MessageFormatter, PoSource,
-    SourceWatcher, VoiceChoice, check_po_files, first_start_language, po_path, same_tag,
-    voice_language,
+    DefaultMessages, ENGINE_ROOT, Language, LanguageRules, LanguageTable, Localizer,
+    MessageFormatter, NoValues, PoSource, SourceWatcher, Values, VoiceChoice, check_po_files,
+    first_start_language, po_path, same_tag, voice_language,
 };
 use mudwright_core::{JobClass, JobHandle, WorkerPool};
-use mudwright_screens::{SettingDef, SettingValue, Settings, SettingsError};
+use mudwright_screens::{SCREEN_TEXTS, SettingDef, SettingValue, Settings, SettingsError, Texts};
 use mudwright_world::VoiceOver;
 
 use crate::content::POLL_INTERVAL;
 use crate::player_settings::SettingTargets;
+use crate::startup::STARTUP_TEXTS;
 
 /// The language setting: a declared language's tag.
 pub const LANGUAGE: &str = "localization.language";
@@ -33,6 +34,53 @@ pub const LANGUAGE: &str = "localization.language";
 pub const VOICE_LANGUAGE: &str = "localization.voice_language";
 /// The voice language setting's choice "same as text".
 pub const SAME_AS_TEXT: &str = "same_as_text";
+
+/// Adds the `engine` root's English messages, the startup messages and those of the
+/// engine's screens, to `defaults` (ENG-LOC, Text keys).
+pub fn add_engine_messages(defaults: &mut DefaultMessages) {
+    for &(key, text) in STARTUP_TEXTS.iter().chain(SCREEN_TEXTS) {
+        // The engine's own messages parse; its tests check each.
+        if let Err(e) = defaults.insert(ENGINE_ROOT, key, text) {
+            log::error!("the engine message `{key}` is invalid: {e:?}");
+        }
+    }
+}
+
+/// What screens show until the main loop holds the active content's [`Localization`]: the
+/// `engine` root's English messages, and the keys of the active content's texts.
+#[derive(Debug)]
+pub struct EngineTexts(RefCell<Localizer>);
+
+impl EngineTexts {
+    /// The `engine` root's English messages.
+    pub fn new() -> Self {
+        let mut defaults = DefaultMessages::new();
+        add_engine_messages(&mut defaults);
+        let formatter = MessageFormatter::new(LanguageRules::new("en"));
+        Self(RefCell::new(Localizer::new(defaults, formatter, false)))
+    }
+}
+
+impl Default for EngineTexts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Texts for EngineTexts {
+    fn format(&self, engine: bool, key: &str, passed: &dyn Values, out: &mut String) {
+        if engine {
+            let mut localizer = self.0.borrow_mut();
+            localizer.format_into(ENGINE_ROOT, key, passed, &NoValues, out);
+        } else {
+            out.push_str(key);
+        }
+    }
+
+    fn engine_has(&self, key: &str) -> bool {
+        self.0.borrow().defaults().get(ENGINE_ROOT, key).is_some()
+    }
+}
 
 /// A PO file of an active package, in load order.
 #[derive(Debug, Clone, PartialEq, Eq)]

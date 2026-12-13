@@ -33,7 +33,7 @@ use crate::events::{EventCx, EventHandler, pass_events};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 use crate::player_settings::{PlayerSettings, SettingTargets, register_engine_settings};
 use crate::runner::{DEVELOPMENT, FrameSteps, Runner, TickCx};
-use crate::startup::{StartupMessages, StartupTranslation, startup_export_texts};
+use crate::startup::{StartupMessages, StartupTranslation, engine_export_texts};
 use crate::states::{FatalError, Request, StateId, States};
 use crate::timing::TickSettings;
 
@@ -424,8 +424,7 @@ fn export_mode(game: &Game, args: &[OsString]) -> i32 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    // The engine's own strings that are messages so far: the startup messages.
-    let engine = startup_export_texts();
+    let engine = engine_export_texts();
     let exported = mudwright_content::export_root(
         &sources,
         &lang_files,

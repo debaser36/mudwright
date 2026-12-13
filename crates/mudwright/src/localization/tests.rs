@@ -6,7 +6,7 @@ use mudwright_content::{
     KindRegistry, Layer, LogicRegistry, NoValues, declared_languages, po_path, validate_stack,
 };
 use mudwright_core::WorkerPool;
-use mudwright_screens::{SettingType, SettingsView};
+use mudwright_screens::{SettingType, SettingsView, ShownTexts};
 use mudwright_world::{VoiceOver, VoiceSettings};
 
 use super::*;
@@ -141,7 +141,10 @@ fn a_mods_language_shows_in_the_language_setting_and_choosing_it_shows_its_trans
     // The list shows each language by its name in itself.
     let def = settings.def(LANGUAGE).unwrap();
     assert!(def.shown.contains(&("pl".to_owned(), "Polski".to_owned())));
-    assert_eq!(mudwright_screens::choice_text(def, "pl"), "Polski");
+    assert_eq!(
+        mudwright_screens::choice_text(ShownTexts::keys(), def, "pl"),
+        "Polski"
+    );
 
     let mut targets = SettingTargets::default();
     let mut voice = VoiceOver::new(VoiceSettings::default());
@@ -206,9 +209,12 @@ fn the_voice_language_is_a_setting_apart_from_the_language_and_sets_the_voice_ov
         [SAME_AS_TEXT, "en", "de"]
     );
     let def = settings.def(VOICE_LANGUAGE).unwrap();
-    assert_eq!(mudwright_screens::choice_text(def, "de"), "Deutsch");
     assert_eq!(
-        mudwright_screens::choice_text(def, SAME_AS_TEXT),
+        mudwright_screens::choice_text(ShownTexts::keys(), def, "de"),
+        "Deutsch"
+    );
+    assert_eq!(
+        mudwright_screens::choice_text(ShownTexts::keys(), def, SAME_AS_TEXT),
         "localization.voice_language.same_as_text"
     );
     assert_eq!(

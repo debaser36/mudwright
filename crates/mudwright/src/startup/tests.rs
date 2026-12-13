@@ -147,8 +147,20 @@ fn messages_show_the_translation_else_the_default_languages_else_english() {
 // req: ENG-PLAT-053
 #[test]
 fn the_export_writes_every_startup_message_with_its_values() {
-    let texts = startup_export_texts();
-    assert_eq!(texts.len(), STARTUP_TEXTS.len());
+    let texts = engine_export_texts();
+    // The startup messages come first, then the screens' (ENG-LOC-001).
+    let screens = mudwright_screens::SCREEN_TEXTS;
+    assert_eq!(texts.len(), STARTUP_TEXTS.len() + screens.len());
+    assert!(
+        texts[..STARTUP_TEXTS.len()]
+            .iter()
+            .all(|t| t.key.starts_with("text.startup_"))
+    );
+    let count = texts
+        .iter()
+        .find(|t| t.key == "text.inventory_count")
+        .unwrap();
+    assert!(count.notes.iter().any(|n| n == "values: count"));
     let running = texts
         .iter()
         .find(|t| t.key == "text.startup_already_running")

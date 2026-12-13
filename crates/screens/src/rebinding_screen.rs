@@ -1,17 +1,19 @@
 //! The engine's rebinding screen (ENG-UI, Default screens, Rebinding): the actions of each
 //! rebindable set with a primary and a secondary binding per device type, listening for the
 //! next pressed input, the conflict screen that swaps or cancels, and resetting. Text is
-//! shown by its text key until localization looks keys up, and a binding by its input's
-//! name until input prompts show glyphs.
+//! shown by its text key in the current language (ENG-LOC-001), and a binding by its
+//! input's name until input prompts show glyphs.
 
+use mudwright_content::{Arg, Number};
 use mudwright_platform::{
-    ActionId, ActionSetId, AxisRange, Binding, DeviceType, Input, KeyMatch, Slot, Source,
+    ActionId, ActionSetId, AxisRange, Binding, DeviceType, Input, KeyMatch, Scancode, Slot, Source,
     ValueType, scancode_name,
 };
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
 
 use crate::rebinding::{BindingRequest, Pressed, Rebinding};
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
+use crate::texts::ShownTexts;
 
 /// The rebinding screen's name.
 pub const REBINDING_SCREEN: &str = "rebinding";
@@ -78,56 +80,94 @@ fn slot_key(device: DeviceType, slot: Slot) -> Key {
     })
 }
 
-/// The text a binding shows: SDL's names of its keys, and the names of other inputs.
-pub fn binding_text(binding: &Binding) -> String {
-    let key = |m: KeyMatch| match m {
-        KeyMatch::Position(s) => scancode_name(s).unwrap_or_else(|| format!("Key {}", s.0)),
-        KeyMatch::Label { keycode, fallback } => char::from_u32(keycode.0)
-            .filter(|c| !c.is_control())
-            .map(|c| c.to_uppercase().to_string())
-            .or_else(|| scancode_name(fallback))
-            .unwrap_or_else(|| format!("Key {}", fallback.0)),
+/// The text a binding shows: SDL's names of its keys, which aren't messages (ENG-LOC-001),
+/// and the messages that name other inputs and join several keys.
+pub fn binding_text(t: ShownTexts<'_>, binding: &Binding) -> String {
+    let key = |m: KeyMatch| {
+        let code = |s: Scancode| Arg::Number(Number::Int(s.0.into()));
+        match m {
+            KeyMatch::Position(s) => scancode_name(s)
+                .unwrap_or_else(|| t.engine_with("text.input_key", &[("code", code(s))])),
+            KeyMatch::Label { keycode, fallback } => char::from_u32(keycode.0)
+                .filter(|c| !c.is_control())
+                .map(|c| c.to_uppercase().to_string())
+                .or_else(|| scancode_name(fallback))
+                .unwrap_or_else(|| t.engine_with("text.input_key", &[("code", code(fallback))])),
+        }
     };
     match binding.source {
         Source::Input(Input::Key(m)) => key(m),
-        Source::Input(input) => input_text(input),
-        Source::KeyAxis { negative, positive } => negative
-            .into_iter()
-            .chain([positive])
-            .map(key)
-            .collect::<Vec<_>>()
-            .join(" / "),
+        Source::Input(input) => input_text(t, input),
+        Source::KeyAxis {
+            negative: Some(negative),
+            positive,
+        } => {
+            let (n, p) = (key(negative), key(positive));
+            let passed = [("negative", Arg::Text(&n)), ("positive", Arg::Text(&p))];
+            t.engine_with("text.input_key_pair", &passed)
+        }
+        Source::KeyAxis {
+            negative: None,
+            positive,
+        } => key(positive),
         Source::KeyVector {
             up,
             down,
             left,
             right,
-        } => [up, left, down, right]
-            .into_iter()
-            .map(key)
-            .collect::<Vec<_>>()
-            .join(" "),
+        } => {
+            let [u, l, d, r] = [up, left, down, right].map(key);
+            let passed = [
+                ("up", Arg::Text(&u)),
+                ("left", Arg::Text(&l)),
+                ("down", Arg::Text(&d)),
+                ("right", Arg::Text(&r)),
+            ];
+            t.engine_with("text.input_keys", &passed)
+        }
     }
 }
 
-fn input_text(input: Input) -> String {
+/// The lowercase name of a variant, as the input names' text keys end in it.
+fn variant(value: impl std::fmt::Debug) -> String {
+    format!("{value:?}").to_lowercase()
+}
+
+fn input_text(t: ShownTexts<'_>, input: Input) -> String {
+    let index = |i: u8| Arg::Number(Number::Int(i.into()));
+    let direction = |d| t.engine(&format!("text.input_direction_{}", variant(d)));
     match input {
         Input::Key(_) => String::new(),
-        Input::MouseButton(b) => format!("Mouse {b:?}"),
-        Input::WheelUp => "Wheel Up".to_owned(),
-        Input::WheelDown => "Wheel Down".to_owned(),
-        Input::MouseMotion => "Mouse".to_owned(),
-        Input::Wheel => "Wheel".to_owned(),
-        Input::GamepadButton(b) => format!("{b:?}"),
-        Input::GamepadAxis(a) => format!("{a:?}"),
-        Input::GamepadStick(s) => format!("{s:?} Stick"),
-        Input::GamepadStickDirection(s, d) => format!("{s:?} Stick {d:?}"),
-        Input::GamepadDpad => "D-pad".to_owned(),
-        Input::JoystickButton { index, .. } => format!("Joystick Button {index}"),
-        Input::JoystickAxis { index, .. } => format!("Joystick Axis {index}"),
+        Input::MouseButton(b) => t.engine(&format!("text.input_mouse_{}", variant(b))),
+        Input::WheelUp => t.engine("text.input_wheel_up"),
+        Input::WheelDown => t.engine("text.input_wheel_down"),
+        Input::MouseMotion => t.engine("text.input_mouse_motion"),
+        Input::Wheel => t.engine("text.input_wheel"),
+        Input::GamepadButton(b) => t.engine(&format!("text.input_button_{}", variant(b))),
+        Input::GamepadAxis(a) => t.engine(&format!("text.input_axis_{}", variant(a))),
+        Input::GamepadStick(s) => t.engine(&format!("text.input_stick_{}", variant(s))),
+        Input::GamepadStickDirection(s, d) => {
+            let stick = t.engine(&format!("text.input_stick_{}", variant(s)));
+            let d = direction(d);
+            let passed = [("stick", Arg::Text(&stick)), ("direction", Arg::Text(&d))];
+            t.engine_with("text.input_stick_direction", &passed)
+        }
+        Input::GamepadDpad => t.engine("text.input_dpad"),
+        Input::JoystickButton { index: i, .. } => {
+            t.engine_with("text.input_joystick_button", &[("index", index(i))])
+        }
+        Input::JoystickAxis { index: i, .. } => {
+            t.engine_with("text.input_joystick_axis", &[("index", index(i))])
+        }
         Input::JoystickHat {
-            index, direction, ..
-        } => format!("Joystick Hat {index} {direction:?}"),
+            index: i,
+            direction: d,
+            ..
+        } => {
+            let d = direction(d);
+            let passed = [("index", index(i)), ("direction", Arg::Text(&d))];
+            t.engine_with("text.input_joystick_hat", &passed)
+        }
     }
 }
 
@@ -249,20 +289,24 @@ impl ScreenCode for RebindingScreen {
             .style("box")
             .gap(12.0)
             .width(Length::Units(1600.0));
+        let t = cx.texts();
         s.panel(body, |s| {
-            s.label(Decl::new().style("heading"), TITLE);
+            s.label(Decl::new().style("heading"), &t.engine(TITLE));
             if let Some(r) = rebinding {
                 for &set in r.rebindable() {
                     self.declare_set(cx, s, r, set);
                 }
             }
             s.panel(Decl::new().key(FOOTER).row().gap(16.0), |s| {
-                let reset_all = s.text_button(Decl::new().key(RESET_ALL), RESET_ALL_TEXT);
+                let reset_all =
+                    s.text_button(Decl::new().key(RESET_ALL), &t.engine(RESET_ALL_TEXT));
                 if reset_all.activated && rebinding.is_some() {
                     self.listening = None;
                     cx.change_binding(BindingRequest::ResetAll);
                 }
-                if s.text_button(Decl::new().key(BACK), BACK_TEXT).activated {
+                if s.text_button(Decl::new().key(BACK), &t.engine(BACK_TEXT))
+                    .activated
+                {
                     cx.close(REBINDING_SCREEN);
                 }
             });
@@ -283,23 +327,27 @@ impl RebindingScreen {
     ) {
         let registry = rebinding.registry();
         let set_name = registry.set_name(set);
+        let t = cx.texts();
         s.panel(Decl::new().key(Key::text(set_name)).gap(8.0), |s| {
-            s.label(Decl::new().style("heading"), &set_key(set_name));
+            s.label(Decl::new().style("heading"), &t.either(&set_key(set_name)));
             for &action in registry.actions_of(set) {
                 let name = registry.action_name(action);
                 let row = Decl::new().key(Key::text(name)).row().gap(12.0);
                 s.panel(row, |s| {
-                    s.label(Decl::new().grow(1.0), &action_key(set_name, name));
+                    s.label(
+                        Decl::new().grow(1.0),
+                        &t.either(&action_key(set_name, name)),
+                    );
                     for device in DeviceType::ALL {
                         for slot in SLOTS {
                             let target = (action, device, slot);
                             let listens =
                                 self.listening.as_ref().is_some_and(|l| l.target == target);
                             let text = if listens {
-                                LISTENING.to_owned()
+                                t.engine(LISTENING)
                             } else {
                                 let b = rebinding.bindings().of(action).get(device, slot);
-                                b.map_or(UNBOUND.to_owned(), binding_text)
+                                b.map_or_else(|| t.engine(UNBOUND), |b| binding_text(t, b))
                             };
                             // A reserved slot can be focused but never chosen (ENG-UI-033).
                             let decl = Decl::new()
@@ -314,7 +362,9 @@ impl RebindingScreen {
                             }
                         }
                     }
-                    if s.text_button(Decl::new().key(RESET), RESET_TEXT).activated {
+                    if s.text_button(Decl::new().key(RESET), &t.engine(RESET_TEXT))
+                        .activated
+                    {
                         self.listening = None;
                         cx.change_binding(BindingRequest::Reset(action));
                     }
@@ -350,22 +400,24 @@ impl ScreenCode for ConflictScreen {
         let rebound = action_key(set, registry.action_name(conflict.action));
         let with = action_key(set, registry.action_name(conflict.with));
         let body = Decl::new().key(BODY).style("box").gap(16.0);
+        let t = cx.texts();
         s.panel(body, |s| {
-            s.label(Decl::new().style("heading"), CONFLICT_TITLE);
-            s.label(Decl::new(), &binding_text(&conflict.binding));
+            s.label(Decl::new().style("heading"), &t.engine(CONFLICT_TITLE));
+            s.label(Decl::new(), &binding_text(t, &conflict.binding));
             // Each action's label is keyed by its text key, which names it.
-            s.label(Decl::new().key(Key::text(&rebound)), &rebound);
-            s.label(Decl::new().key(Key::text(&with)), &with);
+            s.label(Decl::new().key(Key::text(&rebound)), &t.either(&rebound));
+            s.label(Decl::new().key(Key::text(&with)), &t.either(&with));
             s.panel(Decl::new().key(BUTTONS).row().gap(16.0), |s| {
                 if conflict.swap.is_some()
-                    && s.text_button(Decl::new().key(SWAP), SWAP_TEXT).activated
+                    && s.text_button(Decl::new().key(SWAP), &t.engine(SWAP_TEXT))
+                        .activated
                 {
                     cx.change_binding(BindingRequest::Swap);
                     cx.close(CONFLICT_SCREEN);
                 }
                 // Cancel is the default, so confirming blindly changes nothing.
                 let cancel = Decl::new().key(CANCEL).default_focus();
-                if s.text_button(cancel, CANCEL_TEXT).activated {
+                if s.text_button(cancel, &t.engine(CANCEL_TEXT)).activated {
                     cx.change_binding(BindingRequest::Cancel);
                     cx.close(CONFLICT_SCREEN);
                 }

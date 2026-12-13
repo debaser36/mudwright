@@ -15,6 +15,7 @@ use crate::menu_screens::MenuRequest;
 use crate::rebinding::{BindingRequest, Pressed, Rebinding};
 use crate::save_screen::{SaveRequest, SaveView};
 use crate::settings::{SettingRequest, SettingsView};
+use crate::texts::{ShownTexts, Texts};
 
 /// How a screen takes input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +128,8 @@ pub struct Views<'a> {
     pub saves: Option<&'a SaveView>,
     /// The device type the player last used, which input prompts show (ENG-PLAT-014).
     pub device: DeviceType,
+    /// The messages screens show by text key, where the facade has them.
+    pub texts: Option<&'a dyn Texts>,
 }
 
 impl<'a> Views<'a> {
@@ -139,7 +142,14 @@ impl<'a> Views<'a> {
             camera: None,
             saves: None,
             device: DeviceType::KeyboardMouse,
+            texts: None,
         }
+    }
+
+    /// The same views with the messages screens show by text key.
+    pub fn with_texts(mut self, texts: &'a dyn Texts) -> Self {
+        self.texts = Some(texts);
+        self
     }
 
     /// The same views with the bindings.
@@ -236,6 +246,12 @@ impl<'a> ScreenCx<'a> {
     /// The device type the player last used, as of the frame's step 1.
     pub fn last_used(&self) -> DeviceType {
         self.views.device
+    }
+
+    /// How text keys show in the current language (ENG-LOC-001); without the facade's
+    /// messages, as the keys themselves.
+    pub fn texts(&self) -> ShownTexts<'a> {
+        self.views.texts.map_or(ShownTexts::keys(), ShownTexts::new)
     }
 
     /// Asks for a change of the bindings, which the facade carries out at the end of step 4.

@@ -9,7 +9,7 @@ use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
 use mudwright_world::dialogue::barks;
 use mudwright_world::{Resolved, Streaming};
 
-use crate::dialogue_screen::speaker_key;
+use crate::dialogue_screen::speaker_name;
 use crate::settings::{SettingDef, SettingValue, Settings, SettingsError, SettingsView};
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens, ViewCamera};
 
@@ -243,6 +243,7 @@ impl ScreenCode for SubtitleScreen {
             .width(Length::Fraction(1.0))
             .height(Length::Fraction(1.0))
             .padding(48.0);
+        let t = cx.texts();
         s.panel(area, |s| {
             s.panel(Decl::new().grow(1.0), |_| {});
             s.panel(Decl::new().key(ROW).row(), |s| {
@@ -264,7 +265,7 @@ impl ScreenCode for SubtitleScreen {
                                 .opacity(backing);
                             s.panel(back, |_| {});
                             if names {
-                                let name = speaker_key(world, "speaker", Some(line.speaker));
+                                let name = speaker_name(t, world, "speaker", Some(line.speaker));
                                 s.label_in(Decl::new().key(NAME), &name, &style);
                             }
                             s.label_in(Decl::new().key(LINE), &line.text, &style);

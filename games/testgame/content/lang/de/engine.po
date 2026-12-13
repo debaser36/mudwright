@@ -56,3 +56,757 @@ msgstr "Kein Anzeigeserver ist erreichbar: {cause}"
 msgctxt "text.startup_window"
 msgid "the window can't be created: {cause}"
 msgstr "Das Fenster kann nicht erstellt werden: {cause}"
+
+#. shown on the engine's screens
+msgctxt "text.menu_continue"
+msgid "Continue"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_new_game"
+msgid "New game"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_load"
+msgid "Load"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_settings"
+msgid "Settings"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_mods"
+msgid "Mods"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_quit"
+msgid "Quit"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_resume"
+msgid "Resume"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_save"
+msgid "Save"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_main_menu"
+msgid "Main menu"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_unsaved"
+msgid "Quit? Progress since the last save will be lost."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_close"
+msgid "Close the game?"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_yes"
+msgid "Yes"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.menu_no"
+msgid "No"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.settings_title"
+msgid "Settings"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.settings_back"
+msgid "Back"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.settings_confirm"
+msgid "Keep this setting?"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.settings_keep"
+msgid "Keep"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.settings_revert"
+msgid "Revert"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: seconds
+msgctxt "text.settings_countdown"
+msgid "{seconds, plural, one {Reverting in # second} other {Reverting in # seconds}}"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: value
+msgctxt "text.settings_number"
+msgid "{value}"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.settings_bindings"
+msgid "Controls"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.settings_subtitles"
+msgid "Subtitles"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "ui.subtitles.conversation"
+msgid "Conversation subtitles"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "ui.subtitles.barks"
+msgid "Subtitles for remarks"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "ui.subtitles.size"
+msgid "Subtitle size"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "ui.subtitles.size.small"
+msgid "Small"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "ui.subtitles.size.medium"
+msgid "Medium"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "ui.subtitles.size.large"
+msgid "Large"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "ui.subtitles.background"
+msgid "Subtitle background"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "ui.subtitles.speaker_names"
+msgid "Speaker names"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_title"
+msgid "Controls"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_back"
+msgid "Back"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_reset"
+msgid "Reset"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_reset_all"
+msgid "Reset all"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_unbound"
+msgid "Unbound"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_listening"
+msgid "Press an input…"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_conflict"
+msgid "This input is already in use"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_swap"
+msgid "Swap"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_cancel"
+msgid "Cancel"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_menu"
+msgid "Menus"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_menu.navigate"
+msgid "Navigate"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_menu.confirm"
+msgid "Confirm"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_menu.back"
+msgid "Back"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_menu.previous_page"
+msgid "Previous page"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_menu.next_page"
+msgid "Next page"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue"
+msgid "Dialogue"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_1"
+msgid "Choice 1"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_2"
+msgid "Choice 2"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_3"
+msgid "Choice 3"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_4"
+msgid "Choice 4"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_5"
+msgid "Choice 5"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_6"
+msgid "Choice 6"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_7"
+msgid "Choice 7"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_8"
+msgid "Choice 8"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.choice_9"
+msgid "Choice 9"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.skip"
+msgid "Skip line"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.bindings_dialogue.log"
+msgid "Conversation log"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: code
+msgctxt "text.input_key"
+msgid "Key {code}"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: negative, positive
+msgctxt "text.input_key_pair"
+msgid "{negative} / {positive}"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: up, left, down, right
+msgctxt "text.input_keys"
+msgid "{up} {left} {down} {right}"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_mouse_left"
+msgid "Left mouse button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_mouse_middle"
+msgid "Middle mouse button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_mouse_right"
+msgid "Right mouse button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_mouse_x1"
+msgid "Mouse button 4"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_mouse_x2"
+msgid "Mouse button 5"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_wheel_up"
+msgid "Wheel up"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_wheel_down"
+msgid "Wheel down"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_mouse_motion"
+msgid "Mouse"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_wheel"
+msgid "Wheel"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_south"
+msgid "South button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_east"
+msgid "East button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_west"
+msgid "West button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_north"
+msgid "North button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_back"
+msgid "Back button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_guide"
+msgid "Guide button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_start"
+msgid "Start button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_leftstick"
+msgid "Left stick button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_rightstick"
+msgid "Right stick button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_leftshoulder"
+msgid "Left shoulder"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_rightshoulder"
+msgid "Right shoulder"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_dpadup"
+msgid "D-pad up"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_dpaddown"
+msgid "D-pad down"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_dpadleft"
+msgid "D-pad left"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_dpadright"
+msgid "D-pad right"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_misc1"
+msgid "Misc button"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_rightpaddle1"
+msgid "Right paddle 1"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_leftpaddle1"
+msgid "Left paddle 1"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_rightpaddle2"
+msgid "Right paddle 2"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_button_leftpaddle2"
+msgid "Left paddle 2"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_axis_leftx"
+msgid "Left stick X"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_axis_lefty"
+msgid "Left stick Y"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_axis_rightx"
+msgid "Right stick X"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_axis_righty"
+msgid "Right stick Y"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_axis_lefttrigger"
+msgid "Left trigger"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_axis_righttrigger"
+msgid "Right trigger"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_stick_left"
+msgid "Left stick"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_stick_right"
+msgid "Right stick"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_direction_up"
+msgid "up"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_direction_down"
+msgid "down"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_direction_left"
+msgid "left"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_direction_right"
+msgid "right"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: stick, direction
+msgctxt "text.input_stick_direction"
+msgid "{stick} {direction}"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.input_dpad"
+msgid "D-pad"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: index
+msgctxt "text.input_joystick_button"
+msgid "Joystick button {index}"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: index
+msgctxt "text.input_joystick_axis"
+msgid "Joystick axis {index}"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: index, direction
+msgctxt "text.input_joystick_hat"
+msgid "Joystick hat {index} {direction}"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_save_title"
+msgid "Save"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_load_title"
+msgid "Load"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_new"
+msgid "New save"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_others"
+msgid "Other playthroughs"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_back"
+msgid "Back"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_yes"
+msgid "Yes"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_no"
+msgid "No"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_manual"
+msgid "Save"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_quick"
+msgid "Quicksave"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_auto"
+msgid "Autosave"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: hours, minutes
+msgctxt "text.saves_played"
+msgid "{hours}:{minutes}"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: year, month, day, hour, minute
+msgctxt "text.saves_date"
+msgid "{year}-{month}-{day} {hour}:{minute}"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_invalid"
+msgid "Damaged save"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_delete"
+msgid "Delete this file?"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_replace"
+msgid "Replace this save?"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_mods"
+msgid "This save was made with other mods. Load it?"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_file"
+msgid "File"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_mod_added"
+msgid "Added"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_mod_removed"
+msgid "Removed"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_mod_moved"
+msgid "Moved"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_mod_updated"
+msgid "Updated"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: id, saved, active
+msgctxt "text.saves_mod_versions"
+msgid "{id} {saved} -> {active}"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_checking"
+msgid "Checking the save…"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_check_failed"
+msgid "The save can't be loaded"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_title"
+msgid "Inventory"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_all"
+msgid "All"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_use"
+msgid "Use"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_equip"
+msgid "Equip"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_unequip"
+msgid "Unequip"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_drop"
+msgid "Drop"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_up"
+msgid "Up"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_close"
+msgid "Close"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_move"
+msgid "Move"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_move_count"
+msgid "Move some"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_move_all"
+msgid "Move all"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_cancel"
+msgid "Cancel"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.inventory_equipped"
+msgid "Equipped"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: count
+msgctxt "text.inventory_count"
+msgid "{count}"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.dialogue_continue"
+msgid "Continue"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.dialogue_log"
+msgid "Log"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.dialogue_player"
+msgid "You"
+msgstr ""
+
+#. shown on the engine's screens
+#. values: number, text
+msgctxt "text.dialogue_option"
+msgid "{number}. {text}"
+msgstr ""

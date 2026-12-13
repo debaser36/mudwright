@@ -12,6 +12,7 @@ use crate::save_screen::{
 };
 use crate::settings::Settings;
 use crate::stack::{Pause, StateClass, Views};
+use crate::texts::tests::{TestTexts, unprefixed};
 
 struct Harness {
     screens: Screens,
@@ -23,6 +24,8 @@ struct Harness {
     saves: Vec<SaveRequest>,
     menus: Vec<MenuRequest>,
     pauses: Vec<Pause>,
+    /// The messages shown; without them, the keys.
+    texts: Option<TestTexts>,
 }
 
 impl Harness {
@@ -44,6 +47,7 @@ impl Harness {
             saves: Vec::new(),
             menus: Vec::new(),
             pauses: Vec::new(),
+            texts: None,
         }
     }
 
@@ -76,6 +80,9 @@ impl Harness {
         let mut views = Views::new(&self.settings).with_saves(&self.view);
         if let Some(world) = &self.world {
             views = views.with_world(world);
+        }
+        if let Some(texts) = &self.texts {
+            views = views.with_texts(texts);
         }
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
@@ -349,4 +356,41 @@ fn the_close_confirmation_pauses_and_answers_with_quit_or_a_dismissal() {
             assert_eq!(h.pauses, [Pause::Pause, Pause::Resume].repeat(3));
         }
     }
+}
+
+// req: ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_the_menus_show_only_messages() {
+    const REASON: &str = "text.no_saving_here";
+    let setup = MenuSetup {
+        save_allowed: Some(Box::new(|_| Err(REASON.to_owned()))),
+    };
+    let mut h = Harness::new(setup);
+    h.texts = Some(TestTexts::prefixed(&[(REASON, "Not here")]));
+    h.view.entries = vec![entry("a", 1, 10)];
+    h.screens
+        .set_state(&[MAIN_MENU_SCREEN.to_owned()], false, false);
+    h.frame();
+    h.frame();
+    assert_eq!(unprefixed(&h.ui, MAIN_MENU_SCREEN, &[]), [""; 0]);
+
+    h.screens.set_state(&[], false, false);
+    h.world = Some(World::new());
+    h.state = StateClass::Play;
+    h.screens.open(PAUSE_MENU_SCREEN);
+    h.frame();
+    h.frame();
+    let shown = h.ui.texts(PAUSE_MENU_SCREEN);
+    assert!(shown.contains(&"@Not here"), "{shown:?}");
+    assert_eq!(unprefixed(&h.ui, PAUSE_MENU_SCREEN, &[]), [""; 0]);
+
+    h.view.unsaved = true;
+    h.press(MenuWidget::QuitGame.id(PAUSE_MENU_SCREEN));
+    h.frame();
+    assert_eq!(unprefixed(&h.ui, QUIT_CONFIRM_SCREEN, &[]), [""; 0]);
+    h.back();
+    h.screens.open(CLOSE_CONFIRM_SCREEN);
+    h.frame();
+    h.frame();
+    assert_eq!(unprefixed(&h.ui, CLOSE_CONFIRM_SCREEN, &[]), [""; 0]);
 }

@@ -29,6 +29,7 @@ use super::*;
 use crate::menu::{MenuActions, NavRepeat};
 use crate::settings::Settings;
 use crate::stack::{StateClass, Views};
+use crate::texts::tests::{TestTexts, en, unprefixed};
 use std::time::Duration;
 
 const PLAYER: u64 = 1;
@@ -94,6 +95,7 @@ struct Harness {
     smith: u64,
     /// The names of the UI commands issued, by frame.
     issued: Vec<Vec<String>>,
+    texts: TestTexts,
 }
 
 impl Harness {
@@ -166,6 +168,7 @@ impl Harness {
         let decl = ScreenDecl::modal().sets(vec![menu.set, actions.set]);
         register_dialogue_screen(&mut screens, decl, actions);
         Self {
+            texts: TestTexts::new(),
             screens,
             ui: Ui::new(),
             settings: Settings::new(),
@@ -208,7 +211,9 @@ impl Harness {
         self.actions.route(&mut self.mapper, &mut input);
         self.mapper.route();
         self.ui.begin_frame(Viewport::new(1920, 1080));
-        let views = Views::new(&self.settings).with_world(&self.world);
+        let views = Views::new(&self.settings)
+            .with_texts(&self.texts)
+            .with_world(&self.world);
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
         follow_conversation(&mut self.screens, Some(&self.world));
@@ -276,7 +281,7 @@ fn a_number_key_picks_the_choice_of_that_number() {
     assert_eq!(h.last_issued(), ["advance"]);
     h.frame(&[]);
     assert_eq!(h.line(), Some("Two."));
-    assert_eq!(h.text(DialogueWidget::Speaker.id()), Some(PLAYER_TEXT));
+    assert_eq!(h.text(DialogueWidget::Speaker.id()), Some(en(PLAYER_TEXT)));
     h.confirm();
     h.frame(&[]);
     assert_eq!(h.options(), ["1. Left", "2. Middle", "3. Locked"]);
@@ -321,7 +326,7 @@ fn the_log_shows_this_conversations_lines_and_picks_and_the_next_one_starts_empt
         h.log(),
         [
             (smith, "One."),
-            (Some(PLAYER_TEXT), "Two."),
+            (Some(en(PLAYER_TEXT)), "Two."),
             (None, "Left"),
             (smith, "Went left."),
             (smith, "Four."),
@@ -376,10 +381,37 @@ fn with_conversation_subtitles_off_only_a_line_without_a_clip_shows_its_text() {
     h.frame(&[]);
     assert_eq!(h.line(), None);
     assert_eq!(h.text(speaker), Some("character.smith.name"));
-    assert_eq!(h.text(DialogueWidget::Continue.id()), Some(CONTINUE_TEXT));
+    assert_eq!(
+        h.text(DialogueWidget::Continue.id()),
+        Some(en(CONTINUE_TEXT))
+    );
 
     // Without speaker names, the name goes too.
     set(&mut h, crate::SPEAKER_NAMES);
     h.frame(&[]);
     assert_eq!(h.text(speaker), None);
+}
+
+// req: ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_the_dialogue_screen_shows_only_messages() {
+    let mut h = Harness::new();
+    h.texts = TestTexts::prefixed(&[("character.smith.name", "Smith")]);
+    // The lines and choices are the dialogue's text, which reaches the screen through the
+    // dialogue runtime, as it shows it (impl/deferred.toml, ENG-LOC-001).
+    let lines = ["One.", "Two.", "Left", "Went left."];
+    h.talk();
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &lines), [""; 0]);
+    h.confirm();
+    h.frame(&[]);
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &lines), [""; 0]);
+    h.confirm();
+    h.frame(&[]);
+    assert_eq!(h.options()[0], "@1. Left");
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &lines), [""; 0]);
+    h.frame(&key(digit(1), '1'));
+    h.frame(&key(L, 'l'));
+    h.frame(&[]);
+    assert_eq!(h.log().len(), 4);
+    assert_eq!(unprefixed(&h.ui, DIALOGUE_SCREEN, &lines), [""; 0]);
 }

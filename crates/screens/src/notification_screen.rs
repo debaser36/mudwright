@@ -5,10 +5,12 @@
 
 use std::time::Duration;
 
+use mudwright_content::{Arg, Number};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
-use mudwright_world::{Notice, take_notifications};
+use mudwright_world::{Notice, Passed, take_notifications};
 
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
+use crate::texts::ShownTexts;
 
 /// The notification overlay's name.
 pub const NOTIFICATION_SCREEN: &str = "notifications";
@@ -48,10 +50,22 @@ pub fn notification_opacity(age: Duration) -> f32 {
     (1.0 - fading.as_secs_f32() / NOTIFICATION_FADE.as_secs_f32()).max(0.0)
 }
 
-/// The text a message shows: its key, until localization formats it with its passed values
-/// (ENG-LOC, Message syntax).
-pub fn notification_text(notice: &Notice) -> &str {
-    &notice.key
+/// The text a message shows: its key's message, formatted with its passed values (ENG-LOC,
+/// Message syntax).
+pub fn notification_text(t: ShownTexts<'_>, notice: &Notice) -> String {
+    let passed: Vec<(&str, Arg<'_>)> = notice
+        .values
+        .iter()
+        .map(|(name, value)| {
+            let arg = match value {
+                Passed::Int(i) => Arg::Number(Number::Int(*i)),
+                Passed::Float(f) => Arg::Number(Number::Float(*f)),
+                Passed::Name(n) => Arg::Text(n),
+            };
+            (name.as_str(), arg)
+        })
+        .collect();
+    t.content_with(&notice.key, &passed)
 }
 
 struct Shown {
@@ -96,6 +110,7 @@ impl ScreenCode for NotificationScreen {
             .row()
             .width(Length::Fraction(1.0))
             .padding(32.0);
+        let t = cx.texts();
         s.panel(area, |s| {
             s.panel(Decl::new().grow(1.0), |_| {});
             let list = Decl::new().key(LIST).gap(8.0).width(Length::Units(560.0));
@@ -106,7 +121,7 @@ impl ScreenCode for NotificationScreen {
                         .style("notification")
                         .opacity(notification_opacity(m.age));
                     s.panel(message, |s| {
-                        s.label(Decl::new(), notification_text(&m.notice));
+                        s.label(Decl::new(), &notification_text(t, &m.notice));
                     });
                 }
             });

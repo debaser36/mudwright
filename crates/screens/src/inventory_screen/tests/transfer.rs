@@ -13,6 +13,7 @@ use mudwright_world::TransferRequest;
 
 use super::*;
 use crate::menu::{MenuActions, NAV_REPEAT_DELAY, NAV_REPEAT_INTERVAL, NavRepeat};
+use crate::texts::tests::{TestTexts, unprefixed};
 
 /// A frame of 60 fps.
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -395,4 +396,24 @@ fn a_held_stick_moves_focus_once_then_after_0_4_s_and_every_0_1_s() {
         nav.steps(Vec2::new(0.8, 0.1), FRAME),
         (Vec2::new(1.0, 0.0), 1)
     );
+}
+
+// req: ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_the_transfer_view_shows_only_messages() {
+    let (mut d, _, arrows) = looting(Device::Keyboard);
+    let names: Vec<(String, String)> = ["bread", "sword", "arrow", "pebble"]
+        .into_iter()
+        .map(|item| (item_name_key(item), item.to_owned()))
+        .collect();
+    let mut content: Vec<(&str, &str)> = names.iter().map(|(k, t)| (&**k, &**t)).collect();
+    content.push(("item.sword.description", "A plain sword."));
+    d.h.texts = TestTexts::prefixed(&content);
+    d.frame(&[]);
+    assert_eq!(unprefixed(&d.h.ui, INVENTORY_SCREEN, &[]), [""; 0]);
+    d.nav_to(RIGHT, transfer_row(arrows));
+    d.nav_to(RIGHT, InventoryWidget::MoveCount.id());
+    d.confirm();
+    assert_eq!(d.focused(), Some(InventoryWidget::CountSlider.id()));
+    assert_eq!(unprefixed(&d.h.ui, INVENTORY_SCREEN, &[]), [""; 0]);
 }

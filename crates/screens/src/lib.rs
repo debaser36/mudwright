@@ -28,12 +28,14 @@ mod stack;
 mod subtitle_screen;
 #[cfg(test)]
 mod testlog;
+mod texts;
 mod theme;
 
 pub use dialogue_screen::{
     CHOICE_KEYS, CONTINUE_TEXT, DIALOGUE_SCREEN, DIALOGUE_SET, DialogueActions, DialogueWidget,
     LOG_TEXT, PLAYER_TEXT, conversation_frame, dialogue_log_name, dialogue_log_text,
     dialogue_option, follow_conversation, option_text, register_dialogue_screen, speaker_key,
+    speaker_name,
 };
 pub use hold_screen::{HOLD_INDICATOR_DELAY, HOLD_INDICATOR_SIZE, HoldFade};
 pub use inventory_screen::{
@@ -84,4 +86,5 @@ pub use subtitle_screen::{
     register_subtitle_screen, register_subtitle_settings, subtitle_backing, subtitle_line,
     subtitle_name, subtitle_size, subtitle_widget,
 };
+pub use texts::{LocalizerTexts, SCREEN_TEXTS, ShownTexts, Texts};
 pub use theme::{THEME_KIND, ThemeAssets, ThemeSource, Themes, resolve_theme, theme_kind};

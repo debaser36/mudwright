@@ -23,6 +23,7 @@ use mudwright_world::{
 use super::*;
 use crate::settings::{SettingValue, Settings};
 use crate::stack::{StateClass, Views};
+use crate::texts::tests::{TestTexts, unprefixed};
 
 const PLAYER: u64 = 1;
 
@@ -49,6 +50,8 @@ struct Harness {
     schedule: Schedule,
     camera: ViewCamera,
     next: u64,
+    /// The messages shown; without them, the keys.
+    texts: Option<TestTexts>,
 }
 
 impl Harness {
@@ -108,6 +111,7 @@ impl Harness {
                 rotation: Quat::IDENTITY,
             },
             next: 100,
+            texts: None,
         }
     }
 
@@ -144,9 +148,12 @@ impl Harness {
     fn frame(&mut self) {
         self.schedule.run_phase(&mut self.world, Phase::PreTick);
         self.ui.begin_frame(Viewport::new(1920, 1080));
-        let views = Views::new(&self.settings)
+        let mut views = Views::new(&self.settings)
             .with_world(&self.world)
             .with_camera(self.camera);
+        if let Some(texts) = &self.texts {
+            views = views.with_texts(texts);
+        }
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
         self.screens.end_update(StateClass::Play, false);
@@ -342,4 +349,23 @@ fn the_subtitle_settings_have_their_page_and_defaults() {
         28.0
     );
     assert_eq!(backing_opacity(get(SUBTITLE_BACKGROUND).as_ref()), 0.5);
+}
+
+// req: ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_subtitles_show_only_messages() {
+    let mut h = Harness::new();
+    h.texts = Some(TestTexts::prefixed(&[("character.guard.name", "Guard")]));
+    let guard = h.guard(Vec3::new(0.0, 0.0, -10.0));
+    h.bark(guard);
+    h.frame();
+    assert_eq!(h.shown(&[guard]), [guard]);
+    let name = h.ui.text(SUBTITLE_SCREEN, subtitle_name(guard));
+    assert_eq!(name, Some("@Guard"));
+    // The line is the dialogue's text, which reaches the overlay through the dialogue
+    // runtime, as it shows it (impl/deferred.toml, ENG-LOC-001).
+    assert_eq!(
+        unprefixed(&h.ui, SUBTITLE_SCREEN, &["Halt there."]),
+        [""; 0]
+    );
 }

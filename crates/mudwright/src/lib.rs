@@ -27,8 +27,8 @@ pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings}
 pub use events::{EventCx, EventHandler, for_game, pass_events};
 pub use exit::{CLOSE_GRACE, CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 pub use localization::{
-    LANGUAGE, LangFile, LangFiles, Localization, SAME_AS_TEXT, TableMemory, VOICE_LANGUAGE,
-    register_language_settings,
+    EngineTexts, LANGUAGE, LangFile, LangFiles, Localization, SAME_AS_TEXT, TableMemory,
+    VOICE_LANGUAGE, add_engine_messages, register_language_settings,
 };
 pub use player_settings::{
     DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SettingTargets, UI_SCALE,
@@ -40,7 +40,7 @@ pub use session::{
     Focus, GATE_WARNING, LOAD_SET_TICKS, PLAY_SLICE, PLAYER_ID, ReadyGate, Session, WorldSource,
 };
 pub use startup::{
-    STARTUP_TEXTS, StartupMessages, StartupTranslation, saved_language, startup_export_texts,
+    STARTUP_TEXTS, StartupMessages, StartupTranslation, engine_export_texts, saved_language,
     startup_language,
 };
 pub use states::{

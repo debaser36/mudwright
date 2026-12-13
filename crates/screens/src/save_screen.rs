@@ -4,16 +4,18 @@
 //! replaced one after confirmation, and loading through the save check, which names the mods
 //! that differ and asks before Loading is requested. The facade keeps the list and the check
 //! in a [`SaveView`] and carries out the screens' [`SaveRequest`]s. Text is shown by its text
-//! key until localization looks keys up.
+//! key in the current language (ENG-LOC-001).
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use mudwright_content::{Arg, Number};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
 use mudwright_world::{Listing, ModChanges, Playthrough, SaveEntry, SaveKind, Slot};
 
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
+use crate::texts::ShownTexts;
 
 /// The save screen's name.
 pub const SAVE_SCREEN: &str = "save";
@@ -56,6 +58,9 @@ const OTHERS_TEXT: &str = "text.saves_others";
 const BACK_TEXT: &str = "text.saves_back";
 const YES_TEXT: &str = "text.saves_yes";
 const NO_TEXT: &str = "text.saves_no";
+const PLAYED_TEXT: &str = "text.saves_played";
+const DATE_TEXT: &str = "text.saves_date";
+const VERSIONS_TEXT: &str = "text.saves_mod_versions";
 
 const BODY: Key = Key::Name("body");
 const LIST: Key = Key::Name("list");
@@ -107,8 +112,9 @@ pub enum SaveRequest {
 
 /// A function giving the text of a line a row shows for a save, from its listing, such as
 /// the name, location, or in-game time a game keeps in its own value of the listing, which
-/// the engine doesn't interpret (ENG-SAVE, Save files and slots).
-pub type ListingText = Box<dyn Fn(&Listing) -> String>;
+/// the engine doesn't interpret (ENG-SAVE, Save files and slots). It shows its messages
+/// through the texts it gets (ENG-LOC-001).
+pub type ListingText = Box<dyn Fn(&Listing, ShownTexts<'_>) -> String>;
 
 /// What a game adds to the save and load screens.
 #[derive(Default)]
@@ -224,7 +230,7 @@ pub fn kind_key(kind: SaveKind) -> &'static str {
 
 /// The lines a load's confirmation shows for the mods that differ: each added, removed,
 /// moved, and updated mod with its text key, an updated one with both versions.
-pub fn mod_lines(changes: &ModChanges) -> Vec<(&'static str, String)> {
+pub fn mod_lines(t: ShownTexts<'_>, changes: &ModChanges) -> Vec<(&'static str, String)> {
     let mut lines = Vec::new();
     lines.extend(changes.added.iter().map(|m| (MOD_ADDED_TEXT, m.clone())));
     lines.extend(
@@ -240,19 +246,30 @@ pub fn mod_lines(changes: &ModChanges) -> Vec<(&'static str, String)> {
             .map(|m| (MOD_MOVED_TEXT, m.clone())),
     );
     for (id, saved, active) in &changes.updated {
-        lines.push((MOD_UPDATED_TEXT, format!("{id} {saved} -> {active}")));
+        let passed = [
+            ("id", Arg::Text(id)),
+            ("saved", Arg::Text(saved)),
+            ("active", Arg::Text(active)),
+        ];
+        lines.push((MOD_UPDATED_TEXT, t.engine_with(VERSIONS_TEXT, &passed)));
     }
     lines
 }
 
-/// The time played as a row shows it: hours and minutes.
-pub fn played_text(seconds: u64) -> String {
-    format!("{}:{:02}", seconds / 3600, seconds % 3600 / 60)
+/// The time played as a row shows it: hours and minutes, the minutes with two digits.
+pub fn played_text(t: ShownTexts<'_>, seconds: u64) -> String {
+    let hours = Number::Int(i64::try_from(seconds / 3600).unwrap_or(i64::MAX));
+    let minutes = format!("{:02}", seconds % 3600 / 60);
+    let passed = [
+        ("hours", Arg::Number(hours)),
+        ("minutes", Arg::Text(&minutes)),
+    ];
+    t.engine_with(PLAYED_TEXT, &passed)
 }
 
-/// The real date as a row shows it: `YYYY-MM-DD HH:MM` in UTC, from seconds since the Unix
-/// epoch, until localization formats dates.
-pub fn date_text(seconds: u64) -> String {
+/// The real date as a row shows it, in UTC, from seconds since the Unix epoch: the message
+/// gets the year, month, day, hour, and minute as digits, all but the year with two.
+pub fn date_text(t: ShownTexts<'_>, seconds: u64) -> String {
     let rest = seconds % 86_400;
     // Days since the epoch to a civil date (Howard Hinnant's `civil_from_days`).
     let z = (seconds / 86_400) as i64 + 719_468;
@@ -265,7 +282,20 @@ pub fn date_text(seconds: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     let (hour, minute) = (rest / 3600, rest % 3600 / 60);
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
+    let parts = [
+        format!("{year:04}"),
+        format!("{month:02}"),
+        format!("{day:02}"),
+        format!("{hour:02}"),
+        format!("{minute:02}"),
+    ];
+    let names = ["year", "month", "day", "hour", "minute"];
+    let passed: Vec<(&str, Arg<'_>)> = names
+        .into_iter()
+        .zip(&parts)
+        .map(|(n, p)| (n, Arg::Text(p)))
+        .collect();
+    t.engine_with(DATE_TEXT, &passed)
 }
 
 fn file_name(path: &Path) -> String {
@@ -389,6 +419,7 @@ impl ListScreen {
     fn row(
         &self,
         s: &mut Screen<'_>,
+        t: ShownTexts<'_>,
         path: &Path,
         listing: Result<&Listing, &str>,
         on: bool,
@@ -405,16 +436,22 @@ impl ListScreen {
                 .disabled(!on);
             match listing {
                 Ok(l) => {
-                    activated = s.text_button(button, kind_key(l.kind)).activated;
+                    activated = s.text_button(button, &t.engine(kind_key(l.kind))).activated;
                     for (n, line) in self.shared.lines.iter().enumerate() {
-                        s.label(Decl::new().key(Key::Index(n as u32)), &line(l));
+                        s.label(Decl::new().key(Key::Index(n as u32)), &line(l, t));
                     }
-                    s.label(Decl::new().key(Key::Name("played")), &played_text(l.played));
-                    s.label(Decl::new().key(Key::Name("date")), &date_text(l.made_at));
+                    s.label(
+                        Decl::new().key(Key::Name("played")),
+                        &played_text(t, l.played),
+                    );
+                    s.label(Decl::new().key(Key::Name("date")), &date_text(t, l.made_at));
                 }
                 Err(reason) => {
                     activated = s.text_button(button, &file_name(path)).activated;
-                    s.label(Decl::new().key(Key::Name("invalid")), INVALID_TEXT);
+                    s.label(
+                        Decl::new().key(Key::Name("invalid")),
+                        &t.engine(INVALID_TEXT),
+                    );
                     s.label(Decl::new().key(Key::Name("reason")), reason);
                 }
             }
@@ -460,30 +497,32 @@ impl ScreenCode for ListScreen {
             .style("box")
             .gap(16.0)
             .width(Length::Units(1400.0));
+        let t = cx.texts();
         s.panel(body, |s| {
             let title = match self.purpose {
                 Purpose::Save => SAVE_TITLE,
                 Purpose::Load => LOAD_TITLE,
             };
-            s.label(Decl::new().style("heading"), title);
-            if self.purpose == Purpose::Save
-                && s.text_button(Decl::new().key(Key::Name("new")), NEW_TEXT)
-                    .activated
-            {
+            s.label(Decl::new().style("heading"), &t.engine(title));
+            let new = Decl::new().key(Key::Name("new"));
+            if self.purpose == Purpose::Save && s.text_button(new, &t.engine(NEW_TEXT)).activated {
                 cx.request_save(SaveRequest::Save(Slot::NewManual));
                 cx.close(SAVE_SCREEN);
             }
             if view.check.as_ref().is_some_and(|c| c.outcome.is_none()) {
-                s.label(Decl::new().key(Key::Name("status")), CHECKING_TEXT);
+                s.label(
+                    Decl::new().key(Key::Name("status")),
+                    &t.engine(CHECKING_TEXT),
+                );
             } else if let Some(reason) = &self.failed {
-                s.label(Decl::new().key(Key::Name("status")), FAILED_TEXT);
+                s.label(Decl::new().key(Key::Name("status")), &t.engine(FAILED_TEXT));
                 s.label(Decl::new().key(Key::Name("failure")), reason);
             }
             s.panel(Decl::new().key(LIST).gap(8.0), |s| {
                 for (n, group) in [&current, &others, &invalid].into_iter().enumerate() {
                     if n == 1 && !current.is_empty() && !others.is_empty() {
                         let heading = Decl::new().key(Key::Name("others")).style("heading");
-                        s.label(heading, OTHERS_TEXT);
+                        s.label(heading, &t.engine(OTHERS_TEXT));
                     }
                     for &(path, listing) in group {
                         // Only a manual save of the current playthrough can be replaced.
@@ -494,13 +533,13 @@ impl ScreenCode for ListScreen {
                                     l.kind == SaveKind::Manual
                                         && Some(l.playthrough) == view.playthrough
                                 }));
-                        if self.row(s, path, listing, on) {
+                        if self.row(s, t, path, listing, on) {
                             chosen = Some((path, listing));
                         }
                     }
                 }
             });
-            if s.text_button(Decl::new().key(Key::Name("back")), BACK_TEXT)
+            if s.text_button(Decl::new().key(Key::Name("back")), &t.engine(BACK_TEXT))
                 .activated
             {
                 cx.close(screen);
@@ -553,27 +592,28 @@ impl ScreenCode for ConfirmScreen {
         let (question, lines) = match &pending {
             Pending::Delete(path) => (DELETE_TEXT, vec![(FILE_TEXT, file_name(path))]),
             Pending::Replace(name) => (REPLACE_TEXT, vec![(FILE_TEXT, name.clone())]),
-            Pending::Load(mods) => (MODS_TEXT, mod_lines(mods)),
+            Pending::Load(mods) => (MODS_TEXT, mod_lines(cx.texts(), mods)),
         };
         let mut answer = None;
+        let t = cx.texts();
         s.panel(Decl::new().key(BODY).style("box").gap(16.0), |s| {
-            s.label(Decl::new().style("heading"), question);
+            s.label(Decl::new().style("heading"), &t.engine(question));
             for (n, (what, value)) in lines.iter().enumerate() {
                 let line = Decl::new().key(Key::Index(n as u32)).row().gap(12.0);
                 s.panel(line, |s| {
-                    s.label(Decl::new().key(WHAT), what);
+                    s.label(Decl::new().key(WHAT), &t.engine(what));
                     s.label(Decl::new().key(VALUE), value);
                 });
             }
             s.panel(Decl::new().key(BUTTONS).row().gap(16.0), |s| {
-                if s.text_button(Decl::new().key(Key::Name("yes")), YES_TEXT)
+                if s.text_button(Decl::new().key(Key::Name("yes")), &t.engine(YES_TEXT))
                     .activated
                 {
                     answer = Some(true);
                 }
                 // No is the default, so confirming blindly deletes, replaces, or loads nothing.
                 let no = Decl::new().key(Key::Name("no")).default_focus();
-                if s.text_button(no, NO_TEXT).activated {
+                if s.text_button(no, &t.engine(NO_TEXT)).activated {
                     answer = Some(false);
                 }
             });

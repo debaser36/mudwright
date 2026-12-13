@@ -14,12 +14,17 @@ use mudwright_world::{
 use super::*;
 use crate::settings::Settings;
 use crate::stack::{ScreenCx, ScreenDecl, StateClass, Views};
+use crate::texts::tests::{TestTexts, english, unprefixed};
+use crate::texts::{LocalizerTexts, ShownTexts};
+use mudwright_content::NoValues;
 
 struct Harness {
     screens: Screens,
     ui: Ui,
     settings: Settings<()>,
     world: World,
+    /// The messages shown; without them, the keys.
+    texts: Option<TestTexts>,
 }
 
 impl Harness {
@@ -36,6 +41,7 @@ impl Harness {
             ui: Ui::new(),
             settings: Settings::new(),
             world,
+            texts: None,
         }
     }
 
@@ -43,7 +49,10 @@ impl Harness {
     fn frame(&mut self, seconds: f32) {
         self.ui.set_frame_time(seconds);
         self.ui.begin_frame(Viewport::new(1920, 1080));
-        let views = Views::new(&self.settings).with_world(&self.world);
+        let mut views = Views::new(&self.settings).with_world(&self.world);
+        if let Some(texts) = &self.texts {
+            views = views.with_texts(texts);
+        }
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
         self.screens.end_update(StateClass::Paused, false);
@@ -118,9 +127,20 @@ fn a_message_fades_out_over_half_a_second_after_4_s() {
     assert_eq!(at(4_000), 1.0);
     assert!((at(4_250) - 0.5).abs() < 1e-6);
     assert_eq!(at(4_500), 0.0);
+    let mut localizer = english(&[(
+        "text.arrows",
+        "{count, plural, one {# arrow} other {# arrows}}",
+    )]);
+    let texts = LocalizerTexts::new(&mut localizer, &NoValues);
+    let t = ShownTexts::new(&texts);
+    let mut notice = Notice::new("text.arrows");
+    notice.values.push(("count".to_owned(), Passed::Int(1)));
+    assert_eq!(notification_text(t, &notice), "1 arrow");
+    notice.values[0].1 = Passed::Int(3);
+    assert_eq!(notification_text(t, &notice), "3 arrows");
     assert_eq!(
-        notification_text(&Notice::new("text.journal")),
-        "text.journal"
+        notification_text(ShownTexts::keys(), &notice),
+        "text.arrows"
     );
 }
 
@@ -171,4 +191,23 @@ fn the_overlay_is_open_in_every_state_above_the_states_screens() {
 
 fn nothing() -> impl ScreenCode + 'static {
     |_: &mut ScreenCx<'_>, _: &mut Screen<'_>| {}
+}
+
+// req: ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_notifications_show_only_messages() {
+    let mut h = Harness::new();
+    let arrows = "{count, plural, one {# arrow} other {# arrows}}";
+    h.texts = Some(TestTexts::prefixed(&[
+        ("text.journal", "Journal updated"),
+        ("text.arrows", arrows),
+    ]));
+    notify(&h.world, Notice::new("text.journal"));
+    let mut found = Notice::new("text.arrows");
+    found.values.push(("count".to_owned(), Passed::Int(12)));
+    notify(&h.world, found);
+    h.frame(0.0);
+    let shown = h.ui.texts(NOTIFICATION_SCREEN);
+    assert_eq!(shown, ["@Journal updated", "@12 arrows"]);
+    assert_eq!(unprefixed(&h.ui, NOTIFICATION_SCREEN, &[]), [""; 0]);
 }

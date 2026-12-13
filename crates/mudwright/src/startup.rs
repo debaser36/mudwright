@@ -11,6 +11,7 @@ use mudwright_content::{
     parse_po, same_tag,
 };
 use mudwright_platform::PlatformError;
+use mudwright_screens::SCREEN_TEXTS;
 
 use crate::localization::LANGUAGE;
 
@@ -246,13 +247,16 @@ fn overlay(
     }
 }
 
-/// The startup messages as the export writes them to the `engine` root's files.
-pub fn startup_export_texts() -> Vec<ExportText> {
-    STARTUP_TEXTS
-        .iter()
-        .map(|&(key, text)| {
-            let mut notes =
-                vec!["a startup message, shown before the game's content loads".to_owned()];
+/// The `engine` root's messages as the export writes them to its files: the startup
+/// messages, then the messages of the engine's screens (ENG-LOC-001).
+pub fn engine_export_texts() -> Vec<ExportText> {
+    let startup = "a startup message, shown before the game's content loads";
+    let screens = "shown on the engine's screens";
+    let texts = STARTUP_TEXTS.iter().map(|t| (t, startup));
+    texts
+        .chain(SCREEN_TEXTS.iter().map(|t| (t, screens)))
+        .map(|(&(key, text), note)| {
+            let mut notes = vec![note.to_owned()];
             if let Ok(message) = parse_message(text) {
                 let names: Vec<&str> = message.names().iter().map(|(n, _)| *n).collect();
                 if !names.is_empty() {

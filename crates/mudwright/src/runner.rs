@@ -10,6 +10,7 @@ use mudwright_platform::{ActionRegistry, EnabledSets, InputMapper, InputSnapshot
 use mudwright_screens::{Changes, HoldFade, Pause, ScreenInput, Screens, StateClass, Views};
 use mudwright_ui::{DrawList, Ui, Viewport};
 
+use crate::localization::EngineTexts;
 use crate::states::{Applied, Request, StateId, States};
 use crate::timing::{Accumulator, TickSettings};
 use crate::view::FrameView;
@@ -93,6 +94,8 @@ pub struct Runner {
     viewport: Viewport,
     /// The Hold state's fade, drawn beneath the screens.
     hold: HoldFade,
+    /// The messages screens show when the views bring none.
+    texts: EngineTexts,
 }
 
 impl Runner {
@@ -115,6 +118,7 @@ impl Runner {
             frame_time: Duration::ZERO,
             viewport: Viewport::new(1, 1),
             hold: HoldFade::default(),
+            texts: EngineTexts::new(),
         };
         runner.update_sets();
         runner
@@ -306,7 +310,10 @@ impl Runner {
         self.viewport = viewport;
         self.ui.begin_frame(viewport);
         // Input prompts show the device type the player last used (ENG-PLAT-014).
-        let views = views.into().with_device(self.mapper.last_used());
+        let mut views = views.into().with_device(self.mapper.last_used());
+        if views.texts.is_none() {
+            views = views.with_texts(&self.texts);
+        }
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
         let state = match self.states.current() {

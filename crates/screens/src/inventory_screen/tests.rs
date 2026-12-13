@@ -24,6 +24,7 @@ use mudwright_world::{
 use super::*;
 use crate::settings::Settings;
 use crate::stack::{StateClass, Views};
+use crate::texts::tests::{TestTexts, en, unprefixed};
 
 serial_struct! {
     #[derive(Debug, Clone, PartialEq)]
@@ -122,6 +123,7 @@ struct Harness {
     world: World,
     logic: LogicRegistry,
     fns: Rc<LogicFns>,
+    texts: TestTexts,
 }
 
 impl Harness {
@@ -153,6 +155,7 @@ impl Harness {
         let mut screens = Screens::new();
         register_inventory_screen(&mut screens, ScreenDecl::modal().pausing(), setup);
         Self {
+            texts: TestTexts::new(),
             screens,
             ui: Ui::new(),
             settings: Settings::new(),
@@ -198,7 +201,9 @@ impl Harness {
     /// ticks (ENG-LOOP, Pre-tick queue).
     fn frame(&mut self) {
         self.ui.begin_frame(Viewport::new(1920, 1080));
-        let views = Views::new(&self.settings).with_world(&self.world);
+        let views = Views::new(&self.settings)
+            .with_texts(&self.texts)
+            .with_world(&self.world);
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
         follow_transfer(&mut self.screens, Some(&self.world));
@@ -384,10 +389,10 @@ fn an_equip_the_equip_check_refuses_shows_its_reason_and_leaves_the_item_unequip
 // req: ENG-UI-039
 #[test]
 fn a_games_weight_column_and_detail_line_show_what_their_functions_return() {
-    let weight: ItemText = Box::new(|world, id| {
+    let weight: ItemText = Box::new(|world, id, _| {
         read_as::<Weight>(world, id, "weight").map_or("-".to_owned(), |w| format!("{} kg", w.kg))
     });
-    let entry: ItemText = Box::new(|world, id| {
+    let entry: ItemText = Box::new(|world, id, _| {
         let s = world.resource::<Streaming>();
         format!("from {}", s.item_entry(id).unwrap_or_default())
     });
@@ -458,7 +463,7 @@ fn equipping_one_item_in_the_paused_inventory_changes_only_that_item() {
     assert!(h.shown(inventory_mark(bow)));
     assert_eq!(
         h.text(InventoryWidget::Equip.id()),
-        Some("text.inventory_unequip")
+        Some(en("text.inventory_unequip"))
     );
     let after = h.state();
     let records = |s: &WorldState| -> Vec<_> { s.sections.values().flatten().cloned().collect() };
@@ -522,7 +527,9 @@ fn an_item_added_in_a_tick_shows_in_the_list_in_the_same_frame() {
         // Step 3: the frame's tick; step 4: the screens declare over the world it left.
         tick(h);
         h.ui.begin_frame(Viewport::new(1920, 1080));
-        let views = Views::new(&h.settings).with_world(&h.world);
+        let views = Views::new(&h.settings)
+            .with_texts(&h.texts)
+            .with_world(&h.world);
         h.screens.declare(&mut h.ui, views);
         h.ui.end_frame();
         let changes = h.screens.end_update(StateClass::Play, false);
@@ -544,3 +551,54 @@ fn an_item_added_in_a_tick_shows_in_the_list_in_the_same_frame() {
 }
 
 mod transfer;
+
+// req: ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_the_inventory_shows_only_messages() {
+    let tab = InventoryTab {
+        name: WEAPONS.to_owned(),
+        tags: vec!["weapon".to_owned()],
+    };
+    let weight: ItemText = Box::new(|world, id, t| {
+        let kg = read_as::<Weight>(world, id, "weight").map_or(0, |w| w.kg);
+        t.content_with("text.kg", &[("kg", Arg::Number(Number::Int(kg.into())))])
+    });
+    let mut h = Harness::new(InventorySetup {
+        tabs: vec![tab],
+        columns: vec![InventoryColumn {
+            heading: "text.inventory_weight".to_owned(),
+            text: weight,
+        }],
+        ..InventorySetup::default()
+    });
+    let mut content = vec![
+        (WEAPONS.to_owned(), "Weapons".to_owned()),
+        ("text.inventory_weight".to_owned(), "Weight".to_owned()),
+        ("text.kg".to_owned(), "{kg} kg".to_owned()),
+        ("text.too_heavy".to_owned(), "Too heavy".to_owned()),
+        (
+            "item.sword.description".to_owned(),
+            "A plain sword.".to_owned(),
+        ),
+    ];
+    for item in [
+        "sword", "axe", "bow", "arrow", "bread", "pebble", "key", "keyring",
+    ] {
+        content.push((item_name_key(item), item.to_owned()));
+    }
+    let content: Vec<(&str, &str)> = content.iter().map(|(k, t)| (&**k, &**t)).collect();
+    h.texts = TestTexts::prefixed(&content);
+    let refuse = |_: &World, _: &_| Err("text.too_heavy".to_owned());
+    h.world.insert_resource(TransferCheck(Box::new(refuse)));
+    let stacks = stocked(&mut h);
+    h.open();
+    let sword = stacks[0];
+    h.focus(inventory_row(sword));
+    h.frame();
+    h.press(InventoryWidget::Drop.id());
+    h.frame();
+    assert!(h.shown(InventoryWidget::Reason.id()));
+    assert!(h.shown(InventoryWidget::Description.id()));
+    assert!(h.shown(inventory_count(stacks[3])), "the arrows' count");
+    assert_eq!(unprefixed(&h.ui, INVENTORY_SCREEN, &[]), [""; 0]);
+}

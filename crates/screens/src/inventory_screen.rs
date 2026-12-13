@@ -5,9 +5,10 @@
 //! transfer runs, the screen is the transfer view: the other carrier's list beside the
 //! player's, with move, move with a count slider, and move all. A game adds tabs, columns, and
 //! detail lines when it registers the screen. The screen reads the world with its streaming
-//! state lent, as a tick does, and shows text by its text key until localization looks keys
-//! up.
+//! state lent, as a tick does, and shows text by its text key in the current language
+//! (ENG-LOC-001).
 
+use mudwright_content::{Arg, Number};
 use mudwright_ecs::World;
 use mudwright_ui::{Decl, FocusGroup, Key, Length, Screen, WidgetId};
 use mudwright_world::{
@@ -16,6 +17,7 @@ use mudwright_world::{
 };
 
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
+use crate::texts::ShownTexts;
 
 /// The inventory screen's name.
 pub const INVENTORY_SCREEN: &str = "inventory";
@@ -34,6 +36,7 @@ const MOVE_TEXT: &str = "text.inventory_move";
 const MOVE_COUNT_TEXT: &str = "text.inventory_move_count";
 const MOVE_ALL_TEXT: &str = "text.inventory_move_all";
 const CANCEL_TEXT: &str = "text.inventory_cancel";
+const COUNT_TEXT: &str = "text.inventory_count";
 /// The text key of a row's equipped mark.
 pub const EQUIPPED_TEXT: &str = "text.inventory_equipped";
 
@@ -57,8 +60,9 @@ const ROW_GAP: f32 = 4.0;
 const LIST_HEIGHT: f32 = 12.0 * (ROW_HEIGHT + ROW_GAP) - ROW_GAP;
 
 /// A function giving the text a game's column or detail line shows for a stack, by its
-/// persistent ID, such as its weight or value, which the engine doesn't have (ENG-ENT).
-pub type ItemText = Box<dyn Fn(&World, u64) -> String>;
+/// persistent ID, such as its weight or value, which the engine doesn't have (ENG-ENT). It
+/// shows its messages through the texts it gets (ENG-LOC-001).
+pub type ItemText = Box<dyn Fn(&World, u64, ShownTexts<'_>) -> String>;
 
 /// A tab of the inventory: its text key, and the tags whose stacks it shows.
 pub struct InventoryTab {
@@ -414,12 +418,12 @@ impl InventoryScreen {
     }
 
     /// The text of each of the game's columns for a stack.
-    fn cells(&self, world: Option<&World>, stack: u64) -> Vec<String> {
+    fn cells(&self, world: Option<&World>, stack: u64, t: ShownTexts<'_>) -> Vec<String> {
         let Some(world) = world else {
             return Vec::new();
         };
         let columns = self.setup.columns.iter();
-        columns.map(|c| (c.text)(world, stack)).collect()
+        columns.map(|c| (c.text)(world, stack, t)).collect()
     }
 
     /// Back leaves the count slider, then the open container item, then ends the transfer;
@@ -464,9 +468,10 @@ impl ScreenCode for InventoryScreen {
             } else {
                 1400.0
             }));
+        let t = cx.texts();
         s.panel(body, |s| {
-            s.label(Decl::new().style("heading"), TITLE);
-            self.tabs(s);
+            s.label(Decl::new().style("heading"), &t.engine(TITLE));
+            self.tabs(s, t);
             let (carrier, rows) = world.and_then(|w| self.list(w)).unwrap_or((0, Vec::new()));
             let other = transfer
                 .zip(world)
@@ -482,17 +487,20 @@ impl ScreenCode for InventoryScreen {
                 let mut opened = None;
                 s.panel(list, |s| {
                     if !self.inside.is_empty()
-                        && s.text_button(Decl::new().key(InventoryWidget::Up.key()), UP_TEXT)
-                            .activated
+                        && s.text_button(
+                            Decl::new().key(InventoryWidget::Up.key()),
+                            &t.engine(UP_TEXT),
+                        )
+                        .activated
                     {
                         self.inside.pop();
                     }
-                    self.headings(s);
+                    self.headings(s, t);
                     let mut selected = None;
                     s.list(rows_decl(), rows.len(), ROW_HEIGHT, |s, i| {
                         let r = &rows[i];
-                        let cells = self.cells(world, r.id);
-                        let response = declare_row(s, r, &cells, i == 0);
+                        let cells = self.cells(world, r.id, t);
+                        let response = declare_row(s, t, r, &cells, i == 0);
                         if response.focused {
                             selected = Some(r.id);
                         }
@@ -507,12 +515,12 @@ impl ScreenCode for InventoryScreen {
                 }
                 if transfer.is_some() {
                     s.panel(Decl::new().key(OTHER).gap(4.0).grow(1.0), |s| {
-                        self.headings(s);
+                        self.headings(s, t);
                         let mut selected = None;
                         s.list(rows_decl(), other.len(), ROW_HEIGHT, |s, i| {
                             let r = &other[i];
-                            let cells = self.cells(world, r.id);
-                            if declare_row(s, r, &cells, false).focused {
+                            let cells = self.cells(world, r.id, t);
+                            if declare_row(s, t, r, &cells, false).focused {
                                 selected = Some(r.id);
                             }
                         });
@@ -543,7 +551,7 @@ impl ScreenCode for InventoryScreen {
                 self.details(cx, s, world, offer.as_ref(), side, all);
             });
             let close = Decl::new().key(InventoryWidget::Close.key());
-            if s.text_button(close, CLOSE_TEXT).activated {
+            if s.text_button(close, &t.engine(CLOSE_TEXT)).activated {
                 if transfer.is_some() {
                     end_transfer(cx);
                 } else {
@@ -566,6 +574,7 @@ fn rows_decl() -> Decl {
 /// mark, and the game's cells. The first row is the default focus.
 fn declare_row(
     s: &mut Screen<'_>,
+    t: ShownTexts<'_>,
     r: &Row,
     cells: &[String],
     first: bool,
@@ -581,13 +590,13 @@ fn declare_row(
         if first {
             name = name.default_focus();
         }
-        response = Some(s.text_button(name, &item_name_key(&r.item)));
+        response = Some(s.text_button(name, &t.content(&item_name_key(&r.item))));
         let fixed = |key, width| Decl::new().key(key).width(Length::Units(width));
         if r.count > 1 {
-            s.label(fixed(COUNT, 80.0), &r.count.to_string());
+            s.label(fixed(COUNT, 80.0), &count_text(t, r.count));
         }
         if r.equipped {
-            s.label(fixed(MARK, 160.0), EQUIPPED_TEXT);
+            s.label(fixed(MARK, 160.0), &t.engine(EQUIPPED_TEXT));
         }
         for (c, text) in cells.iter().enumerate() {
             s.label(fixed(Key::Index(c as u32), 140.0), text);
@@ -603,7 +612,7 @@ fn declare_row(
 }
 
 impl InventoryScreen {
-    fn tabs(&mut self, s: &mut Screen<'_>) {
+    fn tabs(&mut self, s: &mut Screen<'_>, t: ShownTexts<'_>) {
         let group = FocusGroup {
             wrap: false,
             remember: true,
@@ -613,7 +622,7 @@ impl InventoryScreen {
             let names =
                 std::iter::once(ALL_TAB).chain(self.setup.tabs.iter().map(|t| t.name.as_str()));
             for (i, name) in names.enumerate() {
-                if s.text_button(Decl::new().key(Key::text(name)), name)
+                if s.text_button(Decl::new().key(Key::text(name)), &t.either(name))
                     .activated
                 {
                     self.tab = i;
@@ -622,7 +631,7 @@ impl InventoryScreen {
         });
     }
 
-    fn headings(&self, s: &mut Screen<'_>) {
+    fn headings(&self, s: &mut Screen<'_>, t: ShownTexts<'_>) {
         if self.setup.columns.is_empty() {
             return;
         }
@@ -632,7 +641,7 @@ impl InventoryScreen {
                 let decl = Decl::new()
                     .key(Key::Index(c as u32))
                     .width(Length::Units(140.0));
-                s.label(decl, &column.heading);
+                s.label(decl, &t.content(&column.heading));
             }
         });
     }
@@ -653,6 +662,7 @@ impl InventoryScreen {
             .key(DETAILS)
             .gap(12.0)
             .width(Length::Units(520.0));
+        let t = cx.texts();
         s.panel(panel, |s| {
             let (Some(o), Some(world)) = (offer, world) else {
                 return;
@@ -660,19 +670,19 @@ impl InventoryScreen {
             let key = |w: InventoryWidget| Decl::new().key(w.key());
             s.label(
                 key(InventoryWidget::Title).style("heading"),
-                &item_name_key(&o.row.item),
+                &t.content(&item_name_key(&o.row.item)),
             );
             if o.described {
                 s.label(
                     key(InventoryWidget::Description),
-                    &item_description_key(&o.row.item),
+                    &t.content(&item_description_key(&o.row.item)),
                 );
             }
             s.panel(Decl::new().key(LINES).gap(4.0), |s| {
                 for (n, line) in self.setup.details.iter().enumerate() {
                     s.label(
                         Decl::new().key(Key::Index(n as u32)),
-                        &line(world, o.row.id),
+                        &line(world, o.row.id, t),
                     );
                 }
             });
@@ -689,7 +699,7 @@ impl InventoryScreen {
                     Side::Other { to } => Some(to),
                 };
                 if let (Some(to), Some(counting)) = (to, &mut self.counting) {
-                    match count_slider(s, counting, o.row.count, to) {
+                    match count_slider(s, t, counting, o.row.count, to) {
                         Slid::Stay => {}
                         Slid::Move(c) => {
                             command = Some(c);
@@ -701,7 +711,7 @@ impl InventoryScreen {
                 }
                 if let Some(to) = to {
                     let count = o.row.count;
-                    if s.text_button(key(InventoryWidget::Move), MOVE_TEXT)
+                    if s.text_button(key(InventoryWidget::Move), &t.engine(MOVE_TEXT))
                         .activated
                     {
                         command = Some(UiCommand::new("move", move |w| {
@@ -709,15 +719,18 @@ impl InventoryScreen {
                         }));
                     }
                     if count > 1
-                        && s.text_button(key(InventoryWidget::MoveCount), MOVE_COUNT_TEXT)
-                            .activated
+                        && s.text_button(
+                            key(InventoryWidget::MoveCount),
+                            &t.engine(MOVE_COUNT_TEXT),
+                        )
+                        .activated
                     {
                         self.counting = Some(Counting {
                             stack: id,
                             count: 1,
                         });
                     }
-                    if s.text_button(key(InventoryWidget::MoveAll), MOVE_ALL_TEXT)
+                    if s.text_button(key(InventoryWidget::MoveAll), &t.engine(MOVE_ALL_TEXT))
                         .activated
                     {
                         command = Some(UiCommand::new("move_all", move |w| {
@@ -731,24 +744,24 @@ impl InventoryScreen {
                 }
                 if let Some(available) = o.usable {
                     let decl = key(InventoryWidget::Use).disabled(!available);
-                    if s.text_button(decl, USE_TEXT).activated {
+                    if s.text_button(decl, &t.engine(USE_TEXT)).activated {
                         command = Some(UiCommand::new("use", move |w| use_stack(w, id)));
                     }
                 }
                 if o.row.equipped && self.inside.is_empty() {
-                    if s.text_button(key(InventoryWidget::Equip), UNEQUIP_TEXT)
+                    if s.text_button(key(InventoryWidget::Equip), &t.engine(UNEQUIP_TEXT))
                         .activated
                     {
                         command = Some(UiCommand::new("unequip", move |w| unequip_stack(w, id)));
                     }
                 } else if let Some(slot) = o.slot.clone()
-                    && s.text_button(key(InventoryWidget::Equip), EQUIP_TEXT)
+                    && s.text_button(key(InventoryWidget::Equip), &t.engine(EQUIP_TEXT))
                         .activated
                 {
                     command = Some(UiCommand::new("equip", move |w| equip_stack(w, id, &slot)));
                 }
                 let count = o.row.count;
-                if s.text_button(key(InventoryWidget::Drop), DROP_TEXT)
+                if s.text_button(key(InventoryWidget::Drop), &t.engine(DROP_TEXT))
                     .activated
                 {
                     command = Some(UiCommand::new("drop", move |w| drop_stack(w, id, count)));
@@ -759,10 +772,16 @@ impl InventoryScreen {
                 cx.command(command);
             }
             if let Some(reason) = &self.reason {
-                s.label(key(InventoryWidget::Reason), reason);
+                s.label(key(InventoryWidget::Reason), &t.content(reason));
             }
         });
     }
+}
+
+/// A count as a row or the count slider shows it, in the language's separators.
+fn count_text(t: ShownTexts<'_>, count: u32) -> String {
+    let count = Arg::Number(Number::Int(count.into()));
+    t.engine_with(COUNT_TEXT, &[("count", count)])
 }
 
 /// What the player did with the count slider in a frame.
@@ -774,16 +793,22 @@ enum Slid {
 
 /// The count slider in place of the actions: left and right step the count between 1 and
 /// the stack's `max`, confirm moves it to `to`, and cancel leaves the slider.
-fn count_slider(s: &mut Screen<'_>, counting: &mut Counting, max: u32, to: u64) -> Slid {
+fn count_slider(
+    s: &mut Screen<'_>,
+    t: ShownTexts<'_>,
+    counting: &mut Counting,
+    max: u32,
+    to: u64,
+) -> Slid {
     let key = |w: InventoryWidget| Decl::new().key(w.key());
     counting.count = counting.count.clamp(1, max.max(1));
     let slider = key(InventoryWidget::CountSlider).width(Length::Units(240.0));
     let step = s.slider(slider, counting.count, max).step;
     let stepped = i64::from(counting.count) + i64::from(step);
     counting.count = u32::try_from(stepped.clamp(1, i64::from(max.max(1)))).unwrap_or(1);
-    s.label(key(InventoryWidget::Count), &counting.count.to_string());
+    s.label(key(InventoryWidget::Count), &count_text(t, counting.count));
     let mut slid = Slid::Stay;
-    if s.text_button(key(InventoryWidget::CountConfirm), MOVE_TEXT)
+    if s.text_button(key(InventoryWidget::CountConfirm), &t.engine(MOVE_TEXT))
         .activated
     {
         let (stack, count) = (counting.stack, counting.count);
@@ -791,7 +816,7 @@ fn count_slider(s: &mut Screen<'_>, counting: &mut Counting, max: u32, to: u64) 
             move_stack(w, stack, to, count)
         }));
     }
-    if s.text_button(key(InventoryWidget::CountCancel), CANCEL_TEXT)
+    if s.text_button(key(InventoryWidget::CountCancel), &t.engine(CANCEL_TEXT))
         .activated
     {
         slid = Slid::Cancel;

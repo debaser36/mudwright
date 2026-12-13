@@ -3,16 +3,20 @@
 //! focus, and the binding requests are carried out at the end of step 4.
 
 use mudwright_platform::{
-    ActionRegistry, Bindings, DeviceEvent, DeviceId, EnabledSets, GamepadButton, InputMapper,
-    Keycode, Scancode, ValueType,
+    ActionRegistry, Bindings, DeviceEvent, DeviceId, Direction, EnabledSets, GamepadButton,
+    InputMapper, JoystickGuid, Keycode, Scancode, ValueType,
 };
 use mudwright_ui::{Ui, Viewport};
 
 use super::*;
 use crate::menu::{MenuActions, NavRepeat};
 use crate::settings::Settings;
+use crate::settings::{SettingDef, SettingRequest, SettingValue};
+use crate::settings_screen::CONFIRM_SCREEN;
 use crate::settings_screen::{SETTINGS_SCREEN, bindings_tab, register_settings_screens};
 use crate::stack::{StateClass, Views};
+use crate::subtitle_screen::register_subtitle_settings;
+use crate::texts::tests::{TestTexts, in_english, unprefixed};
 use std::time::Duration;
 
 const KM: DeviceType = DeviceType::KeyboardMouse;
@@ -26,6 +30,8 @@ struct Harness {
     rebinding: Rebinding,
     mapper: InputMapper,
     menu: MenuActions,
+    /// The messages shown; without them, the keys.
+    texts: Option<TestTexts>,
 }
 
 fn key(scancode: Scancode) -> Binding {
@@ -91,6 +97,7 @@ impl Harness {
             rebinding: Rebinding::new(registry, d, vec![on_foot, menu.set]),
             mapper,
             menu,
+            texts: None,
         }
     }
 
@@ -112,7 +119,10 @@ impl Harness {
         );
         self.mapper.route();
         self.ui.begin_frame(Viewport::new(1920, 1080));
-        let views = Views::new(&self.settings).with_rebinding(&self.rebinding);
+        let mut views = Views::new(&self.settings).with_rebinding(&self.rebinding);
+        if let Some(texts) = &self.texts {
+            views = views.with_texts(texts);
+        }
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
         self.screens.end_update(StateClass::Paused, false);
@@ -332,13 +342,22 @@ fn an_input_that_fits_no_slot_keeps_listening_and_a_reset_restores_the_default()
 
 #[test]
 fn bindings_show_their_inputs_names() {
-    assert_eq!(binding_text(&key(Scancode::LEFT_SHIFT)), "Left Shift");
-    let label = Binding::input(Input::Key(KeyMatch::Label {
-        keycode: Keycode::from_char('i'),
-        fallback: Scancode::I,
-    }));
-    assert_eq!(binding_text(&label), "I");
-    assert_eq!(binding_text(&pad(GamepadButton::South)), "South");
+    in_english(|t| {
+        assert_eq!(binding_text(t, &key(Scancode::LEFT_SHIFT)), "Left Shift");
+        let label = Binding::input(Input::Key(KeyMatch::Label {
+            keycode: Keycode::from_char('i'),
+            fallback: Scancode::I,
+        }));
+        assert_eq!(binding_text(t, &label), "I");
+        let south = pad(GamepadButton::South);
+        assert_eq!(binding_text(t, &south), "South button");
+        let hat = Binding::input(Input::JoystickHat {
+            guid: JoystickGuid([0; 16]),
+            index: 1,
+            direction: Direction::Left,
+        });
+        assert_eq!(binding_text(t, &hat), "Joystick hat 1 left");
+    });
     assert_eq!(set_key("on_foot"), "text.bindings_on_foot");
     assert_eq!(action_key("on_foot", "jump"), "text.bindings_on_foot.jump");
 }
@@ -389,4 +408,56 @@ fn a_key_group_is_listened_for_key_by_key_in_its_order() {
     assert!(h.conflict_names("jump"));
     let buttons = WidgetId::root(CONFLICT_SCREEN).child(BODY).child(BUTTONS);
     assert!(!h.shown(CONFLICT_SCREEN, buttons.child(SWAP)));
+}
+
+// req: ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_settings_and_rebinding_show_only_messages() {
+    let mut h = Harness::new(
+        &["jump", "crouch"],
+        &[
+            ("jump", key(Scancode::SPACE)),
+            ("crouch", key(Scancode::C)),
+            ("crouch", pad(GamepadButton::North)),
+        ],
+    );
+    h.texts = Some(TestTexts::prefixed(&[
+        ("text.bindings_on_foot", "On foot"),
+        ("text.bindings_on_foot.jump", "Jump"),
+        ("text.bindings_on_foot.crouch", "Crouch"),
+        ("text.difficulty", "Difficulty"),
+        ("text.difficulty.easy", "Easy"),
+        ("text.difficulty.hard", "Hard"),
+    ]));
+    register_subtitle_settings(&mut h.settings).unwrap();
+    let difficulty = SettingDef::choice("game.difficulty", &["easy", "hard"], "easy")
+        .label("text.difficulty")
+        .category("subtitles")
+        .risky();
+    h.settings.register(difficulty, |_, _| {}).unwrap();
+    // The OS's key names are the exceptions on these screens (ENG-LOC-001).
+    let keys = ["Return", "Escape", "Space", "C"];
+
+    h.open(SETTINGS_SCREEN);
+    assert_eq!(unprefixed(&h.ui, SETTINGS_SCREEN, &[]), [""; 0]);
+    let request = SettingRequest::Set {
+        name: "game.difficulty".to_owned(),
+        value: SettingValue::Choice("hard".to_owned()),
+    };
+    h.settings.request(&mut (), request);
+    h.open(CONFIRM_SCREEN);
+    assert_eq!(unprefixed(&h.ui, CONFIRM_SCREEN, &[]), [""; 0]);
+    h.settings.revert(&mut ());
+    h.frame(&[]);
+
+    h.choose(bindings_tab());
+    h.frame(&[]);
+    assert_eq!(h.screens.focus_holder(), Some(REBINDING_SCREEN));
+    assert_eq!(unprefixed(&h.ui, REBINDING_SCREEN, &keys), [""; 0]);
+    h.choose(slot("jump"));
+    assert_eq!(unprefixed(&h.ui, REBINDING_SCREEN, &keys), [""; 0]);
+    h.frame(&tap(Scancode::C));
+    h.frame(&[]);
+    assert_eq!(h.screens.focus_holder(), Some(CONFLICT_SCREEN));
+    assert_eq!(unprefixed(&h.ui, CONFLICT_SCREEN, &keys), [""; 0]);
 }

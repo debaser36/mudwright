@@ -12,6 +12,8 @@ use mudwright_world::{
 use super::*;
 use crate::settings::Settings;
 use crate::stack::{StateClass, Views};
+use crate::texts::tests::in_english;
+use crate::texts::tests::{TestTexts, en, unprefixed};
 
 struct Dir(PathBuf);
 
@@ -75,17 +77,20 @@ struct Harness {
     /// Every save request, in order.
     requests: Vec<SaveRequest>,
     _dir: Dir,
+    texts: TestTexts,
 }
 
 impl Harness {
     /// The screens with one game line: the place the game keeps in its listing value.
     fn new() -> Self {
         let dir = Dir::new();
-        let place: ListingText = Box::new(|l| String::from_utf8_lossy(&l.game_value).into());
+        let place: ListingText =
+            Box::new(|l, t| t.content(&String::from_utf8_lossy(&l.game_value)));
         let mut screens = Screens::new();
         let setup = SaveScreenSetup { lines: vec![place] };
         register_save_screens(&mut screens, ScreenDecl::modal(), setup);
         Self {
+            texts: TestTexts::new(),
             screens,
             ui: Ui::new(),
             settings: Settings::new(),
@@ -108,7 +113,9 @@ impl Harness {
     /// stays running until a test gives it an outcome.
     fn frame(&mut self) {
         self.ui.begin_frame(Viewport::new(1920, 1080));
-        let views = Views::new(&self.settings).with_saves(&self.view);
+        let views = Views::new(&self.settings)
+            .with_texts(&self.texts)
+            .with_saves(&self.view);
         self.screens.declare(&mut self.ui, views);
         self.ui.end_frame();
         self.screens.end_update(StateClass::Paused, false);
@@ -223,7 +230,7 @@ fn an_invalid_save_shows_its_reason_and_offers_only_deleting_it() {
         assert_eq!(h.text(LOAD_SCREEN, part(SavePart::Reason)), Some(&*reason));
         assert_eq!(
             h.text(LOAD_SCREEN, part(SavePart::Invalid)),
-            Some(INVALID_TEXT)
+            Some(en(INVALID_TEXT))
         );
         let name = path.file_name().unwrap().to_str().unwrap();
         assert_eq!(h.text(LOAD_SCREEN, part(SavePart::Button)), Some(name));
@@ -235,7 +242,7 @@ fn an_invalid_save_shows_its_reason_and_offers_only_deleting_it() {
         h.frame();
         assert!(h.screens.is_open(SAVES_CONFIRM_SCREEN));
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-        assert_eq!(h.lines(), [(FILE_TEXT.to_owned(), name)]);
+        assert_eq!(h.lines(), [(en(FILE_TEXT).to_owned(), name)]);
         h.answer(true);
         assert!(!path.exists());
         h.frame();
@@ -280,7 +287,7 @@ fn the_current_playthroughs_saves_come_first_and_others_below_newest_first() {
     let text = |id| h.text(LOAD_SCREEN, id);
     assert_eq!(
         text(part(&q_auto, SavePart::Button)),
-        Some(kind_key(SaveKind::Auto))
+        Some(en(kind_key(SaveKind::Auto)))
     );
     assert_eq!(text(part(&q_auto, SavePart::Line(0))), Some("place 50"));
     assert_eq!(text(part(&q_auto, SavePart::Played)), Some("1:02"));
@@ -317,7 +324,7 @@ fn choosing_a_save_starts_its_check_and_loads_it_once_when_the_mods_match() {
     assert_eq!(h.requests.last(), Some(&SaveRequest::Check(a.clone())));
     h.frame();
     let status = SaveWidget::Status.id(LOAD_SCREEN);
-    assert_eq!(h.text(LOAD_SCREEN, status), Some(CHECKING_TEXT));
+    assert_eq!(h.text(LOAD_SCREEN, status), Some(en(CHECKING_TEXT)));
     // While it runs, no other save can be chosen.
     h.press(save_part(LOAD_SCREEN, &b, SavePart::Button));
     assert_eq!(h.count(|r| matches!(r, SaveRequest::Check(_))), 1);
@@ -368,7 +375,7 @@ fn a_load_with_other_mods_names_each_difference_and_asks_before_loading() {
         assert_eq!(h.count(|r| *r == SaveRequest::Load), 0, "asks first");
         let lines: Vec<(String, String)> = lines
             .into_iter()
-            .map(|(what, value)| (what.to_owned(), value.to_owned()))
+            .map(|(what, value)| (en(what).to_owned(), value.to_owned()))
             .collect();
         assert_eq!(h.lines(), lines);
         let yes = n != 1;
@@ -398,7 +405,7 @@ fn a_failed_check_shows_its_reason_and_is_released() {
     assert_eq!(h.requests.last(), Some(&SaveRequest::Release));
     h.frame();
     let text = |w: SaveWidget| h.text(LOAD_SCREEN, w.id(LOAD_SCREEN));
-    assert_eq!(text(SaveWidget::Status), Some(FAILED_TEXT));
+    assert_eq!(text(SaveWidget::Status), Some(en(FAILED_TEXT)));
     assert_eq!(text(SaveWidget::Failure), Some(&*reason));
     assert_eq!(h.count(|r| *r == SaveRequest::Load), 0);
 }
@@ -420,7 +427,10 @@ fn the_save_screen_creates_a_new_manual_save_or_replaces_one_of_this_playthrough
     }
     h.press(save_part(SAVE_SCREEN, &mine, SavePart::Button));
     h.frame();
-    assert_eq!(h.lines(), [(FILE_TEXT.to_owned(), "manual-1".to_owned())]);
+    assert_eq!(
+        h.lines(),
+        [(en(FILE_TEXT).to_owned(), "manual-1".to_owned())]
+    );
     h.answer(true);
     let name = "manual-1".to_owned();
     assert_eq!(
@@ -451,7 +461,7 @@ fn back_on_the_confirmation_answers_no() {
     h.frame();
     assert_eq!(
         h.lines(),
-        [(MOD_UPDATED_TEXT.to_owned(), "b 1 -> 2".to_owned())]
+        [(en(MOD_UPDATED_TEXT).to_owned(), "b 1 -> 2".to_owned())]
     );
     assert_eq!(
         h.ui.focused(SAVES_CONFIRM_SCREEN),
@@ -467,13 +477,58 @@ fn back_on_the_confirmation_answers_no() {
 
 #[test]
 fn dates_and_play_times_read_as_rows_show_them() {
-    assert_eq!(date_text(0), "1970-01-01 00:00");
-    // 2000-03-01 is day 11017, after a century's leap day.
+    in_english(|t| {
+        assert_eq!(date_text(t, 0), "1970-01-01 00:00");
+        // 2000-03-01 is day 11017, after a century's leap day.
+        assert_eq!(
+            date_text(t, 11_017 * 86_400 + 13 * 3600 + 5 * 60),
+            "2000-03-01 13:05"
+        );
+        assert_eq!(date_text(t, 11_016 * 86_400), "2000-02-29 00:00");
+        assert_eq!(played_text(t, 0), "0:00");
+        assert_eq!(played_text(t, 36 * 3600 + 59 * 60 + 59), "36:59");
+    });
+}
+
+// req: ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_the_save_screens_show_only_messages() {
+    let mut h = Harness::new();
+    // The game's line shows its own message for the place its value names.
+    let places = [
+        ("place 1", "Mill"),
+        ("place 2", "Ford"),
+        ("place 3", "Keep"),
+    ];
+    h.texts = TestTexts::prefixed(&places);
+    let (p, q) = (new_playthrough(), new_playthrough());
+    let mine = h.write(p, Slot::NewManual, SaveKind::Manual, 1);
+    h.write(p, Slot::Quick, SaveKind::Quick, 2);
+    h.write(q, Slot::Auto, SaveKind::Auto, 3);
+    h.view.playthrough = Some(p);
+    h.open(SAVE_SCREEN);
+    assert_eq!(unprefixed(&h.ui, SAVE_SCREEN, &[]), [""; 0]);
+    // A save's name isn't a message (ENG-LOC-001).
+    h.press(save_part(SAVE_SCREEN, &mine, SavePart::Button));
+    h.frame();
     assert_eq!(
-        date_text(11_017 * 86_400 + 13 * 3600 + 5 * 60),
-        "2000-03-01 13:05"
+        unprefixed(&h.ui, SAVES_CONFIRM_SCREEN, &["manual-1"]),
+        [""; 0]
     );
-    assert_eq!(date_text(11_016 * 86_400), "2000-02-29 00:00");
-    assert_eq!(played_text(0), "0:00");
-    assert_eq!(played_text(36 * 3600 + 59 * 60 + 59), "36:59");
+    h.answer(false);
+
+    h.open(LOAD_SCREEN);
+    assert_eq!(unprefixed(&h.ui, LOAD_SCREEN, &[]), [""; 0]);
+    h.press(save_part(LOAD_SCREEN, &mine, SavePart::Button));
+    assert_eq!(unprefixed(&h.ui, LOAD_SCREEN, &[]), [""; 0]);
+    // Mod names aren't messages; versions shown beside them are inside one.
+    let mods = ModChanges {
+        added: vec!["c".to_owned()],
+        updated: vec![("b".to_owned(), "1".to_owned(), "2".to_owned())],
+        ..ModChanges::default()
+    };
+    h.view.check.as_mut().unwrap().outcome = Some(Ok(mods));
+    h.frame();
+    h.frame();
+    assert_eq!(unprefixed(&h.ui, SAVES_CONFIRM_SCREEN, &["c"]), [""; 0]);
 }

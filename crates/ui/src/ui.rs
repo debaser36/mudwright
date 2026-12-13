@@ -891,6 +891,14 @@ impl Ui {
         })
     }
 
+    /// Every text a screen shows in the shown layout, in declaration order: each label's,
+    /// including those inside controls.
+    pub fn texts(&self, screen: &str) -> Vec<&str> {
+        self.screen(screen)
+            .map(|s| s.shown.labels.iter().map(|l| l.text.as_str()).collect())
+            .unwrap_or_default()
+    }
+
     /// A widget's rectangle in the shown layout, in physical pixels.
     pub fn rect_px(&self, screen: &str, id: WidgetId) -> Option<Rect> {
         self.rect(screen, id).map(|r| r.scaled(self.shown_scale))

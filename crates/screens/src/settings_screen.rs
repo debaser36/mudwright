@@ -1,16 +1,18 @@
 //! The engine's settings screen (ENG-UI, Default screens, Settings): built from the settings
 //! registry, one page per category, each setting shown by its type as a toggle, a slider, or
 //! a cycle; and the confirmation of a risky change with its countdown (ENG-UI, Settings
-//! mechanism). Text is shown by its text key until localization looks keys up.
+//! mechanism). Text is shown by its text key in the current language (ENG-LOC-001).
 
 use std::time::Duration;
 
+use mudwright_content::{Arg, Number};
 use mudwright_platform::ActionSetId;
 use mudwright_ui::{Decl, Dir, FocusGroup, Key, Length, Screen, WidgetId};
 
 use crate::rebinding_screen::REBINDING_SCREEN;
 use crate::settings::{SettingDef, SettingRequest, SettingType, SettingValue};
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
+use crate::texts::ShownTexts;
 
 /// The settings screen's name.
 pub const SETTINGS_SCREEN: &str = "settings";
@@ -26,6 +28,8 @@ const BACK: &str = "text.settings_back";
 const CONFIRM_TITLE: &str = "text.settings_confirm";
 const KEEP_TEXT: &str = "text.settings_keep";
 const REVERT_TEXT: &str = "text.settings_revert";
+const COUNTDOWN: &str = "text.settings_countdown";
+const NUMBER: &str = "text.settings_number";
 
 const BODY: Key = Key::Name("body");
 const TABS: Key = Key::Name("tabs");
@@ -81,18 +85,19 @@ pub fn choice_key(def: &SettingDef, choice: &str) -> String {
 }
 
 /// What a cycle shows for a choice: the text the setting shows for it, if it isn't a
-/// message, else its text key ([`choice_key`]).
-pub fn choice_text(def: &SettingDef, choice: &str) -> String {
+/// message, else the message of its text key ([`choice_key`]).
+pub fn choice_text(t: ShownTexts<'_>, def: &SettingDef, choice: &str) -> String {
     match def.shown.iter().find(|(c, _)| c == choice) {
         Some((_, text)) => text.clone(),
-        None => choice_key(def, choice),
+        None => t.either(&choice_key(def, choice)),
     }
 }
 
-/// The seconds a confirmation's countdown shows: whole seconds left, rounded up.
-pub fn countdown_text(left: Duration) -> String {
-    let millis = left.as_millis();
-    millis.div_ceil(1000).to_string()
+/// What a confirmation's countdown shows: the whole seconds left, rounded up.
+pub fn countdown_text(t: ShownTexts<'_>, left: Duration) -> String {
+    let seconds = left.as_millis().div_ceil(1000);
+    let seconds = Number::Int(i64::try_from(seconds).unwrap_or(i64::MAX));
+    t.engine_with(COUNTDOWN, &[("seconds", Arg::Number(seconds))])
 }
 
 #[derive(Debug, Default)]
@@ -129,8 +134,9 @@ impl ScreenCode for SettingsScreen {
             .style("box")
             .gap(16.0)
             .width(Length::Units(1000.0));
+        let t = cx.texts();
         s.panel(body, |s| {
-            s.label(Decl::new().style("heading"), TITLE);
+            s.label(Decl::new().style("heading"), &t.engine(TITLE));
             let tabs = Decl::new()
                 .key(TABS)
                 .row()
@@ -144,7 +150,7 @@ impl ScreenCode for SettingsScreen {
                     let tab = Decl::new()
                         .key(Key::text(c))
                         .neighbor(Dir::Down, below_tabs);
-                    if s.text_button(tab, &category_key(c)).activated {
+                    if s.text_button(tab, &t.either(&category_key(c))).activated {
                         page = c;
                     }
                 }
@@ -153,7 +159,9 @@ impl ScreenCode for SettingsScreen {
                     let tab = Decl::new()
                         .key(BINDINGS_TAB)
                         .neighbor(Dir::Down, below_tabs);
-                    if s.text_button(tab, &category_key(BINDINGS_PAGE)).activated {
+                    if s.text_button(tab, &t.engine(&category_key(BINDINGS_PAGE)))
+                        .activated
+                    {
                         cx.open(REBINDING_SCREEN);
                     }
                 }
@@ -173,8 +181,8 @@ impl ScreenCode for SettingsScreen {
                         .neighbor(Dir::Up, up)
                         .neighbor(Dir::Down, down);
                     s.panel(row, |s| {
-                        s.label(Decl::new().grow(1.0), &def.label);
-                        let Some(value) = control(s, decl, def, value) else {
+                        s.label(Decl::new().grow(1.0), &t.either(&def.label));
+                        let Some(value) = control(s, t, decl, def, value) else {
                             return;
                         };
                         let name = def.name.clone();
@@ -187,7 +195,7 @@ impl ScreenCode for SettingsScreen {
             });
             let above_back = controls.last().copied().unwrap_or(settings_tab(page));
             let decl = Decl::new().key(BACK_BUTTON).neighbor(Dir::Up, above_back);
-            if s.text_button(decl, BACK).activated {
+            if s.text_button(decl, &t.engine(BACK)).activated {
                 cx.close(SETTINGS_SCREEN);
             }
         });
@@ -199,6 +207,7 @@ impl ScreenCode for SettingsScreen {
 /// the player asked for, if they changed it.
 fn control(
     s: &mut Screen<'_>,
+    t: ShownTexts<'_>,
     decl: Decl,
     def: &SettingDef,
     value: &SettingValue,
@@ -208,14 +217,15 @@ fn control(
             let r = s.toggle(decl.size(48.0, 48.0), on);
             return r.activated.then_some(SettingValue::Toggle(!on));
         }
-        (SettingType::Choice(_), SettingValue::Choice(choice)) => {
-            s.cycle(decl.width(Length::Units(360.0)), &choice_text(def, choice))
-        }
+        (SettingType::Choice(_), SettingValue::Choice(choice)) => s.cycle(
+            decl.width(Length::Units(360.0)),
+            &choice_text(t, def, choice),
+        ),
         (ty, value) => {
             let (at, steps) = ty.position(value).unwrap_or_default();
             let r = s.slider(decl.size(360.0, 48.0), at, steps);
             let text = Decl::new().width(Length::Units(100.0));
-            s.label(text, &number_text(ty, value));
+            s.label(text, &number_text(t, ty, value));
             r
         }
     };
@@ -227,9 +237,10 @@ fn control(
         .filter(|stepped| stepped != value)
 }
 
-/// A number as a slider shows it: a decimal with as many digits as its step has.
-fn number_text(ty: &SettingType, value: &SettingValue) -> String {
-    match (ty, value) {
+/// A number as a slider shows it: a decimal rounded to as many digits as its step has, in
+/// the language's separators.
+fn number_text(t: ShownTexts<'_>, ty: &SettingType, value: &SettingValue) -> String {
+    let number = match (ty, value) {
         (&SettingType::Decimal { step, .. }, &SettingValue::Decimal(v)) => {
             let digits = (0..6)
                 .find(|&d| {
@@ -237,10 +248,13 @@ fn number_text(ty: &SettingType, value: &SettingValue) -> String {
                     (x - x.round()).abs() < 1e-6
                 })
                 .unwrap_or(6);
-            format!("{v:.*}", digits as usize)
+            let scale = 10f64.powi(digits);
+            Number::Float((v * scale).round() / scale)
         }
-        _ => value.to_string(),
-    }
+        (_, &SettingValue::Whole(v)) => Number::Int(v),
+        _ => return value.to_string(),
+    };
+    t.engine_with(NUMBER, &[("value", Arg::Number(number))])
 }
 
 /// The confirmation of a risky change: its setting, the seconds left, and keep and revert. It
@@ -260,19 +274,22 @@ impl ScreenCode for ConfirmScreen {
             .find(|(d, _)| d.name == pending.name)
             .map_or(pending.name, |(d, _)| d.label.as_str());
         let body = Decl::new().key(BODY).style("box").gap(16.0);
+        let t = cx.texts();
         s.panel(body, |s| {
-            s.label(Decl::new().style("heading"), CONFIRM_TITLE);
-            s.label(Decl::new(), label);
-            s.label(Decl::new(), &countdown_text(pending.left));
+            s.label(Decl::new().style("heading"), &t.engine(CONFIRM_TITLE));
+            s.label(Decl::new(), &t.either(label));
+            s.label(Decl::new(), &countdown_text(t, pending.left));
             s.panel(Decl::new().key(BUTTONS).row().gap(16.0), |s| {
-                if s.text_button(Decl::new().key(KEEP), KEEP_TEXT).activated {
+                if s.text_button(Decl::new().key(KEEP), &t.engine(KEEP_TEXT))
+                    .activated
+                {
                     cx.change_setting(SettingRequest::Confirm);
                     cx.close(CONFIRM_SCREEN);
                 }
                 // Revert is the default, so a player who can't see the screen keeps nothing
                 // by confirming blindly.
                 let revert = Decl::new().key(REVERT).default_focus();
-                if s.text_button(revert, REVERT_TEXT).activated {
+                if s.text_button(revert, &t.engine(REVERT_TEXT)).activated {
                     cx.change_setting(SettingRequest::Revert);
                     cx.close(CONFIRM_SCREEN);
                 }

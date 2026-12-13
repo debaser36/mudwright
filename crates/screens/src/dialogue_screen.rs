@@ -4,6 +4,7 @@
 //! reads the conversation from the world and drives it only through UI commands (ENG-DLG,
 //! Running a conversation); it opens when a conversation starts and closes when it ends.
 
+use mudwright_content::{Arg, Number};
 use mudwright_ecs::World;
 use mudwright_platform::{ActionId, ActionRegistry, ActionSetId, InputMapper, ValueType};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
@@ -15,6 +16,7 @@ use mudwright_world::{Streaming, UiCommand};
 
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, ScreenInput, Screens};
 use crate::subtitle_screen::{CONVERSATION_SUBTITLES, SPEAKER_NAMES, toggle};
+use crate::texts::ShownTexts;
 
 /// The dialogue screen's name.
 pub const DIALOGUE_SCREEN: &str = "dialogue";
@@ -29,6 +31,7 @@ pub const CONTINUE_TEXT: &str = "text.dialogue_continue";
 pub const LOG_TEXT: &str = "text.dialogue_log";
 /// The text key of the player's name, for the lines the player speaks.
 pub const PLAYER_TEXT: &str = "text.dialogue_player";
+const OPTION_TEXT: &str = "text.dialogue_option";
 
 const BODY: Key = Key::Name("body");
 const LOG: Key = Key::Name("log");
@@ -173,11 +176,26 @@ pub fn dialogue_log_name(n: usize) -> WidgetId {
 }
 
 /// The text an option shows: its number key's number before its text, for the first 9.
-pub fn option_text(index: usize, text: &str) -> String {
+pub fn option_text(t: ShownTexts<'_>, index: usize, text: &str) -> String {
     if index < CHOICE_KEYS {
-        format!("{}. {text}", index + 1)
+        let number = Arg::Number(Number::Int(index as i64 + 1));
+        t.engine_with(
+            OPTION_TEXT,
+            &[("number", number), ("text", Arg::Text(text))],
+        )
     } else {
         text.to_owned()
+    }
+}
+
+/// A speaker's name as a line shows it: the player's from the `engine` root, anyone else's
+/// from the active content.
+pub fn speaker_name(t: ShownTexts<'_>, world: &World, label: &str, by: Option<u64>) -> String {
+    let key = speaker_key(world, label, by);
+    if key == PLAYER_TEXT {
+        t.engine(&key)
+    } else {
+        t.content(&key)
     }
 }
 
@@ -271,9 +289,10 @@ impl ScreenCode for DialogueScreen {
             .row()
             .gap(24.0)
             .width(Length::Units(1400.0));
+        let t = cx.texts();
         s.panel(body, |s| {
             if self.log {
-                declare_log(s, world);
+                declare_log(s, t, world);
             }
             s.panel(Decl::new().key(TALK).gap(16.0).grow(1.0), |s| {
                 if let Shown::Line {
@@ -281,7 +300,7 @@ impl ScreenCode for DialogueScreen {
                 } = &shown
                 {
                     if names {
-                        let name = speaker_key(world, label, *by);
+                        let name = speaker_name(t, world, label, *by);
                         s.label(Decl::new().key(NAME).style("heading"), &name);
                     }
                     if subtitles || !line_has_clip(world) {
@@ -291,7 +310,7 @@ impl ScreenCode for DialogueScreen {
                 s.panel(Decl::new().key(OPTIONS).gap(8.0), |s| {
                     if matches!(shown, Shown::Line { .. }) {
                         let decl = Decl::new().key(Key::Index(0)).default_focus();
-                        if s.text_button(decl, CONTINUE_TEXT).activated {
+                        if s.text_button(decl, &t.engine(CONTINUE_TEXT)).activated {
                             command = Some(UiCommand::new("advance", |w| {
                                 advance_line(w);
                                 Ok(())
@@ -303,14 +322,14 @@ impl ScreenCode for DialogueScreen {
                         if i == 0 {
                             decl = decl.default_focus();
                         }
-                        if s.text_button(decl, &option_text(i, text)).activated {
+                        if s.text_button(decl, &option_text(t, i, text)).activated {
                             command = Some(pick(i));
                         }
                     }
                 });
             });
             let log = Decl::new().key(Key::Name("log_button"));
-            if s.text_button(log, LOG_TEXT).activated {
+            if s.text_button(log, &t.engine(LOG_TEXT)).activated {
                 self.log = !self.log;
             }
         });
@@ -321,7 +340,7 @@ impl ScreenCode for DialogueScreen {
 }
 
 /// The conversation log: each line with its speaker's name, and each pick, in order.
-fn declare_log(s: &mut Screen<'_>, world: &World) {
+fn declare_log(s: &mut Screen<'_>, t: ShownTexts<'_>, world: &World) {
     let panel = Decl::new().key(LOG).gap(8.0).width(Length::Units(520.0));
     s.panel(panel, |s| {
         for (n, entry) in conversation_log(world).iter().enumerate() {
@@ -329,7 +348,7 @@ fn declare_log(s: &mut Screen<'_>, world: &World) {
                 Decl::new().key(Key::Index(n as u32)).gap(2.0),
                 |s| match entry {
                     Logged::Line { label, by, text } => {
-                        let name = speaker_key(world, label, *by);
+                        let name = speaker_name(t, world, label, *by);
                         s.label(Decl::new().key(NAME).style("heading"), &name);
                         s.label(Decl::new().key(TEXT), text);
                     }

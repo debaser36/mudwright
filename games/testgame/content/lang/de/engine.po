@@ -660,7 +660,7 @@ msgstr ""
 
 #. shown on the engine's screens
 msgctxt "text.saves_invalid"
-msgid "Damaged save"
+msgid "Invalid save"
 msgstr ""
 
 #. shown on the engine's screens
@@ -717,6 +717,51 @@ msgstr ""
 #. shown on the engine's screens
 msgctxt "text.saves_check_failed"
 msgid "The save can't be loaded"
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_unreadable"
+msgid "The file can't be read."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_not_a_save"
+msgid "This file isn't a save."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_damaged"
+msgid "The save is damaged."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_other_game"
+msgid "This save belongs to another game."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_newer"
+msgid "This save comes from a newer version of the game."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_too_old"
+msgid "This save comes from a version too old to load."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_region_gone"
+msgid "The place this save was made in no longer exists."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_migration_failed"
+msgid "This save can't be brought up to this version of the game."
+msgstr ""
+
+#. shown on the engine's screens
+msgctxt "text.saves_internal"
+msgid "An error in the game keeps this save from loading."
 msgstr ""
 
 #. shown on the engine's screens
@@ -809,4 +854,234 @@ msgstr ""
 #. values: number, text
 msgctxt "text.dialogue_option"
 msgid "{number}. {text}"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "text.settings_audio"
+msgid "Audio"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "text.settings_display"
+msgid "Display"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "text.settings_graphics"
+msgid "Graphics"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "text.settings_localization"
+msgid "Language"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "audio.volume.master"
+msgid "Master volume"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "audio.volume.music"
+msgid "Music volume"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "audio.volume.ambience"
+msgid "Ambience volume"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "audio.volume.effects"
+msgid "Effects volume"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "audio.volume.voice"
+msgid "Voice volume"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "audio.volume.ui"
+msgid "Interface volume"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "audio.play_unfocused"
+msgid "Play audio in the background"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.window.mode"
+msgid "Window mode"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.window.mode.windowed"
+msgid "Windowed"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.window.mode.borderless_fullscreen"
+msgid "Borderless fullscreen"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "ui.scale"
+msgid "Interface scale"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.preset"
+msgid "Graphics preset"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.preset.low"
+msgid "Low"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.preset.medium"
+msgid "Medium"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.preset.high"
+msgid "High"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.preset.custom"
+msgid "Custom"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.render_scale"
+msgid "Render scale"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.anti_aliasing"
+msgid "Anti-aliasing"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.anti_aliasing.off"
+msgid "Off"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.anti_aliasing.smaa"
+msgid "SMAA"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.anti_aliasing.taa"
+msgid "TAA"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.shadow_cascades"
+msgid "Shadow cascades"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.shadowed_local_lights"
+msgid "Shadowed lights"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.ssao"
+msgid "Ambient occlusion"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.bloom"
+msgid "Bloom"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.texture_quality"
+msgid "Texture quality"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.texture_quality.1_5_gb"
+msgid "1.5 GB"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.texture_quality.2_5_gb"
+msgid "2.5 GB"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.texture_quality.full"
+msgid "Full"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.draw_distance"
+msgid "Draw distance"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "render.vsync"
+msgid "Vsync"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.frame_cap"
+msgid "Frame cap"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.frame_cap.unlimited"
+msgid "Unlimited"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.frame_cap.30"
+msgid "30 FPS"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.frame_cap.60"
+msgid "60 FPS"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.frame_cap.120"
+msgid "120 FPS"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.frame_cap.144"
+msgid "144 FPS"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.frame_cap.custom"
+msgid "Custom"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "platform.frame_cap_custom"
+msgid "Custom frame cap"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "localization.language"
+msgid "Language"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "localization.voice_language"
+msgid "Voice language"
+msgstr ""
+
+#. an engine setting's page, label, or choice on the settings screen
+msgctxt "localization.voice_language.same_as_text"
+msgid "Same as text"
 msgstr ""

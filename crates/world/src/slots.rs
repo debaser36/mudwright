@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use mudwright_platform::{ReplaceStep, replace_file};
 
-use crate::savefile::{BuildInfo, Listing, SaveFile, SaveKind, encode_save, read_listing};
+use crate::savefile::{
+    BuildInfo, Listing, SaveError, SaveFile, SaveKind, encode_save, read_listing,
+};
 
 /// The default number of autosaves per playthrough.
 pub const DEFAULT_AUTOSAVES: usize = 3;
@@ -51,7 +53,7 @@ pub struct SaveEntry {
     /// The file.
     pub path: PathBuf,
     /// Its listing, or why it can't be read or loaded.
-    pub listing: Result<Listing, String>,
+    pub listing: Result<Listing, SaveError>,
 }
 
 /// The engine's set of save files, under `saves/` in the user data directory.
@@ -125,9 +127,7 @@ impl SaveStore {
             .into_iter()
             .filter(|f| f.extension().is_none_or(|e| e != "tmp"))
             .map(|path| SaveEntry {
-                listing: read_listing(&path, &self.build)
-                    .map(|(_, l)| l)
-                    .map_err(|e| e.0),
+                listing: read_listing(&path, &self.build).map(|(_, l)| l),
                 path,
             })
             .collect()

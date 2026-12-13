@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use mudwright_core::serial::FieldType;
 
 use super::*;
-use crate::savefile::{SaveFile, decode_save};
+use crate::savefile::{SaveFile, SaveProblem, decode_save};
 
 struct Dir(PathBuf);
 
@@ -242,10 +242,23 @@ fn unreadable_files_list_as_invalid_and_temporaries_are_skipped_and_removed() {
     assert_eq!(list.len(), 5, "{list:?}");
     let invalid: Vec<&SaveEntry> = list.iter().filter(|e| e.listing.is_err()).collect();
     assert_eq!(invalid.len(), 4);
+    let mut problems = Vec::new();
     for e in &invalid {
-        assert!(!e.listing.as_ref().unwrap_err().is_empty());
+        let error = e.listing.as_ref().unwrap_err();
+        assert!(!error.detail.is_empty());
+        problems.push(error.problem);
         store.delete(&e.path).unwrap();
     }
+    // manual-10, manual-7, manual-8, manual-9, by path.
+    assert_eq!(
+        problems,
+        [
+            SaveProblem::OtherGame,
+            SaveProblem::Damaged,
+            SaveProblem::Damaged,
+            SaveProblem::Newer
+        ]
+    );
     assert_eq!(store.list().len(), 1);
     // The next start removes the temporary file.
     store.remove_temporaries();

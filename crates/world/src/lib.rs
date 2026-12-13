@@ -163,8 +163,9 @@ pub use regions::Regions;
 pub use route_graph::cook_route_graphs;
 pub use routine::{ACTIVITY_KIND, DEFAULT_PACE, Period, Plan, Routine, activity_kind};
 pub use savefile::{
-    BuildInfo, CONTAINER_VERSION, Header, Listing, MAGIC, SaveError, SaveFile, SaveKind, SavedMod,
-    SchemaCategory, SchemaEntry, Thumbnail, decode_save, encode_save, read_listing,
+    BuildInfo, CONTAINER_VERSION, Header, Listing, MAGIC, SaveError, SaveFile, SaveKind,
+    SaveProblem, SavedMod, SchemaCategory, SchemaEntry, Thumbnail, decode_save, encode_save,
+    read_listing,
 };
 pub use sim::{
     Derived, Marker, Route, RouteGraphs, RouteSource, RoutineEntry, SimCook, SimTable,

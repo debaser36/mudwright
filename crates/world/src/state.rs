@@ -12,7 +12,7 @@ use crate::area::AreaTable;
 use crate::effects::{EffectQueue, EffectTypes, SavedEffect, WorldVars};
 use crate::holder::Holder;
 use crate::ids::PLACED_BIT;
-use crate::savefile::{SaveError, SchemaCategory, SchemaEntry};
+use crate::savefile::{SaveError, SaveProblem, SchemaCategory, SchemaEntry};
 use crate::stream::{EntityState, Persistent, StoredExtra, Streaming};
 
 /// Where an entity's section is: the player's, the region's, or an area's.
@@ -536,15 +536,19 @@ fn encode_run_value(out: &mut Out, v: &RunValue) {
 /// Everything keyed by an ID or a name is written in ascending order.
 pub fn encode_body(state: &WorldState, schema: &[SchemaEntry]) -> Result<Vec<u8>, SaveError> {
     let mut out = Out(Vec::new());
-    let fail = |e: mudwright_core::serial::DecodeError| SaveError(e.0);
+    let fail = |e: mudwright_core::serial::DecodeError| SaveError::new(SaveProblem::Internal, e.0);
     out.str(&state.region);
     out.u64(state.counter);
     let mut resources = state.resources.clone();
     resources.sort_by(|a, b| a.0.cmp(&b.0));
     out.u32(resources.len());
     for (name, v) in &resources {
-        let ty = type_of(schema, SchemaCategory::Resource, name)
-            .ok_or_else(|| SaveError(format!("the resource `{name}` has no schema")))?;
+        let ty = type_of(schema, SchemaCategory::Resource, name).ok_or_else(|| {
+            SaveError::new(
+                SaveProblem::Internal,
+                format!("the resource `{name}` has no schema"),
+            )
+        })?;
         out.str(name);
         encode(v, ty, &mut out.0).map_err(fail)?;
     }
@@ -558,8 +562,12 @@ pub fn encode_body(state: &WorldState, schema: &[SchemaEntry]) -> Result<Vec<u8>
     // The deferred effects, in queue order.
     out.u32(state.effects.len());
     for e in &state.effects {
-        let ty = type_of(schema, SchemaCategory::Effect, &e.name)
-            .ok_or_else(|| SaveError(format!("the effect type `{}` has no schema", e.name)))?;
+        let ty = type_of(schema, SchemaCategory::Effect, &e.name).ok_or_else(|| {
+            SaveError::new(
+                SaveProblem::Internal,
+                format!("the effect type `{}` has no schema", e.name),
+            )
+        })?;
         out.str(&e.name);
         out.str(&e.entry);
         encode(&e.params, ty, &mut out.0).map_err(fail)?;
@@ -607,8 +615,12 @@ pub fn encode_body(state: &WorldState, schema: &[SchemaEntry]) -> Result<Vec<u8>
             components.sort_by(|a, b| a.0.cmp(&b.0));
             data.u32(components.len());
             for (name, v) in &components {
-                let ty = type_of(schema, SchemaCategory::Component, name)
-                    .ok_or_else(|| SaveError(format!("the component `{name}` has no schema")))?;
+                let ty = type_of(schema, SchemaCategory::Component, name).ok_or_else(|| {
+                    SaveError::new(
+                        SaveProblem::Internal,
+                        format!("the component `{name}` has no schema"),
+                    )
+                })?;
                 data.str(name);
                 encode(v, ty, &mut data.0).map_err(fail)?;
             }
@@ -646,7 +658,7 @@ struct In<'a> {
 impl<'a> In<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], SaveError> {
         if self.b.len() < n {
-            return Err(SaveError("the save's body ends early".to_owned()));
+            return Err(SaveError::damaged("the save's body ends early".to_owned()));
         }
         let (h, r) = self.b.split_at(n);
         self.b = r;
@@ -662,7 +674,7 @@ impl<'a> In<'a> {
     fn count(&mut self) -> Result<usize, SaveError> {
         let n = self.u32()?;
         if n > self.b.len() {
-            return Err(SaveError(format!(
+            return Err(SaveError::damaged(format!(
                 "the save's body declares {n} items, more than it holds"
             )));
         }
@@ -676,7 +688,7 @@ impl<'a> In<'a> {
     fn str(&mut self) -> Result<String, SaveError> {
         let n = self.count()?;
         String::from_utf8(self.take(n)?.to_vec())
-            .map_err(|_| SaveError("bad text in the save's body".to_owned()))
+            .map_err(|_| SaveError::damaged("bad text in the save's body".to_owned()))
     }
     fn opt_u64(&mut self) -> Result<Option<u64>, SaveError> {
         Ok(match self.u8()? {
@@ -686,7 +698,7 @@ impl<'a> In<'a> {
     }
     fn value(&mut self, ty: &FieldType) -> Result<Value, SaveError> {
         let mut r = Reader::new(self.b);
-        let v = r.value(ty).map_err(|e| SaveError(e.0))?;
+        let v = r.value(ty).map_err(|e| SaveError::damaged(e.0))?;
         self.b = r.rest();
         Ok(v)
     }
@@ -702,7 +714,7 @@ fn decode_run_value(r: &mut In<'_>) -> Result<RunValue, SaveError> {
         5 => RunValue::Asset(r.str()?),
         6 => RunValue::Entity(r.u64()?),
         7 => RunValue::Collection(Vec::new()),
-        t => return Err(SaveError(format!("unknown variable tag {t}"))),
+        t => return Err(SaveError::damaged(format!("unknown variable tag {t}"))),
     })
 }
 
@@ -724,7 +736,9 @@ fn decode_record(bytes: &[u8], schema: &[SchemaEntry]) -> Result<RecordParts, Sa
     for _ in 0..d.count()? {
         let name = d.str()?;
         let ty = type_of(schema, SchemaCategory::Component, &name)
-            .ok_or_else(|| SaveError(format!("the component `{name}` isn't in the schema table")))?
+            .ok_or_else(|| {
+                SaveError::damaged(format!("the component `{name}` isn't in the schema table"))
+            })?
             .clone();
         components.push((name, d.value(&ty)?));
         COMPONENT_DECODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -768,7 +782,9 @@ pub fn decode_body_with(
     for _ in 0..r.count()? {
         let name = r.str()?;
         let ty = type_of(schema, SchemaCategory::Resource, &name)
-            .ok_or_else(|| SaveError(format!("the resource `{name}` isn't in the schema table")))?
+            .ok_or_else(|| {
+                SaveError::damaged(format!("the resource `{name}` isn't in the schema table"))
+            })?
             .clone();
         state.resources.push((name, r.value(&ty)?));
     }
@@ -781,7 +797,7 @@ pub fn decode_body_with(
         let entry = r.str()?;
         let ty = type_of(schema, SchemaCategory::Effect, &name)
             .ok_or_else(|| {
-                SaveError(format!(
+                SaveError::damaged(format!(
                     "the effect type `{name}` isn't in the schema table"
                 ))
             })?
@@ -802,7 +818,7 @@ pub fn decode_body_with(
             1 => Held::Region,
             2 => Held::Carrier(r.u64()?),
             3 => Held::Player,
-            t => return Err(SaveError(format!("unknown holder tag {t}"))),
+            t => return Err(SaveError::damaged(format!("unknown holder tag {t}"))),
         };
         state.area_record.insert(id, held);
     }
@@ -812,7 +828,7 @@ pub fn decode_body_with(
             0 => SectionKey::Player,
             1 => SectionKey::Region(r.str()?),
             2 => SectionKey::Area(r.str()?),
-            t => return Err(SaveError(format!("unknown section tag {t}"))),
+            t => return Err(SaveError::damaged(format!("unknown section tag {t}"))),
         };
         let n = r.count()?;
         let mut directory = Vec::with_capacity(n);
@@ -830,7 +846,7 @@ pub fn decode_body_with(
             let start = r.u32()?;
             let len = r.u32()?;
             if !seen.insert(id) {
-                return Err(SaveError(format!(
+                return Err(SaveError::damaged(format!(
                     "the persistent ID {id:#x} appears twice in the save"
                 )));
             }
@@ -844,7 +860,7 @@ pub fn decode_body_with(
                 .checked_add(len)
                 .and_then(|end| data.get(start..end))
                 .ok_or_else(|| {
-                    SaveError(format!(
+                    SaveError::damaged(format!(
                         "the byte range of {id:#x} lies outside its section"
                     ))
                 })?;
@@ -874,7 +890,7 @@ pub fn decode_body_with(
         state.sections.insert(key, records);
     }
     if !r.b.is_empty() {
-        return Err(SaveError(
+        return Err(SaveError::damaged(
             "the save's body has bytes after its last section".to_owned(),
         ));
     }
@@ -892,7 +908,7 @@ fn check_cycles(state: &WorldState) -> Result<(), SaveError> {
         for _ in 0..=up.len() {
             match up.get(&at) {
                 Some(&next) if next == start => {
-                    return Err(SaveError(format!(
+                    return Err(SaveError::damaged(format!(
                         "the save's parents or carriers form a cycle through {start:#x}"
                     )));
                 }
@@ -979,7 +995,7 @@ pub fn install(
     let state = if state.entities().any(|r| r.raw.is_some()) {
         let mut copy = state.clone();
         if let Err(e) = copy.materialize() {
-            warnings.push(e.0);
+            warnings.push(e.detail);
         }
         owned = copy;
         &owned

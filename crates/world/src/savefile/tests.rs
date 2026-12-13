@@ -95,11 +95,13 @@ fn versions_and_the_game_id_are_checked_naming_both() {
     let mut old = save(10);
     old.save_version = 2;
     let e = decode_save(&encode_save(&old).0, &build()).unwrap_err();
-    assert!(e.0.contains('2') && e.0.contains('3'), "{e}");
+    assert!(e.detail.contains('2') && e.detail.contains('3'), "{e}");
+    assert_eq!(e.problem, SaveProblem::TooOld);
     let mut new = save(10);
     new.save_version = 5;
     let e = decode_save(&encode_save(&new).0, &build()).unwrap_err();
-    assert!(e.0.contains('5') && e.0.contains('4'), "{e}");
+    assert!(e.detail.contains('5') && e.detail.contains('4'), "{e}");
+    assert_eq!(e.problem, SaveProblem::Newer);
     // A newer container version: the header is rewritten and re-signed.
     let (mut bytes, _) = encode_save(&save(10));
     bytes[8..12].copy_from_slice(&(CONTAINER_VERSION + 1).to_le_bytes());
@@ -108,14 +110,19 @@ fn versions_and_the_game_id_are_checked_naming_both() {
     bytes[end..end + 8].copy_from_slice(&sum.to_le_bytes());
     let e = decode_save(&bytes, &build()).unwrap_err();
     assert!(
-        e.0.contains(&(CONTAINER_VERSION + 1).to_string())
-            && e.0.contains(&CONTAINER_VERSION.to_string()),
+        e.detail.contains(&(CONTAINER_VERSION + 1).to_string())
+            && e.detail.contains(&CONTAINER_VERSION.to_string()),
         "{e}"
     );
+    assert_eq!(e.problem, SaveProblem::Newer);
     let mut other = save(10);
     other.game_id = "othergame".to_owned();
     let e = decode_save(&encode_save(&other).0, &build()).unwrap_err();
-    assert!(e.0.contains("othergame") && e.0.contains("testgame"), "{e}");
+    assert!(
+        e.detail.contains("othergame") && e.detail.contains("testgame"),
+        "{e}"
+    );
+    assert_eq!(e.problem, SaveProblem::OtherGame);
 }
 
 // req: ENG-SAVE-060
@@ -124,17 +131,15 @@ fn a_wrong_magic_number_or_any_damaged_part_fails() {
     let (bytes, _) = encode_save(&save(5000));
     let mut magic = bytes.clone();
     magic[0] ^= 1;
-    assert!(
-        decode_save(&magic, &build())
-            .unwrap_err()
-            .0
-            .contains("magic")
-    );
+    let e = decode_save(&magic, &build()).unwrap_err();
+    assert!(e.detail.contains("magic"), "{e}");
+    assert_eq!(e.problem, SaveProblem::NotASave);
     for (i, (start, end)) in layout(&bytes).into_iter().enumerate() {
         let mut damaged = bytes.clone();
         let at = start + 8.min(end - start - 1);
         damaged[at] ^= 0x40;
-        assert!(decode_save(&damaged, &build()).is_err(), "part {i}");
+        let e = decode_save(&damaged, &build()).unwrap_err();
+        assert_eq!(e.problem, SaveProblem::Damaged, "part {i}: {e}");
     }
 }
 
@@ -147,7 +152,8 @@ fn a_truncated_body_fails() {
     // Cut within the first block, and exactly at its end.
     for cut in [first_end - 10, first_end] {
         let e = decode_save(&bytes[..cut], &build()).unwrap_err();
-        assert!(!e.0.is_empty());
+        assert!(!e.detail.is_empty());
+        assert_eq!(e.problem, SaveProblem::Damaged);
     }
 }
 

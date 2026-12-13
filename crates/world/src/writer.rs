@@ -219,7 +219,7 @@ impl SaveWriter {
                         });
                     }
                     let state = capture.state.into_state();
-                    let body = encode_body(&state, &capture.schema).map_err(|e| e.0)?;
+                    let body = encode_body(&state, &capture.schema).map_err(|e| e.detail)?;
                     report.world_size = body.len() as u64;
                     let mut file = SaveFile {
                         game_id,

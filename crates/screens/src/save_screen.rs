@@ -12,7 +12,9 @@ use std::rc::Rc;
 
 use mudwright_content::{Arg, Number};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
-use mudwright_world::{Listing, ModChanges, Playthrough, SaveEntry, SaveKind, Slot};
+use mudwright_world::{
+    Listing, ModChanges, Playthrough, SaveEntry, SaveError, SaveKind, SaveProblem, Slot,
+};
 
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
 use crate::texts::ShownTexts;
@@ -50,6 +52,22 @@ pub const MOD_UPDATED_TEXT: &str = "text.saves_mod_updated";
 pub const CHECKING_TEXT: &str = "text.saves_checking";
 /// The load screen's line beside the reason the save check failed.
 pub const FAILED_TEXT: &str = "text.saves_check_failed";
+
+/// The text key of the reason a save can't be loaded: an invalid save's, or a failed
+/// check's. The error's detail goes to the log only (ENG-LOC-001).
+pub fn problem_text(problem: SaveProblem) -> &'static str {
+    match problem {
+        SaveProblem::Unreadable => "text.saves_unreadable",
+        SaveProblem::NotASave => "text.saves_not_a_save",
+        SaveProblem::Damaged => "text.saves_damaged",
+        SaveProblem::OtherGame => "text.saves_other_game",
+        SaveProblem::Newer => "text.saves_newer",
+        SaveProblem::TooOld => "text.saves_too_old",
+        SaveProblem::RegionGone => "text.saves_region_gone",
+        SaveProblem::MigrationFailed => "text.saves_migration_failed",
+        SaveProblem::Internal => "text.saves_internal",
+    }
+}
 
 const SAVE_TITLE: &str = "text.saves_save_title";
 const LOAD_TITLE: &str = "text.saves_load_title";
@@ -90,7 +108,7 @@ pub struct SaveCheck {
     pub path: PathBuf,
     /// `None` while the check runs; then what differs in the mods of a save that passed, or
     /// why it failed.
-    pub outcome: Option<Result<ModChanges, String>>,
+    pub outcome: Option<Result<ModChanges, SaveError>>,
 }
 
 /// What a save or load screen asks of the facade, carried out at the end of step 4.
@@ -337,7 +355,7 @@ impl Purpose {
 /// The list's groups: the current playthrough's saves, newest first; each other
 /// playthrough's, the playthrough with the newest save first and its saves newest first; and
 /// the files that can't be loaded, by path, since their playthrough can't be read.
-fn groups(view: &SaveView) -> [Vec<(&Path, Result<&Listing, &str>)>; 3] {
+fn groups(view: &SaveView) -> [Vec<(&Path, Result<&Listing, SaveProblem>)>; 3] {
     let mut current = Vec::new();
     let mut others: Vec<(&Path, &Listing)> = Vec::new();
     let mut invalid = Vec::new();
@@ -345,7 +363,7 @@ fn groups(view: &SaveView) -> [Vec<(&Path, Result<&Listing, &str>)>; 3] {
         match &e.listing {
             Ok(l) if Some(l.playthrough) == view.playthrough => current.push((&*e.path, l)),
             Ok(l) => others.push((&*e.path, l)),
-            Err(reason) => invalid.push((&*e.path, Err(reason.as_str()))),
+            Err(reason) => invalid.push((&*e.path, Err(reason.problem))),
         }
     }
     current.sort_by_key(|(_, l)| std::cmp::Reverse(l.sequence));
@@ -373,7 +391,9 @@ fn groups(view: &SaveView) -> [Vec<(&Path, Result<&Listing, &str>)>; 3] {
     ]
 }
 
-fn valid<'v>(rows: Vec<(&'v Path, &'v Listing)>) -> Vec<(&'v Path, Result<&'v Listing, &'v str>)> {
+fn valid<'v>(
+    rows: Vec<(&'v Path, &'v Listing)>,
+) -> Vec<(&'v Path, Result<&'v Listing, SaveProblem>)> {
     rows.into_iter().map(|(p, l)| (p, Ok(l))).collect()
 }
 
@@ -384,7 +404,7 @@ struct ListScreen {
     /// The file whose check's outcome this screen acted on, so it acts once per check.
     acted: Option<PathBuf>,
     /// The reason the latest save check failed.
-    failed: Option<String>,
+    failed: Option<SaveProblem>,
 }
 
 impl ListScreen {
@@ -409,7 +429,12 @@ impl ListScreen {
                 cx.open(SAVES_CONFIRM_SCREEN);
             }
             Err(reason) => {
-                self.failed = Some(reason.clone());
+                log::warn!(
+                    "the save {} can't be loaded: {}",
+                    check.path.display(),
+                    reason.detail
+                );
+                self.failed = Some(reason.problem);
                 cx.request_save(SaveRequest::Release);
             }
         }
@@ -421,7 +446,7 @@ impl ListScreen {
         s: &mut Screen<'_>,
         t: ShownTexts<'_>,
         path: &Path,
-        listing: Result<&Listing, &str>,
+        listing: Result<&Listing, SaveProblem>,
         on: bool,
     ) -> bool {
         let decl = Decl::new()
@@ -452,7 +477,8 @@ impl ListScreen {
                         Decl::new().key(Key::Name("invalid")),
                         &t.engine(INVALID_TEXT),
                     );
-                    s.label(Decl::new().key(Key::Name("reason")), reason);
+                    let reason = t.engine(problem_text(reason));
+                    s.label(Decl::new().key(Key::Name("reason")), &reason);
                 }
             }
         });
@@ -461,7 +487,7 @@ impl ListScreen {
 
     /// What a row's button does: an invalid file offers only its deletion; a valid save
     /// starts its check on the load screen, and offers its replacement on the save screen.
-    fn choose(&self, cx: &mut ScreenCx<'_>, path: &Path, listing: Result<&Listing, &str>) {
+    fn choose(&self, cx: &mut ScreenCx<'_>, path: &Path, listing: Result<&Listing, SaveProblem>) {
         let pending = match (listing, self.purpose) {
             (Err(_), _) => Pending::Delete(path.to_owned()),
             (Ok(_), Purpose::Load) => {
@@ -514,9 +540,10 @@ impl ScreenCode for ListScreen {
                     Decl::new().key(Key::Name("status")),
                     &t.engine(CHECKING_TEXT),
                 );
-            } else if let Some(reason) = &self.failed {
+            } else if let Some(reason) = self.failed {
                 s.label(Decl::new().key(Key::Name("status")), &t.engine(FAILED_TEXT));
-                s.label(Decl::new().key(Key::Name("failure")), reason);
+                let reason = t.engine(problem_text(reason));
+                s.label(Decl::new().key(Key::Name("failure")), &reason);
             }
             s.panel(Decl::new().key(LIST).gap(8.0), |s| {
                 for (n, group) in [&current, &others, &invalid].into_iter().enumerate() {

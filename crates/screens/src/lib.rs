@@ -65,7 +65,7 @@ pub use save_screen::{
     MOD_ADDED_TEXT, MOD_MOVED_TEXT, MOD_REMOVED_TEXT, MOD_UPDATED_TEXT, MODS_TEXT, REPLACE_TEXT,
     SAVE_SCREEN, SAVES_CONFIRM_SCREEN, SaveCheck, SavePart, SaveRequest, SaveScreenSetup, SaveView,
     SaveWidget, confirm_button, confirm_line, date_text, kind_key, mod_lines, played_text,
-    register_save_screens, save_part,
+    problem_text, register_save_screens, save_part,
 };
 pub use settings::{
     BINDINGS_TABLE, CONFIRM_TIME, Change, Confirmation, SETTINGS_FILE, SettingDef, SettingRequest,

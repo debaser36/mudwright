@@ -311,7 +311,8 @@ fn a_save_whose_region_is_gone_fails() {
     let mut env = Env::of(&game());
     env.tables.clear();
     let e = env.check(&bytes).unwrap_err();
-    assert!(e.0.contains("`vale`"), "{e}");
+    assert!(e.detail.contains("`vale`"), "{e}");
+    assert_eq!(e.problem, SaveProblem::RegionGone);
 }
 
 // req: ENG-SAVE-037, ENG-SAVE-038, ENG-SAVE-039, ENG-SAVE-069
@@ -545,7 +546,8 @@ fn a_migration_step_edits_generic_records() {
         step: Box::new(|_| Err("no".to_owned())),
     });
     let e = env.check(&bytes).unwrap_err();
-    assert!(e.0.contains("`broken`"), "{e}");
+    assert!(e.detail.contains("`broken`"), "{e}");
+    assert_eq!(e.problem, SaveProblem::MigrationFailed);
 }
 
 fn noop_step() -> Migration {
@@ -741,7 +743,8 @@ fn inconsistent_data_with_matching_checksums_fails() {
         .sections
         .insert(SectionKey::Area("b".to_owned()), vec![record(9, None)]);
     let e = Env::of(&game()).check(&save(&twice)).unwrap_err();
-    assert!(e.0.contains("twice"), "{e}");
+    assert!(e.detail.contains("twice"), "{e}");
+    assert_eq!(e.problem, SaveProblem::Damaged);
     // A parent cycle.
     let mut cycle = base.clone();
     cycle.sections.insert(
@@ -749,7 +752,8 @@ fn inconsistent_data_with_matching_checksums_fails() {
         vec![record(7, Some(8)), record(8, Some(7))],
     );
     let e = Env::of(&game()).check(&save(&cycle)).unwrap_err();
-    assert!(e.0.contains("cycle"), "{e}");
+    assert!(e.detail.contains("cycle"), "{e}");
+    assert_eq!(e.problem, SaveProblem::Damaged);
 }
 
 // req: ENG-SAVE-077

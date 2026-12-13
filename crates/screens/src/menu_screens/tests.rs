@@ -195,7 +195,7 @@ fn the_main_menu_shows_its_buttons_and_offers_continue_only_with_a_valid_save() 
     // An invalid file is no save to continue.
     h.view.entries = vec![SaveEntry {
         path: PathBuf::from("saves/manual-1"),
-        listing: Err("damaged".to_owned()),
+        listing: Err(mudwright_world::SaveError::damaged("damaged")),
     }];
     h.frame();
     assert!(h.continue_disabled());

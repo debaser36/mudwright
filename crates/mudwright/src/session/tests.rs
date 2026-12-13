@@ -2141,7 +2141,7 @@ mod saves {
             .borrow()
             .check(&std::fs::read(&path).unwrap())
             .unwrap_err();
-        assert!(e.contains("`split the inventory`"), "{e}");
+        assert!(e.detail.contains("`split the inventory`"), "{e}");
         g.frame();
         assert_eq!(g.state(), StateId::PLAY);
         assert_eq!(body(&g), before);

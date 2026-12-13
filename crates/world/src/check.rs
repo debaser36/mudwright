@@ -10,7 +10,9 @@ use mudwright_core::serial::{EntryRef, Value};
 
 use crate::area::AreaTable;
 use crate::ids::PLACED_BIT;
-use crate::savefile::{BuildInfo, Listing, SaveError, SavedMod, SchemaEntry, decode_save};
+use crate::savefile::{
+    BuildInfo, Listing, SaveError, SaveProblem, SavedMod, SchemaEntry, decode_save,
+};
 use crate::state::{Held, WorldState, decode_body_with, match_to_build};
 
 /// What a migration step edits: the generic records of a save, and its schema table, so a
@@ -186,10 +188,13 @@ fn same_type(a: &RunValue, b: &RunValue) -> bool {
 /// active region that is gone.
 pub fn resolve(state: &mut WorldState, cur: &Current<'_>) -> Result<Vec<String>, SaveError> {
     if !cur.tables.contains_key(&state.region) {
-        return Err(SaveError(format!(
-            "the save's active region `{}` no longer exists",
-            state.region
-        )));
+        return Err(SaveError::new(
+            SaveProblem::RegionGone,
+            format!(
+                "the save's active region `{}` no longer exists",
+                state.region
+            ),
+        ));
     }
     let index: BTreeSet<u64> = cur
         .tables
@@ -390,8 +395,12 @@ pub fn check_save(bytes: &[u8], cur: &Current<'_>) -> Result<CheckedSave, SaveEr
             state: &mut state,
             schema: &mut schema,
         };
-        (m.step)(&mut migrating)
-            .map_err(|e| SaveError(format!("the migration step `{}` failed: {e}", m.name)))?;
+        (m.step)(&mut migrating).map_err(|e| {
+            SaveError::new(
+                SaveProblem::MigrationFailed,
+                format!("the migration step `{}` failed: {e}", m.name),
+            )
+        })?;
     }
     let mut warnings = match_to_build(&mut state, &schema, cur.schema);
     // 3. Resolve against current content.

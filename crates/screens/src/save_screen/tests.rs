@@ -225,9 +225,11 @@ fn an_invalid_save_shows_its_reason_and_offers_only_deleting_it() {
     for path in &invalid {
         let reason = h.store.list().into_iter().find(|e| &e.path == path);
         let reason = reason.unwrap().listing.unwrap_err();
-        assert!(!reason.is_empty());
         let part = |part| save_part(LOAD_SCREEN, path, part);
-        assert_eq!(h.text(LOAD_SCREEN, part(SavePart::Reason)), Some(&*reason));
+        assert_eq!(
+            h.text(LOAD_SCREEN, part(SavePart::Reason)),
+            Some(en(problem_text(reason.problem)))
+        );
         assert_eq!(
             h.text(LOAD_SCREEN, part(SavePart::Invalid)),
             Some(en(INVALID_TEXT))
@@ -399,14 +401,17 @@ fn a_failed_check_shows_its_reason_and_is_released() {
     let save = h.write(new_playthrough(), Slot::NewManual, SaveKind::Manual, 1);
     h.open(LOAD_SCREEN);
     h.press(save_part(LOAD_SCREEN, &save, SavePart::Button));
-    let reason = "block 2's checksum doesn't match".to_owned();
-    h.view.check.as_mut().unwrap().outcome = Some(Err(reason.clone()));
+    let reason = SaveError::new(SaveProblem::MigrationFailed, "the step `v2` failed");
+    h.view.check.as_mut().unwrap().outcome = Some(Err(reason));
     h.frame();
     assert_eq!(h.requests.last(), Some(&SaveRequest::Release));
     h.frame();
     let text = |w: SaveWidget| h.text(LOAD_SCREEN, w.id(LOAD_SCREEN));
     assert_eq!(text(SaveWidget::Status), Some(en(FAILED_TEXT)));
-    assert_eq!(text(SaveWidget::Failure), Some(&*reason));
+    assert_eq!(
+        text(SaveWidget::Failure),
+        Some(en("text.saves_migration_failed"))
+    );
     assert_eq!(h.count(|r| *r == SaveRequest::Load), 0);
 }
 
@@ -517,10 +522,21 @@ fn in_a_language_that_prefixes_every_message_the_save_screens_show_only_messages
     );
     h.answer(false);
 
+    // Invalid files show their reasons as messages beside their file names.
+    let invalid = invalid_files(&h);
+    let names: Vec<&str> = invalid
+        .iter()
+        .map(|p| p.file_name().unwrap().to_str().unwrap())
+        .collect();
     h.open(LOAD_SCREEN);
-    assert_eq!(unprefixed(&h.ui, LOAD_SCREEN, &[]), [""; 0]);
+    assert_eq!(unprefixed(&h.ui, LOAD_SCREEN, &names), [""; 0]);
+    let reason = save_part(LOAD_SCREEN, &invalid[2], SavePart::Reason);
+    assert_eq!(
+        h.text(LOAD_SCREEN, reason),
+        Some("@This save comes from a newer version of the game.")
+    );
     h.press(save_part(LOAD_SCREEN, &mine, SavePart::Button));
-    assert_eq!(unprefixed(&h.ui, LOAD_SCREEN, &[]), [""; 0]);
+    assert_eq!(unprefixed(&h.ui, LOAD_SCREEN, &names), [""; 0]);
     // Mod names aren't messages; versions shown beside them are inside one.
     let mods = ModChanges {
         added: vec!["c".to_owned()],
@@ -531,4 +547,17 @@ fn in_a_language_that_prefixes_every_message_the_save_screens_show_only_messages
     h.frame();
     h.frame();
     assert_eq!(unprefixed(&h.ui, SAVES_CONFIRM_SCREEN, &["c"]), [""; 0]);
+    // A failed check's reason is a message too.
+    h.answer(false);
+    h.frame();
+    h.press(save_part(LOAD_SCREEN, &mine, SavePart::Button));
+    let reason = SaveError::damaged("file block 2 of the save fails its checksum");
+    h.view.check.as_mut().unwrap().outcome = Some(Err(reason));
+    h.frame();
+    h.frame();
+    assert_eq!(
+        h.text(LOAD_SCREEN, SaveWidget::Failure.id(LOAD_SCREEN)),
+        Some("@The save is damaged.")
+    );
+    assert_eq!(unprefixed(&h.ui, LOAD_SCREEN, &names), [""; 0]);
 }

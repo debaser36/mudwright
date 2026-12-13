@@ -283,7 +283,7 @@ pub const SCREEN_TEXTS: &[(&str, &str)] = &[
     ("text.saves_auto", "Autosave"),
     ("text.saves_played", "{hours}:{minutes}"),
     ("text.saves_date", "{year}-{month}-{day} {hour}:{minute}"),
-    ("text.saves_invalid", "Damaged save"),
+    ("text.saves_invalid", "Invalid save"),
     ("text.saves_delete", "Delete this file?"),
     ("text.saves_replace", "Replace this save?"),
     (
@@ -298,6 +298,33 @@ pub const SCREEN_TEXTS: &[(&str, &str)] = &[
     ("text.saves_mod_versions", "{id} {saved} -> {active}"),
     ("text.saves_checking", "Checking the save…"),
     ("text.saves_check_failed", "The save can't be loaded"),
+    ("text.saves_unreadable", "The file can't be read."),
+    ("text.saves_not_a_save", "This file isn't a save."),
+    ("text.saves_damaged", "The save is damaged."),
+    (
+        "text.saves_other_game",
+        "This save belongs to another game.",
+    ),
+    (
+        "text.saves_newer",
+        "This save comes from a newer version of the game.",
+    ),
+    (
+        "text.saves_too_old",
+        "This save comes from a version too old to load.",
+    ),
+    (
+        "text.saves_region_gone",
+        "The place this save was made in no longer exists.",
+    ),
+    (
+        "text.saves_migration_failed",
+        "This save can't be brought up to this version of the game.",
+    ),
+    (
+        "text.saves_internal",
+        "An error in the game keeps this save from loading.",
+    ),
     // Inventory.
     ("text.inventory_title", "Inventory"),
     ("text.inventory_all", "All"),

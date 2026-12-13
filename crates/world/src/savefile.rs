@@ -130,18 +130,63 @@ pub struct SaveFile {
     pub body: Vec<u8>,
 }
 
-/// Why a save can't be read or loaded.
+/// Why a save can't be read or loaded, as the player is told it: a screen shows the
+/// problem's text key, and the detail goes to the log (ENG-LOC-001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SaveProblem {
+    /// The file can't be opened or read.
+    Unreadable,
+    /// The file isn't a save.
+    NotASave,
+    /// The save is cut off, fails a checksum, or holds data its format doesn't allow.
+    Damaged,
+    /// The save belongs to another game.
+    OtherGame,
+    /// The save comes from a newer build.
+    Newer,
+    /// The save's version is older than the oldest this build loads.
+    TooOld,
+    /// The region the save was made in no longer exists.
+    RegionGone,
+    /// A migration step failed.
+    MigrationFailed,
+    /// The game's code or setup keeps the save from being written or loaded, such as a type
+    /// without a schema or saving not enabled.
+    Internal,
+}
+
+/// Why a save can't be written, read, or loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SaveError(pub String);
+pub struct SaveError {
+    /// What the player is told.
+    pub problem: SaveProblem,
+    /// What went wrong, in English, for the log.
+    pub detail: String,
+}
+
+impl SaveError {
+    /// An error of `problem` with its detail.
+    pub fn new(problem: SaveProblem, detail: impl Into<String>) -> Self {
+        Self {
+            problem,
+            detail: detail.into(),
+        }
+    }
+
+    /// A damaged save's error.
+    pub fn damaged(detail: impl Into<String>) -> Self {
+        Self::new(SaveProblem::Damaged, detail)
+    }
+}
 
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.detail)
     }
 }
 
 fn err(m: impl Into<String>) -> SaveError {
-    SaveError(m.into())
+    SaveError::damaged(m)
 }
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
@@ -301,7 +346,10 @@ impl<'a> Bytes<'a> {
 fn parse_header(r: &mut Bytes<'_>) -> Result<Header, SaveError> {
     let start = r.b;
     if r.take(8, "header")? != MAGIC {
-        return Err(err("the file isn't a save: its magic number is wrong"));
+        return Err(SaveError::new(
+            SaveProblem::NotASave,
+            "the file isn't a save: its magic number is wrong",
+        ));
     }
     let container_version = r.u32("header")?;
     let game_id = r.string("header")?;
@@ -360,28 +408,40 @@ fn parse_listing(part: &[u8]) -> Result<Listing, SaveError> {
 /// version older than the oldest supported, and the game ID must match.
 fn check_versions(h: &Header, build: &BuildInfo) -> Result<(), SaveError> {
     if h.game_id != build.game_id {
-        return Err(err(format!(
-            "the save belongs to the game `{}`, not `{}`",
-            h.game_id, build.game_id
-        )));
+        return Err(SaveError::new(
+            SaveProblem::OtherGame,
+            format!(
+                "the save belongs to the game `{}`, not `{}`",
+                h.game_id, build.game_id
+            ),
+        ));
     }
     if h.container_version > CONTAINER_VERSION {
-        return Err(err(format!(
-            "the save's container version {} is newer than this build's {CONTAINER_VERSION}",
-            h.container_version
-        )));
+        return Err(SaveError::new(
+            SaveProblem::Newer,
+            format!(
+                "the save's container version {} is newer than this build's {CONTAINER_VERSION}",
+                h.container_version
+            ),
+        ));
     }
     if h.save_version > build.save_version {
-        return Err(err(format!(
-            "the save's version {} is newer than this build's {}",
-            h.save_version, build.save_version
-        )));
+        return Err(SaveError::new(
+            SaveProblem::Newer,
+            format!(
+                "the save's version {} is newer than this build's {}",
+                h.save_version, build.save_version
+            ),
+        ));
     }
     if h.save_version < build.oldest_supported {
-        return Err(err(format!(
-            "the save's version {} is older than {}, the oldest this build loads",
-            h.save_version, build.oldest_supported
-        )));
+        return Err(SaveError::new(
+            SaveProblem::TooOld,
+            format!(
+                "the save's version {} is older than {}, the oldest this build loads",
+                h.save_version, build.oldest_supported
+            ),
+        ));
     }
     Ok(())
 }
@@ -389,8 +449,9 @@ fn check_versions(h: &Header, build: &BuildInfo) -> Result<(), SaveError> {
 /// Reads a save's header and listing alone, from the start of the file, reading no body
 /// block (ENG-SAVE-018).
 pub fn read_listing(path: &Path, build: &BuildInfo) -> Result<(Header, Listing), SaveError> {
-    let mut file =
-        std::fs::File::open(path).map_err(|e| err(format!("can't open the save: {e}")))?;
+    let mut file = std::fs::File::open(path).map_err(|e| {
+        SaveError::new(SaveProblem::Unreadable, format!("can't open the save: {e}"))
+    })?;
     // The header is small; read a generous prefix, then exactly the listing.
     let mut head = vec![0u8; 4096];
     let n = read_up_to(&mut file, &mut head)?;
@@ -431,7 +492,12 @@ fn read_up_to(file: &mut std::fs::File, buf: &mut [u8]) -> Result<usize, SaveErr
         match file.read(&mut buf[n..]) {
             Ok(0) => break,
             Ok(k) => n += k,
-            Err(e) => return Err(err(format!("can't read the save: {e}"))),
+            Err(e) => {
+                return Err(SaveError::new(
+                    SaveProblem::Unreadable,
+                    format!("can't read the save: {e}"),
+                ));
+            }
         }
     }
     Ok(n)

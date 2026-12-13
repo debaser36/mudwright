@@ -15,9 +15,9 @@ use mudwright_world::access::lend;
 use mudwright_world::{
     AreaTable, BoundCheck, BuildInfo, Capture, CharacterMotion, CheckedSave, Current, Declared,
     Listing, LogicFns, Migration, MovementMode, Places, PlayerStuck, Playthrough, RefreshRequested,
-    Regions, SaveKind, SaveStore, SaveWriter, SavedMod, Slice, Slot, UiCommand, apply_ui_commands,
-    capture, capture_shared, check_save, clear_queues, condition_holds, install, new_playthrough,
-    queue_ui_commands, schema_of, ui_commands_queued,
+    Regions, SaveError, SaveKind, SaveProblem, SaveStore, SaveWriter, SavedMod, Slice, Slot,
+    UiCommand, apply_ui_commands, capture, capture_shared, check_save, clear_queues,
+    condition_holds, install, new_playthrough, queue_ui_commands, schema_of, ui_commands_queued,
 };
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
@@ -526,9 +526,12 @@ impl Session {
 
     /// The save check (ENG-SAVE, Save check and loading): everything that can fail on the
     /// save's own data, before the world is unloaded.
-    pub fn check(&self, bytes: &[u8]) -> Result<CheckedSave, String> {
+    pub fn check(&self, bytes: &[u8]) -> Result<CheckedSave, SaveError> {
         let Some((setup, _)) = self.saves.as_ref() else {
-            return Err("saving isn't enabled".to_owned());
+            return Err(SaveError::new(
+                SaveProblem::Internal,
+                "saving isn't enabled",
+            ));
         };
         let schema = schema_of(&self.world);
         check_save(
@@ -544,7 +547,6 @@ impl Session {
                 lazy: !cfg!(debug_assertions),
             },
         )
-        .map_err(|e| e.0)
     }
 
     /// Sets whether the player stands on the ground, for a player without a capsule: with

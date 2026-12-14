@@ -1,18 +1,21 @@
-//! Renames of entries and sub-entries: every reference in the target root rewritten as one
-//! commit of span edits, references in other roots listed, and refused renames, on files in
-//! temporary content roots (ENG-EDIT, Renames).
+//! Renames of entries, sub-entries, and assets: every reference in the target root rewritten
+//! as one commit of span edits, references in other roots listed, and refused renames, on
+//! files in temporary content roots (ENG-EDIT, Renames).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mudwright_assets::{AssetKind, CookOutput, KindRegistry as AssetKinds};
 use mudwright_content::{
     ContentKind, Field, FieldType, KindRegistry, LogicRegistry, Schema, Type, entry_texts,
     parse_po, parse_source, validate,
 };
 use mudwright_ecs::World;
 use mudwright_editor::{
-    EditError, RenameError, RenameIndex, RenamePlan, Renamed, RootFiles, Sources,
+    Commit, EditError, RenameError, RenameIndex, RenamePlan, Renamed, RootFiles, SettingChange,
+    Sources,
 };
 use mudwright_world::define::{ComponentTypes, EntityKinds};
 use mudwright_world::place::{NoBounds, register_world_kinds};
@@ -118,6 +121,7 @@ fn logic() -> LogicRegistry {
         Type::Bool,
     );
     logic.effect("give", vec![Type::Entry("ware".to_owned())]);
+    logic.query("heard", vec![Type::Asset], Type::Bool);
     logic
 }
 
@@ -350,7 +354,7 @@ fn renaming_a_sub_entry_rewrites_its_references_and_its_text_keys() {
     assert!(po.contains(r#"msgctxt "errand.main.arrival.journal""#));
 }
 
-// Finished for ENG-EDIT-012 with asset renames, which list no save warning.
+// req: ENG-EDIT-012
 #[test]
 fn a_rename_lists_the_references_in_other_roots_and_warns_about_saves() {
     let game = game();
@@ -514,5 +518,271 @@ fn a_rename_over_five_files_with_the_third_read_only_changes_none() {
     );
     assert_eq!(sources.undo_len(), 0);
     root.set_read_only("c.toml", false);
+    assert_eq!(root.files(), before);
+}
+
+/// A model kind with one import setting, and a rules file that sets it under `bodies/`.
+fn asset_kinds() -> AssetKinds {
+    let mut kinds = AssetKinds::new();
+    kinds.register(AssetKind {
+        name: "model".to_owned(),
+        extensions: vec!["glb".to_owned()],
+        cook_version: 1,
+        settings: BTreeMap::from([
+            ("scale".to_owned(), toml::Value::Float(1.0)),
+            ("collide".to_owned(), toml::Value::Boolean(true)),
+        ]),
+        cook: Box::new(|_, _| Ok(CookOutput::default())),
+        load: None,
+        placeholder: false,
+        adds_to: None,
+    });
+    kinds
+}
+
+const BODY_RULES: &str = "[[rule]]\nfiles = \"*.glb\"\nscale = 2.0\n";
+
+const HEARING: &str = r#"[[shop]]
+id = "booth"
+sells = ["bread"]
+open_if = "heard(\"bodies/smith#idle\") or heard(\"bodies/smithy\")"
+"#;
+
+const MOD_CHARACTER: &str = r#"[[character]]
+id = "mod_smith"
+name = "Smith's Twin"
+body = "bodies/smith"
+"#;
+
+/// The game root with a model under `bodies/` and its rules file, in a directory of its own
+/// for each test.
+fn game_with_assets(name: &str) -> Root {
+    Root::new(
+        name,
+        &[
+            ("characters.toml", CHARACTERS),
+            ("items.toml", ITEMS),
+            ("quests.toml", QUESTS),
+            ("booth.toml", HEARING),
+            ("bodies/smith.glb", "glTF model bytes"),
+            ("bodies/smithy.glb", "another model"),
+            ("bodies/import-rules.toml", BODY_RULES),
+        ],
+    )
+}
+
+fn asset_plan(
+    roots: &[(&str, &[(String, String)])],
+    assets: &[(&str, &[String])],
+    target: &str,
+    path: &str,
+    new: &str,
+) -> Result<RenamePlan, RenameError> {
+    let kinds = kinds();
+    let logic = logic();
+    let asset_kinds = asset_kinds();
+    let roots: Vec<RootFiles<'_>> = roots
+        .iter()
+        .map(|(name, files)| RootFiles { name, files })
+        .collect();
+    let what = Renamed::Asset {
+        path: path.to_owned(),
+    };
+    RenameIndex::new(&roots, &kinds, &logic)
+        .with_assets(&asset_kinds, assets)
+        .plan(target, &what, new)
+}
+
+fn glbs(files: &[(String, String)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(f, _)| f.ends_with(".glb"))
+        .map(|(f, _)| f.clone())
+        .collect()
+}
+
+// req: ENG-EDIT-012, ENG-EDIT-010, ENG-EDIT-011
+#[test]
+fn renaming_an_asset_moves_its_file_rewrites_its_references_and_warns_about_no_save() {
+    let root = game_with_assets("asset-rename");
+    let before = root.files();
+    let game_assets = glbs(&before);
+    let mod_files = vec![("characters.toml".to_owned(), MOD_CHARACTER.to_owned())];
+    let plan = asset_plan(
+        &[("game", &before), ("a_mod", &mod_files)],
+        &[("game", &game_assets), ("a_mod", &[])],
+        "game",
+        "bodies/smith",
+        "creatures/smith",
+    )
+    .unwrap();
+    assert!(!plan.save_warning, "saves hold no asset paths");
+    assert_eq!(
+        plan.moved,
+        Some((
+            "bodies/smith.glb".to_owned(),
+            "creatures/smith.glb".to_owned()
+        ))
+    );
+    // `bodies/`'s rule no longer applies; the setting it doesn't name stays as it was.
+    assert_eq!(
+        plan.settings,
+        [SettingChange {
+            name: "scale".to_owned(),
+            before: toml::Value::Float(2.0),
+            after: toml::Value::Float(1.0),
+        }]
+    );
+    // The character's body and the condition's sub-asset, not the other model's path that
+    // starts with the same text.
+    let changed: Vec<_> = plan
+        .changes
+        .iter()
+        .map(|r| (r.file.as_str(), r.position.to_string()))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            ("booth.toml", "line 4, column 20".to_owned()),
+            ("characters.toml", "line 4, column 9".to_owned())
+        ]
+    );
+    assert_eq!(plan.broken.len(), 1);
+    assert_eq!(
+        (plan.broken[0].root.as_str(), plan.broken[0].file.as_str()),
+        ("a_mod", "characters.toml")
+    );
+    assert_eq!(&MOD_CHARACTER[plan.broken[0].range.clone()], "bodies/smith");
+
+    let mut sources = Sources::new(&root.0);
+    let batch = sources.commit(&plan.commit).unwrap();
+    assert_eq!(sources.undo_len(), 1, "one commit, one undo step");
+    // The reload batch holds the texts; the moved model reaches the game by asset hot reload.
+    let mut reloaded: Vec<_> = batch.iter().map(|(f, _)| f.as_str()).collect();
+    reloaded.sort_unstable();
+    assert_eq!(reloaded, ["booth.toml", "characters.toml"]);
+    let after = root.files();
+    let text = |files: &[(String, String)], name: &str| {
+        files
+            .iter()
+            .find(|(f, _)| f == name)
+            .map(|(_, t)| t.clone())
+    };
+    assert_eq!(text(&after, "bodies/smith.glb"), None);
+    assert_eq!(
+        text(&after, "creatures/smith.glb").as_deref(),
+        Some("glTF model bytes")
+    );
+    for file in ["booth.toml", "characters.toml"] {
+        let ranges: Vec<_> = plan
+            .changes
+            .iter()
+            .filter(|r| r.file == file)
+            .map(|r| r.range.clone())
+            .collect();
+        changed_only_inside(
+            &text(&before, file).unwrap(),
+            &text(&after, file).unwrap(),
+            &ranges,
+            "creatures/smith",
+        );
+    }
+    assert!(
+        text(&after, "booth.toml")
+            .unwrap()
+            .contains(r#"heard(\"creatures/smith#idle\")"#)
+    );
+    assert_eq!(cook_errors(&after, &kinds()), Vec::<String>::new());
+
+    sources.undo().unwrap();
+    assert_eq!(
+        root.files(),
+        before,
+        "one undo restores every file and the move"
+    );
+    sources.redo().unwrap();
+    assert_eq!(root.files(), after);
+}
+
+// req: ENG-EDIT-012
+#[test]
+fn renaming_a_placed_entity_warns_about_saves() {
+    let place = "[[place]]\nid = \"yard\"\nregion = \"vale\"\nload_distance = 50\n\n[[place.entities]]\nid = \"well\"\nposition = [1.0, 0.0, 2.0]\n";
+    let files = vec![("yard.toml".to_owned(), place.to_owned())];
+    let well = Renamed::SubEntry {
+        kind: "place".to_owned(),
+        entry: "yard".to_owned(),
+        sub: "well".to_owned(),
+    };
+    let plan = plan(&[("game", &files)], "game", &well, "fountain").unwrap();
+    assert!(plan.save_warning, "a placed entity's persistent ID changes");
+    assert_eq!(plan.changes.len(), 1);
+    assert_eq!(&place[plan.changes[0].range.clone()], "well");
+    assert_eq!(plan.moved, None);
+}
+
+// req: ENG-EDIT-035
+#[test]
+fn asset_renames_to_a_taken_or_invalid_path_and_of_another_roots_assets_are_refused() {
+    let root = game_with_assets("asset-refused");
+    let files = root.files();
+    let assets = glbs(&files);
+    let mod_assets = vec!["bodies/troll.glb".to_owned()];
+    let roots: [(&str, &[(String, String)]); 2] = [("game", &files), ("a_mod", &[])];
+    let both: [(&str, &[String]); 2] = [("game", &assets), ("a_mod", &mod_assets)];
+    let refused = |target: &str, path: &str, new: &str| {
+        asset_plan(&roots, &both, target, path, new).unwrap_err()
+    };
+    assert_eq!(
+        refused("game", "bodies/smith", "bodies/smithy"),
+        RenameError::Exists {
+            id: "bodies/smithy".to_owned()
+        }
+    );
+    assert_eq!(
+        refused("game", "bodies/smith", "bodies/troll"),
+        RenameError::Exists {
+            id: "bodies/troll".to_owned()
+        },
+        "another root's asset has the path"
+    );
+    assert!(matches!(
+        refused("game", "bodies/smith", "Bodies/Smith"),
+        RenameError::InvalidPath { .. }
+    ));
+    assert_eq!(
+        refused("a_mod", "bodies/smith", "bodies/smith2"),
+        RenameError::OtherRoot {
+            root: "game".to_owned()
+        }
+    );
+    assert_eq!(
+        refused("game", "bodies/ghost", "bodies/spirit"),
+        RenameError::NotFound
+    );
+    assert_eq!(root.files(), files, "nothing is written");
+}
+
+// req: ENG-EDIT-032
+#[test]
+fn a_commit_that_moves_a_file_and_cannot_write_another_changes_none() {
+    let root = game_with_assets("asset-move-fails");
+    let before = root.files();
+    root.set_read_only("items.toml", true);
+    let commit = Commit::new("move and edit")
+        .move_file("bodies/smith.glb", "creatures/smith.glb")
+        .replace("items.toml", ITEMS, vec![(0..1, "%".to_owned())]);
+    let mut sources = Sources::new(&root.0);
+    let error = sources.commit(&commit).unwrap_err();
+    assert_eq!(error.file(), Some("items.toml"));
+    root.set_read_only("items.toml", false);
+    assert_eq!(root.files(), before, "the model is back where it was");
+    assert_eq!(sources.undo_len(), 0);
+    // A move onto an existing file is refused before anything moves.
+    let onto = Commit::new("move").move_file("bodies/smith.glb", "bodies/smithy.glb");
+    assert!(matches!(
+        sources.commit(&onto),
+        Err(EditError::Invalid { .. })
+    ));
     assert_eq!(root.files(), before);
 }

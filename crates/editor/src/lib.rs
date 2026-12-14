@@ -15,7 +15,9 @@ mod topics;
 pub use error::EditError;
 pub use foreign::{Access, Confirm, Foreign, Removal, Roots};
 pub use pane::{PANE_COMMIT_DELAY, PaneCommit, Template, TextPane};
-pub use rename::{Reference, RenameError, RenameIndex, RenamePlan, Renamed, RootFiles};
+pub use rename::{
+    Reference, RenameError, RenameIndex, RenamePlan, Renamed, RootFiles, SettingChange,
+};
 pub use rewrite::{EntryKey, EntryOp, EntryRange, apply, entry_ranges, float_text};
 pub use sources::{Commit, FileStep, HISTORY_LIMIT, ReloadBatch, Sources, Step};
 pub use state::EditorState;

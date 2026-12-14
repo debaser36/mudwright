@@ -1,11 +1,15 @@
-//! Renames of entries and sub-entries (ENG-EDIT, Renames): every reference to the renamed
-//! thing in every content root, found as byte ranges by the parsers, and the span edits of
-//! the target root's sources as one commit.
+//! Renames of entries, sub-entries, and assets (ENG-EDIT, Renames): every reference to the
+//! renamed thing in every content root, found as byte ranges by the parsers, and the span
+//! edits of the target root's sources, with an asset's file move, as one commit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
+use std::path::Path;
 
+use mudwright_assets::{
+    KindRegistry as AssetKinds, LogicalPath, RULES_FILE, RuleSet, Setting, parse_rules,
+};
 use mudwright_content::condition::{Effect, Expr, Node};
 use mudwright_content::strings::decode_map;
 use mudwright_content::{
@@ -38,21 +42,48 @@ pub enum Renamed {
         entry: String,
         sub: String,
     },
+    /// An asset, by its logical path (ADR-0006); its sub-assets keep their names.
+    Asset { path: String },
 }
 
 impl Renamed {
-    /// Whether saves can hold the renamed thing, so saves made before the rename lose it.
+    /// Whether saves can hold the renamed thing, so saves made before the rename lose it:
+    /// entry IDs and sub-entry IDs, a placed entity's persistent ID among them, but not
+    /// asset paths.
     pub fn saves_hold(&self) -> bool {
-        // Entry IDs and sub-entry IDs, a placed entity's persistent ID among them.
-        true
+        !matches!(self, Self::Asset { .. })
     }
 
     fn old(&self) -> &str {
         match self {
             Self::Entry { id, .. } => id,
             Self::SubEntry { sub, .. } => sub,
+            Self::Asset { path } => path,
         }
     }
+
+    /// Whether an asset reference, a logical path or `<path>#<sub-asset>`, names the
+    /// renamed asset.
+    fn names_asset(&self, reference: &str) -> bool {
+        match self {
+            Self::Asset { path } => reference
+                .strip_prefix(path.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('#')),
+            _ => false,
+        }
+    }
+}
+
+/// An import setting whose resolved value changes because a rename moves an asset's file
+/// where other import rules apply (ENG-ASSET, Import settings).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingChange {
+    /// The setting's name.
+    pub name: String,
+    /// Its value for the file where it is now.
+    pub before: Setting,
+    /// Its value for the file where the rename moves it.
+    pub after: Setting,
 }
 
 /// A reference to the renamed thing, or its declaration, in a source file.
@@ -79,6 +110,10 @@ pub struct RenamePlan {
     pub broken: Vec<Reference>,
     /// Whether to warn that saves made before the rename lose the reference.
     pub save_warning: bool,
+    /// For an asset, its source file's move, from and to; the commit holds it too.
+    pub moved: Option<(String, String)>,
+    /// For an asset, the import settings that change with the move.
+    pub settings: Vec<SettingChange>,
 }
 
 /// Why a rename is refused; nothing is written.
@@ -86,6 +121,8 @@ pub struct RenamePlan {
 pub enum RenameError {
     /// The new ID breaks the ID rule (ENG-DATA, Files and entries).
     InvalidId { id: String },
+    /// The new logical path breaks the naming rules (ADR-0006).
+    InvalidPath { path: String, problem: String },
     /// Something of the same kind already has the new ID.
     Exists { id: String },
     /// Another content root declares the renamed thing, so the target root can't rename it.
@@ -102,6 +139,9 @@ impl fmt::Display for RenameError {
                 "`{id}` isn't a valid ID: lowercase ASCII letters, digits, and `_`, \
                  starting with a letter, and no keyword"
             ),
+            Self::InvalidPath { path, problem } => {
+                write!(f, "`{path}` isn't a valid logical path: {problem}")
+            }
             Self::Exists { id } => write!(f, "`{id}` already exists"),
             Self::OtherRoot { root } => write!(
                 f,
@@ -126,6 +166,9 @@ pub struct RenameIndex<'a> {
     kinds: &'a KindRegistry,
     logic: &'a LogicRegistry,
     components: BTreeMap<String, FieldType>,
+    asset_kinds: Option<&'a AssetKinds>,
+    /// Each root's asset source files, by logical path, in load order.
+    assets: Vec<(&'a str, BTreeMap<String, &'a str>)>,
 }
 
 struct ParsedRoot<'a> {
@@ -164,7 +207,31 @@ impl<'a> RenameIndex<'a> {
             kinds,
             logic,
             components: BTreeMap::new(),
+            asset_kinds: None,
+            assets: Vec::new(),
         }
+    }
+
+    /// Adds each root's asset source files, as paths relative to the root, so assets can be
+    /// renamed. The asset kinds give the import settings, and the import rules files among
+    /// the target root's files give the rules that resolve them, so a rename lists the
+    /// settings its move changes. Roots are in load order.
+    pub fn with_assets(mut self, kinds: &'a AssetKinds, roots: &[(&'a str, &'a [String])]) -> Self {
+        self.asset_kinds = Some(kinds);
+        self.assets = roots
+            .iter()
+            .map(|(root, files)| {
+                let by_path = files
+                    .iter()
+                    .filter_map(|f| {
+                        let path = LogicalPath::of_source(Path::new(f)).ok()?;
+                        Some((path.as_str().to_owned(), f.as_str()))
+                    })
+                    .collect();
+                (*root, by_path)
+            })
+            .collect();
+        self
     }
 
     /// Adds the types of the serializable components by registered name, so references
@@ -188,8 +255,10 @@ impl<'a> RenameIndex<'a> {
 
     /// The entry that declares the renamed thing, if the target root holds it: the first
     /// entry in load order of that kind and ID that isn't a patch.
-    fn declared(&self, target: &str, what: &Renamed) -> Result<&Entry, RenameError> {
-        let (kind, id) = what.entry();
+    fn declared(&self, target: &str, what: &Renamed) -> Result<Declared<'_>, RenameError> {
+        let Some((kind, id)) = what.entry() else {
+            return self.declared_asset(target, what.old()).map(Declared::Asset);
+        };
         let (root, entry) = self
             .entries()
             .find(|(_, e)| e.kind == kind && e.id == id && !e.patch)
@@ -204,28 +273,126 @@ impl<'a> RenameIndex<'a> {
         {
             return Err(RenameError::NotFound);
         }
-        Ok(entry)
+        Ok(Declared::Entry(entry))
+    }
+
+    /// The asset's source file, if the target root holds it: the first root in load order
+    /// with a file at the logical path declares it, and later ones replace it.
+    fn declared_asset(&self, target: &str, path: &str) -> Result<&str, RenameError> {
+        let (root, file) = self
+            .assets
+            .iter()
+            .find_map(|(root, files)| files.get(path).map(|f| (*root, *f)))
+            .ok_or(RenameError::NotFound)?;
+        if root != target {
+            return Err(RenameError::OtherRoot {
+                root: root.to_owned(),
+            });
+        }
+        Ok(file)
+    }
+
+    /// The asset's file move, and the import settings the move changes.
+    fn asset_move(
+        &self,
+        target: &str,
+        file: &str,
+        new_path: &str,
+    ) -> Result<((String, String), Vec<SettingChange>), RenameError> {
+        if let Err(e) = LogicalPath::new(new_path) {
+            return Err(RenameError::InvalidPath {
+                path: new_path.to_owned(),
+                problem: e.to_string(),
+            });
+        }
+        if self
+            .assets
+            .iter()
+            .any(|(_, files)| files.contains_key(new_path))
+        {
+            return Err(RenameError::Exists {
+                id: new_path.to_owned(),
+            });
+        }
+        let ext = Path::new(file).extension().map(|e| e.to_string_lossy());
+        let to = match &ext {
+            Some(ext) => format!("{new_path}.{ext}"),
+            None => new_path.to_owned(),
+        };
+        let mut settings = Vec::new();
+        let kind = self
+            .asset_kinds
+            .zip(ext.as_deref())
+            .and_then(|(kinds, ext)| Some((kinds, kinds.for_extension(ext)?)));
+        if let Some((kinds, kind)) = kind {
+            let rules = self.rules(target, kinds);
+            let before = rules.resolve(Path::new(file), &kind.settings);
+            let after = rules.resolve(Path::new(&to), &kind.settings);
+            for (name, old) in before {
+                if let Some(new) = after.get(&name)
+                    && *new != old
+                {
+                    settings.push(SettingChange {
+                        name,
+                        before: old,
+                        after: new.clone(),
+                    });
+                }
+            }
+        }
+        Ok(((file.to_owned(), to), settings))
+    }
+
+    /// The import rules of the target root's rules files. A file that doesn't parse adds no
+    /// rules; the cook reports it.
+    fn rules(&self, target: &str, kinds: &AssetKinds) -> RuleSet {
+        let mut rules = RuleSet::new();
+        for root in self.roots.iter().filter(|r| r.name == target) {
+            for (file, text) in root.files {
+                let dir = match file.rsplit_once('/') {
+                    Some((dir, RULES_FILE)) => dir,
+                    None if file == RULES_FILE => "",
+                    _ => continue,
+                };
+                if let Ok(parsed) = parse_rules(file, text, kinds) {
+                    rules.insert(Path::new(dir), parsed);
+                }
+            }
+        }
+        rules
     }
 
     /// Plans renaming `what` to `new_id` in the target root: refused if the target root
     /// doesn't declare it, or if the new ID is invalid or taken.
+    ///
+    /// For an asset, `new_id` is the new logical path: refused if it breaks the naming rules
+    /// or another file has it.
     pub fn plan(
         &self,
         target: &str,
         what: &Renamed,
         new_id: &str,
     ) -> Result<RenamePlan, RenameError> {
-        if !is_valid_id(new_id) {
+        if !matches!(what, Renamed::Asset { .. }) && !is_valid_id(new_id) {
             return Err(RenameError::InvalidId {
                 id: new_id.to_owned(),
             });
         }
-        let declared = self.declared(target, what)?;
-        let taken = match what {
-            Renamed::Entry { kind, .. } => self
+        let (declared, moved, settings) = match self.declared(target, what)? {
+            Declared::Entry(entry) => (Some(entry), None, Vec::new()),
+            Declared::Asset(file) => {
+                let (moved, settings) = self.asset_move(target, file, new_id)?;
+                (None, Some(moved), settings)
+            }
+        };
+        let taken = match (what, declared) {
+            (Renamed::Entry { kind, .. }, _) => self
                 .entries()
                 .any(|(_, e)| e.kind == *kind && e.id == new_id),
-            Renamed::SubEntry { .. } => declared.sub_entries.iter().any(|s| s.id == new_id),
+            (Renamed::SubEntry { .. }, Some(declared)) => {
+                declared.sub_entries.iter().any(|s| s.id == new_id)
+            }
+            _ => false,
         };
         if taken {
             return Err(RenameError::Exists {
@@ -238,12 +405,17 @@ impl<'a> RenameIndex<'a> {
             Renamed::Entry { kind, id } => {
                 self.entries().any(|(_, e)| e.id == *id && e.kind != *kind)
             }
-            Renamed::SubEntry { .. } => false,
+            Renamed::SubEntry { .. } | Renamed::Asset { .. } => false,
         };
-        let keys = self.renamed_keys(declared, what, new_id);
+        let keys = declared
+            .map(|d| self.renamed_keys(d, what, new_id))
+            .unwrap_or_default();
         let mut changes = Vec::new();
         let mut broken = Vec::new();
         let mut commit = Commit::new(&format!("rename `{}` to `{new_id}`", what.old()));
+        if let Some((from, to)) = &moved {
+            commit = commit.move_file(from, to);
+        }
         for root in &self.roots {
             for ((file, text), entries) in root.files.iter().zip(&root.entries) {
                 let mut finder = Finder {
@@ -295,6 +467,8 @@ impl<'a> RenameIndex<'a> {
             changes,
             broken,
             save_warning: what.saves_hold(),
+            moved,
+            settings,
         })
     }
 
@@ -330,6 +504,7 @@ impl<'a> RenameIndex<'a> {
                     }
                 }
             }
+            Renamed::Asset { .. } => return Vec::new(),
         }
         let old = entry_texts(declared, self.kinds);
         let new = entry_texts(&renamed, self.kinds);
@@ -341,12 +516,20 @@ impl<'a> RenameIndex<'a> {
     }
 }
 
+/// What declares the renamed thing: an entry, or an asset's source file.
+enum Declared<'e> {
+    Entry(&'e Entry),
+    Asset(&'e str),
+}
+
 impl Renamed {
-    /// The kind and ID of the entry that is, or holds, the renamed thing.
-    fn entry(&self) -> (&str, &str) {
+    /// The kind and ID of the entry that is, or holds, the renamed thing; `None` for an
+    /// asset.
+    fn entry(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Entry { kind, id } => (kind, id),
-            Self::SubEntry { kind, entry, .. } => (kind, entry),
+            Self::Entry { kind, id } => Some((kind, id)),
+            Self::SubEntry { kind, entry, .. } => Some((kind, entry)),
+            Self::Asset { .. } => None,
         }
     }
 }
@@ -423,8 +606,11 @@ struct Finder<'f> {
 
 impl Finder<'_> {
     fn entry(&mut self, entry: &Entry) {
-        let (kind, id) = self.what.entry();
-        if entry.kind == kind && entry.id == id {
+        if self
+            .what
+            .entry()
+            .is_some_and(|(kind, id)| entry.kind == kind && entry.id == id)
+        {
             match self.what {
                 // The declaration, and the ID of a patch or replacement of it.
                 Renamed::Entry { .. } => {
@@ -444,6 +630,7 @@ impl Finder<'_> {
                         }
                     }
                 }
+                Renamed::Asset { .. } => {}
             }
         }
         if let Some(kind) = self.kinds.get(&entry.kind) {
@@ -493,6 +680,13 @@ impl Finder<'_> {
                     && k == kind
                 {
                     self.whole(value);
+                }
+            }
+            (FieldType::AssetPath, ValueKind::String(_)) => {
+                if let Some((s, map)) = self.decoded(value)
+                    && self.what.names_asset(s)
+                {
+                    self.record(&map, Some(0..self.what.old().len()));
                 }
             }
             (FieldType::SubEntryRef(k), ValueKind::String(_)) => {
@@ -591,10 +785,10 @@ impl Finder<'_> {
                     // A unique entry's ID, or a placed entity as `<place>#<name>`.
                     Some(Type::Entity) => match sub {
                         Some(_) => name_refs(self.what, PLACE_ENTITY_KIND, name, sub.as_deref()),
-                        None if !self.ambiguous => {
-                            let (kind, _) = self.what.entry();
-                            name_refs(self.what, kind, name, None)
-                        }
+                        None if !self.ambiguous => self
+                            .what
+                            .entry()
+                            .and_then(|(kind, _)| name_refs(self.what, kind, name, None)),
                         None => None,
                     },
                     // A named condition.
@@ -625,7 +819,14 @@ impl Finder<'_> {
                 self.node(text, collection, None, out);
                 self.node(text, body, None, out);
             }
-            Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::Asset(_) => {}
+            // An asset path in quotes; the parser gives where the opening quote is.
+            Expr::Asset(path) => {
+                if self.what.names_asset(path) {
+                    let start = at + 1;
+                    out.push(start..start + self.what.old().len());
+                }
+            }
+            Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) => {}
         }
     }
 

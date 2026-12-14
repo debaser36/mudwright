@@ -35,6 +35,7 @@ pub struct Commit {
     label: String,
     files: Vec<(String, Vec<EntryOp>)>,
     spans: Vec<SpanEdit>,
+    moves: Vec<(String, String)>,
 }
 
 impl Commit {
@@ -44,6 +45,7 @@ impl Commit {
             label: label.to_owned(),
             files: Vec::new(),
             spans: Vec::new(),
+            moves: Vec::new(),
         }
     }
 
@@ -59,7 +61,19 @@ impl Commit {
         self
     }
 
-    /// The files it changes, in the order it writes them.
+    /// Adds moving a file of the target root, such as an asset's source file in a rename,
+    /// from one path to another. The commit is refused if `from` is missing or `to` exists.
+    pub fn move_file(mut self, from: &str, to: &str) -> Self {
+        self.moves.push((from.to_owned(), to.to_owned()));
+        self
+    }
+
+    /// The files it moves, each from and to.
+    pub fn moves(&self) -> &[(String, String)] {
+        &self.moves
+    }
+
+    /// The files whose text it changes, in the order it writes them.
     pub fn files(&self) -> Vec<&str> {
         let ops = self.files.iter().map(|(f, _)| f.as_str());
         ops.chain(self.spans.iter().map(|s| s.file.as_str()))
@@ -97,8 +111,10 @@ pub struct FileStep {
 pub struct Step {
     /// The commit's name.
     pub label: String,
-    /// Every file it changed.
+    /// Every file whose text it changed.
     pub files: Vec<FileStep>,
+    /// Every file it moved, each from and to.
+    pub moves: Vec<(String, String)>,
 }
 
 /// The source files of one target root, and the editor session's history of commits to them.
@@ -140,7 +156,9 @@ impl Sources {
     }
 
     /// Applies a commit to the files as they are on disk now, writes them, and records the
-    /// step. Every file changes, or none does. Returns the reload batch.
+    /// step. Every file changes, or none does. Returns the reload batch, which holds the
+    /// files whose text changed; a moved file reaches the running game through asset hot
+    /// reload, which watches the files (ENG-ASSET, Asset hot reload).
     pub fn commit(&mut self, commit: &Commit) -> Result<ReloadBatch, EditError> {
         let mut files = Vec::new();
         for (file, ops) in &commit.files {
@@ -190,14 +208,19 @@ impl Sources {
                 });
             }
         }
-        if files.is_empty() {
+        if files.is_empty() && commit.moves.is_empty() {
             return Ok(Vec::new());
         }
         let writes: Vec<_> = files
             .iter()
             .map(|f| (f.file.as_str(), &f.before, &f.after))
             .collect();
-        self.write_all(&writes)?;
+        let moves: Vec<_> = commit
+            .moves
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        self.write_with_moves(&writes, &moves)?;
         let batch = files
             .iter()
             .map(|f| (f.file.clone(), f.after.clone()))
@@ -206,6 +229,7 @@ impl Sources {
         self.steps.push_back(Step {
             label: commit.label.clone(),
             files,
+            moves: commit.moves.clone(),
         });
         if self.steps.len() > HISTORY_LIMIT {
             self.steps.pop_front();
@@ -227,7 +251,13 @@ impl Sources {
             .iter()
             .map(|f| (f.file.as_str(), &f.after, &f.before))
             .collect();
-        let batch = self.restore(&writes)?;
+        let moves: Vec<_> = step
+            .moves
+            .iter()
+            .rev()
+            .map(|(a, b)| (b.as_str(), a.as_str()))
+            .collect();
+        let batch = self.restore(&writes, &moves)?;
         self.done -= 1;
         Ok(batch)
     }
@@ -241,7 +271,12 @@ impl Sources {
             .iter()
             .map(|f| (f.file.as_str(), &f.before, &f.after))
             .collect();
-        let batch = self.restore(&writes)?;
+        let moves: Vec<_> = step
+            .moves
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let batch = self.restore(&writes, &moves)?;
         self.done += 1;
         Ok(batch)
     }
@@ -269,7 +304,11 @@ impl Sources {
     }
 
     /// Checks that each file holds what the step expects, then writes the step's other side.
-    fn restore(&self, writes: &[FileWrite<'_>]) -> Result<ReloadBatch, EditError> {
+    fn restore(
+        &self,
+        writes: &[FileWrite<'_>],
+        moves: &[(&str, &str)],
+    ) -> Result<ReloadBatch, EditError> {
         for (file, expected, _) in writes {
             if self.read(file)? != **expected {
                 return Err(EditError::Changed {
@@ -277,11 +316,79 @@ impl Sources {
                 });
             }
         }
-        self.write_all(writes)?;
+        self.write_with_moves(writes, moves)?;
         Ok(writes
             .iter()
             .map(|(file, _, text)| ((*file).to_owned(), (*text).clone()))
             .collect())
+    }
+
+    /// Moves the files, then writes the texts; if a write fails, the files move back.
+    fn write_with_moves(
+        &self,
+        writes: &[FileWrite<'_>],
+        moves: &[(&str, &str)],
+    ) -> Result<(), EditError> {
+        self.move_all(moves)?;
+        self.write_all(writes).inspect_err(|_| {
+            for (from, to) in moves.iter().rev() {
+                if let (Ok(from), Ok(to)) = (self.path(from), self.path(to)) {
+                    let _ = fs::rename(to, from);
+                }
+            }
+        })
+    }
+
+    /// Moves each file, once every one is checked: its source exists and can be written,
+    /// and its destination doesn't exist. If a move fails, the files already moved go back,
+    /// so no file is left moved.
+    fn move_all(&self, moves: &[(&str, &str)]) -> Result<(), EditError> {
+        let mut paths = Vec::with_capacity(moves.len());
+        for (from, to) in moves {
+            let (from_path, to_path) = (self.path(from)?, self.path(to)?);
+            match fs::metadata(&from_path) {
+                Ok(meta) if meta.permissions().readonly() => {
+                    return Err(EditError::Io {
+                        file: (*from).to_owned(),
+                        message: "can't move it: the file is read-only".to_owned(),
+                    });
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Err(EditError::Changed {
+                        file: (*from).to_owned(),
+                    });
+                }
+                Err(e) => return Err(io_error(from, e)),
+            }
+            if fs::symlink_metadata(&to_path).is_ok() {
+                return Err(EditError::Invalid {
+                    file: (*to).to_owned(),
+                    message: "a file already exists there".to_owned(),
+                });
+            }
+            paths.push((from_path, to_path));
+        }
+        for (i, (from, to)) in paths.iter().enumerate() {
+            let moved = to
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|()| fs::rename(from, to));
+            let Err(e) = moved else {
+                continue;
+            };
+            let mut message = format!("can't move it: {e}");
+            for (done_from, done_to) in paths[..i].iter().rev() {
+                if let Err(e) = fs::rename(done_to, done_from) {
+                    message.push_str(&format!("; moving back an earlier file failed too: {e}"));
+                }
+            }
+            return Err(EditError::Io {
+                file: moves[i].0.to_owned(),
+                message,
+            });
+        }
+        Ok(())
     }
 
     /// Writes each file's new content, one by one, each atomically. If a write fails, the

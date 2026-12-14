@@ -256,3 +256,15 @@ fn a_schema_that_redefines_a_reserved_key_panics_naming_kind_and_key() {
         "{message}"
     );
 }
+
+#[test]
+fn an_import_rules_file_holds_no_entries() {
+    let rules = "[[rule]]\nfiles = \"*_n.png\"\nnormal_map = true\n";
+    let parsed = parse_source("textures/import-rules.toml", rules, &kinds());
+    assert!(parsed.entries.is_empty() && parsed.errors.is_empty());
+    assert!(
+        !parse_source("rules.toml", rules, &kinds())
+            .errors
+            .is_empty()
+    );
+}

@@ -52,6 +52,8 @@ Each entry declares its **entry ID**, which is unique within its content kind an
 
 Two entries of one kind with the same ID in one content root are invalid content.
 
+An import rules file uses the same text format but holds no entries, so content ignores it (ENG-ASSET, Import settings).
+
 A mod replaces an earlier entry by declaring the same content kind and entry ID, plus the **replace marker**, `replace = true` (ENG-GOAL-011). The cooker compares both against the content before the mod in load order:
 
 | The earlier content | Marker present | Marker absent |

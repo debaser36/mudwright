@@ -243,8 +243,12 @@ pub fn parse_file(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
 pub const SOURCE_EXTENSIONS: [&str; 2] = ["toml", "dlg"];
 
 /// Parses one content file in the source format its extension selects: a format registered
-/// for it, otherwise the general format.
+/// for it, otherwise the general format. An import rules file holds no entries (ENG-DATA,
+/// Files and entries).
 pub fn parse_source(file: &str, text: &str, kinds: &KindRegistry) -> ParsedFile {
+    if file.rsplit(['/', '\\']).next() == Some(mudwright_assets::RULES_FILE) {
+        return ParsedFile::default();
+    }
     match kinds.format_for(file) {
         Some(parse) => parse(file, text, kinds),
         None => parse_file(file, text, kinds),

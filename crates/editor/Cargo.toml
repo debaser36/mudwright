@@ -10,6 +10,7 @@ publish.workspace = true
 layer = 4
 
 [dependencies]
+mudwright-assets.workspace = true
 mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-world.workspace = true

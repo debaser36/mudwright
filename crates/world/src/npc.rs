@@ -399,7 +399,7 @@ pub fn derived_now(world: &World, streaming: &Streaming, id: u64) -> Option<Deri
 /// The derived position of a routine NPC, live or not, at the current clock, on the plan
 /// current world state gives, as a time skip moves live NPCs; `None` if it has no routine
 /// or is in another region than its markers.
-pub(crate) fn derive_any(world: &World, streaming: &Streaming, id: u64) -> Option<Derived> {
+pub fn derive_any(world: &World, streaming: &Streaming, id: u64) -> Option<Derived> {
     let sim = &streaming.table().sim;
     let entry = sim.npcs.get(&id)?;
     if entry.region != streaming.table().region {

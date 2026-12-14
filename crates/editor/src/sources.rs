@@ -270,7 +270,7 @@ fn io_error(file: &str, e: io::Error) -> EditError {
 
 /// Replaces a file's content atomically: written to a temporary file beside it, flushed, and
 /// renamed over it. `None` removes the file. A read-only file is never written.
-fn write_atomic(path: &Path, text: Option<&str>) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, text: Option<&str>) -> io::Result<()> {
     let existing = match fs::metadata(path) {
         Ok(meta) => Some(meta.permissions()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,

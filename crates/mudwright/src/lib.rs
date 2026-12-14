@@ -43,6 +43,8 @@ pub use session::{
     Focus, GATE_WARNING, LOAD_SET_TICKS, PLAY_SLICE, PLAYER_ID, ReadyGate, Session, WorldContent,
     WorldSource,
 };
+#[cfg(feature = "editor")]
+pub use session::{MoveDrag, RoutineGhost};
 pub use startup::{
     STARTUP_TEXTS, StartupMessages, StartupTranslation, engine_export_texts, saved_language,
     startup_language,

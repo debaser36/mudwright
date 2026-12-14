@@ -400,6 +400,8 @@ pub struct Streaming {
     derivations: u64,
     /// The active region's terrain (ENG-WORLD, Terrain).
     terrain: crate::terrain::RegionTerrain,
+    /// Whether routines move no entity when it spawns, as in the edit-mode world.
+    placed_positions: bool,
 }
 
 /// Most derivations the rolling check runs per tick.
@@ -451,7 +453,14 @@ impl Streaming {
             rolling_cursor: 0,
             derivations: 0,
             terrain: crate::terrain::RegionTerrain::default(),
+            placed_positions: false,
         }
+    }
+
+    /// Makes every entity spawn where its place entry puts it, whatever its routine says
+    /// (ENG-EDIT, The edit-mode world). Set before the first load.
+    pub fn set_placed_positions(&mut self, on: bool) {
+        self.placed_positions = on;
     }
 
     /// The pristine starting stacks content gives a carrier directly: a placed carrier's
@@ -1300,7 +1309,8 @@ impl Streaming {
     pub(crate) fn spawn_one(&mut self, world: &mut World, area: &str, a: &mut Area, id: u64) {
         // A routine NPC spawns where its routine places it, if that is here; one that
         // belongs elsewhere doesn't spawn, and its holder and state stay unchanged.
-        if self.table.sim.npcs.contains_key(&id)
+        if !self.placed_positions
+            && self.table.sim.npcs.contains_key(&id)
             && !matches!(
                 self.states.get(&id),
                 Some(EntityState::Live(_) | EntityState::Destroyed)

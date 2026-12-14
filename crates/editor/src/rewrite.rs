@@ -23,6 +23,8 @@ pub type EntryRange = (Range<usize>, Option<EntryKey>);
 pub enum EntryOp {
     /// Sets a field of an entry, given as a key path from the entry's table. Missing tables
     /// on the path are created as dotted keys, so the field stays inside the entry's text.
+    /// Where a segment names a list of sub-entries, the next one picks the item with that
+    /// `id`, as `["entities", "crate", "position"]` does.
     Set {
         kind: String,
         id: String,
@@ -171,11 +173,45 @@ fn set_field(table: &mut dyn TableLike, path: &[String], value: Value) -> Result
         child.set_dotted(true);
         table.insert(key, Item::Table(child));
     }
-    let child = table
-        .get_mut(key)
-        .and_then(Item::as_table_like_mut)
-        .ok_or_else(|| format!("`{key}` isn't a table"))?;
+    let (child, rest) = descend(table, key, rest)?;
     set_field(child, rest, value)
+}
+
+/// The table under `key` for the rest of a path: a table, or, where `key` holds a list of
+/// sub-entries, the item whose `id` is the path's next segment, which the returned path
+/// leaves out.
+fn descend<'t, 'p>(
+    table: &'t mut dyn TableLike,
+    key: &str,
+    rest: &'p [String],
+) -> Result<(&'t mut dyn TableLike, &'p [String]), String> {
+    let not_a_table = || format!("`{key}` isn't a table");
+    let item = table.get_mut(key).ok_or_else(not_a_table)?;
+    let is_list = matches!(item, Item::ArrayOfTables(_) | Item::Value(Value::Array(_)));
+    if !is_list {
+        let child = item.as_table_like_mut().ok_or_else(not_a_table)?;
+        return Ok((child, rest));
+    }
+    let (id, rest) = rest
+        .split_first()
+        .ok_or_else(|| format!("`{key}` is a list; the path names no item"))?;
+    if rest == ["id"] {
+        return Err("a sub-entry's ID changes only through a rename".to_owned());
+    }
+    let found: Option<&mut dyn TableLike> = match item {
+        Item::ArrayOfTables(tables) => tables
+            .iter_mut()
+            .find(|t| t.get("id").and_then(Item::as_str) == Some(id))
+            .map(|t| t as &mut dyn TableLike),
+        Item::Value(Value::Array(items)) => items
+            .iter_mut()
+            .filter_map(Value::as_inline_table_mut)
+            .find(|t| t.get("id").and_then(Value::as_str) == Some(id))
+            .map(|t| t as &mut dyn TableLike),
+        _ => None,
+    };
+    let found = found.ok_or_else(|| format!("`{key}` holds no item `{id}`"))?;
+    Ok((found, rest))
 }
 
 fn remove_field(table: &mut dyn TableLike, path: &[String]) -> Result<(), String> {
@@ -188,10 +224,7 @@ fn remove_field(table: &mut dyn TableLike, path: &[String]) -> Result<(), String
             None => Err(format!("there is no field `{key}`")),
         };
     }
-    let child = table
-        .get_mut(key)
-        .and_then(Item::as_table_like_mut)
-        .ok_or_else(|| format!("`{key}` isn't a table"))?;
+    let (child, rest) = descend(table, key, rest)?;
     remove_field(child, rest)
 }
 

@@ -8,7 +8,7 @@ use crate::content::POLL_INTERVAL;
 
 /// A commit that sets the yard's entity list, as releasing a transform handle on the crate
 /// does.
-fn move_crate(x: f64) -> Commit {
+pub(super) fn move_crate(x: f64) -> Commit {
     let v = |kind| mudwright_content::Value { kind, span: 0..0 };
     let crate_entry = ValueKind::Table(vec![
         (
@@ -36,7 +36,7 @@ fn move_crate(x: f64) -> Commit {
 }
 
 /// The cooked form of every active entry.
-fn cooked(live: &Live) -> Vec<mudwright_assets::CookedAsset> {
+pub(super) fn cooked(live: &Live) -> Vec<mudwright_assets::CookedAsset> {
     let kinds = {
         let mut kinds = KindRegistry::with_engine_kinds();
         register_world_kinds(&mut kinds, Arc::new(NoBounds));

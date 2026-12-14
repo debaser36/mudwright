@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mudwright_content::{Value, ValueKind};
-use mudwright_editor::{Commit, EditError, EntryOp, HISTORY_LIMIT, Sources};
+use mudwright_core::math::Vec3;
+use mudwright_editor::{Commit, EditError, EditorState, EntryOp, HISTORY_LIMIT, Sources};
 
 /// A target root in the temporary directory, removed when dropped.
 struct Root(PathBuf);
@@ -601,4 +602,84 @@ fn a_commit_is_in_its_file_when_the_process_dies_right_after_it() {
     let sources = Sources::new(&root.0);
     let text = sources.read("town.toml").unwrap().unwrap();
     assert_eq!(text, TOWN.replace("hp = 10\n", "hp = 77\n"));
+}
+
+/// A place whose entities are written inline, and one with `[[place.entities]]` tables.
+const YARDS: &str = "[[place]]\nid = \"yard\"\nentities = [{ id = \"a\", position = [1.0, 0.0, 0.0] }, { id = \"b\", position = [2.0, 0.0, 0.0] }]  # both\n\n[[place]]\nid = \"barn\"\n\n[[place.entities]]\nid = \"c\"\nposition = [3.0, 0.0, 0.0] # by the door\n\n[[place.entities]]\nid = \"d\"\n";
+
+fn floats(v: [f64; 3]) -> ValueKind {
+    ValueKind::Array(
+        v.map(|f| Value {
+            kind: ValueKind::Float(f),
+            span: 0..0,
+        })
+        .to_vec(),
+    )
+}
+
+// req: ENG-EDIT-005
+#[test]
+fn a_path_through_a_list_of_sub_entries_changes_only_the_item_it_names() {
+    let root = Root::new("items");
+    root.write("yards.toml", YARDS);
+    let mut sources = Sources::new(&root.0);
+    let commit = Commit::new("move")
+        .op(
+            "yards.toml",
+            set(
+                "place",
+                "yard",
+                &["entities", "b", "position"],
+                floats([7.5, 0.0, 0.0]),
+            ),
+        )
+        .op(
+            "yards.toml",
+            set(
+                "place",
+                "barn",
+                &["entities", "c", "position"],
+                floats([8.0, 0.0, 0.0]),
+            ),
+        );
+    sources.commit(&commit).unwrap();
+    assert_eq!(
+        root.read("yards.toml").unwrap(),
+        YARDS
+            .replace("[2.0, 0.0, 0.0]", "[7.5, 0.0, 0.0]")
+            .replace("[3.0, 0.0, 0.0]", "[8.0, 0.0, 0.0]")
+    );
+    for (path, says) in [
+        (&["entities", "z", "position"][..], "holds no item `z`"),
+        (&["entities", "b", "id"][..], "only through a rename"),
+    ] {
+        let commit = Commit::new("bad").op(
+            "yards.toml",
+            set("place", "yard", path, floats([0.0, 0.0, 0.0])),
+        );
+        let error = sources.commit(&commit).unwrap_err().to_string();
+        assert!(error.contains(says), "{error}");
+    }
+}
+
+// req: ENG-EDIT-025
+#[test]
+fn the_editor_state_is_read_back_and_a_broken_file_counts_as_none() {
+    let root = Root::new("state");
+    let path = root.0.join("data").join("editor.toml");
+    assert_eq!(EditorState::load(&path), None);
+    let state = EditorState {
+        region: "vale".to_owned(),
+        camera: Vec3::new(-1234.567, 8.9, 0.001),
+    };
+    state.store(&path).unwrap();
+    assert_eq!(EditorState::load(&path), Some(state));
+    for broken in [
+        "region = ",
+        "region = \"vale\"\ncamera = [1.0, 2.0]\n",
+        "region = \"vale\"\ncamera = [1.0, nan, 2.0]\n",
+    ] {
+        std::fs::write(&path, broken).unwrap();
+        assert_eq!(EditorState::load(&path), None, "{broken}");
+    }
 }

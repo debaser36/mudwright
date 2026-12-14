@@ -23,6 +23,8 @@ use crate::view::{FrameView, UnloadedAreaCheck};
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
 
+#[cfg(feature = "editor")]
+mod edit;
 mod reload;
 
 struct Dir(PathBuf);
@@ -587,6 +589,14 @@ fn install(states: &mut States, session: &Rc<RefCell<Session>>) {
     );
     let s = session.clone();
     states.engine_on_enter(StateId::EXIT, Box::new(move |_| s.borrow_mut().exit()));
+    #[cfg(feature = "editor")]
+    {
+        let s = session.clone();
+        states.engine_on_enter(
+            StateId::EDIT,
+            Box::new(move |_| s.borrow_mut().enter_edit()),
+        );
+    }
 }
 
 // req: ENG-WORLD-035, ENG-WORLD-010
@@ -1946,6 +1956,28 @@ mod saves {
         );
         h.frame();
         h.until(StateId::PLAY, 500);
+    }
+
+    // req: ENG-WORLD-035
+    #[test]
+    fn a_loaded_save_loads_required_and_always_loaded_areas_before_play() {
+        let dir = Dir::new();
+        let sky = place("sky", 0.0, "always_loaded = true\n", "tex/b", "");
+        let mut h = Harness::new(&[content(), sky].concat(), 0.0, &[], &[]);
+        enable(&h, &dir);
+        h.new_game();
+        h.session.borrow_mut().teleport(Vec3::new(2000.0, 0.0, 0.0));
+        h.frame();
+        h.until(StateId::PLAY, 500);
+        h.frame();
+        request(&h, Slot::Quick).unwrap();
+        let path = settle_writes(&mut h)[0].result.clone().unwrap();
+        let ticks = h.runner.tick_count();
+        load(&mut h, &path);
+        assert_eq!(h.runner.tick_count(), ticks, "no tick ran before Play");
+        assert_eq!(h.stage("far"), Some(AreaStage::Loaded));
+        assert_eq!(h.stage("sky"), Some(AreaStage::Loaded));
+        assert_eq!(h.stage("home"), None);
     }
 
     // req: ENG-SAVE-024

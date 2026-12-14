@@ -950,6 +950,7 @@ dependencies = [
 name = "mudwright-editor"
 version = "0.1.0"
 dependencies = [
+ "log",
  "mudwright-content",
  "mudwright-core",
  "toml",

@@ -22,8 +22,12 @@ use mudwright_world::{
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
 
+#[cfg(feature = "editor")]
+mod edit;
 mod reload;
 
+#[cfg(feature = "editor")]
+pub use edit::{MoveDrag, RoutineGhost};
 pub use reload::WorldContent;
 
 /// In states that run ticks, the load set updates every this many ticks, and after any
@@ -131,6 +135,8 @@ pub struct Session {
     loading_save: Option<std::rc::Rc<CheckedSave>>,
     counter: u64,
     thumbnails: Option<ThumbnailRequests>,
+    #[cfg(feature = "editor")]
+    editor: edit::Editor,
 }
 
 impl Session {
@@ -167,6 +173,8 @@ impl Session {
             loading_save: None,
             counter: 1,
             thumbnails: None,
+            #[cfg(feature = "editor")]
+            editor: edit::Editor::default(),
         }
     }
 
@@ -243,27 +251,38 @@ impl Session {
             .collect()
     }
 
-    /// Builds the new game at its start position. The load set is computed from the start,
-    /// so required and always-loaded areas load without a tick, at urgent priority
-    /// (ENG-WORLD-035).
+    /// Builds what Loading or Edit asked for: a new game at its start position, a save, or
+    /// the world to edit.
     fn build_world(&mut self) {
         self.pending_load = false;
+        #[cfg(feature = "editor")]
+        if self.open_edit_world() {
+            return;
+        }
         if let Some(checked) = self.loading_save.take() {
             self.build_from_save(&checked);
             return;
         }
+        let (region, start) = self.source.start.clone();
+        let regions = self.new_world(&region, start);
+        self.focus = Focus::Player;
+        self.bound.arrived(start);
+        self.load_around(regions, start);
+    }
+
+    /// A new game's world in `region`, with the player at `start` and nothing loaded yet.
+    fn new_world(&mut self, region: &str, start: Vec3) -> Regions {
         // A new game starts a new playthrough (ENG-SAVE-051).
         self.playthrough = new_playthrough();
         self.counter = PLAYER_ID + 1;
         // A new game's clock starts where the game set it (ENG-SIM, In-game clock).
         mudwright_world::reset_clock(&self.world);
-        let (region, start) = self.source.start.clone();
-        let mut regions = Regions::new(self.source.tables.clone(), &region);
+        let mut regions = Regions::new(self.source.tables.clone(), region);
         regions
             .streaming_mut()
             .set_definitions(self.source.definitions.clone());
         regions.streaming_mut().set_counter(self.counter);
-        if let Some(table) = self.source.tables.get(&region) {
+        if let Some(table) = self.source.tables.get(region) {
             let active = Self::active_areas(&self.world, table);
             regions.streaming_mut().set_active(active);
         }
@@ -283,9 +302,13 @@ impl Session {
                 .define_spawned(&mut self.world, PLAYER_ID, &entry);
         }
         self.player = Some(player);
-        self.focus = Focus::Player;
-        self.bound.arrived(start);
-        regions.update(start, &mut self.assets, &mut self.pool, &self.source.places);
+        regions
+    }
+
+    /// Makes `regions` the loaded world, its load set computed from `focus`, so required and
+    /// always-loaded areas load without a tick, at urgent priority (ENG-WORLD-035).
+    fn load_around(&mut self, mut regions: Regions, focus: Vec3) {
+        regions.update(focus, &mut self.assets, &mut self.pool, &self.source.places);
         regions.streaming_mut().raise_required(&mut self.assets);
         self.regions = Some(regions);
     }
@@ -329,9 +352,7 @@ impl Session {
         self.focus = Focus::Player;
         let at = self.focus_position();
         self.bound.arrived(at);
-        regions.update(at, &mut self.assets, &mut self.pool, &self.source.places);
-        regions.streaming_mut().raise_required(&mut self.assets);
-        self.regions = Some(regions);
+        self.load_around(regions, at);
     }
 
     /// Enables saving.
@@ -593,6 +614,8 @@ impl Session {
             self.before_unload();
         }
         clear_queues(&self.world);
+        #[cfg(feature = "editor")]
+        self.close_editor();
         self.regions = None;
         self.player = None;
         self.world.replace();
@@ -601,6 +624,9 @@ impl Session {
     /// Entering Exit cancels queued loading jobs, and none starts afterward (ENG-LOOP-037).
     pub fn exit(&mut self) {
         self.exiting = true;
+        // Closing the window in Edit ends the editor session without unloading the world.
+        #[cfg(feature = "editor")]
+        self.store_editor_state();
         self.pool.shutdown();
         // A save held back now won't see its surroundings loaded before the process ends:
         // it is dropped and reported as not written (ENG-LOOP-019).
@@ -675,7 +701,7 @@ impl Session {
         self.clock += frame_time;
         let state = states.current();
         let mut requests = Vec::new();
-        if self.pending_load && state == StateId::LOADING {
+        if self.pending_load && [StateId::LOADING, StateId::EDIT].contains(&state) {
             self.build_world();
         }
         if ![StateId::LOADING, StateId::HOLD, StateId::EDIT].contains(&state)

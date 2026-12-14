@@ -23,6 +23,8 @@ use crate::session::WorldContent;
 
 #[cfg(feature = "editor")]
 mod commits;
+#[cfg(feature = "editor")]
+mod edit_world;
 
 serial_struct! {
     #[derive(Debug, Clone, PartialEq)]
@@ -79,10 +81,23 @@ struct Live {
 impl Live {
     /// Boots from `files`, and starts a new game at the origin of the region `vale`.
     fn new(files: &[(&str, &str)]) -> Self {
+        let mut live = Self::boot(files);
+        live.new_game();
+        live.frames(10);
+        live
+    }
+
+    /// Boots from `files`, to the main menu.
+    fn boot(files: &[(&str, &str)]) -> Self {
         let root = Dir::new();
         for (name, text) in files {
             std::fs::write(root.0.join(name), text).unwrap();
         }
+        Self::open(root)
+    }
+
+    /// Boots from the files a directory holds, to the main menu.
+    fn open(root: Dir) -> Self {
         let mut world = World::new();
         register_components(&mut world);
         world.register_serial::<Edge>("edge");
@@ -165,8 +180,6 @@ impl Live {
             warnings: Vec::new(),
         };
         live.frame();
-        live.new_game();
-        live.frames(10);
         live
     }
 

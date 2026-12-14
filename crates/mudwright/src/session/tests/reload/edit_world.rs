@@ -1,0 +1,207 @@
+//! The edit-mode world (ENG-EDIT, The edit-mode world; Edits reach sources on commit), with
+//! content in a directory of source files.
+
+use std::process::Command;
+
+use mudwright_editor::Sources;
+
+use super::commits::{cooked, move_crate};
+use super::*;
+
+/// A yard at the origin with a marker and a routine NPC, and, 150 m off, a hut with the bed
+/// the NPC's routine sends it to from 20:00.
+const HOMES: &str = r#"[[place]]
+id = "yard"
+region = "vale"
+load_distance = 50
+entities = [{ id = "post", position = [10.0, 0.0, 0.0] }, { id = "w", position = [4.0, 0.0, 0.0], defines = "watch", roles = { post = "yard#post", bed = "hut#bench" } }]
+
+[[place]]
+id = "hut"
+region = "vale"
+load_distance = 50
+entities = [{ id = "bench", position = [150.0, 0.0, 0.0] }]
+"#;
+
+const DAY: &str = r#"[[activity]]
+id = "stand"
+loop = "idle"
+
+[[character]]
+id = "watch"
+name = "Watch"
+body = "bodies/dummy"
+
+[[character.plans]]
+id = "normal"
+periods = [{ at = "08:00", role = "post", activity = "stand" }, { at = "20:00", role = "bed", activity = "stand" }]
+"#;
+
+const BENCH: Vec3 = Vec3::new(150.0, 0.0, 0.0);
+
+impl Live {
+    /// Enters Edit from the main menu and frames until the surroundings are loaded.
+    fn edit_world(&mut self) {
+        self.runner.request(Request::to(StateId::EDIT, "test").0);
+        self.until(StateId::EDIT);
+        self.frames(10);
+    }
+}
+
+fn yard_files() -> [(&'static str, &'static str); 3] {
+    [
+        ("region.toml", REGION),
+        ("yard.toml", YARD),
+        ("hero.toml", HERO),
+    ]
+}
+
+// req: ENG-EDIT-013
+#[test]
+fn a_placed_npc_stands_at_its_placed_position_whatever_its_routine_says() {
+    let mut live = Live::boot(&[
+        ("region.toml", REGION),
+        ("places.toml", HOMES),
+        ("watch.toml", DAY),
+        ("hero.toml", HERO),
+    ]);
+    live.edit_world();
+    let npc = placed_id("yard", "w");
+    let placed = Vec3::new(4.0, 0.0, 0.0);
+    // 22:00: the routine puts the NPC at its bed, in the hut's area.
+    live.session.borrow_mut().set_editor_clock(1, 22 * 60);
+    live.frames(30);
+    assert_eq!(live.position(npc), Some(placed));
+    assert!(live.session.borrow_mut().routine_ghosts().is_empty());
+    // With the preview on, a ghost stands at its derived position.
+    live.session.borrow_mut().set_routine_preview(true);
+    let ghosts = live.session.borrow_mut().routine_ghosts();
+    let ghost = ghosts.iter().find(|g| g.id == npc).unwrap();
+    assert!(ghost.position.distance(BENCH) < 0.01, "{ghost:?}");
+    assert_eq!(ghost.placed, placed);
+    assert_eq!(ghost.name, "yard#w");
+    assert_eq!(ghost.step, "plan `normal`, from 20:00: `stand` at `bed`");
+    // Loading the area the routine names spawns no second NPC there.
+    live.session.borrow_mut().set_editor_camera(BENCH);
+    live.frames(30);
+    assert!(live.position(npc).is_none_or(|p| p == placed));
+    live.session.borrow_mut().set_editor_camera(Vec3::ZERO);
+    live.frames(30);
+    assert_eq!(live.position(npc), Some(placed));
+    // Editing its place entry moves it, with no routine in the way.
+    live.edit("places.toml", "[4.0, 0.0, 0.0]", "[6.0, 0.0, 0.0]");
+    live.within_budget("the moved NPC", |s| {
+        position(s, npc) == Some(Vec3::new(6.0, 0.0, 0.0))
+    });
+    assert_eq!(live.runner.tick_count(), 0, "no tick ran in Edit");
+}
+
+/// Set in the child of the kill test: the content root it commits to before it dies.
+const KILL: &str = "MUDWRIGHT_EDIT_KILL";
+
+#[test]
+fn edit_kill_child() {
+    let Ok(root) = std::env::var(KILL) else {
+        return;
+    };
+    Sources::new(root).commit(&move_crate(7.5)).unwrap();
+    std::process::abort();
+}
+
+// req: ENG-EDIT-001
+#[test]
+fn a_commit_is_in_the_next_editor_session_when_the_process_dies_right_after_it() {
+    let root = Dir::new();
+    for (name, text) in yard_files() {
+        std::fs::write(root.0.join(name), text).unwrap();
+    }
+    let test = concat!(module_path!(), "::edit_kill_child");
+    let test = test.split_once("::").unwrap().1;
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(KILL, &root.0)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "the child wasn't killed: {out:?}");
+
+    let mut live = Live::open(root);
+    live.edit_world();
+    assert!(
+        live.text("yard.toml")
+            .contains("position = [7.5, 0.0, 0.0]")
+    );
+    assert_eq!(
+        live.position(placed_id("yard", "crate")),
+        Some(Vec3::new(7.5, 0.0, 0.0))
+    );
+}
+
+// req: ENG-EDIT-002
+#[test]
+fn moving_an_entity_with_the_handle_matches_the_same_hand_edit() {
+    let (mut edited, mut by_hand) = (Live::boot(&yard_files()), Live::boot(&yard_files()));
+    edited.edit_world();
+    by_hand.edit_world();
+    let id = placed_id("yard", "crate");
+    let to = Vec3::new(7.1, 0.0, -2.0);
+    let mut sources = Sources::new(&edited.root.0);
+    let batch = {
+        let mut s = edited.session.borrow_mut();
+        let drag = s.begin_move(id).unwrap();
+        // The drag previews on the live entity and writes nothing.
+        s.preview_move(&drag, Vec3::new(5.0, 0.0, 0.0));
+        assert_eq!(position(&s, id), Some(Vec3::new(5.0, 0.0, 0.0)));
+        assert_eq!(
+            std::fs::read_to_string(edited.root.0.join("yard.toml")).unwrap(),
+            YARD
+        );
+        s.commit_move(drag, to, &mut sources).unwrap()
+    };
+    edited.content.hand(batch);
+    by_hand.edit(
+        "yard.toml",
+        "position = [2.0, 0.0, 0.0]",
+        "position = [7.1, 0.0, -2.0]",
+    );
+    for live in [&mut edited, &mut by_hand] {
+        live.within_budget("the crate moving", |s| position(s, id) == Some(to));
+    }
+    assert_eq!(edited.text("yard.toml"), by_hand.text("yard.toml"));
+    assert_eq!(cooked(&edited), cooked(&by_hand));
+    assert_eq!(sources.undo_len(), 1);
+}
+
+// req: ENG-EDIT-002
+#[test]
+fn cancelling_a_drag_or_failing_to_write_it_puts_the_entity_back() {
+    let mut live = Live::boot(&yard_files());
+    live.edit_world();
+    let id = placed_id("yard", "crate");
+    let from = Some(Vec3::new(2.0, 0.0, 0.0));
+    let mut sources = Sources::new(&live.root.0);
+    {
+        let mut s = live.session.borrow_mut();
+        let drag = s.begin_move(id).unwrap();
+        s.preview_move(&drag, Vec3::new(9.0, 0.0, 0.0));
+        s.cancel_move(drag);
+        assert_eq!(position(&s, id), from);
+    }
+    let path = live.root.0.join("yard.toml");
+    let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions.clone()).unwrap();
+    {
+        let mut s = live.session.borrow_mut();
+        let drag = s.begin_move(id).unwrap();
+        let error = s
+            .commit_move(drag, Vec3::new(9.0, 0.0, 0.0), &mut sources)
+            .unwrap_err();
+        assert_eq!(error.file(), Some("yard.toml"));
+        assert_eq!(position(&s, id), from);
+    }
+    assert_eq!(live.text("yard.toml"), YARD);
+    assert_eq!(sources.undo_len(), 0);
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&path, permissions).unwrap();
+}

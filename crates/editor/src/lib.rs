@@ -1,14 +1,16 @@
 //! Edit mode (ENG-EDIT): the engine's editor. So far, how edits reach source files: commits
 //! written at once and all or nothing, rewriting only the entries they edit, the undo
-//! history, and renames.
+//! history, renames, and patches of entries from other content roots.
 
 mod error;
+mod foreign;
 mod rename;
 mod rewrite;
 mod sources;
 mod state;
 
 pub use error::EditError;
+pub use foreign::{Access, Confirm, Foreign, Removal, Roots};
 pub use rename::{Reference, RenameError, RenameIndex, RenamePlan, Renamed, RootFiles};
 pub use rewrite::{EntryKey, EntryOp, EntryRange, apply, entry_ranges, float_text};
 pub use sources::{Commit, FileStep, HISTORY_LIMIT, ReloadBatch, Sources, Step};

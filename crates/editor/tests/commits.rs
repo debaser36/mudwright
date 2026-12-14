@@ -171,6 +171,10 @@ fn random_op(rng: &mut Rng, text: &str, fresh: &mut u32) -> EntryOp {
     }
     let (kind, id) = rng.pick(&list).clone();
     let path = rng.pick(&paths);
+    // Deletes keep a few entries in each file, so the file stays.
+    if list.len() > 3 && rng.below(12) == 0 {
+        return EntryOp::Delete { kind, id };
+    }
     if rng.below(4) == 0 {
         EntryOp::Remove {
             kind,
@@ -284,6 +288,7 @@ fn a_thousand_random_commits_keep_every_byte_outside_their_entries() {
             let op = random_op(&mut rng, &old, &mut fresh);
             let (EntryOp::Set { kind, id, .. }
             | EntryOp::Remove { kind, id, .. }
+            | EntryOp::Delete { kind, id }
             | EntryOp::Append { kind, id, .. }) = &op;
             if edited.insert((kind.clone(), id.clone())) {
                 commit = commit.op(file, op.clone());
@@ -316,6 +321,9 @@ fn a_thousand_random_commits_keep_every_byte_outside_their_entries() {
                         }
                         EntryOp::Append { kind, id, .. } => {
                             assert!(entries(&new).contains(&(kind.clone(), id.clone())))
+                        }
+                        EntryOp::Delete { kind, id } => {
+                            assert!(!entries(&new).contains(&(kind.clone(), id.clone())))
                         }
                     }
                 }

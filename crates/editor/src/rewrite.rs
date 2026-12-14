@@ -37,6 +37,9 @@ pub enum EntryOp {
         id: String,
         path: Vec<String>,
     },
+    /// Deletes an entry, with the comments and blank lines above it. A file left with no
+    /// text but whitespace is removed.
+    Delete { kind: String, id: String },
     /// Appends a new entry with these fields at the end of the file, after a blank line.
     Append {
         kind: String,
@@ -73,11 +76,12 @@ pub fn apply(file: &str, old: Option<&str>, ops: &[EntryOp]) -> Result<String, E
     for op in ops {
         let (kind, id, path) = match op {
             EntryOp::Set { kind, id, path, .. } | EntryOp::Remove { kind, id, path } => {
-                (kind, id, path)
+                (kind, id, Some(path))
             }
+            EntryOp::Delete { kind, id } => (kind, id, None),
             EntryOp::Append { .. } => continue,
         };
-        if path.first().is_none_or(|k| k == "id") {
+        if path.is_some_and(|p| p.first().is_none_or(|k| k == "id")) {
             return Err(invalid(format!(
                 "entry `{id}`: an entry's ID changes only through a rename"
             )));
@@ -86,13 +90,22 @@ pub fn apply(file: &str, old: Option<&str>, ops: &[EntryOp]) -> Result<String, E
             Some(d) => d,
             None => doc.insert(text.parse::<DocumentMut>().map_err(syntax)?),
         };
-        let entry = find_entry(doc, kind, id)
-            .ok_or_else(|| invalid(format!("the file holds no {kind} entry `{id}`")))?;
-        let done = match op {
-            EntryOp::Set { value, .. } => {
+        let missing = || invalid(format!("the file holds no {kind} entry `{id}`"));
+        let done = match (op, path) {
+            (EntryOp::Set { value, .. }, Some(path)) => {
+                let entry = find_entry(doc, kind, id).ok_or_else(missing)?;
                 to_value(value).and_then(|value| set_field(entry, path, value))
             }
-            _ => remove_field(entry, path),
+            (_, Some(path)) => {
+                let entry = find_entry(doc, kind, id).ok_or_else(missing)?;
+                remove_field(entry, path)
+            }
+            (_, None) => {
+                if !delete_entry(doc, kind, id) {
+                    return Err(missing());
+                }
+                Ok(())
+            }
         };
         done.map_err(|m| invalid(format!("{kind} entry `{id}`: {m}")))?;
         edited.insert((kind.clone(), id.clone()));
@@ -146,6 +159,44 @@ fn find_entry<'d>(doc: &'d mut DocumentMut, kind: &str, id: &str) -> Option<&'d 
             .find(|t| t.get("id").and_then(Value::as_str) == Some(id))
             .map(|t| t as &mut dyn TableLike),
         _ => None,
+    }
+}
+
+/// Deletes the entry of a kind and ID, and the kind's array if it is left empty. False if
+/// the file holds no such entry.
+fn delete_entry(doc: &mut DocumentMut, kind: &str, id: &str) -> bool {
+    let emptied = match doc.get_mut(kind) {
+        Some(Item::ArrayOfTables(aot)) => {
+            let found = aot
+                .iter()
+                .position(|t| t.get("id").and_then(Item::as_str) == Some(id));
+            found.map(|i| {
+                aot.remove(i);
+                aot.is_empty()
+            })
+        }
+        Some(Item::Value(Value::Array(items))) => {
+            let found = items.iter().position(|v| {
+                v.as_inline_table()
+                    .and_then(|t| t.get("id"))
+                    .and_then(Value::as_str)
+                    == Some(id)
+            });
+            found.map(|i| {
+                items.remove(i);
+                items.is_empty()
+            })
+        }
+        _ => None,
+    };
+    match emptied {
+        None => false,
+        Some(empty) => {
+            if empty {
+                doc.remove(kind);
+            }
+            true
+        }
     }
 }
 

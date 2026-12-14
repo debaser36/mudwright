@@ -147,11 +147,14 @@ impl Sources {
             // Re-read, so a hand edit since the last commit is never overwritten.
             let before = self.read(file)?;
             let after = rewrite::apply(file, before.as_deref(), ops)?;
-            if before.as_deref() != Some(after.as_str()) {
+            // A file whose last entry was deleted is removed.
+            let deletes = ops.iter().any(|op| matches!(op, EntryOp::Delete { .. }));
+            let after = (!deletes || !after.trim().is_empty()).then_some(after);
+            if before != after {
                 files.push(FileStep {
                     file: file.clone(),
                     before,
-                    after: Some(after),
+                    after,
                 });
             }
         }

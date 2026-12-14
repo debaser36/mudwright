@@ -1,0 +1,21 @@
+[package]
+name = "mudwright-editor"
+description = "Edit mode: commits to source files, undo, and the editor's panels (ENG-EDIT)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+layer = 4
+
+[dependencies]
+mudwright-content.workspace = true
+mudwright-core.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
+
+[lints]
+workspace = true

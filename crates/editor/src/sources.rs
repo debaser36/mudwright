@@ -1,0 +1,314 @@
+//! The target root's source files: each commit is written to them at once, and the history
+//! of commits undoes and redoes them (ENG-EDIT, Edits reach sources on commit; Undo).
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use crate::EditError;
+use crate::rewrite::{self, EntryOp};
+
+/// How many steps the history holds; a commit beyond that drops the oldest.
+pub const HISTORY_LIMIT: usize = 1000;
+
+/// The files a commit, an undo, or a redo changed, as one reload batch for hot reload: each
+/// file with its new text, or `None` if it was removed (ENG-DATA, Hot reload).
+pub type ReloadBatch = Vec<(String, Option<String>)>;
+
+/// A file to write: its name, the content it holds now, and the content to write.
+type FileWrite<'a> = (&'a str, &'a Option<String>, &'a Option<String>);
+
+/// One editing action's changes, file by file. A file's edits apply in the order given.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Commit {
+    label: String,
+    files: Vec<(String, Vec<EntryOp>)>,
+}
+
+impl Commit {
+    /// An empty commit, named for the history.
+    pub fn new(label: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            files: Vec::new(),
+        }
+    }
+
+    /// Adds an edit to a file of the target root, given by its path relative to the root.
+    pub fn op(mut self, file: &str, op: EntryOp) -> Self {
+        match self.files.iter_mut().find(|(f, _)| f == file) {
+            Some((_, ops)) => ops.push(op),
+            None => self.files.push((file.to_owned(), vec![op])),
+        }
+        self
+    }
+
+    /// Its name in the history.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+/// One file's content before and after a history step, `None` where it didn't exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileStep {
+    /// The file, relative to the target root.
+    pub file: String,
+    /// Its content before the step.
+    pub before: Option<String>,
+    /// Its content after the step.
+    pub after: Option<String>,
+}
+
+/// One commit in the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// The commit's name.
+    pub label: String,
+    /// Every file it changed.
+    pub files: Vec<FileStep>,
+}
+
+/// The source files of one target root, and the editor session's history of commits to them.
+/// Nothing is held unsaved: a commit is in its files when `commit` returns.
+#[derive(Debug)]
+pub struct Sources {
+    root: PathBuf,
+    steps: VecDeque<Step>,
+    /// How many steps, from the oldest, can be undone; the rest can be redone.
+    done: usize,
+}
+
+impl Sources {
+    /// The sources under a target root, with an empty history.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            steps: VecDeque::new(),
+            done: 0,
+        }
+    }
+
+    /// The target root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// A file's content as it is on disk now, `None` if it doesn't exist.
+    pub fn read(&self, file: &str) -> Result<Option<String>, EditError> {
+        let path = self.path(file)?;
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(EditError::Io {
+                file: file.to_owned(),
+                message: format!("can't read it: {e}"),
+            }),
+        }
+    }
+
+    /// Applies a commit to the files as they are on disk now, writes them, and records the
+    /// step. Every file changes, or none does. Returns the reload batch.
+    pub fn commit(&mut self, commit: &Commit) -> Result<ReloadBatch, EditError> {
+        let mut files = Vec::new();
+        for (file, ops) in &commit.files {
+            // Re-read, so a hand edit since the last commit is never overwritten.
+            let before = self.read(file)?;
+            let after = rewrite::apply(file, before.as_deref(), ops)?;
+            if before.as_deref() != Some(after.as_str()) {
+                files.push(FileStep {
+                    file: file.clone(),
+                    before,
+                    after: Some(after),
+                });
+            }
+        }
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let writes: Vec<_> = files
+            .iter()
+            .map(|f| (f.file.as_str(), &f.before, &f.after))
+            .collect();
+        self.write_all(&writes)?;
+        let batch = files
+            .iter()
+            .map(|f| (f.file.clone(), f.after.clone()))
+            .collect();
+        self.steps.truncate(self.done);
+        self.steps.push_back(Step {
+            label: commit.label.clone(),
+            files,
+        });
+        if self.steps.len() > HISTORY_LIMIT {
+            self.steps.pop_front();
+        }
+        self.done = self.steps.len();
+        Ok(batch)
+    }
+
+    /// Writes the next step to undo's before content back, as a commit of its own. Refused,
+    /// naming the file, if any of its files changed since the step.
+    pub fn undo(&mut self) -> Result<ReloadBatch, EditError> {
+        let step = self
+            .done
+            .checked_sub(1)
+            .and_then(|i| self.steps.get(i))
+            .ok_or(EditError::NothingToUndo)?;
+        let writes: Vec<_> = step
+            .files
+            .iter()
+            .map(|f| (f.file.as_str(), &f.after, &f.before))
+            .collect();
+        let batch = self.restore(&writes)?;
+        self.done -= 1;
+        Ok(batch)
+    }
+
+    /// Writes the next step to redo's after content again. Refused, naming the file, if any
+    /// of its files changed since the step was undone.
+    pub fn redo(&mut self) -> Result<ReloadBatch, EditError> {
+        let step = self.steps.get(self.done).ok_or(EditError::NothingToRedo)?;
+        let writes: Vec<_> = step
+            .files
+            .iter()
+            .map(|f| (f.file.as_str(), &f.before, &f.after))
+            .collect();
+        let batch = self.restore(&writes)?;
+        self.done += 1;
+        Ok(batch)
+    }
+
+    /// Drops every step undo could still reach, such as one blocked by a hand edit and the
+    /// older steps behind it. The steps redo could reach stay.
+    pub fn discard_undo(&mut self) {
+        self.steps.drain(..self.done);
+        self.done = 0;
+    }
+
+    /// How many steps can be undone.
+    pub fn undo_len(&self) -> usize {
+        self.done
+    }
+
+    /// How many steps can be redone.
+    pub fn redo_len(&self) -> usize {
+        self.steps.len() - self.done
+    }
+
+    /// The step undo would reach next.
+    pub fn next_undo(&self) -> Option<&Step> {
+        self.done.checked_sub(1).and_then(|i| self.steps.get(i))
+    }
+
+    /// Checks that each file holds what the step expects, then writes the step's other side.
+    fn restore(&self, writes: &[FileWrite<'_>]) -> Result<ReloadBatch, EditError> {
+        for (file, expected, _) in writes {
+            if self.read(file)? != **expected {
+                return Err(EditError::Changed {
+                    file: (*file).to_owned(),
+                });
+            }
+        }
+        self.write_all(writes)?;
+        Ok(writes
+            .iter()
+            .map(|(file, _, text)| ((*file).to_owned(), (*text).clone()))
+            .collect())
+    }
+
+    /// Writes each file's new content, one by one, each atomically. If a write fails, the
+    /// files already written get their old content back, so no file is left changed.
+    fn write_all(&self, writes: &[FileWrite<'_>]) -> Result<(), EditError> {
+        for (i, (file, _, new)) in writes.iter().enumerate() {
+            let path = self.path(file)?;
+            let Err(e) = write_atomic(&path, new.as_deref()) else {
+                continue;
+            };
+            let mut message = format!("can't write it: {e}");
+            for (done, old, _) in writes[..i].iter().rev() {
+                let undone = self
+                    .path(done)
+                    .and_then(|p| write_atomic(&p, old.as_deref()).map_err(|e| io_error(done, e)));
+                if let Err(e) = undone {
+                    message.push_str(&format!("; writing back the old content failed too: {e}"));
+                }
+            }
+            return Err(EditError::Io {
+                file: (*file).to_owned(),
+                message,
+            });
+        }
+        Ok(())
+    }
+
+    /// A file's path. File names are relative to the target root, with `/` between
+    /// components, and can't lead outside it (ENG-EDIT, Content roots).
+    fn path(&self, file: &str) -> Result<PathBuf, EditError> {
+        let inside = !file.is_empty()
+            && !file.contains(['\\', ':'])
+            && file
+                .split('/')
+                .all(|c| !c.is_empty() && c != "." && c != "..");
+        if inside {
+            Ok(self.root.join(file))
+        } else {
+            Err(EditError::OutsideRoot {
+                file: file.to_owned(),
+            })
+        }
+    }
+}
+
+fn io_error(file: &str, e: io::Error) -> EditError {
+    EditError::Io {
+        file: file.to_owned(),
+        message: e.to_string(),
+    }
+}
+
+/// Replaces a file's content atomically: written to a temporary file beside it, flushed, and
+/// renamed over it. `None` removes the file. A read-only file is never written.
+fn write_atomic(path: &Path, text: Option<&str>) -> io::Result<()> {
+    let existing = match fs::metadata(path) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if existing.as_ref().is_some_and(|p| p.readonly()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+    let Some(text) = text else {
+        return match existing {
+            Some(_) => fs::remove_file(path),
+            None => Ok(()),
+        };
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // Another extension than a source file's, so the file watcher ignores it.
+    let tmp = path.with_file_name(format!(".{name}.edit-tmp"));
+    let written = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        if let Some(perms) = existing {
+            fs::set_permissions(&tmp, perms)?;
+        }
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}

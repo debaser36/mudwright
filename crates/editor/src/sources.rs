@@ -144,6 +144,16 @@ impl Sources {
     pub fn commit(&mut self, commit: &Commit) -> Result<ReloadBatch, EditError> {
         let mut files = Vec::new();
         for (file, ops) in &commit.files {
+            // Only TOML is rewritten by entry; dialogue is written from the text pane or by
+            // span edits (ENG-EDIT, Rewriting sources).
+            if !file.ends_with(".toml") {
+                return Err(EditError::Invalid {
+                    file: file.clone(),
+                    message: "only TOML files are edited by entry; edit this file in the \
+                              text pane"
+                        .to_owned(),
+                });
+            }
             // Re-read, so a hand edit since the last commit is never overwritten.
             let before = self.read(file)?;
             let after = rewrite::apply(file, before.as_deref(), ops)?;

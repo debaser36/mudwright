@@ -332,7 +332,7 @@ fn table(fields: Vec<(String, std::ops::Range<usize>, Value)>) -> Value {
 }
 
 /// Whether a value is a list of sub-entries: tables that each have a string `id`.
-fn is_sub_list(value: &Value) -> bool {
+pub(crate) fn is_sub_list(value: &Value) -> bool {
     match &value.kind {
         ValueKind::Array(items) => {
             !items.is_empty()
@@ -352,7 +352,7 @@ fn sub_index(items: &[Value], id: &str) -> Option<usize> {
 }
 
 /// The value at a field path.
-fn get_path<'v>(value: &'v Value, path: &[String]) -> Option<&'v Value> {
+pub(crate) fn get_path<'v>(value: &'v Value, path: &[String]) -> Option<&'v Value> {
     let Some((seg, rest)) = path.split_first() else {
         return Some(value);
     };
@@ -366,7 +366,7 @@ fn get_path<'v>(value: &'v Value, path: &[String]) -> Option<&'v Value> {
 
 /// Sets the value at a field path, creating what is missing on the way: a sub-entry list
 /// where `shape`, the merged entry's tree, has one, a table otherwise.
-fn set_path(
+pub(crate) fn set_path(
     value: &mut Value,
     path: &[String],
     new: ValueKind,
@@ -420,7 +420,7 @@ fn set_path(
 
 /// Removes the value at a field path; false if there is none. With `prune`, a table left
 /// empty and a sub-entry left with only its ID go too, as does a list left empty.
-fn remove_path(value: &mut Value, path: &[String], prune: bool) -> bool {
+pub(crate) fn remove_path(value: &mut Value, path: &[String], prune: bool) -> bool {
     let Some((seg, rest)) = path.split_first() else {
         return false;
     };

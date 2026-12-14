@@ -9,7 +9,7 @@ use crate::font::FontId;
 use crate::text::TextStyle;
 
 /// The built-in font: Source Sans 3 Regular, under the SIL Open Font License (`fonts/OFL.txt`).
-pub(crate) const BUILT_IN_FONT: &[u8] = include_bytes!("../fonts/SourceSans3-Regular.ttf");
+pub const BUILT_IN_FONT: &[u8] = include_bytes!("../fonts/SourceSans3-Regular.ttf");
 
 /// The widget kinds a theme styles (ENG-UI, Toolkit model).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

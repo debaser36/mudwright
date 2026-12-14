@@ -452,7 +452,11 @@ impl Log for LogSink {
         }
     }
 
-    fn flush(&self) {}
+    // The same as the inherent `flush`: with the `log` crate's `std` feature, which another
+    // crate may turn on, `flush()` on an `Arc<LogSink>` resolves to this method.
+    fn flush(&self) {
+        LogSink::flush(self);
+    }
 }
 
 /// The audio callback's way to log: never waits.

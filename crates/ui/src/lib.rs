@@ -51,7 +51,7 @@ pub use rect::Rect;
 pub use scale::{REFERENCE_HEIGHT, Viewport};
 pub use text::TextStyle;
 pub use theme::{
-    Background, Border, Easing, Look, Theme, ThemeImage, Transition, WidgetKind, WidgetState,
-    WidgetStyle,
+    BUILT_IN_FONT, Background, Border, Easing, Look, Theme, ThemeImage, Transition, WidgetKind,
+    WidgetState, WidgetStyle,
 };
 pub use ui::{Response, Screen, Ui};

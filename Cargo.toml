@@ -76,6 +76,8 @@ icu_provider = { version = "=2.4.0", default-features = false }
 fixed_decimal = { version = "=0.7.3", default-features = false, features = ["ryu"] }
 # Glyph outlines for the UI toolkit's rasterizer: the version on parley's read-fonts.
 skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
+# The editor's UI (ADR-0029). Without default fonts: the editor uses the UI toolkit's built-in font.
+egui = { version = "=0.38.0", default-features = false }
 # The glyph atlas's rectangle allocator (ADR-0029).
 etagere = { version = "=0.3.1", default-features = false }
 

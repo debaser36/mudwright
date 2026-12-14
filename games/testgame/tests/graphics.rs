@@ -70,16 +70,18 @@ fn shared_windows() -> bool {
 /// The main menu's mean frame time in seconds over 60 frames: two runs that differ only in
 /// their quit frame, each timed from entering the main menu to the quit hook, so startup and
 /// the frames before the hook's count cancel out. On the shared Windows CI runner, late
-/// wake-ups only ever lengthen a mean, so it takes the fastest of three measurements.
+/// wake-ups only ever lengthen a span, so each span is the shortest of three runs.
 fn main_menu_frame_time(user_data: &Dir, args: &[&str]) -> f64 {
-    let span = |quit_at: u64| {
-        let log = run(user_data, args, quit_at);
-        stamp(&log, &format!("quitting at frame {quit_at}")) - stamp(&log, "-> main_menu")
-    };
     let tries = if shared_windows() { 3 } else { 1 };
-    (0..tries)
-        .map(|_| (span(71) - span(11)) / 60.0)
-        .fold(f64::INFINITY, f64::min)
+    let span = |quit_at: u64| {
+        (0..tries)
+            .map(|_| {
+                let log = run(user_data, args, quit_at);
+                stamp(&log, &format!("quitting at frame {quit_at}")) - stamp(&log, "-> main_menu")
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    (span(71) - span(11)) / 60.0
 }
 
 /// Checks a mean frame time against a cap of `fps` within `bound` seconds. On the shared

@@ -15,6 +15,11 @@ use crate::states::{Applied, Request, StateId, States};
 use crate::timing::{Accumulator, TickSettings};
 use crate::view::FrameView;
 
+#[cfg(feature = "editor")]
+mod play_input;
+#[cfg(feature = "editor")]
+pub use play_input::{InputHolder, PLAY_TEST_SET, PlayTestActions};
+
 /// Whether this is a development build, which has freeze and step (ENG-LOOP-008). It
 /// follows the core crate's choice of `debug_assertions`.
 pub const DEVELOPMENT: bool = cfg!(debug_assertions);
@@ -49,6 +54,10 @@ pub trait FrameSteps {
     /// Step 1, after [`Self::input`]: the frame's pointer and menu input for the screen
     /// holding input focus.
     fn screens(&mut self, _mapper: &mut InputMapper, _input: &mut ScreenInput<'_>) {}
+    /// Step 1, after [`Self::input`], instead of [`Self::screens`] while the editor's panels
+    /// hold mouse and keyboard in a play test: the frame's input for the panels.
+    #[cfg(feature = "editor")]
+    fn panels(&mut self, _mapper: &mut InputMapper) {}
     /// Step 2: apply worker results (ENG-CORE-041).
     fn results(&mut self) {}
     /// Step 3: one simulation tick.
@@ -96,6 +105,9 @@ pub struct Runner {
     hold: HoldFade,
     /// The messages screens show when the views bring none.
     texts: EngineTexts,
+    /// Who holds mouse and keyboard during a play test.
+    #[cfg(feature = "editor")]
+    play_input: play_input::PlayInput,
 }
 
 impl Runner {
@@ -119,6 +131,8 @@ impl Runner {
             viewport: Viewport::new(1, 1),
             hold: HoldFade::default(),
             texts: EngineTexts::new(),
+            #[cfg(feature = "editor")]
+            play_input: play_input::PlayInput::default(),
         };
         runner.update_sets();
         runner
@@ -189,10 +203,13 @@ impl Runner {
         } else {
             Vec::new()
         };
-        let sets = EnabledSets {
+        #[cfg_attr(not(feature = "editor"), expect(unused_mut))]
+        let mut sets = EnabledSets {
             screens: screens.screens,
             state,
         };
+        #[cfg(feature = "editor")]
+        self.play_input.adjust(self.states.play_test(), &mut sets);
         if sets != self.enabled {
             self.mapper.enable(&sets);
             self.enabled = sets;
@@ -252,7 +269,17 @@ impl Runner {
 
         // Step 1: input. Screens handle their edges first; the rest go to ticks.
         steps.input(&mut self.mapper);
-        steps.screens(&mut self.mapper, &mut self.screens.input(&mut self.ui));
+        #[cfg(feature = "editor")]
+        let panels = self.play_test_keys();
+        #[cfg(not(feature = "editor"))]
+        let panels = false;
+        if !panels {
+            steps.screens(&mut self.mapper, &mut self.screens.input(&mut self.ui));
+        }
+        #[cfg(feature = "editor")]
+        if panels {
+            steps.panels(&mut self.mapper);
+        }
         self.mapper.route();
         let runs_ticks = self.states.runs_ticks();
         if !runs_ticks {
@@ -323,8 +350,15 @@ impl Runner {
         };
         let changes = self.screens.end_update(state, self.mapper.captured());
         self.carry_out(changes);
-        // A focused text field turns text input on from the next step 1 (ENG-UI, Text).
+        // A focused text field turns text input on from the next step 1 (ENG-UI, Text); while
+        // the panels hold input, theirs does.
         let field = self.screens.text_field_focused(&self.ui);
+        #[cfg(feature = "editor")]
+        let field = if self.play_input.panels_hold(self.states.play_test()) {
+            self.play_input.field
+        } else {
+            field
+        };
         if field != self.mapper.text_input() {
             self.mapper.set_text_input(field);
             self.text_input_change = Some(field);
@@ -353,8 +387,14 @@ impl Runner {
             None => {}
         }
         if let Some(captured) = changes.capture {
-            self.mapper.set_captured(captured);
-            self.capture_change = Some(captured);
+            #[cfg(feature = "editor")]
+            if self.play_input.panels_hold(self.states.play_test()) {
+                // The panels keep the mouse free; the game gets its capture back with input.
+                self.play_input.game_capture = captured;
+                self.update_sets();
+                return;
+            }
+            self.set_captured(captured);
         }
         self.update_sets();
     }
@@ -373,10 +413,69 @@ impl Runner {
         // Screens opened on top stay through transitions among Play, Paused, and Hold.
         let kept = [StateId::PLAY, StateId::PAUSED, StateId::HOLD];
         let keep = kept.contains(&applied.from) && kept.contains(&applied.to);
+        // A play test starts with the game holding input and the panels shown.
+        #[cfg(feature = "editor")]
+        if applied.starts_play_test || !self.states.play_test() {
+            self.play_input.reset();
+        }
         let names = self.states.decl(applied.to).screens.clone();
         let changes = self.screens.set_state(&names, keep, self.mapper.captured());
         self.carry_out(changes);
         report.applied.push(applied.clone());
+    }
+
+    fn set_captured(&mut self, captured: bool) {
+        self.mapper.set_captured(captured);
+        self.capture_change = Some(captured);
+    }
+}
+
+#[cfg(feature = "editor")]
+impl Runner {
+    /// Enables the play-test keys; without them, the game holds input throughout a play
+    /// test.
+    pub fn set_play_test_actions(&mut self, actions: PlayTestActions) {
+        self.play_input.actions = Some(actions);
+        self.update_sets();
+    }
+
+    /// Who holds mouse and keyboard; outside a play test, always the game.
+    pub fn input_holder(&self) -> InputHolder {
+        if self.play_input.panels_hold(self.states.play_test()) {
+            InputHolder::Panels
+        } else {
+            InputHolder::Game
+        }
+    }
+
+    /// Whether the panels are hidden, so the viewport fills the window.
+    pub fn panels_hidden(&self) -> bool {
+        self.states.play_test() && self.play_input.hidden
+    }
+
+    /// Tells the runner whether a panel's text field has focus, which turns text input on
+    /// while the panels hold input.
+    pub fn set_panel_field_focused(&mut self, focused: bool) {
+        self.play_input.field = focused;
+    }
+
+    /// Step 1's play-test keys; returns whether the panels hold input for the rest of it.
+    fn play_test_keys(&mut self) -> bool {
+        let play_test = self.states.play_test();
+        let pressed = self.play_input.read_keys(play_test, &mut self.mapper);
+        if pressed.changed {
+            if self.play_input.panels_hold(play_test) {
+                self.play_input.game_capture = self.mapper.captured();
+                self.set_captured(false);
+            } else {
+                self.set_captured(self.play_input.game_capture);
+            }
+            self.update_sets();
+        }
+        if pressed.stop {
+            self.request(Request::to(StateId::EDIT, "play test stop key").0);
+        }
+        self.play_input.panels_hold(play_test)
     }
 }
 

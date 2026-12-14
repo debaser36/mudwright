@@ -225,7 +225,7 @@ During a play test, the game runs in the viewport through the game's camera, and
 
 - Panels keep editing content. Their commits apply through hot reload, as in Edit, and stay after the play test (ENG-ARCH-019).
 - The inspector also shows the live component values of a selected entity, read-only, updated each frame.
-- A key toggles whether mouse and keyboard go to the game or to the panels. While the game has them, the panels take no input, and input reaches the simulation as in Play (ENG-ARCH-018). Another key hides the panels, so the viewport fills the window.
+- A key toggles whether mouse and keyboard go to the game or to the panels. While the game has them, the panels take no input, and input reaches the simulation as in Play (ENG-ARCH-018). While the panels have them, the game's screens and simulation take no input from any device, and the mouse is released. A play test starts with the game holding input. Another key hides the panels, so the viewport fills the window.
 - A key stops the play test from any state of it (ENG-LOOP, Edit).
 
 From the camera, the editor first waits for the surroundings the player needs at the camera's horizontal position to load, then finds the ground by a ray straight down from the camera, taking its first hit. Only if it hits nothing within 1,000 m once they are loaded does the play test not start, and the editor says why. From the new-game start, the editor must have the start marker's region open; otherwise the play test doesn't start, and the editor says why. During a play test, an entity is selected by clicking it while the panels have input; the selection then follows the live entity.

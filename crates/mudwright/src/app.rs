@@ -76,6 +76,9 @@ pub struct Game {
     pub dialogue_actions: DialogueActions,
     /// The default bindings when the data content holds no `bindings` entry.
     pub bindings: Bindings,
+    /// The play-test action set, which the engine registers (ENG-EDIT, Play tests).
+    #[cfg(feature = "editor")]
+    pub play_test_actions: crate::PlayTestActions,
     /// The action sets the rebinding screen lists, in order (ENG-UI, Rebinding).
     pub rebindable: Vec<ActionSetId>,
     /// The application states.
@@ -113,6 +116,8 @@ impl Game {
         let mut registry = ActionRegistry::new();
         let menu = MenuActions::register(&mut registry);
         let dialogue_actions = DialogueActions::register(&mut registry);
+        #[cfg(feature = "editor")]
+        let play_test_actions = crate::PlayTestActions::register(&mut registry);
         let bindings = Bindings::new(&registry);
         let mut screens = Screens::new();
         // A game registers the menus again with its function that decides whether saving is
@@ -150,6 +155,8 @@ impl Game {
             menu,
             dialogue_actions,
             bindings,
+            #[cfg(feature = "editor")]
+            play_test_actions,
             rebindable: Vec::new(),
             states,
             screens,
@@ -686,7 +693,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     // The bindings in use: the defaults with the player's overrides (ENG-UI, Rebinding).
     let mut rebinding = Rebinding::new(
         game.registry.clone(),
-        game.bindings.clone(),
+        with_engine_defaults(&game, game.bindings.clone()),
         game.rebindable.clone(),
     );
     // The player's overrides from the settings file, on top of the defaults (ENG-PLAT-019,
@@ -698,6 +705,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     }
     runner.mapper.set_layout(platform.keyboard_layout());
     runner.set_screens(std::mem::take(&mut game.screens));
+    #[cfg(feature = "editor")]
+    runner.set_play_test_actions(game.play_test_actions);
     // Boot: no base content is loaded yet (ENG-ASSET), so startup is complete at once.
     runner.request(Request::to(StateId::MAIN_MENU, "boot").0);
 
@@ -851,7 +860,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         {
             let bindings =
                 content_bindings(store, &game.registry).unwrap_or_else(|| game.bindings.clone());
-            rebinding.set_defaults(bindings);
+            rebinding.set_defaults(with_engine_defaults(&game, bindings));
             if let Err(errors) = runner.mapper.set_bindings(rebinding.bindings().clone()) {
                 log::error!("the reloaded bindings are invalid: {errors:?}");
             } else {
@@ -991,6 +1000,15 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     log::info!("exiting with code {code}");
     sink.flush();
     code
+}
+
+/// The default bindings with the engine's own defaults for the actions they leave unbound:
+/// the play-test keys in a build with the editor.
+#[cfg_attr(not(feature = "editor"), expect(unused_variables))]
+fn with_engine_defaults(game: &Game, mut bindings: Bindings) -> Bindings {
+    #[cfg(feature = "editor")]
+    game.play_test_actions.bind_defaults(&mut bindings);
+    bindings
 }
 
 /// Requests Exit with a fatal error, as a hook that meets one it can't handle does.

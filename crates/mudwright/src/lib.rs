@@ -39,6 +39,8 @@ pub use player_settings::{
 };
 pub use renderer::Renderer;
 pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, FrameSteps, Runner, TickCx};
+#[cfg(feature = "editor")]
+pub use runner::{InputHolder, PLAY_TEST_SET, PlayTestActions};
 pub use session::{
     Focus, GATE_WARNING, LOAD_SET_TICKS, PLAY_SLICE, PLAYER_ID, ReadyGate, Session, WorldContent,
     WorldSource,

@@ -109,6 +109,21 @@ pub struct HookCx<'a> {
     pub payload: Option<&'a dyn Any>,
     /// Requests made here; they form part of the next batch (ENG-LOOP-006).
     pub requests: &'a mut Vec<Request>,
+    /// What the transition does to a play test: Edit's on-enter work restores the snapshot
+    /// when it stops one, and Play's serializes it when it starts one (ENG-LOOP, Edit).
+    pub play_test: PlayTestChange,
+}
+
+/// What a transition does to a play test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayTestChange {
+    /// Nothing.
+    #[default]
+    None,
+    /// It starts one: Edit to Play.
+    Starts,
+    /// It stops one: Edit entered during a play test.
+    Stops,
 }
 
 /// An on-enter or on-exit hook.
@@ -321,6 +336,8 @@ pub struct States {
     world_present: bool,
     surroundings_missing: bool,
     play_test: bool,
+    /// What the transition being applied does to a play test, for its hooks.
+    play_test_change: PlayTestChange,
     /// The request Hold applies when it ends, if Hold was entered by a converted one.
     held: Option<Request>,
     /// The fatal errors Exit received, in request order.
@@ -359,6 +376,7 @@ impl States {
             world_present: false,
             surroundings_missing: false,
             play_test: false,
+            play_test_change: PlayTestChange::None,
             held: None,
             exit_errors: Vec::new(),
             next_batch: Vec::new(),
@@ -769,6 +787,7 @@ impl States {
     fn run_hook(&mut self, state: StateId, enter: bool, resume: bool, payload: Option<&dyn Any>) {
         let mut requests = Vec::new();
         let world_present = self.world_present;
+        let change = self.play_test_change;
         let s = &mut self.states[state.index()];
         let (decl_hook, game_hook) = if enter {
             (&mut s.decl.on_enter, &mut s.game_enter)
@@ -781,6 +800,7 @@ impl States {
                 world_present,
                 payload,
                 requests: &mut requests,
+                play_test: change,
             };
             hook(&mut cx);
         }
@@ -832,6 +852,13 @@ impl States {
             && [StateId::MAIN_MENU, StateId::LOADING, StateId::EDIT].contains(&to)
             && !(from == StateId::LOADING && to == StateId::LOADING);
         let starts_play_test = from == StateId::EDIT && to == StateId::PLAY;
+        self.play_test_change = if starts_play_test {
+            PlayTestChange::Starts
+        } else if self.play_test && to == StateId::EDIT {
+            PlayTestChange::Stops
+        } else {
+            PlayTestChange::None
+        };
         // The current state's on-exit hook.
         self.run_hook(from, false, resume, None);
         if !resume {
@@ -857,6 +884,7 @@ impl States {
             chosen.set(RequestStatus::Applied);
         }
         self.run_hook(to, true, resume, payload.as_deref());
+        self.play_test_change = PlayTestChange::None;
         log::info!(
             "application state: {} -> {}{}",
             self.name(from),

@@ -402,6 +402,7 @@ pub struct Streaming {
     terrain: crate::terrain::RegionTerrain,
     /// Whether routines move no entity when it spawns, as in the edit-mode world.
     placed_positions: bool,
+    column_focus: bool,
 }
 
 /// Most derivations the rolling check runs per tick.
@@ -454,6 +455,7 @@ impl Streaming {
             derivations: 0,
             terrain: crate::terrain::RegionTerrain::default(),
             placed_positions: false,
+            column_focus: false,
         }
     }
 
@@ -766,7 +768,20 @@ impl Streaming {
     }
 
     fn relation(&self, info: &AreaInfo, focus: Vec3) -> Relation {
+        let focus = match (self.column_focus, info.bounds) {
+            // The point of the vertical line through the focus nearest the area.
+            (true, Some(b)) => Vec3::new(focus.x, focus.y.clamp(b.min.y, b.max.y), focus.z),
+            _ => focus,
+        };
         info.relation(focus, self.active.contains(&info.id))
+    }
+
+    /// Measures from the vertical line through the focus instead of the focus itself, so the
+    /// load set and the surroundings the player needs are those at its horizontal position,
+    /// whatever the ground's height there: a play test waits for them below the editor
+    /// camera (ENG-EDIT, Play tests).
+    pub fn set_column_focus(&mut self, on: bool) {
+        self.column_focus = on;
     }
 
     /// Updates the load set from the focus: new areas are requested before old ones are

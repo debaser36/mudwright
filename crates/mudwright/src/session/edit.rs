@@ -1,6 +1,6 @@
 //! The session's side of edit mode (ENG-EDIT, The edit-mode world; Edits reach sources on
-//! commit): the world to edit, the editor's camera and clock, and the handle that moves a
-//! placed entity.
+//! commit; Play tests): the world to edit, the editor's camera and clock, the handle that
+//! moves a placed entity, and play tests with their snapshot.
 
 use std::path::PathBuf;
 
@@ -8,13 +8,21 @@ use mudwright_content::{Value, ValueKind};
 use mudwright_core::math::{Quat, Vec3};
 use mudwright_ecs::{Entity, Transform};
 use mudwright_editor::{Commit, EditError, EditorState, EntryOp, ReloadBatch, Sources};
+use mudwright_physics::{Layer, LayerMask, QueryFilter};
 use mudwright_world::access::lend;
+use mudwright_world::dialogue::resolve_dialogue;
 use mudwright_world::npc::derive_any;
+use mudwright_world::quest::resolve_quests;
 use mudwright_world::{
-    Clock, ClockSettings, MS_PER_MINUTE, PLACE_KIND, Resolved, Streaming, placed_id,
+    Clock, ClockSettings, MS_PER_MINUTE, PLACE_KIND, Physics, Playthrough, Resolved, Streaming,
+    UiCommand, WorldState, place_live_npcs, placed_id, queue_ui_commands,
 };
 
 use super::{Focus, Session};
+use crate::states::{HookCx, PlayTestChange, Request, ShownError, StateId};
+
+/// How far below the editor camera a play test looks for the ground, in meters.
+pub const GROUND_RAY: f32 = 1000.0;
 
 /// What the session keeps for edit mode.
 #[derive(Default)]
@@ -25,6 +33,41 @@ pub(super) struct Editor {
     editing: bool,
     preview: bool,
     state_file: Option<PathBuf>,
+    /// The editor camera's position.
+    camera: Vec3,
+    /// A play test waiting for the surroundings at its start position.
+    starting: Option<PlayStart>,
+    /// Where the play test requested last places the player, after its snapshot.
+    placement: Option<Transform>,
+    /// The running play test's snapshot.
+    snapshot: Option<Snapshot>,
+    /// The snapshot that Edit, entered by stopping a play test, restores.
+    restore: Option<Snapshot>,
+    /// What the editor shows the user: an error Edit was entered with, or why a play test
+    /// didn't start.
+    message: Option<String>,
+}
+
+/// An edit-mode snapshot (ENG-LOOP, Save point), with what the session keeps beside the world
+/// state.
+#[derive(Clone)]
+struct Snapshot {
+    state: WorldState,
+    ticks: u64,
+    playthrough: Playthrough,
+    camera: Vec3,
+}
+
+/// Where a play test places the player (ENG-EDIT, Play tests).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlayStart {
+    /// On the ground below the editor camera, turned to `facing`, the camera's direction.
+    Camera {
+        /// The player's rotation.
+        facing: Quat,
+    },
+    /// At the new-game start marker.
+    NewGameStart,
 }
 
 /// Where a routine puts an NPC at the editor clock, for the routine preview.
@@ -62,12 +105,183 @@ impl Session {
     }
 
     /// The engine's on-enter work for Edit: the old world unloads, and the edit-mode world is
-    /// built after the game's on-enter hook (ENG-LOOP-060).
-    pub fn enter_edit(&mut self) {
+    /// built after the game's on-enter hook (ENG-LOOP-060). Entered by stopping a play test,
+    /// that world is the snapshot's (ENG-LOOP, Edit). An error in the payload is shown.
+    pub fn enter_edit(&mut self, cx: &HookCx<'_>) {
+        let snapshot = self.editor.snapshot.take();
         self.unload();
+        self.editor.restore = snapshot.filter(|_| cx.play_test == PlayTestChange::Stops);
+        self.editor.message = cx
+            .payload
+            .and_then(|p| p.downcast_ref::<ShownError>())
+            .map(|e| e.0.clone());
+        self.editor.starting = None;
+        self.editor.placement = None;
+        self.loading_save = None;
         self.editor.opening = true;
         self.pending_load = true;
         self.loaded_at = None;
+    }
+
+    /// The engine's on-enter work for Play: a transition that starts a play test serializes
+    /// the snapshot, before Play's own hooks run, and queues the player's placement and the
+    /// NPCs' derived positions for the first tick (ENG-LOOP, Save point; ENG-EDIT, Play
+    /// tests).
+    pub fn enter_play(&mut self, cx: &HookCx<'_>) {
+        if cx.play_test != PlayTestChange::Starts || !self.editor.editing {
+            return;
+        }
+        let Some(state) = self.snapshot() else {
+            return;
+        };
+        self.editor.snapshot = Some(Snapshot {
+            state,
+            ticks: self.ticks,
+            playthrough: self.playthrough,
+            camera: self.editor.camera,
+        });
+        self.editor.editing = false;
+        if let Some(r) = self.regions.as_mut() {
+            r.streaming_mut().set_placed_positions(false);
+        }
+        self.focus = Focus::Player;
+        let player = self.player;
+        let placement = self.editor.placement.take();
+        if let Some(t) = placement {
+            self.bound.arrived(t.translation);
+            // The load set follows the placement after the first tick.
+            self.teleported = true;
+        }
+        let place = UiCommand::new("start the play test", move |world| {
+            if let (Some(player), Some(t)) = (player, placement) {
+                world.teleport(player, t);
+            }
+            place_live_npcs(world);
+            Ok(())
+        });
+        queue_ui_commands(&mut self.world, [place]);
+    }
+
+    /// The snapshot of the running play test: the world state, and the session's tick count
+    /// when it was serialized.
+    pub fn play_test_snapshot(&self) -> Option<(&WorldState, u64)> {
+        self.editor.snapshot.as_ref().map(|s| (&s.state, s.ticks))
+    }
+
+    /// Asks for a play test: the editor requests Play once the surroundings at the start
+    /// position are loaded (see [`Session::play_test_waiting`]). An error says why none can
+    /// start now.
+    pub fn start_play_test(&mut self, from: PlayStart) -> Result<(), String> {
+        if !self.editor.editing || self.regions.is_none() {
+            return Err("a play test starts only from the edit-mode world".to_owned());
+        }
+        if self.editor.starting.is_some() {
+            return Err("a play test is already waiting to start".to_owned());
+        }
+        if from == PlayStart::NewGameStart {
+            let (region, start) = self.source.start.clone();
+            if self.regions.as_ref().is_some_and(|r| r.region() != region) {
+                return Err(format!(
+                    "the new-game start is in the region `{region}`; open it in the editor first"
+                ));
+            }
+            // The editor waits for the start's surroundings, wherever its camera is.
+            self.focus = Focus::Position(start);
+        }
+        self.editor.message = None;
+        self.editor.starting = Some(from);
+        self.set_column_focus(matches!(from, PlayStart::Camera { .. }));
+        Ok(())
+    }
+
+    /// Whether a play test waits for its surroundings to load, which the editor shows.
+    pub fn play_test_waiting(&self) -> bool {
+        self.editor.starting.is_some()
+    }
+
+    /// Cancels a play test that waits to start: Edit stays as it was.
+    pub fn cancel_play_test(&mut self) {
+        if self.editor.starting.take().is_some() {
+            self.focus = Focus::Position(self.editor.camera);
+            self.set_column_focus(false);
+        }
+    }
+
+    fn set_column_focus(&mut self, on: bool) {
+        if let Some(r) = self.regions.as_mut() {
+            r.streaming_mut().set_column_focus(on);
+        }
+    }
+
+    /// What the editor shows the user, if anything: an error Edit was entered with, or why a
+    /// play test didn't start.
+    pub fn editor_message(&self) -> Option<&str> {
+        self.editor.message.as_deref()
+    }
+
+    /// After the load set's update in Edit: a waiting play test whose surroundings are loaded
+    /// finds where the player goes and requests Play, or gives up if there is no ground
+    /// below the camera.
+    pub(super) fn poll_play_test(&mut self) -> Option<Request> {
+        let from = self.editor.starting?;
+        if !self.surroundings_loaded() {
+            return None;
+        }
+        self.editor.starting = None;
+        self.focus = Focus::Position(self.editor.camera);
+        self.set_column_focus(false);
+        let placement = match from {
+            PlayStart::NewGameStart => Transform::from_translation(self.source.start.1),
+            PlayStart::Camera { facing } => {
+                let Some(ground) = self.ground_below(self.editor.camera) else {
+                    let e = format!(
+                        "the play test didn't start: there is no ground within {GROUND_RAY} m below the camera"
+                    );
+                    log::warn!("{e}");
+                    self.reports.push(e.clone());
+                    self.editor.message = Some(e);
+                    return None;
+                };
+                Transform {
+                    translation: ground,
+                    rotation: facing,
+                    ..Transform::default()
+                }
+            }
+        };
+        self.editor.placement = Some(placement);
+        Some(Request::to(StateId::PLAY, "play test").0)
+    }
+
+    /// The first hit of a ray straight down from `from`, against what the player stands on.
+    fn ground_below(&self, from: Vec3) -> Option<Vec3> {
+        let physics = self.world.try_resource::<Physics>()?;
+        let layers = physics.world.layers();
+        let ground =
+            LayerMask(layers.collision_mask(Layer::CHARACTER).0 & !Layer::CHARACTER.mask().0);
+        physics
+            .world
+            .cast_ray(from, -Vec3::Y, GROUND_RAY, QueryFilter::layers(ground))
+            .map(|hit| hit.point)
+    }
+
+    /// Builds the world a stopped play test returns to: the snapshot's, with every entity at
+    /// its placed position, and its running state resolved against current content as hot
+    /// reload resolves it (ENG-DATA-016).
+    fn restore_snapshot(&mut self, snapshot: Snapshot) {
+        let regions = self.install_state(&snapshot.state, true);
+        self.playthrough = snapshot.playthrough;
+        self.ticks = snapshot.ticks;
+        self.editor.camera = snapshot.camera;
+        self.editor.editing = true;
+        self.focus = Focus::Position(snapshot.camera);
+        self.load_around(regions, snapshot.camera);
+        let mut warnings = resolve_quests(&self.world);
+        warnings.extend(self.with_world(resolve_dialogue));
+        for w in warnings {
+            log::warn!("{w}");
+            self.reports.push(w);
+        }
     }
 
     /// Builds the world to edit, if Edit was just entered: content as a new game sees it, with
@@ -76,6 +290,10 @@ impl Session {
     pub(super) fn open_edit_world(&mut self) -> bool {
         if !std::mem::take(&mut self.editor.opening) {
             return false;
+        }
+        if let Some(snapshot) = self.editor.restore.take() {
+            self.restore_snapshot(snapshot);
+            return true;
         }
         let (start_region, start) = self.source.start.clone();
         let (region, camera) = self
@@ -88,6 +306,7 @@ impl Session {
         let mut regions = self.new_world(&region, start);
         regions.streaming_mut().set_placed_positions(true);
         self.editor.editing = true;
+        self.editor.camera = camera;
         self.focus = Focus::Position(camera);
         self.load_around(regions, camera);
         true
@@ -117,21 +336,23 @@ impl Session {
         self.store_editor_state();
         self.editor.editing = false;
         self.editor.opening = false;
+        self.editor.starting = None;
     }
 
     /// The editor camera's position, while the edit-mode world is loaded.
     pub fn editor_camera(&self) -> Option<Vec3> {
-        match self.focus {
-            Focus::Position(p) if self.editor.editing => Some(p),
-            _ => None,
-        }
+        self.editor.editing.then_some(self.editor.camera)
     }
 
     /// Moves the editor camera, which is the streaming focus in Edit: the load set follows at
-    /// the next frame.
+    /// the next frame. While a play test waits for the new-game start's surroundings, they
+    /// stay the focus.
     pub fn set_editor_camera(&mut self, position: Vec3) {
         if self.editor.editing {
-            self.focus = Focus::Position(position);
+            self.editor.camera = position;
+            if self.editor.starting != Some(PlayStart::NewGameStart) {
+                self.focus = Focus::Position(position);
+            }
         }
     }
 

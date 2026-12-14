@@ -25,6 +25,8 @@ use crate::session::WorldContent;
 mod commits;
 #[cfg(feature = "editor")]
 mod edit_world;
+#[cfg(feature = "editor")]
+mod play_test;
 
 serial_struct! {
     #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +78,9 @@ struct Live {
     now: Instant,
     /// What every reload returned.
     warnings: Vec<String>,
+    /// Whether each frame waits for the session's loading jobs; a test whose job waits on a
+    /// gate turns it off.
+    wait: bool,
 }
 
 impl Live {
@@ -121,6 +126,14 @@ impl Live {
         mudwright_world::animation::register_animation(&mut world, &mut systems);
         mudwright_world::register_combat(&mut world, &mut systems, CombatSettings::default());
         mudwright_world::quest::register_quests(&mut world, &mut systems);
+        mudwright_world::dialogue::register_conversations(
+            &mut world,
+            &mut systems,
+            mudwright_world::dialogue::DialogueSettings {
+                leave_text: Some("Leave".to_owned()),
+                ..Default::default()
+            },
+        );
         mudwright_world::install_effects(&mut world, &mut systems);
         world.insert_resource(mudwright_world::WorldVars::default());
         world.insert_resource(Hits::default());
@@ -178,6 +191,7 @@ impl Live {
             schedule,
             now: Instant::now(),
             warnings: Vec::new(),
+            wait: true,
         };
         live.frame();
         live
@@ -202,7 +216,7 @@ impl Live {
         {
             let mut s = self.session.borrow_mut();
             let pending = s.pool.pending();
-            if pending > 0 {
+            if pending > 0 && self.wait {
                 s.pool.wait_for_results(pending);
             }
         }
@@ -225,6 +239,7 @@ impl Live {
         };
         self.runner.frame(TICK, &mut steps);
         let mut s = self.session.borrow_mut();
+        s.save_point(&self.runner.states, self.runner.frozen());
         let (requests, end) = s.after_step2(&self.runner.states, TICK);
         for r in requests {
             self.runner.request(r);

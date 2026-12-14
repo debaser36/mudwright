@@ -594,7 +594,12 @@ fn install(states: &mut States, session: &Rc<RefCell<Session>>) {
         let s = session.clone();
         states.engine_on_enter(
             StateId::EDIT,
-            Box::new(move |_| s.borrow_mut().enter_edit()),
+            Box::new(move |cx| s.borrow_mut().enter_edit(cx)),
+        );
+        let s = session.clone();
+        states.engine_on_enter(
+            StateId::PLAY,
+            Box::new(move |cx| s.borrow_mut().enter_play(cx)),
         );
     }
 }

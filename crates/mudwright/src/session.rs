@@ -27,7 +27,7 @@ mod edit;
 mod reload;
 
 #[cfg(feature = "editor")]
-pub use edit::{MoveDrag, RoutineGhost};
+pub use edit::{MoveDrag, PlayStart, RoutineGhost};
 pub use reload::WorldContent;
 
 /// In states that run ticks, the load set updates every this many ticks, and after any
@@ -199,6 +199,11 @@ impl Session {
         self.regions.as_mut()
     }
 
+    /// How many ticks the session has run.
+    pub fn ticks(&self) -> u64 {
+        self.ticks
+    }
+
     /// The player entity.
     pub fn player(&self) -> Option<Entity> {
         self.player
@@ -317,13 +322,23 @@ impl Session {
     /// player and the region-held entities, then the load set at the player's position. The
     /// load continues the save's playthrough.
     fn build_from_save(&mut self, checked: &CheckedSave) {
-        let state = checked.state();
         self.playthrough = checked.listing().playthrough;
         if let Some((_, writer)) = self.saves.as_mut()
             && let Some(w) = writer.size_check(checked.world_size())
         {
             self.reports.push(w);
         }
+        let regions = self.install_state(checked.state(), false);
+        self.focus = Focus::Player;
+        let at = self.focus_position();
+        self.bound.arrived(at);
+        self.load_around(regions, at);
+    }
+
+    /// Installs a world state into the unloaded world: its resources and records, then the
+    /// player and the region-held entities. With `placed`, entities spawn at their placed
+    /// positions, as in Edit. Returns the regions, with nothing loaded yet.
+    fn install_state(&mut self, state: &mudwright_world::WorldState, placed: bool) -> Regions {
         self.counter = state.counter;
         let mut regions = Regions::new(self.source.tables.clone(), &state.region);
         let table = self
@@ -342,6 +357,7 @@ impl Session {
         streaming.set_definitions(self.source.definitions.clone());
         streaming.set_placed_index(index);
         streaming.set_counter(state.counter);
+        streaming.set_placed_positions(placed);
         for w in install(state, &mut self.world, streaming, &table) {
             log::warn!("{w}");
             self.reports.push(w);
@@ -349,10 +365,7 @@ impl Session {
         let active = Self::active_areas(&self.world, &table);
         regions.streaming_mut().set_active(active);
         self.player = regions.streaming().player_entity();
-        self.focus = Focus::Player;
-        let at = self.focus_position();
-        self.bound.arrived(at);
-        self.load_around(regions, at);
+        regions
     }
 
     /// Enables saving.
@@ -710,6 +723,10 @@ impl Session {
             return (requests, false);
         }
         self.update();
+        #[cfg(feature = "editor")]
+        if state == StateId::EDIT {
+            requests.extend(self.poll_play_test());
+        }
         if state == StateId::HOLD
             && let Some(r) = self.regions.as_mut()
         {

@@ -75,18 +75,33 @@ fn start_skip(world: &mut World) {
         clock.add_ms(ms, &settings);
     }
     world.send_event(TimeSkipped { ms });
-    // The live NPCs to move: not suspended, inert, or engaged.
-    let mut moving: Vec<u64> = world
+    let moving = following(world);
+    if let Some(mut skips) = world.try_resource_mut::<TimeSkips>() {
+        skips.moving = moving.into();
+        skips.listed = None;
+    }
+}
+
+/// The live NPCs that follow their routines, in ID order: not suspended, inert, or engaged.
+fn following(world: &World) -> Vec<u64> {
+    let mut ids: Vec<u64> = world
         .query::<(Entity, &Persistent, &RoutineState)>()
         .filter(|(e, ..)| {
             !world.has::<Suspended>(*e) && !world.has::<Inert>(*e) && !world.has::<Engaged>(*e)
         })
         .map(|(_, p, _)| p.0)
         .collect();
-    moving.sort_unstable();
-    if let Some(mut skips) = world.try_resource_mut::<TimeSkips>() {
-        skips.moving = moving.into();
-        skips.listed = None;
+    ids.sort_unstable();
+    ids
+}
+
+/// Moves every live NPC that follows its routine to where the routine places it at the
+/// clock's time, at once, as a time skip moves live NPCs; the clock doesn't move. A play
+/// test does this in its first tick (ENG-EDIT, The edit-mode world). Needs the streaming
+/// state lent.
+pub fn place_live_npcs(world: &mut World) {
+    for id in following(world) {
+        move_live(world, id);
     }
 }
 

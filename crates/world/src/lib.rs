@@ -65,8 +65,8 @@ pub use door::{
     DoorLocked, DoorRequest, DoorState, DoorSwing, DoorSwingDone, MAX_SWING_TIME, swing_target,
 };
 pub use timeskip::{
-    TimeSkipped, TimeSkips, register_time_skip, register_time_skip_event, register_time_skip_logic,
-    skip_time,
+    TimeSkipped, TimeSkips, place_live_npcs, register_time_skip, register_time_skip_event,
+    register_time_skip_logic, skip_time,
 };
 pub use tracked::{Chunked, SharedChunks, Tracked};
 pub use trigger::{

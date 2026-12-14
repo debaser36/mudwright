@@ -44,14 +44,14 @@ pub use session::{
     WorldSource,
 };
 #[cfg(feature = "editor")]
-pub use session::{MoveDrag, RoutineGhost};
+pub use session::{MoveDrag, PlayStart, RoutineGhost};
 pub use startup::{
     STARTUP_TEXTS, StartupMessages, StartupTranslation, engine_export_texts, saved_language,
     startup_language,
 };
 pub use states::{
-    Applied, FatalError, Hook, HookCx, LoadTarget, PayloadDecl, Request, RequestKind,
-    RequestStatus, ShownError, StateDecl, StateId, States, Target, Ticket,
+    Applied, FatalError, Hook, HookCx, LoadTarget, PayloadDecl, PlayTestChange, Request,
+    RequestKind, RequestStatus, ShownError, StateDecl, StateId, States, Target, Ticket,
 };
 pub use timing::{Accumulator, TickSettings};
 pub use view::{FrameView, UnloadedAreaCheck};

@@ -9,6 +9,10 @@ publish.workspace = true
 [package.metadata.mudwright]
 kind = "game"
 
+[features]
+# Edit mode in a development build (ENG-ARCH-046).
+editor = ["mudwright/editor"]
+
 [dependencies]
 mudwright.workspace = true
 mudwright-content.workspace = true

@@ -11,7 +11,7 @@ use super::*;
 use crate::access::lend;
 use crate::bounds::Aabb;
 use crate::npc::{FullySimulated, Npc};
-use crate::physics::{Physics, register_physics};
+use crate::physics::{Physics, insert_scenery, register_physics, sweep_scenery};
 use crate::place::BoundsSource;
 use crate::stream::{AreaStage, Persistent};
 use crate::testkit::*;
@@ -261,6 +261,31 @@ fn an_area_of_3000_scenery_colliders_is_in_within_60_frames_and_loaded_only_then
     f.streaming.step(&mut f.world, &f.assets, Slice::Unlimited);
     assert_eq!(f.stage("quarry"), Some(AreaStage::Loaded));
     assert_eq!(bodies(&f.world), ROCKS);
+}
+
+// As on the way to the main menu and back: the world is replaced with areas loaded.
+#[test]
+fn an_area_loaded_again_in_a_replaced_world_inserts_its_scenery_afresh() {
+    let content = place_of("quarry", "", Vec3::ZERO, 10, &[]);
+    let (mut f, _) = physical(&content, models());
+    f.update(0.0);
+    f.settle();
+    assert_eq!(f.stage("quarry"), Some(AreaStage::Loaded));
+    assert_eq!(bodies(&f.world), 10);
+    let (_, items) = f.streaming.present_scenery().next().unwrap();
+    // Loading the area again reads its scenery anew.
+    let items: Arc<[SceneryItem]> = items.to_vec().into();
+    f.world.replace();
+    let mut slice = ColliderSlice::new(Slice::Unlimited);
+    assert!(insert_scenery(
+        &mut f.world,
+        &f.assets,
+        "quarry",
+        &items,
+        &mut slice
+    ));
+    sweep_scenery(&mut f.world, &BTreeSet::from(["quarry"]), slice);
+    assert_eq!(bodies(&f.world), 10, "the old world's colliders are gone");
 }
 
 // req: ENG-PHYS-095

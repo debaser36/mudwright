@@ -207,10 +207,12 @@ pub(crate) fn insert_scenery(
     items: &Arc<[SceneryItem]>,
     slice: &mut ColliderSlice,
 ) -> bool {
+    let replacements = world.replacements();
     let Some(mut guard) = world.try_resource_mut::<Physics>() else {
         return true;
     };
     let p = &mut *guard;
+    p.scenery.forget_replaced(replacements);
     p.scenery.insert(&mut p.world, assets, area, items, slice)
 }
 

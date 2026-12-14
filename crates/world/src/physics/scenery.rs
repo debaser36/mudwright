@@ -81,9 +81,25 @@ pub(crate) struct SceneryColliders {
     surfaces: BTreeMap<AssetId, Arc<str>>,
     /// Colliders of areas that unloaded and of replaced scenery, removed oldest first.
     removing: VecDeque<BodyId>,
+    /// The world's replacement count the areas' colliders were inserted under.
+    replacements: u64,
 }
 
 impl SceneryColliders {
+    /// Queues every area's colliders for removal once the world they were inserted into has
+    /// been replaced, so an area loaded again inserts its scenery afresh.
+    pub(crate) fn forget_replaced(&mut self, replacements: u64) {
+        if self.replacements == replacements {
+            return;
+        }
+        self.replacements = replacements;
+        for a in std::mem::take(&mut self.areas).into_values() {
+            for v in [a.shown, a.next].into_iter().flatten() {
+                self.removing.extend(v.bodies);
+            }
+        }
+    }
+
     /// Inserts colliders of the area's scenery `items` within the frame's slice, in item
     /// order; returns whether all of them are in. Scenery that replaced the area's earlier
     /// scenery, as by a hot reload, takes its place once all of it is in.
@@ -99,6 +115,7 @@ impl SceneryColliders {
             areas,
             surfaces,
             removing,
+            ..
         } = self;
         if areas.get(area).is_some_and(|a| {
             a.next.is_none()

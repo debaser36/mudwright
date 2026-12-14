@@ -252,7 +252,7 @@ A changed place entry follows ENG-DATA (Hot reload). Its reload function rebuild
 
 Moving a chest in the file therefore shows at once and keeps the chest's contents, and a killed NPC stays dead. An edit to a component that also changes at run time overwrites the run-time value, so moving an NPC's placed position moves the NPC.
 
-Bounds and load distance take effect at the next load-set update. A changed condition takes effect at the next check, since an edit is not a safe moment. A changed place entry that isn't loaded updates the area table and its stored entities by the same rules.
+Bounds and load distance take effect at the next load-set update. A changed condition takes effect at the next check, since an edit is not a safe moment. A changed place entry that isn't loaded updates the area table and its stored entities by the same rules. A new place entry's condition is checked as it is applied. A removed place entry removes its entities as removed names are, and its area unloads.
 
 A changed region entry applies its view distance, and its sky and weather defaults, at once. A changed terrain follows ENG-ASSET (Asset hot reload).
 

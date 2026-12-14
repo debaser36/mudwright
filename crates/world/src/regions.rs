@@ -72,6 +72,30 @@ impl Regions {
         &mut self.streaming
     }
 
+    /// Applies every region's rebuilt area table, as hot reload delivers them: later region
+    /// entries use them, and the active region's applies now, as [`Streaming::reload_table`]
+    /// says, with `active` naming its areas whose conditions hold. Returns the warnings.
+    pub fn reload_tables(
+        &mut self,
+        world: &mut World,
+        tables: BTreeMap<String, AreaTable>,
+        active: &BTreeSet<String>,
+    ) -> Vec<String> {
+        self.tables = tables;
+        let table = self
+            .tables
+            .get(&self.region)
+            .cloned()
+            .unwrap_or_else(|| AreaTable {
+                region: self.region.clone(),
+                ..AreaTable::default()
+            });
+        let warnings = self.streaming.reload_table(world, &table, active);
+        let placed = self.tables.values().flat_map(|t| t.placed.keys().copied());
+        self.streaming.refresh_placed_index(placed);
+        warnings
+    }
+
     /// The transition point whose far side is being prefetched.
     pub fn prefetching(&self) -> Option<&TransitionPoint> {
         self.prefetch.as_ref().map(|p| &p.point)

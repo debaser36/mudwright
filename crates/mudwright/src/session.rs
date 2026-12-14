@@ -22,6 +22,10 @@ use mudwright_world::{
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
 
+mod reload;
+
+pub use reload::WorldContent;
+
 /// In states that run ticks, the load set updates every this many ticks, and after any
 /// teleport (ENG-WORLD, Load set).
 pub const LOAD_SET_TICKS: u64 = 15;

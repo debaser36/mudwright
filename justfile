@@ -1,6 +1,8 @@
 set shell := ["bash", "-uo", "pipefail", "-c"]
 
 quiet := "tools/quiet.sh"
+# Workspace builds and tests turn edit mode on; release builds of a game don't (ENG-ARCH-046).
+editor := "--features testgame/editor"
 
 # List recipes
 default:
@@ -56,18 +58,18 @@ api crate:
 
 # --- Rust (quiet: nothing on success, at most 60 lines on failure) ---
 
-# Build every crate and target
+# Build every crate and target, with the editor
 build:
-    @{{ quiet }} cargo build --workspace --all-targets --message-format short
+    @{{ quiet }} cargo build --workspace {{ editor }} --all-targets --message-format short
 
 # Run tests: all, or one package's (`just test mudwright-core`)
 test package="":
-    @{{ quiet }} cargo nextest run {{ if package == "" { "--workspace" } else { "-p " + package } }} --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
+    @{{ quiet }} cargo nextest run {{ if package == "" { "--workspace " + editor } else if package == "mudwright" { "-p mudwright --features editor" } else { "-p " + package } }} --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
 
 # Run only the tests that need a display, GPU, or audio device (marked #[ignore = "device: …"]),
 # on the simulated GPU and displays of tools/devices.sh; DEVICES=host uses the real ones
 test-devices:
-    @{{ quiet }} tools/devices.sh cargo nextest run --workspace --run-ignored only --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
+    @{{ quiet }} tools/devices.sh cargo nextest run --workspace {{ editor }} --run-ignored only --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
 
 # Run any command on the simulated GPU and displays, e.g. `just devices vkcube --c 30`
 devices +cmd:
@@ -75,7 +77,7 @@ devices +cmd:
 
 # Clippy over every crate and target, warnings denied
 clippy:
-    @{{ quiet }} cargo clippy --workspace --all-targets --message-format short -- -D warnings
+    @{{ quiet }} cargo clippy --workspace {{ editor }} --all-targets --message-format short -- -D warnings
 
 # Format all Rust code
 fmt:

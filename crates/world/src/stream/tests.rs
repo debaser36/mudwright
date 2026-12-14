@@ -1102,6 +1102,83 @@ fn reloading_a_place_applies_changed_components_and_keeps_other_state() {
     assert_eq!(f.streaming.state_of(id("alive")), None);
 }
 
+mudwright_core::serial_struct! {
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Lock { pub level: i32 }
+}
+
+// req: ENG-WORLD-031
+#[test]
+fn a_changed_inline_component_applies_to_live_and_stored_entities() {
+    let register = |w: &mut mudwright_ecs::World| w.register_serial::<Lock>("lock");
+    let content = place(
+        "camp",
+        0.0,
+        "load_distance = 50\n",
+        "{ id = \"chest\", position = [3, 0, 0], components = { lock = { level = 1 } } }",
+        "tex/other",
+    );
+    let mut f = Fixture::new_with(&content, register);
+    f.update(0.0);
+    f.settle();
+    let chest = placed_id("camp", "chest");
+    let level = |f: &Fixture| match f.streaming.resolve(chest) {
+        Resolved::Live(e) => f.world.get::<Lock>(e).map(|l| l.level),
+        _ => None,
+    };
+    let apply = |f: &mut Fixture, content: &str| {
+        let new = Fixture::new_with(content, register);
+        f.places = new.places.clone();
+        let warnings = f.streaming.reload_place(
+            &mut f.world,
+            &new.entries["camp"],
+            new.tables["vale"].areas["camp"].clone(),
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+    };
+    // Live: the changed value applies, and a removed component goes.
+    apply(&mut f, &content.replace("level = 1", "level = 2"));
+    assert_eq!(level(&f), Some(2));
+    let without = content.replace(", components = { lock = { level = 1 } }", "");
+    apply(&mut f, &without);
+    assert_eq!(level(&f), None);
+    apply(&mut f, &content);
+    assert_eq!(level(&f), Some(1));
+    // Stored with a value of its own: the edit overwrites it.
+    let Resolved::Live(e) = f.streaming.resolve(chest) else {
+        panic!()
+    };
+    f.world.get_mut::<Lock>(e).unwrap().level = 9;
+    f.update(500.0);
+    f.settle();
+    assert_eq!(f.streaming.resolve(chest), Resolved::NotLoaded);
+    apply(&mut f, &content.replace("level = 1", "level = 3"));
+    f.update(0.0);
+    f.settle();
+    assert_eq!(level(&f), Some(3));
+}
+
+// req: ENG-WORLD-031
+#[test]
+fn a_reload_while_an_entry_is_being_read_delivers_the_new_entry() {
+    let content = place("camp", 0.0, "load_distance = 50\n", CAMP, "tex/other");
+    let mut f = Fixture::new(&content);
+    // The read is submitted, and step 2 hasn't taken its result over.
+    f.update(0.0);
+    let edited = content.replace("position = [3, 0, 0]", "position = [9, 0, 0]");
+    let new = Fixture::new(&edited);
+    f.places = new.places.clone();
+    f.streaming.reread(&mut f.pool, &f.places);
+    let (entry, info) = reloaded(&edited, "camp");
+    let warnings = f.streaming.reload_place(&mut f.world, &entry, info);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    f.settle();
+    let Resolved::Live(chest) = f.streaming.resolve(placed_id("camp", "chest")) else {
+        panic!("the area spawned")
+    };
+    assert_eq!(at(chest, &f.world).x, 9.0);
+}
+
 // req: ENG-WORLD-011
 #[test]
 fn overlapping_areas_load_independently() {

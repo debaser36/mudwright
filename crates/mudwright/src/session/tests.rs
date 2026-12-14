@@ -23,6 +23,8 @@ use crate::view::{FrameView, UnloadedAreaCheck};
 
 const TICK: Duration = Duration::from_nanos(16_666_667);
 
+mod reload;
+
 struct Dir(PathBuf);
 
 impl Dir {

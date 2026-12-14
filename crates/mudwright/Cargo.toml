@@ -9,12 +9,17 @@ publish.workspace = true
 [package.metadata.mudwright]
 layer = 5
 
+[features]
+# Edit mode, which only a development build turns on (ENG-ARCH-046).
+editor = ["dep:mudwright-editor"]
+
 [dependencies]
 mudwright-assets.workspace = true
 mudwright-audio.workspace = true
 mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-ecs.workspace = true
+mudwright-editor = { workspace = true, optional = true }
 mudwright-physics.workspace = true
 mudwright-platform.workspace = true
 mudwright-render.workspace = true

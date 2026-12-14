@@ -873,6 +873,7 @@ dependencies = [
  "mudwright-content",
  "mudwright-core",
  "mudwright-ecs",
+ "mudwright-editor",
  "mudwright-physics",
  "mudwright-platform",
  "mudwright-render",

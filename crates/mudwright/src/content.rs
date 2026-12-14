@@ -28,6 +28,10 @@ pub struct DevContent {
     watcher: SourceWatcher,
     window: BatchWindow,
     pending: BTreeMap<String, Option<String>>,
+    /// Files a tool handed over, not yet submitted.
+    handed: BTreeMap<String, Option<String>>,
+    /// What a tool wrote to files the watcher hasn't reported since.
+    written: BTreeMap<String, Option<String>>,
     last_poll: Option<Instant>,
     kinds: Arc<KindRegistry>,
     logic: Arc<LogicRegistry>,
@@ -53,6 +57,8 @@ impl DevContent {
             watcher,
             window: BatchWindow::default(),
             pending: BTreeMap::new(),
+            handed: BTreeMap::new(),
+            written: BTreeMap::new(),
             last_poll: None,
             kinds,
             logic,
@@ -71,24 +77,47 @@ impl DevContent {
         self.store.as_ref()
     }
 
+    /// Takes files a development tool just wrote, each with its new text, or `None` if
+    /// removed, as a batch of their own: the next poll with no batch in flight submits it
+    /// without the quiet period, and the watcher's later event for a file holding what was
+    /// handed over is ignored (ENG-DATA, Hot reload).
+    pub fn hand(&mut self, files: impl IntoIterator<Item = (String, Option<String>)>) {
+        for (file, text) in files {
+            // What the watcher collected for the file is older than what the tool wrote.
+            self.pending.remove(&file);
+            self.written.insert(file.clone(), text.clone());
+            self.handed.insert(file, text);
+        }
+        if self.pending.is_empty() {
+            self.window = BatchWindow::default();
+        }
+    }
+
     /// Scans for changes and, once a batch closes and no batch is in flight, submits it to
-    /// a worker. Call once per frame.
+    /// a worker; handed files go first. Call once per frame.
     pub fn poll(&mut self, now: Instant, pool: &mut WorkerPool<()>) {
         if self.last_poll.is_none_or(|t| now >= t + POLL_INTERVAL) {
             self.last_poll = Some(now);
             for (file, text) in self.watcher.poll() {
+                if self.written.remove(&file).is_some_and(|w| w == text) {
+                    continue;
+                }
                 self.pending.insert(file, text);
                 self.window.change(now);
             }
         }
-        if self.store.is_none() || !self.window.close(now) {
+        if self.store.is_none() || (self.handed.is_empty() && !self.window.close(now)) {
             return;
         }
         let Some(mut store) = self.store.take() else {
             return;
         };
-        let batch: Vec<(String, Option<String>)> =
-            std::mem::take(&mut self.pending).into_iter().collect();
+        let files = if self.handed.is_empty() {
+            std::mem::take(&mut self.pending)
+        } else {
+            std::mem::take(&mut self.handed)
+        };
+        let batch: Vec<(String, Option<String>)> = files.into_iter().collect();
         let (kinds, logic) = (self.kinds.clone(), self.logic.clone());
         let slot = self.applied.clone();
         pool.submit(

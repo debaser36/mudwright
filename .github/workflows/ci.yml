@@ -60,7 +60,7 @@ jobs:
         shell: pwsh
         run: tools/fetch-sdl.ps1
       - name: Build
-        run: cargo build --workspace --all-targets --locked
+        run: cargo build --workspace --all-targets --features testgame/editor --locked
       - name: Test
-        run: cargo nextest run --workspace --locked --no-tests pass
+        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass
       # Device tests need a software Vulkan driver on the runner; added with M11 (impl/plan.md).

@@ -745,6 +745,17 @@ impl Streaming {
         self.active = active;
     }
 
+    pub(crate) fn activate(&mut self, area: &str) {
+        self.active.insert(area.to_owned());
+    }
+
+    /// What capture and content's view of named entities keep from the area table, after it
+    /// changed.
+    pub(crate) fn table_changed(&mut self) {
+        self.cache.get_mut().placed = None;
+        self.note_named();
+    }
+
     fn relation(&self, info: &AreaInfo, focus: Vec3) -> Relation {
         info.relation(focus, self.active.contains(&info.id))
     }
@@ -794,27 +805,30 @@ impl Streaming {
         }
         // Then releases.
         for info in &infos {
-            let active = self.active.contains(&info.id);
-            let leaving = !active || info.past_margin(focus);
-            let Some(a) = self.areas.get_mut(&info.id) else {
-                continue;
-            };
-            if !leaving {
-                continue;
+            if !self.active.contains(&info.id) || info.past_margin(focus) {
+                self.release(&info.id);
             }
-            match a.stage {
-                AreaStage::Loading | AreaStage::Failed => {
-                    // The group drops, and late results are discarded.
-                    self.areas.remove(&info.id);
-                }
-                AreaStage::Spawning | AreaStage::Loaded => {
-                    a.stage = AreaStage::Unloading;
-                    a.queue = a.live.iter().rev().copied().collect();
-                    a.again = false;
-                    a.rechecked = false;
-                }
-                AreaStage::Unloading => a.again = false,
+        }
+    }
+
+    /// Takes an area out of the load set: it unloads, or, if nothing of it spawned yet, is
+    /// dropped at once.
+    fn release(&mut self, id: &str) {
+        let Some(a) = self.areas.get_mut(id) else {
+            return;
+        };
+        match a.stage {
+            AreaStage::Loading | AreaStage::Failed => {
+                // The group drops, and late results are discarded.
+                self.areas.remove(id);
             }
+            AreaStage::Spawning | AreaStage::Loaded => {
+                a.stage = AreaStage::Unloading;
+                a.queue = a.live.iter().rev().copied().collect();
+                a.again = false;
+                a.rechecked = false;
+            }
+            AreaStage::Unloading => a.again = false,
         }
     }
 
@@ -889,7 +903,19 @@ impl Streaming {
         };
         area.group = Some(LoadGroup::request(assets, &refs, priority));
         // Stage 1: a job reads the place entry; step 2 hands its result over.
-        let (reader, id, slot) = (places.clone(), info.id.clone(), self.entry_results.clone());
+        self.submit_read(info.id.clone(), generation, class, pool, places);
+        area
+    }
+
+    fn submit_read(
+        &self,
+        id: String,
+        generation: u64,
+        class: JobClass,
+        pool: &mut WorkerPool<Assets>,
+        places: &Places,
+    ) {
+        let (reader, slot) = (places.clone(), self.entry_results.clone());
         let key = id.clone();
         let defs = self.definitions.clone();
         pool.submit(
@@ -901,10 +927,37 @@ impl Streaming {
                     .map(|entry| (placed_entities(&entry, &defs), scenery_items(&entry)))
             },
             move |result, _: &mut Assets| {
-                slot.borrow_mut().insert(key, (generation, result));
+                // A read that hot reload replaced may finish after its replacement.
+                let mut slot = slot.borrow_mut();
+                if slot.get(&key).is_none_or(|(g, _)| *g < generation) {
+                    slot.insert(key, (generation, result));
+                }
             },
         );
-        area
+    }
+
+    /// Submits the read of every area whose place entry is still being read once more, after
+    /// hot reload changed what the reads go by; the earlier reads' results are discarded.
+    pub fn reread(&mut self, pool: &mut WorkerPool<Assets>, places: &Places) {
+        let unread: Vec<(String, bool)> = self
+            .areas
+            .iter()
+            .filter(|(_, a)| a.stage == AreaStage::Loading && !a.read)
+            .map(|(id, a)| (id.clone(), a.retry))
+            .collect();
+        for (id, retry) in unread {
+            self.generation += 1;
+            let generation = self.generation;
+            if let Some(a) = self.areas.get_mut(&id) {
+                a.generation = generation;
+            }
+            let class = if retry {
+                JobClass::Urgent
+            } else {
+                JobClass::Background
+            };
+            self.submit_read(id, generation, class, pool, places);
+        }
     }
 
     /// Raises the groups of the areas the player waits for, and the terrain, as entering Hold
@@ -1549,12 +1602,41 @@ impl Streaming {
         self.table.areas.insert(id.clone(), info);
         let new = placed_entities(entry, &self.definitions);
         self.note_starting(&new);
+        self.apply_placed(world, &id, new, scenery_items(entry))
+    }
+
+    /// Applies the removal of a place entry: its entities go as removed names do, and its
+    /// area leaves the load set and the area table. Returns the warnings.
+    pub(crate) fn remove_place(&mut self, world: &mut World, id: &str) -> Vec<String> {
+        let warnings = self.apply_placed(world, id, Vec::new(), Arc::from([]));
+        self.release(id);
+        self.table.areas.remove(id);
+        self.active.remove(id);
+        warnings
+    }
+
+    fn apply_placed(
+        &mut self,
+        world: &mut World,
+        id: &str,
+        new: Vec<Placed>,
+        scenery: Arc<[SceneryItem]>,
+    ) -> Vec<String> {
         let mut warnings = Vec::new();
-        let Some(mut area) = self.areas.remove(&id) else {
+        // An area whose entry is still being read has spawned nothing: it goes as one that
+        // isn't loaded, and its read delivers the new entry.
+        let unread = self
+            .areas
+            .get(id)
+            .is_some_and(|a| a.stage == AreaStage::Loading && !a.read);
+        let Some(mut area) = (if unread { None } else { self.areas.remove(id) }) else {
             // Not loaded: its stored entities follow the same rules, diffed against the
             // entry as last read.
-            let old = self.cache_placed(&id, new.clone()).unwrap_or_default();
+            let old = self.cache_placed(id, new.clone()).unwrap_or_default();
             for o in &old {
+                if let Some(n) = new.iter().find(|n| n.id == o.id) {
+                    self.apply_components(world, o, n, &mut warnings);
+                }
                 match (
                     new.iter().find(|n| n.id == o.id),
                     self.states.get(&o.id).cloned(),
@@ -1585,8 +1667,8 @@ impl Streaming {
             }
             return warnings;
         };
-        self.cache_placed(&id, new.clone());
-        area.scenery = scenery_items(entry);
+        self.cache_placed(id, new.clone());
+        area.scenery = scenery;
         let old = std::mem::replace(&mut area.placed, new.clone());
         for o in &old {
             let Some(n) = new.iter().find(|n| n.id == o.id) else {
@@ -1610,6 +1692,7 @@ impl Streaming {
                 continue;
             };
             // The changed components apply; everything else stays.
+            self.apply_components(world, o, n, &mut warnings);
             if n.parent != o.parent
                 && let Some(EntityState::Live(e)) = self.states.get(&o.id).cloned()
             {
@@ -1635,7 +1718,7 @@ impl Streaming {
                 continue;
             }
             match area.stage {
-                AreaStage::Loaded => self.spawn_one(world, &id, &mut area, n.id),
+                AreaStage::Loaded => self.spawn_one(world, id, &mut area, n.id),
                 // Still spawning: it joins the queue.
                 AreaStage::Spawning => area.queue.push(n.id),
                 _ => {}
@@ -1644,8 +1727,58 @@ impl Streaming {
         for w in &warnings {
             log::warn!("{w}");
         }
-        self.areas.insert(id, area);
+        self.areas.insert(id.to_owned(), area);
         warnings
+    }
+
+    /// Applies the changes to a placed entity's inline components, after its new entry is
+    /// cached: a live entity takes content's new value, over one the game gave it, and a
+    /// stored one forgets its own so that content's applies when it spawns (ENG-WORLD, Hot
+    /// reload).
+    fn apply_components(
+        &mut self,
+        world: &mut World,
+        old: &Placed,
+        new: &Placed,
+        warnings: &mut Vec<String>,
+    ) {
+        let of = |p: &'_ Placed, name: &str| {
+            p.components
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.clone())
+        };
+        let changed: BTreeSet<&String> = old
+            .components
+            .iter()
+            .chain(&new.components)
+            .map(|(name, _)| name)
+            .filter(|name| of(old, name) != of(new, name))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        // The definition's components with the inline ones over them.
+        let content = self.content_values(new.id);
+        for name in changed {
+            match self.states.get(&new.id) {
+                Some(EntityState::Live(e)) => match content.iter().find(|(n, _)| n == name) {
+                    Some((_, v)) => {
+                        if let Err(err) = world.deserialize_component(*e, name, v) {
+                            warnings.push(format!("{:#x}: {err}", new.id));
+                        }
+                    }
+                    None => world.remove_component_named(*e, name),
+                },
+                Some(EntityState::Stored { .. }) => {
+                    if let Some(x) = self.extras.get_mut(&new.id) {
+                        x.components.retain(|(n, _)| n != name);
+                        x.lost.retain(|n| n != name);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The transform content gives a placed entity, from its place entry as last read.
@@ -2014,6 +2147,13 @@ impl Streaming {
     /// resolves to "unknown".
     pub fn set_placed_index(&mut self, index: BTreeSet<u64>) {
         self.known_placed = Some(index);
+    }
+
+    /// Replaces the placed IDs content holds, if they are tracked, after hot reload.
+    pub(crate) fn refresh_placed_index(&mut self, ids: impl Iterator<Item = u64>) {
+        if let Some(known) = &mut self.known_placed {
+            *known = ids.collect();
+        }
     }
 
     /// The derived transform of an unloaded routine NPC and the area that holds it there:

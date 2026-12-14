@@ -59,6 +59,8 @@ Spec changes: ENG-CORE-012's Accept names the frame it is measured in
 
 ## 6. Result
 
+Whatever the result, run `just disk-clean` first: when the disk is more than 80% used, it deletes the build caches in `target/`, and runs `cargo clean` if that isn't enough. Name what it did, if anything, in the final message.
+
 End the final message with at most 5 lines on what was built, decided, and deferred, then exactly one result line:
 
 - `UNIT done: <IDs>`

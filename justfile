@@ -81,6 +81,11 @@ clippy:
 fmt:
     cargo fmt --all
 
+# Free disk space when the disk is over DISK_LIMIT percent used (default 80): delete the
+# incremental caches, then `cargo clean` if still over (tools/disk-clean.sh)
+disk-clean:
+    @tools/disk-clean.sh
+
 # Everything that must pass before a commit (the commit hook runs it)
 gate:
     @{{ quiet }} cargo fmt --all --check

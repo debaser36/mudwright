@@ -34,7 +34,7 @@ When Nico answers a parked question, record the answer in its doc or ADR, delete
 - `docs/engine/` (game-agnostic), `docs/game/`, `docs/decisions/` (ADRs).
 - `impl/plan.md` (milestones), `impl/deferred.toml` (requirements not yet fully testable), `impl/veto.md` (choices for Nico to review).
 - `crates/` (engine crates), `games/testgame`. Rust rules: `.claude/rules/rust.md`, loaded with Rust files.
-- `tools/`: `check_docs.py` (doc checker, index), `spec.py` (spec slices), `trace.py` (coverage), `api.py` (public items of a crate), `quiet.sh`, `auto.sh` (the `just auto` loop, one unit after another or several in parallel worktrees), `land.sh` (lands a parallel unit on main), `devices.sh` (simulated GPU and displays), `ci-wait.sh` (waits for CI), `archcheck/` (the workspace checks of ENG-ARCH and ENG-GOAL, run as tests). CI: `.github/workflows/ci.yml` (x86-64 Linux and Windows).
+- `tools/`: `check_docs.py` (doc checker, index), `spec.py` (spec slices), `trace.py` (coverage), `api.py` (public items of a crate), `quiet.sh`, `auto.sh` (the `just auto` loop, one unit after another or several in parallel worktrees), `land.sh` (lands a parallel unit on main), `devices.sh` (simulated GPU and displays), `ci-wait.sh` (waits for CI), `disk-clean.sh` (frees build caches when the disk is over 80% used; `/implement` runs it at the end), `archcheck/` (the workspace checks of ENG-ARCH and ENG-GOAL, run as tests). CI: `.github/workflows/ci.yml` (x86-64 Linux and Windows).
 
 ## Rules that always apply
 
@@ -56,5 +56,5 @@ When Nico answers a parked question, record the answer in its doc or ADR, delete
 
 ## Commands
 
-Dev shell (direnv or `nix develop`): docs `just check | fix | index | links`; Rust `just build | test [package] | test-devices | devices <cmd> | clippy | fmt | gate`; specs `just outline | section | req | api`; progress `just trace [next | milestone M<n> | <spec ID> | deferred [reason] | check]`; CI `just ci-wait [commit]`; `just auto [N] [budget] [mode] [jobs]`; in a parallel slot `just claim <IDs> | land`.
+Dev shell (direnv or `nix develop`): docs `just check | fix | index | links`; Rust `just build | test [package] | test-devices | devices <cmd> | clippy | fmt | gate | disk-clean`; specs `just outline | section | req | api`; progress `just trace [next | milestone M<n> | <spec ID> | deferred [reason] | check]`; CI `just ci-wait [commit]`; `just auto [N] [budget] [mode] [jobs]`; in a parallel slot `just claim <IDs> | land`.
 Skills: `/status`, `/implement [next | <spec ID> | <IDs>]`, `/implement-batch [N] [budget] [jobs]`, `/milestone-close M<n>`, `/interview <topic>`, `/decide <question>`, `/review <doc ID>`, `/review-batch <doc IDs> | all`.

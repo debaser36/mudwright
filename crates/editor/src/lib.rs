@@ -1,8 +1,8 @@
 //! Edit mode (ENG-EDIT): the engine's editor. So far, how edits reach source files: commits
 //! written at once and all or nothing, rewriting only the entries they edit, the undo
 //! history, renames, patches of entries from other content roots, the dialogue text pane,
-//! the topics the character view lists, the inspector with its field widgets, and the panels
-//! a game adds, all drawn with egui (ADR-0029).
+//! the inspector with its field widgets, the character view with its routine timeline and
+//! topics, the item view, and the panels a game adds, all drawn with egui (ADR-0029).
 
 mod error;
 mod foreign;
@@ -14,6 +14,7 @@ mod rewrite;
 mod sources;
 mod state;
 mod topics;
+mod views;
 
 pub use error::EditError;
 pub use foreign::{Access, Confirm, Foreign, Removal, Roots};
@@ -27,3 +28,4 @@ pub use rewrite::{EntryKey, EntryOp, EntryRange, apply, entry_ranges, float_text
 pub use sources::{Commit, FileStep, HISTORY_LIMIT, ReloadBatch, Sources, Step};
 pub use state::EditorState;
 pub use topics::{OfferedTopic, offered_topics};
+pub use views::{CharacterView, Held, ItemUse, ItemView, TIMELINE_SNAP, item_uses};

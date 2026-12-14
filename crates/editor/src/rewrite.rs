@@ -24,7 +24,8 @@ pub enum EntryOp {
     /// Sets a field of an entry, given as a key path from the entry's table. Missing tables
     /// on the path are created as dotted keys, so the field stays inside the entry's text.
     /// Where a segment names a list of sub-entries, the next one picks the item with that
-    /// `id`, as `["entities", "crate", "position"]` does.
+    /// `id`, as `["entities", "crate", "position"]` does; in a list whose items have no
+    /// `id`, such as a plan's periods, it is an index, as in `["periods", "1", "at"]`.
     Set {
         kind: String,
         id: String,
@@ -200,18 +201,95 @@ fn delete_entry(doc: &mut DocumentMut, kind: &str, id: &str) -> bool {
     }
 }
 
+/// Replaces a value, keeping the old one's layout where it can: its surroundings, such as a
+/// comment after it; a list's line breaks, its trailing comma, and the elements it keeps; an
+/// inline table's key order and spacing.
+fn replace_value(old: &mut Value, new: Value) {
+    let decor = old.decor().clone();
+    match (&mut *old, new) {
+        (Value::Array(a), Value::Array(n)) => merge_array(a, n),
+        (Value::InlineTable(t), Value::InlineTable(n)) => {
+            let gone: Vec<String> = t
+                .iter()
+                .map(|(k, _)| k.to_owned())
+                .filter(|k| !n.contains_key(k))
+                .collect();
+            for k in gone {
+                t.remove(&k);
+            }
+            for (k, v) in n {
+                match t.get_mut(&k) {
+                    Some(o) => replace_value(o, v),
+                    None => {
+                        t.insert(&k, v);
+                    }
+                }
+            }
+        }
+        (old, new) => *old = new,
+    }
+    *old.decor_mut() = decor;
+}
+
+/// A list's new elements laid out as its old ones: an element it keeps keeps its text, a
+/// changed one takes the layout of the old element at its place, or of the last.
+fn merge_array(old: &mut Array, new: Array) {
+    let olds: Vec<Value> = old.iter().cloned().collect();
+    let mut used = vec![false; olds.len()];
+    let mut out = Array::new();
+    for (i, n) in new.into_iter().enumerate() {
+        let key = canon(&n);
+        let same = (0..olds.len()).find(|&j| !used[j] && canon(&olds[j]) == key);
+        let mut v = match same {
+            Some(j) => {
+                used[j] = true;
+                olds[j].clone()
+            }
+            None => match olds.get(i).or(olds.last()) {
+                Some(t) => {
+                    let mut t = t.clone();
+                    replace_value(&mut t, n);
+                    t
+                }
+                None => n,
+            },
+        };
+        // The first element and the others are spaced differently in a one-line list.
+        let moved = same.is_none_or(|j| (j == 0) != (i == 0));
+        if moved && let Some(at) = olds.get(i.min(olds.len().saturating_sub(1))) {
+            *v.decor_mut() = at.decor().clone();
+        }
+        out.push_formatted(v);
+    }
+    out.set_trailing(old.trailing().clone());
+    out.set_trailing_comma(old.trailing_comma());
+    *old = out;
+}
+
+/// A value's content without its layout, to find the elements a list keeps.
+fn canon(v: &Value) -> String {
+    match v {
+        Value::Array(a) => format!("[{}]", a.iter().map(canon).collect::<Vec<_>>().join(",")),
+        Value::InlineTable(t) => {
+            let mut kv: Vec<String> = t.iter().map(|(k, v)| format!("{k}={}", canon(v))).collect();
+            kv.sort();
+            format!("{{{}}}", kv.join(","))
+        }
+        other => {
+            let mut c = other.clone();
+            c.decor_mut().clear();
+            c.to_string()
+        }
+    }
+}
+
 fn set_field(table: &mut dyn TableLike, path: &[String], value: Value) -> Result<(), String> {
     let Some((key, rest)) = path.split_first() else {
         return Err("the field path is empty".to_owned());
     };
     if rest.is_empty() {
         match table.get_mut(key) {
-            // Keep the old value's surroundings, such as a comment after it.
-            Some(Item::Value(old)) => {
-                let decor = old.decor().clone();
-                *old = value;
-                *old.decor_mut() = decor;
-            }
+            Some(Item::Value(old)) => replace_value(old, value),
             Some(item) => *item = Item::Value(value),
             None => {
                 table.insert(key, Item::Value(value));
@@ -249,16 +327,38 @@ fn descend<'t, 'p>(
     if rest == ["id"] {
         return Err("a sub-entry's ID changes only through a rename".to_owned());
     }
+    // An item without an ID, such as a plan's period, goes by its index.
+    let index = |has_id: Option<bool>| id.parse::<usize>().ok().filter(|_| has_id == Some(false));
     let found: Option<&mut dyn TableLike> = match item {
-        Item::ArrayOfTables(tables) => tables
-            .iter_mut()
-            .find(|t| t.get("id").and_then(Item::as_str) == Some(id))
-            .map(|t| t as &mut dyn TableLike),
-        Item::Value(Value::Array(items)) => items
-            .iter_mut()
-            .filter_map(Value::as_inline_table_mut)
-            .find(|t| t.get("id").and_then(Value::as_str) == Some(id))
-            .map(|t| t as &mut dyn TableLike),
+        Item::ArrayOfTables(tables) => {
+            let i = tables
+                .iter()
+                .position(|t| t.get("id").and_then(Item::as_str) == Some(id))
+                .or_else(|| {
+                    let at = id.parse::<usize>().ok()?;
+                    index(tables.get(at).map(|t| t.contains_key("id")))
+                });
+            i.and_then(|i| tables.get_mut(i))
+                .map(|t| t as &mut dyn TableLike)
+        }
+        Item::Value(Value::Array(items)) => {
+            let i = items
+                .iter()
+                .position(|v| {
+                    v.as_inline_table()
+                        .and_then(|t| t.get("id"))
+                        .and_then(Value::as_str)
+                        == Some(id)
+                })
+                .or_else(|| {
+                    let at = id.parse::<usize>().ok()?;
+                    let item = items.get(at).and_then(Value::as_inline_table);
+                    index(item.map(|t| t.contains_key("id")))
+                });
+            i.and_then(|i| items.get_mut(i))
+                .and_then(Value::as_inline_table_mut)
+                .map(|t| t as &mut dyn TableLike)
+        }
         _ => None,
     };
     let found = found.ok_or_else(|| format!("`{key}` holds no item `{id}`"))?;

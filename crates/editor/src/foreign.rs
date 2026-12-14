@@ -345,10 +345,41 @@ pub(crate) fn is_sub_list(value: &Value) -> bool {
 }
 
 /// The sub-entry with this ID in a list.
-fn sub_index(items: &[Value], id: &str) -> Option<usize> {
+/// The item a path segment picks in a list: the sub-entry with that ID, else, in a list
+/// whose item there has no ID, such as a plan's periods, the item at that index.
+fn sub_index(items: &[Value], seg: &str) -> Option<usize> {
     items
         .iter()
-        .position(|i| i.get("id").and_then(Value::as_str) == Some(id))
+        .position(|i| i.get("id").and_then(Value::as_str) == Some(seg))
+        .or_else(|| {
+            let i: usize = seg.parse().ok()?;
+            items
+                .get(i)
+                .filter(|item| item.get("id").is_none())
+                .map(|_| i)
+        })
+}
+
+/// A set through an element of a list that isn't a list of sub-entries, such as a plan's
+/// periods, as a set of that whole list: a patch replaces such a list whole.
+pub(crate) fn through_plain_list(
+    fields: &Value,
+    path: &[String],
+    value: ValueKind,
+) -> (Vec<String>, ValueKind) {
+    for k in 1..path.len() {
+        let Some(list) = get_path(fields, &path[..k]) else {
+            break;
+        };
+        if matches!(list.kind, ValueKind::Array(_)) && !is_sub_list(list) {
+            let mut list = list.clone();
+            if set_path(&mut list, &path[k..], value.clone(), None).is_ok() {
+                return (path[..k].to_vec(), list.kind);
+            }
+            break;
+        }
+    }
+    (path.to_vec(), value)
 }
 
 /// The value at a field path.

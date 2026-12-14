@@ -10,7 +10,7 @@ use egui::{Color32, Id, Key, Rect, Ui};
 use mudwright_content::condition::{parse_condition, parse_effect};
 use mudwright_content::{FieldType, Schema, Value, ValueKind, is_valid_id};
 
-use crate::foreign::{get_path, is_sub_list, remove_path, set_path};
+use crate::foreign::{get_path, is_sub_list, remove_path, set_path, through_plain_list};
 use crate::{Commit, Confirm, EditError, Edits, EntryOp, Foreign, Removal, float_text};
 
 /// The color of the mark on a field a patch sets.
@@ -230,7 +230,34 @@ impl Inspector {
             self.refused.clone(),
             self.confirm.clone(),
         );
-        self.draw(ui, inspected, widgets, edits);
+        self.draw(ui, inspected, widgets, edits, true);
+        if ui.ctx().will_discard() {
+            (self.buffers, self.refused, self.confirm) = before;
+        }
+    }
+
+    /// Draws only the named fields of the inspected schema, in its order and without the
+    /// heading: for a dedicated view, which arranges the inspector's fields (ENG-EDIT,
+    /// Dedicated views).
+    pub fn ui_fields(
+        &mut self,
+        ui: &mut Ui,
+        inspected: &Inspected,
+        names: &[&str],
+        widgets: &FieldWidgets,
+        edits: &mut Edits<'_>,
+    ) {
+        let mut shown = inspected.clone();
+        shown
+            .schema
+            .fields
+            .retain(|f| names.contains(&f.name.as_str()));
+        let before = (
+            self.buffers.clone(),
+            self.refused.clone(),
+            self.confirm.clone(),
+        );
+        self.draw(ui, &shown, widgets, edits, false);
         if ui.ctx().will_discard() {
             (self.buffers, self.refused, self.confirm) = before;
         }
@@ -242,6 +269,7 @@ impl Inspector {
         inspected: &Inspected,
         widgets: &FieldWidgets,
         edits: &mut Edits<'_>,
+        heading: bool,
     ) {
         self.rects.clear();
         self.confirmation(ui, edits);
@@ -256,15 +284,9 @@ impl Inspector {
             marks,
         };
         self.marked.clear();
-        ui.heading(format!("{} `{}`", inspected.kind, inspected.id));
-        match &inspected.target {
-            Target::Own { .. } => {}
-            Target::Foreign(_) => {
-                ui.label("From an earlier content root: edits go into the target root's patch.");
-            }
-            Target::ReadOnly => {
-                ui.label("From a later content root: read-only.");
-            }
+        if heading {
+            ui.heading(format!("{} `{}`", inspected.kind, inspected.id));
+            origin(ui, &inspected.target);
         }
         let shown = get_path(&inspected.fields, &inspected.root);
         let edit = self.fields(
@@ -682,9 +704,35 @@ impl Inspector {
     }
 }
 
+/// Says where a shown entry comes from, if not from the target root.
+pub(crate) fn origin(ui: &mut Ui, target: &Target) {
+    match target {
+        Target::Own { .. } => {}
+        Target::Foreign(_) => {
+            ui.label("From an earlier content root: edits go into the target root's patch.");
+        }
+        Target::ReadOnly => {
+            ui.label("From a later content root: read-only.");
+        }
+    }
+}
+
 enum Action {
     Commit(Commit),
     Confirm(Confirm),
+}
+
+/// The commit that sets a field of the inspected entry, by its path from the entry's
+/// table; `None` if the entry is read-only.
+pub(crate) fn set_commit(
+    inspected: &Inspected,
+    path: &[String],
+    value: ValueKind,
+) -> Result<Option<Commit>, EditError> {
+    match commit_for(inspected, set(path, value))? {
+        Some(Action::Commit(c)) => Ok(Some(c)),
+        _ => Ok(None),
+    }
 }
 
 /// The commit, or the confirmation, an edit of the inspected entry gives.
@@ -724,7 +772,10 @@ fn commit_for(inspected: &Inspected, edit: Edit) -> Result<Option<Action>, EditE
             Action::Commit(Commit::new(&label("remove")).op(file, op))
         }
         (Target::Own { .. }, Change::Revert) => return Ok(None),
-        (Target::Foreign(f), Change::Set(value)) => Action::Commit(f.set(&path, value)?),
+        (Target::Foreign(f), Change::Set(value)) => {
+            let (path, value) = through_plain_list(&inspected.fields, &path, value);
+            Action::Commit(f.set(&path, value)?)
+        }
         (Target::Foreign(f), Change::Revert) => Action::Commit(f.revert(&path)?),
         (Target::Foreign(f), Change::Remove) => match f.remove(&path)? {
             Removal::Commit(c) => Action::Commit(c),

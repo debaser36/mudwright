@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::EditError;
@@ -19,11 +20,21 @@ pub type ReloadBatch = Vec<(String, Option<String>)>;
 /// A file to write: its name, the content it holds now, and the content to write.
 type FileWrite<'a> = (&'a str, &'a Option<String>, &'a Option<String>);
 
+/// A span edit of one file (ENG-EDIT, Rewriting sources): byte ranges a parser reported in
+/// the text the file held, each replaced with new text.
+#[derive(Debug, Clone, PartialEq)]
+struct SpanEdit {
+    file: String,
+    before: String,
+    edits: Vec<(Range<usize>, String)>,
+}
+
 /// One editing action's changes, file by file. A file's edits apply in the order given.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Commit {
     label: String,
     files: Vec<(String, Vec<EntryOp>)>,
+    spans: Vec<SpanEdit>,
 }
 
 impl Commit {
@@ -32,7 +43,27 @@ impl Commit {
         Self {
             label: label.to_owned(),
             files: Vec::new(),
+            spans: Vec::new(),
         }
+    }
+
+    /// Adds a span edit of a file of the target root: each byte range of `before`, the text
+    /// the ranges were found in, is replaced with its new text. The commit is refused if the
+    /// file no longer holds `before`.
+    pub fn replace(mut self, file: &str, before: &str, edits: Vec<(Range<usize>, String)>) -> Self {
+        self.spans.push(SpanEdit {
+            file: file.to_owned(),
+            before: before.to_owned(),
+            edits,
+        });
+        self
+    }
+
+    /// The files it changes, in the order it writes them.
+    pub fn files(&self) -> Vec<&str> {
+        let ops = self.files.iter().map(|(f, _)| f.as_str());
+        ops.chain(self.spans.iter().map(|s| s.file.as_str()))
+            .collect()
     }
 
     /// Adds an edit to a file of the target root, given by its path relative to the root.
@@ -119,6 +150,28 @@ impl Sources {
             if before.as_deref() != Some(after.as_str()) {
                 files.push(FileStep {
                     file: file.clone(),
+                    before,
+                    after: Some(after),
+                });
+            }
+        }
+        for span in &commit.spans {
+            let before = self.read(&span.file)?;
+            if before.as_deref() != Some(span.before.as_str()) {
+                return Err(EditError::Changed {
+                    file: span.file.clone(),
+                });
+            }
+            if commit.files.iter().any(|(f, _)| *f == span.file) {
+                return Err(EditError::Invalid {
+                    file: span.file.clone(),
+                    message: "a commit edits a file either by entries or by spans".to_owned(),
+                });
+            }
+            let after = apply_spans(&span.file, &span.before, &span.edits)?;
+            if before.as_deref() != Some(after.as_str()) {
+                files.push(FileStep {
+                    file: span.file.clone(),
                     before,
                     after: Some(after),
                 });
@@ -259,6 +312,39 @@ impl Sources {
             })
         }
     }
+}
+
+/// Replaces byte ranges of a text, leaving every other byte as it was. The ranges must lie
+/// on character boundaries and not overlap.
+fn apply_spans(
+    file: &str,
+    text: &str,
+    edits: &[(Range<usize>, String)],
+) -> Result<String, EditError> {
+    let mut sorted: Vec<_> = edits.iter().collect();
+    sorted.sort_by_key(|(r, _)| (r.start, r.end));
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (range, new) in sorted {
+        let Some(kept) = (range.start >= at)
+            .then(|| text.get(at..range.start))
+            .flatten()
+            .filter(|_| text.get(range.clone()).is_some())
+        else {
+            return Err(EditError::Invalid {
+                file: file.to_owned(),
+                message: format!(
+                    "the span {}..{} doesn't fit the file",
+                    range.start, range.end
+                ),
+            });
+        };
+        out.push_str(kept);
+        out.push_str(new);
+        at = range.end;
+    }
+    out.push_str(&text[at..]);
+    Ok(out)
 }
 
 fn io_error(file: &str, e: io::Error) -> EditError {

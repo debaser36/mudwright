@@ -2,7 +2,7 @@
 //! written at once and all or nothing, rewriting only the entries they edit, the undo
 //! history, renames, patches of entries from other content roots, the dialogue text pane,
 //! the inspector with its field widgets, the character view with its routine timeline and
-//! topics, the item view, and the panels a game adds, all drawn with egui (ADR-0029).
+//! topics, the item view, the scenery scatter brush, and the panels a game adds, all drawn with egui (ADR-0029).
 
 mod error;
 mod foreign;
@@ -11,6 +11,7 @@ mod pane;
 mod panel;
 mod rename;
 mod rewrite;
+mod scatter;
 mod sources;
 mod state;
 mod topics;
@@ -25,6 +26,7 @@ pub use rename::{
     Reference, RenameError, RenameIndex, RenamePlan, Renamed, RootFiles, SettingChange,
 };
 pub use rewrite::{EntryKey, EntryOp, EntryRange, apply, entry_ranges, float_text};
+pub use scatter::{Ground, ScatterItem, Stroke, erase_commit, fresh_seed, scatter, scatter_commit};
 pub use sources::{Commit, FileStep, HISTORY_LIMIT, ReloadBatch, Sources, Step};
 pub use state::EditorState;
 pub use topics::{OfferedTopic, offered_topics};

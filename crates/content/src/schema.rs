@@ -189,6 +189,7 @@ pub struct KindRegistry {
     checks_kinds: Vec<CheckKindsFn>,
     bound: Vec<(String, Vec<(String, crate::logic::Type)>)>,
     uncooked: Vec<(String, String)>,
+    left_out: Vec<String>,
     component_logic: Vec<(String, ComponentLogic)>,
     text_keys: Vec<(String, TextKeysFn)>,
 }
@@ -243,8 +244,9 @@ impl KindRegistry {
 
     /// The engine's own kinds: `condition`, whose entries are named conditions held in
     /// `when`, `vars`, whose entries declare variables that belong to no single entry
-    /// and have no fields besides their `vars` table (ENG-DATA, World-state variables), and
-    /// `text`, whose entries hold the messages code shows (ENG-LOC, Text keys).
+    /// and have no fields besides their `vars` table (ENG-DATA, World-state variables),
+    /// `text`, whose entries hold the messages code shows (ENG-LOC, Text keys), `language`, and the editor's
+    /// `scatter_brush` presets, which the cooker leaves out (ENG-EDIT, Scenery scatter brush).
     pub fn with_engine_kinds() -> Self {
         let mut kinds = Self::new();
         kinds.register(ContentKind {
@@ -261,6 +263,8 @@ impl KindRegistry {
         });
         kinds.register(crate::text_keys::text_kind());
         kinds.register(crate::language::language_kind());
+        kinds.register(crate::brush::scatter_brush_kind());
+        kinds.leave_out(crate::brush::SCATTER_BRUSH_KIND);
         kinds.register_text_keys(
             crate::text_keys::TEXT_KIND,
             std::sync::Arc::new(crate::text_keys::text_entry_keys),
@@ -315,6 +319,17 @@ impl KindRegistry {
     /// character's notes for the editor (ENG-ENT, Entity definitions).
     pub fn leave_uncooked(&mut self, kind: &str, field: &str) {
         self.uncooked.push((kind.to_owned(), field.to_owned()));
+    }
+
+    /// Marks a kind whose entries the cooker leaves out of cooked content whole, such as the
+    /// editor's scatter brush presets (ENG-EDIT, Scenery scatter brush).
+    pub fn leave_out(&mut self, kind: &str) {
+        self.left_out.push(kind.to_owned());
+    }
+
+    /// Whether the cooker leaves a kind's entries out.
+    pub fn is_left_out(&self, kind: &str) -> bool {
+        self.left_out.iter().any(|k| k == kind)
     }
 
     /// The fields of a kind the cooker leaves out.

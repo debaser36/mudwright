@@ -205,3 +205,99 @@ fn cancelling_a_drag_or_failing_to_write_it_puts_the_entity_back() {
     permissions.set_readonly(false);
     std::fs::set_permissions(&path, permissions).unwrap();
 }
+
+/// The scenery items of the yard's place entry as the world reads it, as (asset, position).
+fn yard_scenery(s: &Session) -> Vec<(String, Vec3)> {
+    let entry = s.source.places.read("yard").unwrap().entry;
+    let Some(mudwright_content::ValueKind::Array(items)) =
+        entry.fields.get("scenery").map(|v| &v.kind)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|i| {
+            let asset = i.get("asset").and_then(mudwright_content::Value::as_str);
+            let Some(mudwright_content::ValueKind::Array(p)) = i.get("position").map(|v| &v.kind)
+            else {
+                panic!("an item without a position");
+            };
+            let n = |v: &mudwright_content::Value| match v.kind {
+                mudwright_content::ValueKind::Float(f) => f as f32,
+                _ => panic!("a position that isn't floats"),
+            };
+            let p = Vec3::new(n(&p[0]), n(&p[1]), n(&p[2]));
+            (asset.unwrap().to_owned(), p)
+        })
+        .collect()
+}
+
+// req: ENG-EDIT-023
+#[test]
+fn a_scatter_stroke_adds_its_items_to_the_active_place_entry_in_one_commit_that_one_undo_removes() {
+    let mut live = Live::boot(&yard_files());
+    live.edit_world();
+    let preset = mudwright_content::ScatterPreset {
+        assets: vec![("rocks/small".to_owned(), 1.0)],
+        density: 0.1,
+        spacing: 1.5,
+        rotation: [0.0, 360.0],
+        scale: [1.0, 1.0],
+        sink: [0.0, 0.1],
+        align: true,
+        slope_limit: 30.0,
+    };
+    // 100 m² of the flat floor, off the crate.
+    let stroke = mudwright_editor::Stroke {
+        path: vec![Vec3::new(20.0, 0.0, 0.0)],
+        radius: (100.0 / std::f32::consts::PI).sqrt(),
+    };
+    let mut sources = Sources::new(&live.root.0);
+    let batch = {
+        let s = live.session.borrow();
+        s.scatter_stroke("yard", &preset, &stroke, 11, &mut sources)
+            .unwrap()
+            .unwrap()
+    };
+    live.content.hand(batch);
+    live.within_budget("the scattered items", |s| !yard_scenery(s).is_empty());
+    let items = yard_scenery(&live.session.borrow());
+    assert!((7..=13).contains(&items.len()), "{}", items.len());
+    for (i, (asset, p)) in items.iter().enumerate() {
+        assert_eq!(asset, "rocks/small");
+        assert!((-0.1..=0.0).contains(&p.y), "on the floor: {p}");
+        for (_, q) in &items[i + 1..] {
+            assert!(p.with_y(0.0).distance(q.with_y(0.0)) >= 1.5);
+        }
+    }
+    assert_eq!(sources.undo_len(), 1);
+    let batch = sources.undo().unwrap();
+    live.content.hand(batch);
+    live.within_budget("the undone stroke", |s| yard_scenery(s).is_empty());
+    assert_eq!(live.text("yard.toml"), YARD);
+
+    // The erase mode takes them out again, in one commit.
+    let batch = {
+        let s = live.session.borrow();
+        s.scatter_stroke("yard", &preset, &stroke, 12, &mut sources)
+            .unwrap()
+            .unwrap()
+    };
+    live.content.hand(batch);
+    live.within_budget("the second stroke", |s| !yard_scenery(s).is_empty());
+    let batch = {
+        let s = live.session.borrow();
+        s.erase_stroke("yard", &preset, &stroke, &mut sources)
+            .unwrap()
+            .unwrap()
+    };
+    live.content.hand(batch);
+    live.within_budget("the erased items", |s| yard_scenery(s).is_empty());
+    assert!(
+        live.session
+            .borrow()
+            .erase_stroke("yard", &preset, &stroke, &mut sources)
+            .unwrap()
+            .is_none()
+    );
+}

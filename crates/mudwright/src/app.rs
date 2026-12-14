@@ -841,7 +841,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             platform.set_text_input(&mut runner.mapper, on);
         }
         // Step 6: the audio commands, after what the state and the window's focus let play.
-        // The editor's music toggle comes with the editor, so Edit plays no music yet.
+        // The process runs no world session yet, so Edit plays no music; where one runs,
+        // step 6 passes the editor's music toggle, `Session::editor_music`.
         audio_out.update();
         player.carry_out_audio(&mut audio);
         game.audio.play_unfocused = player.targets.play_unfocused;

@@ -4,10 +4,13 @@
 
 use std::path::PathBuf;
 
-use mudwright_content::{Value, ValueKind};
-use mudwright_core::math::{Quat, Vec3};
+use mudwright_content::{ScatterPreset, Value, ValueKind};
+use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::{Entity, Transform};
-use mudwright_editor::{Commit, EditError, EditorState, EntryOp, ReloadBatch, Sources};
+use mudwright_editor::{
+    Commit, EditError, EditorState, EntryOp, Ground, ReloadBatch, Sources, Stroke, erase_commit,
+    scatter, scatter_commit,
+};
 use mudwright_physics::{Layer, LayerMask, QueryFilter};
 use mudwright_world::access::lend;
 use mudwright_world::dialogue::resolve_dialogue;
@@ -35,6 +38,8 @@ pub(super) struct Editor {
     state_file: Option<PathBuf>,
     /// The editor camera's position.
     camera: Vec3,
+    /// The editor's music toggle, from the user's editor state.
+    music: bool,
     /// A play test waiting for the surroundings at its start position.
     starting: Option<PlayStart>,
     /// Where the play test requested last places the player, after its snapshot.
@@ -255,14 +260,23 @@ impl Session {
 
     /// The first hit of a ray straight down from `from`, against what the player stands on.
     fn ground_below(&self, from: Vec3) -> Option<Vec3> {
+        self.ground_hit(from, GROUND_RAY).map(|g| g.point)
+    }
+
+    /// The first hit of a ray straight down from `from` within `length`, against what the
+    /// player stands on.
+    fn ground_hit(&self, from: Vec3, length: f32) -> Option<Ground> {
         let physics = self.world.try_resource::<Physics>()?;
         let layers = physics.world.layers();
         let ground =
             LayerMask(layers.collision_mask(Layer::CHARACTER).0 & !Layer::CHARACTER.mask().0);
         physics
             .world
-            .cast_ray(from, -Vec3::Y, GROUND_RAY, QueryFilter::layers(ground))
-            .map(|hit| hit.point)
+            .cast_ray(from, -Vec3::Y, length, QueryFilter::layers(ground))
+            .map(|hit| Ground {
+                point: hit.point,
+                normal: hit.normal,
+            })
     }
 
     /// Builds the world a stopped play test returns to: the snapshot's, with every entity at
@@ -296,11 +310,13 @@ impl Session {
             return true;
         }
         let (start_region, start) = self.source.start.clone();
-        let (region, camera) = self
+        let saved = self
             .editor
             .state_file
             .as_deref()
-            .and_then(EditorState::load)
+            .and_then(EditorState::load);
+        self.editor.music = saved.as_ref().is_some_and(|s| s.music);
+        let (region, camera) = saved
             .filter(|s| self.source.tables.contains_key(&s.region))
             .map_or((start_region, start), |s| (s.region, s.camera));
         let mut regions = self.new_world(&region, start);
@@ -325,6 +341,7 @@ impl Session {
         let state = EditorState {
             region: regions.region().to_owned(),
             camera,
+            music: self.editor.music,
         };
         if let Err(e) = state.store(path) {
             log::warn!("can't write the editor state {}: {e}", path.display());
@@ -337,6 +354,18 @@ impl Session {
         self.editor.editing = false;
         self.editor.opening = false;
         self.editor.starting = None;
+    }
+
+    /// Whether the editor's music toggle is on, so music plays in Edit (ENG-AUD-048); step 6
+    /// passes it to [`crate::audio_mode`].
+    pub fn editor_music(&self) -> bool {
+        self.editor.music
+    }
+
+    /// Switches the editor's music toggle, and keeps it in the user's editor state.
+    pub fn set_editor_music(&mut self, on: bool) {
+        self.editor.music = on;
+        self.store_editor_state();
     }
 
     /// The editor camera's position, while the edit-mode world is loaded.
@@ -508,5 +537,54 @@ impl Session {
         sources.commit(&commit).inspect_err(|_| {
             self.preview_move(&drag, drag.from.translation);
         })
+    }
+
+    /// Ends a scatter brush stroke in the place entry `place`, the active one: one commit
+    /// adds the items the stroke paints on the loaded collision below it, `None` if it
+    /// paints none (ENG-EDIT, Scenery scatter brush). The batch is for hot reload. Each
+    /// stroke takes a new `seed`, such as [`mudwright_editor::fresh_seed`]'s.
+    pub fn scatter_stroke(
+        &self,
+        place: &str,
+        preset: &ScatterPreset,
+        stroke: &Stroke,
+        seed: u64,
+        sources: &mut Sources,
+    ) -> Result<Option<ReloadBatch>, EditError> {
+        let entry = self.place_entry(place)?;
+        let heights = stroke.path.iter().map(|p| p.y);
+        let top = heights.clone().fold(f32::NEG_INFINITY, f32::max) + stroke.radius;
+        let length = top - heights.fold(f32::INFINITY, f32::min) + stroke.radius;
+        let ground = |p: Vec2| self.ground_hit(Vec3::new(p.x, top, p.y), length);
+        let items = scatter(&entry, preset, stroke, seed, ground);
+        scatter_commit(&entry, &items)
+            .map(|commit| sources.commit(&commit))
+            .transpose()
+    }
+
+    /// Ends a scatter brush stroke in erase mode: one commit removes the scenery items of
+    /// the preset's assets under the stroke from `place`, `None` if there are none.
+    pub fn erase_stroke(
+        &self,
+        place: &str,
+        preset: &ScatterPreset,
+        stroke: &Stroke,
+        sources: &mut Sources,
+    ) -> Result<Option<ReloadBatch>, EditError> {
+        let entry = self.place_entry(place)?;
+        erase_commit(&entry, preset, stroke)
+            .map(|commit| sources.commit(&commit))
+            .transpose()
+    }
+
+    fn place_entry(&self, place: &str) -> Result<mudwright_content::Entry, EditError> {
+        self.source
+            .places
+            .read(place)
+            .map(|c| c.entry)
+            .map_err(|message| EditError::Invalid {
+                file: String::new(),
+                message,
+            })
     }
 }

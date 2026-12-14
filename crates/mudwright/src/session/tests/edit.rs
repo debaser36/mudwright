@@ -88,6 +88,7 @@ fn the_editor_reopens_where_the_last_session_left_its_camera() {
     EditorState {
         region: "gone".to_owned(),
         camera,
+        music: false,
     }
     .store(&file)
     .unwrap();

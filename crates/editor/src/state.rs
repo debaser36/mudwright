@@ -15,6 +15,9 @@ pub struct EditorState {
     pub region: String,
     /// The editor camera's position.
     pub camera: Vec3,
+    /// The editor's music toggle: whether music plays in Edit (ENG-AUD-048). Off unless the
+    /// file says on.
+    pub music: bool,
 }
 
 impl EditorState {
@@ -47,6 +50,10 @@ impl EditorState {
         Some(Self {
             region,
             camera: Vec3::new(axis(x)?, axis(y)?, axis(z)?),
+            music: table
+                .get("music")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -56,6 +63,7 @@ impl EditorState {
         table.insert("region".to_owned(), self.region.clone().into());
         let camera = self.camera.to_array().map(f64::from);
         table.insert("camera".to_owned(), camera.to_vec().into());
+        table.insert("music".to_owned(), self.music.into());
         write_atomic(path, Some(&table.to_string()))
     }
 }

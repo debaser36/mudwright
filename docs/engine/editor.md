@@ -194,7 +194,7 @@ The scatter brush paints scenery items onto the ground under the cursor, into th
 - One stroke is one commit, written when the mouse button is released.
 - An erase mode removes scenery items of the preset's assets under the brush.
 
-Brush presets are entries of an editor-only content kind that the cooker leaves out, so they are shared through the target root. Each stroke uses a new random seed.
+Brush presets are entries of the editor-only `scatter_brush` content kind that the cooker leaves out, so they are shared through the target root. Every build registers the kind, so content holding presets validates without the editor. Each stroke uses a new random seed. The minimum spacing holds between the stroke's items and toward items of the preset's assets already in the place entry.
 
 ### Terrain sculpt and paint
 

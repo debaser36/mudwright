@@ -588,6 +588,7 @@ pub fn cook_entries(validated: &Validated, kinds: &KindRegistry) -> Vec<CookedAs
     validated
         .entries
         .values()
+        .filter(|c| !kinds.is_left_out(&c.entry.kind))
         .map(|c| {
             // Fields the cooker leaves out don't reach the package.
             let leave = kinds.uncooked(&c.entry.kind);

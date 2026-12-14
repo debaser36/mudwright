@@ -60,11 +60,19 @@ struct Kit {
     mixer: Mixer,
     world_audio: WorldAudio,
     music: BTreeMap<String, Sound>,
+    /// Whether step 6 sets the state's audio mode, with the editor's music toggle.
+    mode: bool,
 }
 
 impl Kit {
+    /// The kit, with the new-game start in the far place.
     fn new(dir: &Dir) -> Self {
-        let h = Harness::new(&content(), 2000.0, &[], &[]);
+        Self::starting_at(dir, 2000.0)
+    }
+
+    /// The kit, with the new-game start at `start` m along X.
+    fn starting_at(dir: &Dir, start: f32) -> Self {
+        let h = Harness::new(&content(), start, &[], &[]);
         let build = BuildInfo {
             game_id: "testgame".to_owned(),
             save_version: 1,
@@ -120,6 +128,7 @@ impl Kit {
             mixer,
             world_audio,
             music,
+            mode: false,
         }
     }
 
@@ -136,6 +145,18 @@ impl Kit {
             position: s.focus_position(),
             ..Listener::default()
         });
+        if self.mode {
+            #[cfg(feature = "editor")]
+            let toggle = s.editor_music();
+            #[cfg(not(feature = "editor"))]
+            let toggle = false;
+            self.audio.set_mode(crate::audio::audio_mode(
+                &self.h.runner.states,
+                true,
+                &crate::audio::AudioStateSettings::default(),
+                toggle,
+            ));
+        }
         let music = &self.music;
         self.world_audio.update(
             &s.world,
@@ -263,6 +284,110 @@ fn loading_a_save_during_combat_music_and_an_emitter_stops_them_and_fades_in_exp
     assert!(
         out.chunks(2).all(|f| f[0] >= -1e-4 && f[1].abs() < 1e-4),
         "a voice from before the load is heard"
+    );
+    assert_eq!(kit.world_audio.music.current(), Some("exploration"));
+    assert!(kit.world_audio.emitters.voices().is_empty());
+    let (l, r) = last(&out);
+    assert!((l - 1.0).abs() < 1e-3 && r.abs() < 1e-4, "{l} {r}");
+}
+
+#[cfg(feature = "editor")]
+impl Kit {
+    /// Enters Edit from the main menu, at the new-game start in the far place, with step 6
+    /// setting the audio mode.
+    fn edit(&mut self) {
+        self.mode = true;
+        self.h.runner.request(Request::to(StateId::EDIT, "test").0);
+        self.until(500, |k| {
+            k.h.state() == StateId::EDIT && k.h.session.borrow().surroundings_loaded()
+        });
+    }
+}
+
+// req: ENG-AUD-048
+#[cfg(feature = "editor")]
+#[test]
+fn in_edit_an_emitter_plays_and_music_only_with_the_editors_music_toggle_on() {
+    let dir = Dir::new();
+    let mut kit = Kit::new(&dir);
+    kit.edit();
+    assert!(!kit.h.session.borrow().editor_music(), "off by default");
+    // Home, 3 m from the looping brook, which is straight ahead, so it plays in both
+    // channels alike.
+    kit.h
+        .session
+        .borrow_mut()
+        .set_editor_camera(Vec3::new(-3.0, 0.0, 3.0));
+    kit.until(1_000, |k| !k.world_audio.emitters.voices().is_empty());
+    let out = kit.run(3.0);
+    assert_eq!(kit.world_audio.music.current(), Some("exploration"));
+    // Exploration, in the left channel, is silent.
+    let (l, r) = last(&out);
+    assert!(r < -0.05, "the brook plays: {r}");
+    assert!((l - r).abs() < 1e-3, "no music: {l} {r}");
+    kit.h.session.borrow_mut().set_editor_music(true);
+    let (l, r) = last(&kit.run(3.0));
+    assert!(r < -0.05, "the brook plays on: {r}");
+    assert!((l - r - 1.0).abs() < 1e-3, "exploration plays: {l} {r}");
+    kit.h.session.borrow_mut().set_editor_music(false);
+    let (l, r) = last(&kit.run(3.0));
+    assert!((l - r).abs() < 1e-3, "no music again: {l} {r}");
+}
+
+// req: ENG-AUD-036
+#[cfg(feature = "editor")]
+#[test]
+fn stopping_a_play_test_during_combat_music_and_an_emitter_stops_them_and_fades_in_exploration() {
+    let dir = Dir::new();
+    // The new-game start is home, by the looping brook.
+    let mut kit = Kit::starting_at(&dir, 0.0);
+    kit.edit();
+    kit.h.session.borrow_mut().set_editor_music(true);
+    kit.set_combat(false);
+    // The camera is in the far place, where the stop brings it back to.
+    kit.h
+        .session
+        .borrow_mut()
+        .set_editor_camera(Vec3::new(2000.0, 0.0, 0.0));
+    kit.until(1_000, |k| k.h.session.borrow().surroundings_loaded());
+    kit.h
+        .session
+        .borrow_mut()
+        .start_play_test(crate::session::PlayStart::NewGameStart)
+        .unwrap();
+    kit.until(1_000, |k| {
+        k.h.state() == StateId::PLAY && !k.world_audio.emitters.voices().is_empty()
+    });
+
+    // In combat.
+    kit.set_combat(true);
+    let (l, r) = last(&kit.run(3.0));
+    assert_eq!(kit.world_audio.music.current(), Some("combat"));
+    assert!(
+        r > 0.5 && l < -0.05,
+        "combat music and the brook play: {l} {r}"
+    );
+    let brook = kit.world_audio.emitters.voices();
+    assert!(brook.iter().all(|&v| kit.audio.is_live(v)));
+
+    // The stop restores the snapshot, without combat and with the camera far from the brook.
+    // The restore's first frame stops every voice from before it.
+    kit.h.runner.request(Request::to(StateId::EDIT, "stop").0);
+    kit.frame();
+    assert_eq!(kit.h.state(), StateId::EDIT);
+    let mut out = kit.frame();
+    assert!(brook.iter().all(|&v| !kit.audio.is_live(v)));
+    let (l, _) = last(&out);
+    assert!(
+        (0.0..0.05).contains(&l),
+        "exploration fades in rather than cuts in: {l}"
+    );
+    out.extend(kit.run(3.0));
+    // Nothing from before the stop is heard: no combat music in the right channel and no
+    // brook below zero, only exploration fading in.
+    assert!(
+        out.chunks(2).all(|f| f[0] >= -1e-4 && f[1].abs() < 1e-4),
+        "a voice from before the stop is heard"
     );
     assert_eq!(kit.world_audio.music.current(), Some("exploration"));
     assert!(kit.world_audio.emitters.voices().is_empty());

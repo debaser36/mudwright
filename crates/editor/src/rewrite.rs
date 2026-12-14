@@ -32,7 +32,16 @@ pub enum EntryOp {
         path: Vec<String>,
         value: ValueKind,
     },
-    /// Removes a field of an entry.
+    /// Appends items to a list field of an entry, as `Set` finds a field, and creates the
+    /// list if the entry has none. The items it holds keep their text; a new list holds one
+    /// item per line.
+    Push {
+        kind: String,
+        id: String,
+        path: Vec<String>,
+        items: Vec<ValueKind>,
+    },
+    /// Removes a field of an entry, or an item of a list, named as `Set` names one.
     Remove {
         kind: String,
         id: String,
@@ -76,9 +85,9 @@ pub fn apply(file: &str, old: Option<&str>, ops: &[EntryOp]) -> Result<String, E
     let mut doc: Option<DocumentMut> = None;
     for op in ops {
         let (kind, id, path) = match op {
-            EntryOp::Set { kind, id, path, .. } | EntryOp::Remove { kind, id, path } => {
-                (kind, id, Some(path))
-            }
+            EntryOp::Set { kind, id, path, .. }
+            | EntryOp::Push { kind, id, path, .. }
+            | EntryOp::Remove { kind, id, path } => (kind, id, Some(path)),
             EntryOp::Delete { kind, id } => (kind, id, None),
             EntryOp::Append { .. } => continue,
         };
@@ -96,6 +105,11 @@ pub fn apply(file: &str, old: Option<&str>, ops: &[EntryOp]) -> Result<String, E
             (EntryOp::Set { value, .. }, Some(path)) => {
                 let entry = find_entry(doc, kind, id).ok_or_else(missing)?;
                 to_value(value).and_then(|value| set_field(entry, path, value))
+            }
+            (EntryOp::Push { items, .. }, Some(path)) => {
+                let entry = find_entry(doc, kind, id).ok_or_else(missing)?;
+                let items: Result<Vec<Value>, String> = items.iter().map(to_value).collect();
+                items.and_then(|items| push_items(entry, path, items))
             }
             (_, Some(path)) => {
                 let entry = find_entry(doc, kind, id).ok_or_else(missing)?;
@@ -365,6 +379,61 @@ fn descend<'t, 'p>(
     Ok((found, rest))
 }
 
+/// Appends `items` to the list at `path`, laid out as the list's last item, or one per line
+/// in a list it creates.
+fn push_items(table: &mut dyn TableLike, path: &[String], items: Vec<Value>) -> Result<(), String> {
+    let Some((key, rest)) = path.split_first() else {
+        return Err("the field path is empty".to_owned());
+    };
+    if !rest.is_empty() {
+        let (child, rest) = descend(table, key, rest)?;
+        return push_items(child, rest, items);
+    }
+    let one_per_line = |mut v: Value| {
+        v.decor_mut().set_prefix("\n    ");
+        v
+    };
+    match table.get_mut(key) {
+        None => {
+            let mut list = Array::new();
+            for item in items {
+                list.push_formatted(one_per_line(item));
+            }
+            list.set_trailing("\n");
+            list.set_trailing_comma(true);
+            table.insert(key, Item::Value(Value::Array(list)));
+        }
+        Some(Item::Value(Value::Array(list))) => {
+            let multiline = list
+                .iter()
+                .last()
+                .and_then(|v| v.decor().prefix())
+                .and_then(|p| p.as_str())
+                .filter(|p| p.contains('\n'))
+                .map(str::to_owned);
+            let empty = list.is_empty();
+            for (i, mut item) in items.into_iter().enumerate() {
+                match &multiline {
+                    Some(prefix) => item.decor_mut().set_prefix(prefix.as_str()),
+                    None if empty && i == 0 => item.decor_mut().set_prefix(""),
+                    None => item.decor_mut().set_prefix(" "),
+                }
+                list.push_formatted(item);
+            }
+        }
+        Some(Item::ArrayOfTables(tables)) => {
+            for item in items {
+                let Value::InlineTable(t) = item else {
+                    return Err(format!("`{key}` holds tables"));
+                };
+                tables.push(t.into_table());
+            }
+        }
+        Some(_) => return Err(format!("`{key}` isn't a list")),
+    }
+    Ok(())
+}
+
 fn remove_field(table: &mut dyn TableLike, path: &[String]) -> Result<(), String> {
     let Some((key, rest)) = path.split_first() else {
         return Err("the field path is empty".to_owned());
@@ -375,8 +444,60 @@ fn remove_field(table: &mut dyn TableLike, path: &[String]) -> Result<(), String
             None => Err(format!("there is no field `{key}`")),
         };
     }
+    if let [item] = rest
+        && remove_item(table, key, item)
+    {
+        return Ok(());
+    }
     let (child, rest) = descend(table, key, rest)?;
     remove_field(child, rest)
+}
+
+/// Removes the item of the list under `key` that `item` names, by its `id`, or by its index
+/// in a list whose items have none, as `descend` finds it. False if there is no such item.
+fn remove_item(table: &mut dyn TableLike, key: &str, item: &str) -> bool {
+    let index = item.parse::<usize>().ok();
+    let pick = |ids: Vec<Option<String>>| {
+        ids.iter()
+            .position(|id| id.as_deref() == Some(item))
+            .or_else(|| index.filter(|&i| ids.get(i).is_some_and(Option::is_none)))
+    };
+    match table.get_mut(key) {
+        Some(Item::ArrayOfTables(tables)) => {
+            let ids = tables
+                .iter()
+                .map(|t| t.get("id").and_then(Item::as_str).map(str::to_owned))
+                .collect();
+            let Some(i) = pick(ids) else {
+                return false;
+            };
+            tables.remove(i);
+            true
+        }
+        Some(Item::Value(Value::Array(items))) => {
+            let ids = items
+                .iter()
+                .map(|v| {
+                    let t = v.as_inline_table();
+                    t.and_then(|t| t.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect();
+            let Some(i) = pick(ids) else {
+                return false;
+            };
+            let removed = items.remove(i);
+            // The list's new first item takes the old first's spacing.
+            if i == 0
+                && let Some(first) = items.get_mut(0)
+            {
+                *first.decor_mut() = removed.decor().clone();
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A value of the general format as `toml_edit` writes it. Content can't hold a float that
@@ -541,6 +662,41 @@ mod tests {
 
     const FILE: &str = "# Town.\n\n[[npc]]\nid = \"smith\"\nhp = 10 # tough\n\n# A sword.\n\
                         [[item]]\nid = \"sword\"\n[[npc]]\nid = \"baker\"\n[npc.look]\nhat = true\n";
+
+    #[test]
+    fn a_push_lays_new_items_out_as_the_list_holds_its_own_and_a_remove_takes_one_out() {
+        let rock = |x: i64| {
+            let v = |kind| mudwright_content::Value { kind, span: 0..0 };
+            ValueKind::Table(vec![("x".to_owned(), 0..0, v(ValueKind::Int(x)))])
+        };
+        let push = |items: Vec<ValueKind>| EntryOp::Push {
+            kind: "place".to_owned(),
+            id: "p".to_owned(),
+            path: vec!["scenery".to_owned()],
+            items,
+        };
+        let remove = |i: &str| EntryOp::Remove {
+            kind: "place".to_owned(),
+            id: "p".to_owned(),
+            path: vec!["scenery".to_owned(), i.to_owned()],
+        };
+        let one_line = "[[place]]\nid = \"p\"\nscenery = [{ x = 1 }] # rocks\n";
+        assert_eq!(
+            apply("f", Some(one_line), &[push(vec![rock(2), rock(3)])]).unwrap(),
+            "[[place]]\nid = \"p\"\nscenery = [{ x = 1 }, { x = 2 }, { x = 3 }] # rocks\n"
+        );
+        let tables = "[[place]]\nid = \"p\"\n\n[[place.scenery]]\nx = 1\n";
+        assert_eq!(
+            apply("f", Some(tables), &[push(vec![rock(2)])]).unwrap(),
+            "[[place]]\nid = \"p\"\n\n[[place.scenery]]\nx = 1\n\n[[place.scenery]]\nx = 2\n"
+        );
+        let two = "[[place]]\nid = \"p\"\nscenery = [{ x = 1 }, { x = 2 }, { x = 3 }]\n";
+        assert_eq!(
+            apply("f", Some(two), &[remove("2"), remove("0")]).unwrap(),
+            "[[place]]\nid = \"p\"\nscenery = [{ x = 2 }]\n"
+        );
+        assert!(apply("f", Some(two), &[remove("3")]).is_err());
+    }
 
     #[test]
     fn ranges_follow_headers_and_their_comments() {

@@ -288,6 +288,7 @@ fn a_thousand_random_commits_keep_every_byte_outside_their_entries() {
             let op = random_op(&mut rng, &old, &mut fresh);
             let (EntryOp::Set { kind, id, .. }
             | EntryOp::Remove { kind, id, .. }
+            | EntryOp::Push { kind, id, .. }
             | EntryOp::Delete { kind, id }
             | EntryOp::Append { kind, id, .. }) = &op;
             if edited.insert((kind.clone(), id.clone())) {
@@ -325,6 +326,7 @@ fn a_thousand_random_commits_keep_every_byte_outside_their_entries() {
                         EntryOp::Delete { kind, id } => {
                             assert!(!entries(&new).contains(&(kind.clone(), id.clone())))
                         }
+                        EntryOp::Push { .. } => unreachable!("the random edits push nothing"),
                     }
                 }
             }
@@ -679,9 +681,13 @@ fn the_editor_state_is_read_back_and_a_broken_file_counts_as_none() {
     let state = EditorState {
         region: "vale".to_owned(),
         camera: Vec3::new(-1234.567, 8.9, 0.001),
+        music: true,
     };
     state.store(&path).unwrap();
     assert_eq!(EditorState::load(&path), Some(state));
+    // A file without the music toggle has it off.
+    std::fs::write(&path, "region = \"vale\"\ncamera = [1.0, 2.0, 3.0]\n").unwrap();
+    assert!(!EditorState::load(&path).unwrap().music);
     for broken in [
         "region = ",
         "region = \"vale\"\ncamera = [1.0, 2.0]\n",

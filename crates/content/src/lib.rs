@@ -4,6 +4,7 @@
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
 pub mod bindings;
+pub mod brush;
 pub mod choice;
 pub mod condition;
 pub mod cooked;
@@ -30,6 +31,7 @@ pub mod validate;
 pub mod value;
 
 pub use bindings::{BINDINGS_KIND, bindings_kind, collect_bindings};
+pub use brush::{SCATTER_BRUSH_KIND, ScatterPreset, scatter_brush_kind};
 pub use choice::{
     Language, VoiceChoice, declared_languages, first_start_language, installed_voices,
     installed_voices_in, voice_language, voice_options,

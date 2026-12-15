@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-use mudwright_editor::Sources;
+use mudwright_editor::{MoveHandle, Sources, ViewportCamera, egui};
 
 use super::commits::{cooked, move_crate};
 use super::*;
@@ -171,6 +171,118 @@ fn moving_an_entity_with_the_handle_matches_the_same_hand_edit() {
     assert_eq!(sources.undo_len(), 1);
 }
 
+/// Runs one editor frame of the move handle at `id` with these pointer events, giving its
+/// commit.
+fn handle_frame(
+    live: &Live,
+    ctx: &egui::Context,
+    handle: &mut MoveHandle,
+    id: u64,
+    events: Vec<egui::Event>,
+    sources: &mut Sources,
+) -> Option<Result<mudwright_editor::ReloadBatch, mudwright_editor::EditError>> {
+    let input = egui::RawInput {
+        screen_rect: Some(handle_view().rect),
+        events,
+        ..egui::RawInput::default()
+    };
+    let mut got = None;
+    let mut output = ctx.run_ui(input, |ui| {
+        got = live
+            .session
+            .borrow_mut()
+            .move_handle(ui, &handle_view(), handle, id, sources);
+    });
+    std::mem::take(&mut output.shapes);
+    output.drop_without_applying_deltas();
+    got
+}
+
+/// The editor camera 10 m in front of the yard's crate, on an 800 × 600 viewport.
+fn handle_view() -> ViewportCamera {
+    ViewportCamera {
+        position: Vec3::new(2.0, 0.0, 10.0),
+        rotation: mudwright_core::math::Quat::IDENTITY,
+        fov_y: 60f32.to_radians(),
+        near: 0.1,
+        rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)),
+    }
+}
+
+fn press(at: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+// req: ENG-EDIT-002
+#[test]
+fn dragging_the_drawn_handle_with_the_pointer_matches_the_same_hand_edit() {
+    let (mut edited, mut by_hand) = (Live::boot(&yard_files()), Live::boot(&yard_files()));
+    edited.edit_world();
+    by_hand.edit_world();
+    let id = placed_id("yard", "crate");
+    let mut sources = Sources::new(&edited.root.0);
+    let ctx = egui::Context::default();
+    let mut handle = MoveHandle::new();
+    let base = handle_view().project(Vec3::new(2.0, 0.0, 0.0)).unwrap();
+    // The X arrow, grabbed halfway; 1 m is about 52 points at the crate's depth.
+    let grab = base + egui::vec2(45.0, 1.0);
+    let to = grab + egui::vec2(262.0, 30.0);
+    let mut frame =
+        |live: &Live, events| handle_frame(live, &ctx, &mut handle, id, events, &mut sources);
+    assert!(
+        frame(
+            &edited,
+            vec![egui::Event::PointerMoved(grab), press(grab, true)]
+        )
+        .is_none()
+    );
+    assert!(frame(&edited, vec![egui::Event::PointerMoved(to)]).is_none());
+    // The drag shows on the live entity, snapped to the grid, and writes nothing.
+    assert_eq!(edited.position(id), Some(Vec3::new(7.0, 0.0, 0.0)));
+    assert_eq!(edited.text("yard.toml"), YARD);
+    let batch = frame(&edited, vec![press(to, false)]).unwrap().unwrap();
+    edited.content.hand(batch);
+    by_hand.edit(
+        "yard.toml",
+        "position = [2.0, 0.0, 0.0]",
+        "position = [7.0, 0.0, 0.0]",
+    );
+    let at = Vec3::new(7.0, 0.0, 0.0);
+    for live in [&mut edited, &mut by_hand] {
+        live.within_budget("the crate moving", |s| position(s, id) == Some(at));
+    }
+    assert_eq!(edited.text("yard.toml"), by_hand.text("yard.toml"));
+    assert_eq!(cooked(&edited), cooked(&by_hand));
+
+    // Escape during a drag puts the crate back and commits nothing.
+    let base = handle_view().project(at).unwrap();
+    let grab = base + egui::vec2(45.0, 1.0);
+    frame(
+        &edited,
+        vec![egui::Event::PointerMoved(grab), press(grab, true)],
+    );
+    frame(
+        &edited,
+        vec![egui::Event::PointerMoved(grab + egui::vec2(-200.0, 0.0))],
+    );
+    assert_ne!(edited.position(id), Some(at));
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert!(frame(&edited, vec![escape]).is_none());
+    assert_eq!(edited.position(id), Some(at));
+    assert_eq!(sources.undo_len(), 1);
+}
+
 // req: ENG-EDIT-002
 #[test]
 fn cancelling_a_drag_or_failing_to_write_it_puts_the_entity_back() {
@@ -300,4 +412,40 @@ fn a_scatter_stroke_adds_its_items_to_the_active_place_entry_in_one_commit_that_
             .unwrap()
             .is_none()
     );
+}
+
+// req: ENG-EDIT-003
+#[test]
+fn a_hundred_commits_to_a_placed_entity_each_show_within_half_a_second() {
+    let mut live = Live::boot(&yard_files());
+    live.edit_world();
+    let id = placed_id("yard", "crate");
+    let mut sources = Sources::new(&live.root.0);
+    let mut slowest = Duration::ZERO;
+    for i in 0..100u8 {
+        let to = Vec3::new(3.0 + f32::from(i) * 0.25, 0.0, 0.0);
+        let (saved, start) = (live.now, Instant::now());
+        let batch = {
+            let mut s = live.session.borrow_mut();
+            let drag = s.begin_move(id).unwrap();
+            let batch = s.commit_move(drag, to, &mut sources).unwrap();
+            // Put the live entity back, so only hot reload can show the change.
+            let drag = s.begin_move(id).unwrap();
+            let back = Vec3::new(2.0, 0.0, 0.0);
+            s.preview_move(&drag, back);
+            batch
+        };
+        live.content.hand(batch);
+        while live.position(id) != Some(to) {
+            live.frame();
+            let elapsed = (live.now - saved).max(start.elapsed());
+            assert!(
+                elapsed < Duration::from_millis(500),
+                "commit {i}: {elapsed:?}"
+            );
+        }
+        slowest = slowest.max((live.now - saved).max(start.elapsed()));
+    }
+    assert!(slowest < Duration::from_millis(500), "{slowest:?}");
+    assert_eq!(sources.undo_len(), 100);
 }

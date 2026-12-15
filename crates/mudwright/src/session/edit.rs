@@ -8,8 +8,8 @@ use mudwright_content::{ScatterPreset, Value, ValueKind};
 use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::{Entity, Transform};
 use mudwright_editor::{
-    Commit, EditError, EditorState, EntryOp, Ground, ReloadBatch, Sources, Stroke, erase_commit,
-    scatter, scatter_commit,
+    Commit, EditError, EditorState, EntryOp, Ground, HandleDrag, MoveHandle, ReloadBatch, Sources,
+    Stroke, ViewportCamera, egui, erase_commit, scatter, scatter_commit,
 };
 use mudwright_physics::{Layer, LayerMask, QueryFilter};
 use mudwright_world::access::lend;
@@ -51,6 +51,8 @@ pub(super) struct Editor {
     /// What the editor shows the user: an error Edit was entered with, or why a play test
     /// didn't start.
     message: Option<String>,
+    /// The move handle's drag in progress.
+    drag: Option<MoveDrag>,
 }
 
 /// An edit-mode snapshot (ENG-LOOP, Save point), with what the session keeps beside the world
@@ -351,6 +353,7 @@ impl Session {
     /// Ends edit mode as its world unloads.
     pub(super) fn close_editor(&mut self) {
         self.store_editor_state();
+        self.editor.drag = None;
         self.editor.editing = false;
         self.editor.opening = false;
         self.editor.starting = None;
@@ -537,6 +540,48 @@ impl Session {
         sources.commit(&commit).inspect_err(|_| {
             self.preview_move(&drag, drag.from.translation);
         })
+    }
+
+    /// Draws the viewport's move handle at a live placed entity for one frame of the editor's
+    /// UI, and follows it: picking an arrow begins a move, dragging previews it, releasing
+    /// commits it, and Escape cancels it. Gives the release's commit, whose batch is for hot
+    /// reload; `None` while there is nothing to commit, and when `id` isn't a live placed
+    /// entity, which has no handle.
+    pub fn move_handle(
+        &mut self,
+        ui: &egui::Ui,
+        view: &ViewportCamera,
+        handle: &mut MoveHandle,
+        id: u64,
+        sources: &mut Sources,
+    ) -> Option<Result<ReloadBatch, EditError>> {
+        if self.editor.drag.as_ref().is_some_and(|d| d.id != id) {
+            let other = self.editor.drag.take()?;
+            self.cancel_move(other);
+        }
+        let entity = self.live(id)?;
+        let at = self.world.get::<Transform>(entity)?.translation;
+        match handle.ui(ui, view, at)? {
+            HandleDrag::Started => {
+                self.editor.drag = self.begin_move(id);
+                None
+            }
+            HandleDrag::Moved(to) => {
+                let drag = self.editor.drag.take()?;
+                self.preview_move(&drag, to);
+                self.editor.drag = Some(drag);
+                None
+            }
+            HandleDrag::Released(to) => {
+                let drag = self.editor.drag.take()?;
+                Some(self.commit_move(drag, to, sources))
+            }
+            HandleDrag::Cancelled => {
+                let drag = self.editor.drag.take()?;
+                self.cancel_move(drag);
+                None
+            }
+        }
     }
 
     /// Ends a scatter brush stroke in the place entry `place`, the active one: one commit

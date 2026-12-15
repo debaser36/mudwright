@@ -5,6 +5,7 @@ pub mod app;
 pub mod asset_kinds;
 pub mod audio;
 pub mod content;
+pub mod edit_entry;
 pub mod events;
 pub mod exit;
 pub mod localization;
@@ -24,6 +25,7 @@ pub use app::{
 pub use asset_kinds::{engine_asset_kinds, register_engine_asset_kinds};
 pub use audio::{AudioStateSettings, audio_mode};
 pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
+pub use edit_entry::{EDITOR_BUILT, EDITOR_OPTION, take_editor_option};
 pub use events::{EventCx, EventHandler, for_game, pass_events};
 pub use exit::{
     CLOSE_GRACE, CloseAction, CloseRequests, EXIT_TEXTS, ExitLifecycle, ExitReport, ExitStep,

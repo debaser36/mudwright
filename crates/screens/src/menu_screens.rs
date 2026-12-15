@@ -51,6 +51,8 @@ pub enum MenuRequest {
     Quit,
     /// The close confirmation's no: the close request is answered, and the game goes on.
     DismissClose,
+    /// Open the editor: request Edit, which only a build with the editor allows.
+    Editor,
 }
 
 /// The game function that decides whether saving is allowed at the moment: `Err` holds the
@@ -73,6 +75,8 @@ pub enum MenuWidget {
     NewGame,
     /// Main menu: opens the mod list.
     Mods,
+    /// Main menu: opens the editor, shown only in a build with the editor (ENG-GOAL-017).
+    Editor,
     /// Main menu: quits the game.
     Quit,
     /// Pause menu: closes it, its default.
@@ -104,6 +108,7 @@ impl MenuWidget {
             Self::Continue => "continue",
             Self::NewGame => "new_game",
             Self::Mods => "mods",
+            Self::Editor => "editor",
             Self::Quit => "quit",
             Self::Resume => "resume",
             Self::Save => "save",
@@ -121,6 +126,7 @@ impl MenuWidget {
             Self::Continue => "text.menu_continue",
             Self::NewGame => "text.menu_new_game",
             Self::Mods => "text.menu_mods",
+            Self::Editor => "text.menu_editor",
             Self::Quit | Self::QuitGame => "text.menu_quit",
             Self::Resume => "text.menu_resume",
             Self::Save => "text.menu_save",
@@ -200,6 +206,7 @@ impl crate::stack::ScreenCode for MainMenu {
         let newest = cx.saves().and_then(newest).map(Path::to_owned);
         let mut chosen = None;
         let t = cx.texts();
+        let editor = cx.editor();
         body(s, |s| {
             let buttons = [
                 (MenuWidget::Continue, newest.is_none()),
@@ -207,9 +214,13 @@ impl crate::stack::ScreenCode for MainMenu {
                 (MenuWidget::Load, false),
                 (MenuWidget::Settings, false),
                 (MenuWidget::Mods, false),
+                (MenuWidget::Editor, false),
                 (MenuWidget::Quit, false),
             ];
-            for (widget, disabled) in buttons {
+            let shown = buttons
+                .into_iter()
+                .filter(|&(widget, _)| editor || widget != MenuWidget::Editor);
+            for (widget, disabled) in shown {
                 if button(s, t, widget, disabled) {
                     chosen = Some(widget);
                 }
@@ -228,6 +239,7 @@ impl crate::stack::ScreenCode for MainMenu {
             Some(MenuWidget::Load) => cx.open(LOAD_SCREEN),
             Some(MenuWidget::Settings) => cx.open(SETTINGS_SCREEN),
             Some(MenuWidget::Mods) => cx.open(MOD_LIST_SCREEN),
+            Some(MenuWidget::Editor) => cx.request_menu(MenuRequest::Editor),
             Some(MenuWidget::Quit) => cx.request_menu(MenuRequest::Quit),
             _ => {}
         }

@@ -163,6 +163,7 @@ pub const SCREEN_TEXTS: &[(&str, &str)] = &[
     ("text.menu_load", "Load"),
     ("text.menu_settings", "Settings"),
     ("text.menu_mods", "Mods"),
+    ("text.menu_editor", "Editor"),
     ("text.menu_quit", "Quit"),
     ("text.menu_resume", "Resume"),
     ("text.menu_save", "Save"),

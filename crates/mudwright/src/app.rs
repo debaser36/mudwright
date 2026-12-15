@@ -31,6 +31,7 @@ use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
 use crate::audio::{AudioStateSettings, audio_mode};
 use crate::content::{DevContent, content_bindings, touches_bindings};
+use crate::edit_entry::{EDITOR_BUILT, boot_request, editor_request, take_editor_option};
 use crate::events::{EventCx, EventHandler, pass_events};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
 use crate::localization::{Localization, register_language_settings};
@@ -536,6 +537,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             return 1;
         }
     };
+    let (editor_option, rest) = take_editor_option(rest);
     let (hooks, _rest) = TestHooks::parse(rest);
     let dirs = match Environment::with_process(|env| {
         Ok(Dirs::resolve(&game.dir, options.user_data.as_deref(), env))
@@ -707,8 +709,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     runner.set_screens(std::mem::take(&mut game.screens));
     #[cfg(feature = "editor")]
     runner.set_play_test_actions(game.play_test_actions);
-    // Boot: no base content is loaded yet (ENG-ASSET), so startup is complete at once.
-    runner.request(Request::to(StateId::MAIN_MENU, "boot").0);
+    // Boot: no base content is loaded yet (ENG-ASSET), so startup is complete at once. It
+    // ends in Edit with the editor option in a build with the editor (ENG-GOAL-017).
+    runner.request(boot_request(editor_option, EDITOR_BUILT));
 
     let mut close = CloseRequests::new();
     let mut exit: Option<ExitLifecycle> = None;
@@ -780,7 +783,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         let texts = LocalizerTexts::new(localization.localizer(), &NoValues);
         let views = Views::new(&player.settings)
             .with_rebinding(&rebinding)
-            .with_texts(&texts);
+            .with_texts(&texts)
+            .with_editor(EDITOR_BUILT);
         let viewport = Viewport::new(width, height).with_scale_setting(player.targets.ui_scale);
         runner.ui_update(viewport, views);
         for (screen, last) in &mut logged_texts {
@@ -811,6 +815,11 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                 }
                 // Nor a world to start.
                 MenuRequest::NewGame => log::warn!("no world session runs to start a new game"),
+                MenuRequest::Editor => {
+                    if let Some(request) = editor_request(EDITOR_BUILT) {
+                        runner.request(request);
+                    }
+                }
             }
         }
         // Rebinding first, so the settings file written when the settings screen closes
@@ -1005,7 +1014,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
 
 /// The default bindings with the engine's own defaults for the actions they leave unbound:
 /// the play-test keys in a build with the editor.
-#[cfg_attr(not(feature = "editor"), expect(unused_variables))]
+#[cfg_attr(not(feature = "editor"), expect(unused_variables, unused_mut))]
 fn with_engine_defaults(game: &Game, mut bindings: Bindings) -> Bindings {
     #[cfg(feature = "editor")]
     game.play_test_actions.bind_defaults(&mut bindings);

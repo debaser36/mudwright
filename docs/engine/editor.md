@@ -234,7 +234,7 @@ From the camera, the editor first waits for the surroundings the player needs at
 
 The editor reopens the region and camera position of the user's last editor session. The first time, or if that region no longer exists, it opens at the new-game start marker.
 
-A development build enters Edit when started with an editor command-line option, and its main menu offers the editor too (ENG-ARCH, Application states). Editor state per user, such as the camera position, the panel layout, and snapping settings, is a file in the user data directory (ENG-PLAT, File system paths), never in a content root.
+A development build enters Edit when started with the `--editor` command-line option, and its main menu offers the editor too (ENG-ARCH, Application states). A build without the editor ignores the option with a warning, shows no editor button, and refuses a request for Edit as an invalid transition (ENG-GOAL-017). Editor state per user, such as the camera position, the panel layout, and snapping settings, is a file in the user data directory (ENG-PLAT, File system paths), never in a content root.
 
 ### Sound and drawing in Edit
 

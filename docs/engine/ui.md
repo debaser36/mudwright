@@ -163,7 +163,7 @@ The engine's default screens are built from the toolkit's widgets and styled by 
 
 #### Main menu and pause menu
 
-The main menu offers continue (the newest save of any playthrough), new game, load, settings, mods, and quit. The pause menu offers resume, save, load, settings, quit to the main menu, and quit the game. A game function decides whether saving is allowed at the moment, and the pause menu shows save disabled with the function's reason otherwise. When to save is each game's choice (ENG-SAVE, Scope). Quitting with unsaved progress asks for confirmation.
+The main menu offers continue (the newest save of any playthrough), new game, load, settings, mods, and quit, and in a build with the editor also the editor (ENG-GOAL-017). The pause menu offers resume, save, load, settings, quit to the main menu, and quit the game. A game function decides whether saving is allowed at the moment, and the pause menu shows save disabled with the function's reason otherwise. When to save is each game's choice (ENG-SAVE, Scope). Quitting with unsaved progress asks for confirmation.
 
 #### Settings
 

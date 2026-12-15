@@ -365,9 +365,16 @@ impl Default for States {
 }
 
 impl States {
-    /// The built-in states and transitions, in Boot.
+    /// The built-in states and transitions, in Boot. Edit is entered only in a build with
+    /// the editor (ENG-GOAL-017).
     #[track_caller]
     pub fn new() -> Self {
+        Self::with_editor(crate::edit_entry::EDITOR_BUILT)
+    }
+
+    /// The built-in states and transitions, with those into Edit only if `editor`.
+    #[track_caller]
+    pub(crate) fn with_editor(editor: bool) -> Self {
         let mut s = Self {
             states: Vec::new(),
             allowed: HashSet::new(),
@@ -409,10 +416,12 @@ impl States {
             s.register(decl);
         }
         use StateId as S;
+        if editor {
+            s.allowed.insert((S::BOOT, S::EDIT));
+            s.allowed.insert((S::MAIN_MENU, S::EDIT));
+        }
         for (from, to) in [
             (S::BOOT, S::MAIN_MENU),
-            (S::BOOT, S::EDIT),
-            (S::MAIN_MENU, S::EDIT),
             (S::MAIN_MENU, S::LOADING),
             (S::PLAY, S::LOADING),
             (S::PAUSED, S::LOADING),

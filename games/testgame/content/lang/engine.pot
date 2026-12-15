@@ -101,6 +101,11 @@ msgid "Mods"
 msgstr ""
 
 #. shown on the engine's screens
+msgctxt "text.menu_editor"
+msgid "Editor"
+msgstr ""
+
+#. shown on the engine's screens
 msgctxt "text.menu_quit"
 msgid "Quit"
 msgstr ""

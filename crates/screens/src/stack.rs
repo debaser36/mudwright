@@ -130,6 +130,8 @@ pub struct Views<'a> {
     pub device: DeviceType,
     /// The messages screens show by text key, where the facade has them.
     pub texts: Option<&'a dyn Texts>,
+    /// Whether the build has the editor, so the main menu offers it (ENG-GOAL-017).
+    pub editor: bool,
 }
 
 impl<'a> Views<'a> {
@@ -143,6 +145,7 @@ impl<'a> Views<'a> {
             saves: None,
             device: DeviceType::KeyboardMouse,
             texts: None,
+            editor: false,
         }
     }
 
@@ -173,6 +176,12 @@ impl<'a> Views<'a> {
     /// The same views with the save list and the save check.
     pub fn with_saves(mut self, saves: &'a SaveView) -> Self {
         self.saves = Some(saves);
+        self
+    }
+
+    /// The same views in a build with the editor, or without it.
+    pub fn with_editor(mut self, editor: bool) -> Self {
+        self.editor = editor;
         self
     }
 
@@ -243,6 +252,11 @@ impl<'a> ScreenCx<'a> {
         self.views.camera
     }
 
+    /// Whether the build has the editor, which the main menu then offers.
+    pub fn editor(&self) -> bool {
+        self.views.editor
+    }
+
     /// The device type the player last used, as of the frame's step 1.
     pub fn last_used(&self) -> DeviceType {
         self.views.device
@@ -271,7 +285,7 @@ impl<'a> ScreenCx<'a> {
         self.save_requests.push(request);
     }
 
-    /// Asks for a new game, the main menu, or Exit, which the facade carries out at the end
+    /// Asks for a new game, the main menu, the editor, or Exit, which the facade carries out at the end
     /// of step 4 (ENG-UI, Main menu and pause menu).
     pub fn request_menu(&mut self, request: MenuRequest) {
         self.menu_requests.push(request);

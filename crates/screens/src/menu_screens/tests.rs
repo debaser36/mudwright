@@ -26,6 +26,8 @@ struct Harness {
     pauses: Vec<Pause>,
     /// The messages shown; without them, the keys.
     texts: Option<TestTexts>,
+    /// Whether the build has the editor.
+    editor: bool,
 }
 
 impl Harness {
@@ -48,6 +50,7 @@ impl Harness {
             menus: Vec::new(),
             pauses: Vec::new(),
             texts: None,
+            editor: false,
         }
     }
 
@@ -77,7 +80,9 @@ impl Harness {
     /// request enters Paused.
     fn frame(&mut self) {
         self.ui.begin_frame(Viewport::new(1920, 1080));
-        let mut views = Views::new(&self.settings).with_saves(&self.view);
+        let mut views = Views::new(&self.settings)
+            .with_saves(&self.view)
+            .with_editor(self.editor);
         if let Some(world) = &self.world {
             views = views.with_world(world);
         }
@@ -393,4 +398,21 @@ fn in_a_language_that_prefixes_every_message_the_menus_show_only_messages() {
     h.frame();
     h.frame();
     assert_eq!(unprefixed(&h.ui, CLOSE_CONFIRM_SCREEN, &[]), [""; 0]);
+}
+
+// req: ENG-GOAL-017
+#[test]
+fn the_main_menu_offers_the_editor_only_in_a_build_with_it() {
+    // Without the editor, the main menu has no editor button, so no input asks for Edit.
+    let mut h = Harness::main_menu(Vec::new());
+    let editor = MenuWidget::Editor.id(MAIN_MENU_SCREEN);
+    assert!(!h.ui.set_focus(MAIN_MENU_SCREEN, editor));
+    assert!(h.ui.set_focus(MAIN_MENU_SCREEN, MenuWidget::Mods.id(MAIN_MENU_SCREEN)));
+
+    // With it, the button asks the facade for the editor.
+    h.editor = true;
+    h.frame();
+    h.press(editor);
+    assert_eq!(h.menus, [MenuRequest::Editor]);
+    assert!(h.screens.is_open(MAIN_MENU_SCREEN));
 }

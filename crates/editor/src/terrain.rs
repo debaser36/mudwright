@@ -812,6 +812,10 @@ mod tests {
         assert!(cooked.is_hole(16, 16) && cooked.is_hole(15, 15));
         assert!(!cooked.is_hole(10, 10));
         assert!(patch.matches(&cooked));
+        // The step's image part holds only the brush's rectangle of the 32 by 32 cells.
+        let step = sources.next_undo().unwrap();
+        assert_eq!(step.created.len(), 1);
+        assert!(step.images[0].after.width < 8 && step.images[0].after.height < 8);
 
         // Filling them again keeps the mask; undoing both removes it and its line.
         let (_, commit) = hole_stroke(&sources, SOURCE, &terrain, false, &brush, &[Vec2::ZERO])
@@ -819,6 +823,9 @@ mod tests {
             .unwrap();
         sources.commit(&commit).unwrap();
         assert!(!recook(&root).is_hole(16, 16));
+        let step = sources.next_undo().unwrap();
+        assert!(step.created.is_empty());
+        assert!(step.images[0].after.width < 8 && step.images[0].after.height < 8);
         sources.undo().unwrap();
         sources.undo().unwrap();
         assert_eq!(

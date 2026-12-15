@@ -376,27 +376,34 @@ impl Live {
     }
 }
 
+/// Whether the hut's reads are held back, and the condition a held read waits on.
+type Gate = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
 /// Holds back reads of the hut's place entry while it is closed, as a slow disk would.
 struct GatedPlaces {
     inner: mudwright_world::Places,
-    closed: Arc<std::sync::atomic::AtomicBool>,
+    closed: Gate,
 }
 
 impl mudwright_world::PlaceReader for GatedPlaces {
     fn read(&self, id: &str) -> Result<mudwright_content::Checked, String> {
-        while id == "hut" && self.closed.load(std::sync::atomic::Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(1));
+        if id == "hut" {
+            let (lock, opened) = &*self.closed;
+            let mut closed = lock.lock().unwrap();
+            while *closed {
+                closed = opened.wait(closed).unwrap();
+            }
         }
         self.inner.read(id)
     }
 }
 
 /// The closed gate of the hut's reads; frames don't wait for loading jobs until it opens.
-struct HutGate(Arc<std::sync::atomic::AtomicBool>);
+struct HutGate(Gate);
 
 impl HutGate {
     fn close(live: &mut Live) -> Self {
-        let closed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let closed: Gate = Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
         let mut s = live.session.borrow_mut();
         let inner = s.source.places.clone();
         s.source.places = Arc::new(GatedPlaces {
@@ -414,7 +421,9 @@ impl HutGate {
 
 impl Drop for HutGate {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        let (lock, opened) = &*self.0;
+        *lock.lock().unwrap() = false;
+        opened.notify_all();
     }
 }
 

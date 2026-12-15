@@ -437,7 +437,6 @@ fn a_registered_field_widget_appears_in_the_inspector_the_character_view_and_the
     assert_eq!(paths, ["description", "name"]);
 }
 
-// req: ENG-EDIT-021
 #[test]
 fn the_item_view_shows_where_the_target_root_places_and_carries_the_item() {
     let files = [

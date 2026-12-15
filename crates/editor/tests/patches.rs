@@ -11,7 +11,7 @@ use mudwright_content::{
     ContentKind, Field, FieldType, KindRegistry, Layer, LogicRegistry, Schema, StackReport, Value,
     ValueKind, parse_source, validate_stack,
 };
-use mudwright_editor::{Access, Foreign, Removal, RootFiles, Roots, Sources};
+use mudwright_editor::{Access, Commit, EditError, Foreign, Removal, RootFiles, Roots, Sources};
 
 const SWORD: &str = "\
 # The game's weapons.
@@ -252,6 +252,35 @@ fn the_editor_writes_only_inside_its_target_root() {
     assert!(!access.can_copy());
     // A root the load order doesn't hold is read-only too.
     assert_eq!(roots.access("other"), Access::ReadOnly);
+}
+
+// req: ENG-EDIT-009
+#[test]
+fn a_file_name_leading_outside_the_target_root_is_refused_and_writes_nothing() {
+    let modded = Root::new("outside-mod", &[]);
+    let parent = modded.path().parent().unwrap().to_owned();
+    let mut sources = Sources::new(modded.path());
+    for file in [
+        "../x.toml",
+        "a/../../b.toml",
+        "./x.toml",
+        "a//x.toml",
+        "..\\x.toml",
+        "C:x.toml",
+        "",
+    ] {
+        let commit = Commit::new("escape").replace(file, "", vec![(0..0, "x = 1\n".to_owned())]);
+        let err = sources.commit(&commit).unwrap_err();
+        assert!(
+            matches!(&err, EditError::OutsideRoot { file: f } if f == file),
+            "{file:?}: {err:?}"
+        );
+    }
+    assert!(!parent.join("x.toml").exists());
+    assert!(!parent.join("b.toml").exists());
+    assert!(!parent.parent().unwrap().join("b.toml").exists());
+    assert!(modded.files().is_empty());
+    assert_eq!(sources.undo_len(), 0);
 }
 
 // req: ENG-EDIT-027

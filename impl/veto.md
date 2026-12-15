@@ -320,3 +320,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `spec` ENG-EDIT: ENG-EDIT-037 added for drawing the preview of paint and hole strokes, which the design text asks for and ENG-EDIT-036 left out; render must grow a terrain's weight and hole textures for a first weight image or hole mask, so it is a unit of its own.
 - `spec` ENG-TER (Source files): edit mode's terrain tools are named as writing the source images, where the text still said the editor spec would add them.
 - `spec` ENG-EDIT (Terrain sculpt and paint): the undo or redo of a terrain stroke is previewed as a stroke is; otherwise the re-cook after an undo, which lacks the latest stroke, would never replace the preview.
+- `spec` ENG-EDIT (Rewriting sources): the example of a layout `toml_edit` regroups no longer cites ADR-0008, whose Cons name scattered array-of-tables entries, which 0.25.21 keeps in place; the ADR itself is unchanged.

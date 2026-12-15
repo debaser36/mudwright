@@ -84,6 +84,26 @@ fn the_editor_reopens_where_the_last_session_left_its_camera() {
         assert!(h.camera().distance(camera) < 0.01, "{:?}", h.camera());
         std::fs::remove_file(&file).unwrap();
     }
+    // A region other than the new-game start's is reopened, and stored again at the close.
+    EditorState {
+        region: "cave".to_owned(),
+        camera,
+        music: false,
+    }
+    .store(&file)
+    .unwrap();
+    let with_cave = format!(
+        "{}[[place]]\nid = \"grotto\"\nregion = \"cave\"\nscenery = [{{ position = [120, 0, 0], asset = \"tex/b\" }}]\n\n",
+        places()
+    );
+    for _ in 0..2 {
+        let mut h = Harness::new(&with_cave, 0.0, &[], &[]);
+        open(&mut h);
+        assert_eq!(h.session.borrow().regions().unwrap().region(), "cave");
+        assert!(h.camera().distance(camera) < 0.01, "{:?}", h.camera());
+        h.runner.request(Request::to(StateId::MAIN_MENU, "test").0);
+        h.until(StateId::MAIN_MENU, 100);
+    }
     // A region that no longer exists: the new-game start.
     EditorState {
         region: "gone".to_owned(),

@@ -3,10 +3,12 @@
 //! disabled as a whole, so what remains is always consistent.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
+use crate::conflict::{Changes, Conflict};
 use crate::index::{RootReport, check_root};
 use crate::logic::LogicRegistry;
-use crate::parse::{ContentError, Entry};
+use crate::parse::{ContentError, Entry, Merged};
 use crate::schema::{FieldType, KindRegistry, Schema};
 use crate::text_keys::{GAME_ROOT, StackTexts};
 use crate::translation::DefaultMessages;
@@ -43,6 +45,28 @@ pub struct StackReport {
     /// The default-language messages of the game's root and each active mod's, and the
     /// roots each key of the active content shows from (ENG-LOC, Text keys).
     pub texts: DefaultMessages,
+    /// The running mods' overlapping changes to one entry, in load order (ENG-MOD-013).
+    pub conflicts: Vec<Conflict>,
+}
+
+/// The byte ranges of the keys and the non-table values a patch sets, so errors in the
+/// merged entry find the patch's file for them (ENG-MOD-011).
+fn set_spans(value: &Value, out: &mut Vec<Range<usize>>) {
+    match &value.kind {
+        ValueKind::Table(t) => {
+            for (_, key, v) in t {
+                out.push(key.clone());
+                set_spans(v, out);
+            }
+        }
+        ValueKind::Array(items) => {
+            out.push(value.span.clone());
+            for v in items {
+                set_spans(v, out);
+            }
+        }
+        _ => out.push(value.span.clone()),
+    }
 }
 
 /// Merges a patch into the entry it patches (ADR-0031): tables merge key by key, lists of
@@ -127,6 +151,25 @@ fn merge_subs(base: &Value, patch: &Value, schema: &Schema) -> Value {
     }
 }
 
+/// A patch merged into the entry before it, which remembers where each value came from.
+fn merge_entry(old: &Entry, patch: &Entry, schema: &Schema) -> Entry {
+    let mut merged = patch.clone();
+    merged.fields = merge(&old.fields, &patch.fields, schema);
+    let mut set = Vec::new();
+    set_spans(&patch.fields, &mut set);
+    merged.merged = Some(Box::new(Merged {
+        set,
+        base: old.clone(),
+    }));
+    merged.sub_entries = old.sub_entries.clone();
+    for s in &patch.sub_entries {
+        if !merged.sub_entries.iter().any(|m| m.id == s.id) {
+            merged.sub_entries.push(s.clone());
+        }
+    }
+    merged
+}
+
 fn error(entry: &Entry, message: String) -> ContentError {
     ContentError {
         location: entry.location(),
@@ -186,6 +229,7 @@ fn stack(
     // Entries of disabled mods, to name the cause when a later mod refers to them.
     let mut disabled_entries: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut texts = StackTexts::default();
+    let mut changes = Changes::default();
     for (mod_id, root, layer_files) in prepared {
         let mut errors = root.errors;
         // What the game's sources only warn about in a development build disables a mod,
@@ -194,6 +238,8 @@ fn stack(
             errors.extend(root.warnings.iter().cloned());
         }
         let mut candidate = active.clone();
+        // The field paths this mod changes in earlier entries, for conflicts.
+        let mut changed: Vec<((String, String), Vec<String>)> = Vec::new();
         for (key, entry) in &root.entries {
             let earlier = active.get(key);
             match (mod_id.is_some(), earlier, entry.replace, entry.patch) {
@@ -218,17 +264,13 @@ fn stack(
                 }
                 (true, Some(old), false, true) => {
                     let schema = kinds.get(&entry.kind).map(|k| k.schema.clone()).unwrap_or_default();
-                    let mut merged = entry.clone();
-                    merged.fields = merge(&old.fields, &entry.fields, &schema);
-                    merged.sub_entries = old.sub_entries.clone();
-                    for s in &entry.sub_entries {
-                        if !merged.sub_entries.iter().any(|m| m.id == s.id) {
-                            merged.sub_entries.push(s.clone());
-                        }
-                    }
-                    candidate.insert(key.clone(), merged);
+                    changed.push((key.clone(), Changes::of(entry, &schema)));
+                    candidate.insert(key.clone(), merge_entry(old, entry, &schema));
                 }
                 _ => {
+                    if earlier.is_some() && entry.replace {
+                        changed.push((key.clone(), vec![String::new()]));
+                    }
                     candidate.insert(key.clone(), entry.clone());
                 }
             }
@@ -272,6 +314,12 @@ fn stack(
                     }
                 }
                 if new.is_empty() {
+                    for (key, paths) in changed {
+                        for c in changes.add(&key, mod_id, paths) {
+                            log::warn!("mod conflict: {c}");
+                            report.conflicts.push(c);
+                        }
+                    }
                     for entry in root.entries.values() {
                         if entry.patch {
                             texts.patch(mod_id, entry, kinds);
@@ -327,5 +375,7 @@ fn stack(
     report
 }
 
+#[cfg(test)]
+mod patch_tests;
 #[cfg(test)]
 mod tests;

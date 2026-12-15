@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::conflict::Conflict;
 use crate::parse::ContentError;
 use crate::stack::ModStatus;
 
@@ -430,6 +431,8 @@ impl ModEntry {
 pub struct ModList {
     /// Every row in load order; broken mods without an ID come last.
     pub entries: Vec<ModEntry>,
+    /// The conflicts the cook reported, in load order (ENG-MOD-013).
+    conflicts: Vec<Conflict>,
 }
 
 impl ModList {
@@ -560,6 +563,20 @@ impl ModList {
             }
         }
         self.check_requirements();
+    }
+
+    /// Takes in the conflicts the cook reported between the running mods.
+    pub fn set_conflicts(&mut self, conflicts: &[Conflict]) {
+        self.conflicts = conflicts.to_vec();
+    }
+
+    /// The conflicts between mods that run this run, in load order (ENG-MOD-013).
+    pub fn conflicts(&self) -> Vec<&Conflict> {
+        let ready = self.ready();
+        self.conflicts
+            .iter()
+            .filter(|c| ready.contains(&c.earlier.as_str()) && ready.contains(&c.later.as_str()))
+            .collect()
     }
 
     /// Marks the mods the player skipped during their cook, then runs the requirement check

@@ -576,6 +576,7 @@ pub fn decode(bytes: &[u8], file: &str) -> Result<Checked, String> {
             replace,
             patch,
             sub_entries,
+            merged: None,
         },
         vars,
         conditions,

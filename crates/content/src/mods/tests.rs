@@ -464,3 +464,35 @@ fn a_missing_mod_keeps_its_place_and_a_bad_list_is_kept_aside() {
     let list = stored(&[("a", true), ("b", false)]);
     assert_eq!(StoredList::parse(&list.to_toml()).unwrap(), list);
 }
+
+// req: ENG-MOD-013
+#[test]
+fn the_mod_list_shows_the_conflicts_between_running_mods() {
+    let scan = scan_of(&[("a", &[]), ("b", &[])]);
+    let (mut list, _) = ModList::build(&stored(&[("a", true), ("b", true)]), &scan, false);
+    let layers = [
+        layer(None, "[[item]]\nid = \"sword\"\nvalue = 1\n"),
+        layer(
+            Some("a"),
+            "[[item]]\nid = \"sword\"\npatch = true\nvalue = 2\n",
+        ),
+        layer(
+            Some("b"),
+            "[[item]]\nid = \"sword\"\npatch = true\nvalue = 3\n",
+        ),
+    ];
+    let report = validate_stack(&layers, &item_kinds(), &LogicRegistry::new());
+    list.apply_validation(&report.mods);
+    list.set_conflicts(&report.conflicts);
+    let shown = list.conflicts();
+    assert_eq!(shown.len(), 1);
+    let c = shown[0];
+    assert_eq!(
+        (c.kind.as_str(), c.entry.as_str(), c.path.as_str()),
+        ("item", "sword", "value")
+    );
+    assert_eq!((c.earlier.as_str(), c.later.as_str()), ("a", "b"));
+    // A mod skipped later in the run takes its conflicts with it.
+    list.skip(&["b"]);
+    assert!(list.conflicts().is_empty());
+}

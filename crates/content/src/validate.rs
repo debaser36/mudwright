@@ -110,18 +110,20 @@ impl Pipeline<'_> {
     }
 
     fn fail(&mut self, entry: &Entry, offset: Option<usize>, message: String) {
+        // A merged entry's value is in the patch's file or the patched entry's.
+        let origin = offset.map_or(entry, |o| entry.origin(o));
         // An entry read from a package has no source text: its key path stands in.
         let position = match offset {
-            Some(o) if self.texts.contains_key(entry.file.as_str()) => {
-                self.position(&entry.file, o)
+            Some(o) if self.texts.contains_key(origin.file.as_str()) => {
+                self.position(&origin.file, o)
             }
-            _ => entry.position.clone(),
+            _ => origin.position.clone(),
         };
         self.errors
             .entry((entry.kind.clone(), entry.id.clone()))
             .or_default()
             .push(ContentError {
-                location: ContentLocation::new(&entry.file, position, &entry.id),
+                location: ContentLocation::new(&origin.file, position, &entry.id),
                 message,
             });
     }
@@ -204,8 +206,9 @@ fn declared_vars(p: &mut Pipeline<'_>, entry: &Entry) -> Vec<Variable> {
 #[derive(Default)]
 struct Refs {
     entries: BTreeSet<(String, String)>,
-    /// Field references with the offset of their value: (kind, entry, sub, offset).
-    fields: Vec<(String, String, Option<String>, usize)>,
+    /// Field references with the offset of their value and the field's path: (kind, entry,
+    /// sub, offset, path).
+    fields: Vec<(String, String, Option<String>, usize, String)>,
 }
 
 fn tree_refs(c: &Compiled, out: &mut BTreeSet<(String, String)>) {
@@ -293,7 +296,9 @@ fn logic_value(
     checked: &mut Checked,
     refs: &mut Refs,
 ) {
-    let located = |p: &Pipeline<'_>, v: &Value, at: usize| p.in_string(&entry.file, v, at);
+    let located = |p: &Pipeline<'_>, v: &Value, at: usize| {
+        p.in_string(&entry.origin(v.span.start).file, v, at)
+    };
     match (ty, &value.kind) {
         (FieldType::Condition, ValueKind::String(text)) => match parse_condition(text) {
             Err(e) => {
@@ -378,15 +383,25 @@ fn logic_value(
             Ok(_) => {}
         },
         (FieldType::EntryRef(kind), ValueKind::String(id)) => {
-            refs.fields
-                .push((kind.clone(), id.clone(), None, value.span.start));
+            refs.fields.push((
+                kind.clone(),
+                id.clone(),
+                None,
+                value.span.start,
+                path.to_owned(),
+            ));
         }
         (FieldType::SubEntryRef(kind), ValueKind::String(text)) => {
             let (id, sub) = text
                 .split_once('#')
                 .map_or((text.as_str(), None), |(a, b)| (a, Some(b.to_owned())));
-            refs.fields
-                .push((kind.clone(), id.to_owned(), sub, value.span.start));
+            refs.fields.push((
+                kind.clone(),
+                id.to_owned(),
+                sub,
+                value.span.start,
+                path.to_owned(),
+            ));
         }
         (FieldType::List(inner) | FieldType::Map(inner), ValueKind::Array(items)) => {
             for (i, item) in items.iter().enumerate() {
@@ -480,7 +495,18 @@ pub fn validate(
     kinds: &KindRegistry,
     logic: &LogicRegistry,
 ) -> Validated {
-    let root = check_root(files, kinds);
+    let mut root = check_root(files, kinds);
+    // The game's own content has nothing before it to replace or patch (ENG-DATA-025,
+    // ENG-MOD-010).
+    root.entries.retain(|_, e| {
+        if e.replace || e.patch {
+            root.errors.push(ContentError {
+                location: e.location(),
+                message: "the game's own content can't replace or patch an entry".to_owned(),
+            });
+        }
+        !(e.replace || e.patch)
+    });
     let mut validated = validate_entries(&root.entries, root.errors, files, kinds, logic);
     validated.warnings = root.warnings;
     validated
@@ -599,6 +625,10 @@ pub fn validate_entries(
                     d.as_str().unwrap_or("").to_owned(),
                     None,
                     d.span.start,
+                    format!(
+                        "vars.{}",
+                        v.full_name.rsplit('.').next().unwrap_or_default()
+                    ),
                 ));
             }
         }
@@ -645,7 +675,7 @@ pub fn validate_entries(
     for (key, r) in &refs {
         let Some(c) = checked.get(key) else { continue };
         let entry = c.entry.clone();
-        for (kind, id, sub, at) in &r.fields {
+        for (kind, id, sub, at, path) in &r.fields {
             let exists = match sub {
                 None => names.entries.get(kind).is_some_and(|l| l.contains(id)),
                 Some(s) => names
@@ -660,7 +690,7 @@ pub fn validate_entries(
                 p.fail(
                     &entry,
                     Some(*at),
-                    format!("no `{kind}` entry {what} exists"),
+                    format!("`{path}`: no `{kind}` entry {what} exists"),
                 );
             }
         }
@@ -692,7 +722,7 @@ pub fn validate_entries(
                 .entries
                 .iter()
                 .cloned()
-                .chain(r.fields.iter().map(|(k, id, _, _)| (k.clone(), id.clone())))
+                .chain(r.fields.iter().map(|(k, id, ..)| (k.clone(), id.clone())))
                 .filter(|k| k != key)
                 .collect();
             if let Some(bad) = mine.iter().find(|k| dropped.contains_key(*k)) {

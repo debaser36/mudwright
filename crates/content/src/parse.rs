@@ -77,12 +77,35 @@ pub struct Entry {
     pub patch: bool,
     /// Its sub-entries.
     pub sub_entries: Vec<SubEntry>,
+    /// For a patch merged into the entry before it (ADR-0031): what the merge took from where.
+    pub merged: Option<Box<Merged>>,
+}
+
+/// Where a merged entry's values come from: the patch's own file, or the entry it patched.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Merged {
+    /// The byte ranges, in the patch's file, of the keys and values the patch set.
+    pub set: Vec<Range<usize>>,
+    /// The entry the patch was merged into, which holds every other value.
+    pub base: Entry,
 }
 
 impl Entry {
     /// Its content location.
     pub fn location(&self) -> ContentLocation {
         ContentLocation::new(&self.file, self.position.clone(), &self.id)
+    }
+
+    /// The entry whose file holds a value at this byte offset: for a merged entry, the patch
+    /// when the patch set the value, or else the entry it patched, so an error in a merged
+    /// entry points at the origin of the field it concerns.
+    pub fn origin(&self, offset: usize) -> &Entry {
+        match &self.merged {
+            Some(m) if !m.set.iter().any(|r| r.start <= offset && offset <= r.end) => {
+                m.base.origin(offset)
+            }
+            _ => self,
+        }
     }
 }
 
@@ -363,6 +386,7 @@ fn check_entry(cx: &mut Ctx<'_>, kind: &str, schema: &Schema, value: Value) -> O
         replace,
         patch,
         sub_entries,
+        merged: None,
     })
 }
 

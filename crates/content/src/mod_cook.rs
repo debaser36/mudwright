@@ -9,6 +9,7 @@ use mudwright_assets::{Package, write_package};
 use mudwright_core::{ContentLocation, Position};
 use twox_hash::XxHash3_64;
 
+use crate::conflict::Conflict;
 use crate::cooked::{Decode, Reader, Writer, cook_entries, encode, read_all};
 use crate::logic::LogicRegistry;
 use crate::parse::ContentError;
@@ -21,7 +22,7 @@ pub const MODS_PACKAGE: &str = "mods.mwpk";
 /// The cooked mods' index: the cache key and each mod's status.
 pub const MODS_INDEX: &str = "mods.index";
 /// The index format version.
-const INDEX_FORMAT: u8 = 1;
+const INDEX_FORMAT: u8 = 2;
 
 /// The identity of a game build as data content sees it: the engine version and cooked
 /// format, every content kind's schema and cook version, and every query function and
@@ -68,6 +69,8 @@ pub struct ModCook {
     pub content: Vec<Checked>,
     /// Each mod in load order, active or disabled with its errors.
     pub mods: Vec<ModStatus>,
+    /// The running mods' conflicts, in load order (ENG-MOD-013).
+    pub conflicts: Vec<Conflict>,
     /// Whether the cached result was used.
     pub reused: bool,
 }
@@ -112,7 +115,7 @@ fn read_error(r: &mut Reader<'_>) -> Decode<ContentError> {
     })
 }
 
-fn write_index(key: u64, mods: &[ModStatus]) -> Vec<u8> {
+fn write_index(key: u64, mods: &[ModStatus], conflicts: &[Conflict]) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     w.u8(INDEX_FORMAT);
     w.i64(key as i64);
@@ -125,11 +128,20 @@ fn write_index(key: u64, mods: &[ModStatus]) -> Vec<u8> {
             write_error(&mut w, e);
         }
     }
+    w.u32(conflicts.len());
+    for c in conflicts {
+        for s in [&c.kind, &c.entry, &c.path, &c.earlier, &c.later] {
+            w.str(s);
+        }
+    }
     w.0
 }
 
-/// The cached statuses, if the index matches the key.
-fn read_index(bytes: &[u8], key: u64) -> Decode<Option<Vec<ModStatus>>> {
+/// What the index caches: each mod's status and the conflicts.
+type Index = (Vec<ModStatus>, Vec<Conflict>);
+
+/// The cached statuses and conflicts, if the index matches the key.
+fn read_index(bytes: &[u8], key: u64) -> Decode<Option<Index>> {
     let mut r = Reader { bytes, depth: 0 };
     if r.u8()? != INDEX_FORMAT || r.i64()? as u64 != key {
         return Ok(None);
@@ -149,15 +161,26 @@ fn read_index(bytes: &[u8], key: u64) -> Decode<Option<Vec<ModStatus>>> {
             errors,
         });
     }
-    Ok(Some(mods))
+    let n = r.count()?;
+    let mut conflicts = Vec::with_capacity(n);
+    for _ in 0..n {
+        conflicts.push(Conflict {
+            kind: r.str()?,
+            entry: r.str()?,
+            path: r.str()?,
+            earlier: r.str()?,
+            later: r.str()?,
+        });
+    }
+    Ok(Some((mods, conflicts)))
 }
 
-fn reuse(cache: &Path, key: u64) -> Option<(Vec<Checked>, Vec<ModStatus>)> {
+fn reuse(cache: &Path, key: u64) -> Option<(Vec<Checked>, Index)> {
     let index = std::fs::read(cache.join(MODS_INDEX)).ok()?;
-    let mods = read_index(&index, key).ok()??;
+    let index = read_index(&index, key).ok()??;
     let package = Package::open(&cache.join(MODS_PACKAGE)).ok()?;
     let content = read_all(&package).ok()?;
-    Some((content, mods))
+    Some((content, index))
 }
 
 /// Cooks the mods over the game's cooked entries, or reuses the cached result when the game
@@ -171,10 +194,14 @@ pub fn cook_mods(
     cache: &Path,
 ) -> ModCook {
     let key = cache_key(build_id(kinds, logic), shipped, mods);
-    if let Some((content, mods)) = reuse(cache, key) {
+    if let Some((content, (mods, conflicts))) = reuse(cache, key) {
+        for c in &conflicts {
+            log::warn!("mod conflict: {c}");
+        }
         return ModCook {
             content,
             mods,
+            conflicts,
             reused: true,
         };
     }
@@ -194,7 +221,7 @@ pub fn cook_mods(
         })
         .and_then(|()| {
             let temp = cache.join(format!("{MODS_INDEX}.tmp"));
-            std::fs::write(&temp, write_index(key, &report.mods))?;
+            std::fs::write(&temp, write_index(key, &report.mods, &report.conflicts))?;
             std::fs::rename(&temp, &index)
         });
     if let Err(e) = written {
@@ -203,6 +230,7 @@ pub fn cook_mods(
     ModCook {
         content: report.content.entries.into_values().collect(),
         mods: report.mods,
+        conflicts: report.conflicts,
         reused: false,
     }
 }

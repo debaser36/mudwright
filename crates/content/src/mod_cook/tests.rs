@@ -298,3 +298,34 @@ fn with_no_game_sources_a_mod_is_checked_against_the_decoded_game_entries() {
         .unwrap();
     assert!(late.entry.file.starts_with("mods/late/"));
 }
+
+// req: ENG-MOD-013
+#[test]
+fn a_reused_mod_cook_keeps_and_logs_its_conflicts() {
+    let dir = Dir::new();
+    let shipped = shipped(&dir);
+    let mods = [
+        layer(
+            "a",
+            "[[item]]\nid = \"sword\"\npatch = true\nstats = { damage = 7 }\n",
+        ),
+        layer(
+            "b",
+            "[[item]]\nid = \"sword\"\npatch = true\nstats = { damage = 9 }\n",
+        ),
+    ];
+    let cache = dir.0.join("cache");
+    let first = cook_mods(&shipped, &mods, &kinds(), &logic(true), &cache);
+    assert!(!first.reused);
+    assert_eq!(first.conflicts.len(), 1);
+    assert_eq!(first.conflicts[0].path, "stats.damage");
+    crate::testlog::capture_log();
+    let again = cook_mods(&shipped, &mods, &kinds(), &logic(true), &cache);
+    assert!(again.reused);
+    assert_eq!(again.conflicts, first.conflicts);
+    assert!(
+        crate::testlog::take_logged()
+            .iter()
+            .any(|(_, m)| m.contains("conflict") && m.contains("`stats.damage`"))
+    );
+}

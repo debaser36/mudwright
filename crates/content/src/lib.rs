@@ -7,6 +7,7 @@ pub mod bindings;
 pub mod brush;
 pub mod choice;
 pub mod condition;
+pub mod conflict;
 pub mod cooked;
 pub mod export;
 pub mod index;
@@ -41,6 +42,7 @@ pub use condition::{
     CompareOp, Effect, Expr, MAX_DEPTH, Node, Quantifier, SyntaxError, parse_condition,
     parse_effect,
 };
+pub use conflict::Conflict;
 pub use cooked::{
     CONTENT_PACKAGE_KIND, CookFailure, ReadError, check_translations, cook_content_mode,
     cook_entries, decode, encode, entry_key, read_all, read_entry, read_root,
@@ -68,7 +70,7 @@ pub use mods::{
 };
 pub use overrides::{overrides_from_toml, overrides_to_toml};
 pub use parse::{
-    ContentError, Entry, KEYWORDS, ParsedFile, SOURCE_EXTENSIONS, SubEntry, check_parsed,
+    ContentError, Entry, KEYWORDS, Merged, ParsedFile, SOURCE_EXTENSIONS, SubEntry, check_parsed,
     is_valid_id, parse_file, parse_source,
 };
 pub use po::{PoEntry, PoError, PoFile, parse_po};

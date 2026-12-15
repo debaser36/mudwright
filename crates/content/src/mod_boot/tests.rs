@@ -473,3 +473,93 @@ fn skipping_mid_cook_skips_the_cooking_and_queued_mods_and_the_next_start_cooks_
     assert!(has(&next, "b_item") && has(&next, "c_item"));
     assert!(game.start().1.reused);
 }
+
+/// Installs 200 folder mods holding 100,000 source files: in each, 250 content files of one
+/// entry each, 50,000 entries in total, 249 translation files, and one texture.
+fn two_hundred_mods() -> Game {
+    let game = Game::new();
+    for m in 0..200 {
+        let id = format!("mod_{m:03}");
+        let root = format!("user/mods/{id}");
+        game.dir.write(
+            &format!("{root}/mod.toml"),
+            &format!("id = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\n"),
+        );
+        game.dir.write(
+            &format!("{root}/textures/{id}.tex"),
+            &format!("{id} texture"),
+        );
+        for i in 0..250 {
+            game.dir.write(
+                &format!("{root}/content/e{i}.toml"),
+                &format!("[[item]]\nid = \"{id}_e{i}\"\nvalue = {i}\nweight = 1.5\n"),
+            );
+        }
+        for i in 0..249 {
+            game.dir.write(
+                &format!("{root}/text/t{i}.po"),
+                &format!("msgid \"{id}.t{i}\"\nmsgstr \"{i}\"\n"),
+            );
+        }
+    }
+    game
+}
+
+/// The budget's bound on the reference machine, where `MUDWRIGHT_MOD_BENCH` is set; elsewhere,
+/// such as on the dev server with the gate's other tests running beside it, three times that.
+fn budget(seconds: f64) -> f64 {
+    if std::env::var_os("MUDWRIGHT_MOD_BENCH").is_some() {
+        seconds
+    } else {
+        seconds * 3.0
+    }
+}
+
+// req: ENG-MOD-031, ENG-MOD-033
+#[test]
+fn two_hundred_unchanged_mods_check_within_1_s_and_their_data_content_cooks_within_10_s() {
+    let game = two_hundred_mods();
+    let (_, first) = game.start();
+    assert_eq!(first.packages.len(), 200, "{:?}", first.log);
+    assert_eq!(first.content.len(), 50_001);
+    // Unchanged: the scan and the mod check, median of 5 starts.
+    let mut times: Vec<f64> = (0..5)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            let (_, again) = game.start();
+            assert!(again.reused);
+            started.elapsed().as_secs_f64()
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    assert!(
+        times[2] <= budget(1.0),
+        "the mod check took {:.2} s",
+        times[2]
+    );
+    // One mod's file changed: the data content of all 200 cooks again.
+    game.dir.write(
+        "user/mods/mod_100/content/e3.toml",
+        "[[item]]\nid = \"mod_100_e3\"\nvalue = 99\n",
+    );
+    let (list, changed) = game.start();
+    assert!(!changed.reused);
+    assert_eq!(list.ready().len(), 200);
+    let line = changed
+        .log
+        .iter()
+        .find(|l| l.starts_with("mods' data content cooked: 200 mods, 50001 entries, in "))
+        .unwrap_or_else(|| panic!("{:?}", changed.log));
+    let seconds: f64 = line
+        .rsplit(" in ")
+        .next()
+        .and_then(|t| t.strip_suffix(" s"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(seconds <= budget(10.0), "{line}");
+    assert_eq!(
+        field(&changed, "mod_100_e3", "value"),
+        Some(&ValueKind::Int(99))
+    );
+}

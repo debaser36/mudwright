@@ -8,11 +8,12 @@ use std::ops::Range;
 use crate::conflict::{Changes, Conflict};
 use crate::index::{RootReport, check_root};
 use crate::logic::LogicRegistry;
+use crate::parallel::{WORKERS, in_parallel};
 use crate::parse::{ContentError, Entry, Merged};
 use crate::schema::{FieldType, KindRegistry, Schema};
 use crate::text_keys::{GAME_ROOT, StackTexts};
 use crate::translation::DefaultMessages;
-use crate::validate::{Checked, Validated, validate_entries};
+use crate::validate::{Checked, Validated, validate_texts};
 use crate::value::{Value, ValueKind};
 
 /// One layer of content: the game's, or a mod's.
@@ -198,12 +199,89 @@ pub fn validate_mods_over(
     stack(Some(shipped), mods, kinds, logic)
 }
 
+type Key = (String, String);
+
+/// One layer applied over the entries before it: the entries with its own added, replaced,
+/// and merged in, the errors found before validation, and the field paths it changes in
+/// earlier entries, for conflicts.
+struct Applied {
+    candidate: BTreeMap<Key, Entry>,
+    errors: Vec<ContentError>,
+    changed: Vec<(Key, Vec<String>)>,
+}
+
+/// Applies a parsed layer over `active`, the entries before it.
+fn apply_layer(
+    mut candidate: BTreeMap<Key, Entry>,
+    is_mod: bool,
+    root: &RootReport,
+    kinds: &KindRegistry,
+) -> Applied {
+    let mut errors = root.errors.clone();
+    // What the game's sources only warn about in a development build disables a mod,
+    // as the mod cook rejects it.
+    if is_mod {
+        errors.extend(root.warnings.iter().cloned());
+    }
+    let mut changed: Vec<(Key, Vec<String>)> = Vec::new();
+    for (key, entry) in &root.entries {
+        // A layer's keys are unique, so this is the entry before the layer.
+        let earlier = candidate.get(key);
+        match (is_mod, earlier, entry.replace, entry.patch) {
+            (false, _, true, _) | (false, _, _, true) => errors.push(error(
+                entry,
+                "the game's own content can't replace or patch an entry".to_owned(),
+            )),
+            (true, _, true, true) => errors.push(error(entry, "an entry can't both replace and patch".to_owned())),
+            (true, Some(old), false, false) => errors.push(error(
+                entry,
+                format!(
+                    "the `{}` entry `{}` already exists at {}, {}; replace it with `replace = true` or patch it with `patch = true`",
+                    entry.kind, entry.id, old.file, old.position
+                ),
+            )),
+            (true, None, true, _) | (true, None, _, true) => {
+                let what = if entry.replace { "replace" } else { "patch" };
+                errors.push(error(
+                    entry,
+                    format!("there is no earlier `{}` entry `{}` to {what}", entry.kind, entry.id),
+                ));
+            }
+            (true, Some(old), false, true) => {
+                let schema = kinds.get(&entry.kind).map(|k| k.schema.clone()).unwrap_or_default();
+                changed.push((key.clone(), Changes::of(entry, &schema)));
+                let merged = merge_entry(old, entry, &schema);
+                candidate.insert(key.clone(), merged);
+            }
+            _ => {
+                if earlier.is_some() && entry.replace {
+                    changed.push((key.clone(), vec![String::new()]));
+                }
+                candidate.insert(key.clone(), entry.clone());
+            }
+        }
+    }
+    Applied {
+        candidate,
+        errors,
+        changed,
+    }
+}
+
+/// How many mods one round validates at once, each over the content before it, assuming
+/// the mods before it in the round run (ENG-MOD, Budget).
+const ROUND: usize = WORKERS;
+
+/// One prepared layer: its mod, its parsed entries, and its files.
+type Prepared<'a> = (Option<String>, RootReport, &'a [(String, String)]);
+
 fn stack(
     shipped: Option<&[Checked]>,
     layers: &[Layer],
     kinds: &KindRegistry,
     logic: &LogicRegistry,
 ) -> StackReport {
+    let shipped_files: Vec<(String, String)> = Vec::new();
     let shipped = shipped.map(|entries| {
         let root = RootReport {
             entries: entries
@@ -213,166 +291,172 @@ fn stack(
             errors: Vec::new(),
             warnings: Vec::new(),
         };
-        (None, root, Vec::new())
+        (None, root, &shipped_files[..])
     });
-    let prepared = shipped.into_iter().chain(layers.iter().map(|l| {
-        (
-            l.mod_id.clone(),
-            check_root(&l.files, kinds),
-            l.files.clone(),
+    // Each layer parses on its own, so they parse at once.
+    let parsed = in_parallel(layers, |_, l| check_root(&l.files, kinds));
+    let prepared: Vec<Prepared<'_>> = shipped
+        .into_iter()
+        .chain(
+            layers
+                .iter()
+                .zip(parsed)
+                .map(|(l, root)| (l.mod_id.clone(), root, &l.files[..])),
         )
-    }));
+        .collect();
     let mut report = StackReport::default();
-    let mut files: Vec<(String, String)> = Vec::new();
-    let mut active: BTreeMap<(String, String), Entry> = BTreeMap::new();
+    let mut files: Vec<(&str, &str)> = Vec::new();
+    let mut active: BTreeMap<Key, Entry> = BTreeMap::new();
     let mut base_errors: Vec<ContentError> = Vec::new();
     // Entries of disabled mods, to name the cause when a later mod refers to them.
-    let mut disabled_entries: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut disabled_entries: BTreeMap<Key, String> = BTreeMap::new();
     let mut texts = StackTexts::default();
     let mut changes = Changes::default();
-    for (mod_id, root, layer_files) in prepared {
-        let mut errors = root.errors;
-        // What the game's sources only warn about in a development build disables a mod,
-        // as the mod cook rejects it.
-        if mod_id.is_some() {
-            errors.extend(root.warnings.iter().cloned());
-        }
-        let mut candidate = active.clone();
-        // The field paths this mod changes in earlier entries, for conflicts.
-        let mut changed: Vec<((String, String), Vec<String>)> = Vec::new();
-        for (key, entry) in &root.entries {
-            let earlier = active.get(key);
-            match (mod_id.is_some(), earlier, entry.replace, entry.patch) {
-                (false, _, true, _) | (false, _, _, true) => errors.push(error(
-                    entry,
-                    "the game's own content can't replace or patch an entry".to_owned(),
-                )),
-                (true, _, true, true) => errors.push(error(entry, "an entry can't both replace and patch".to_owned())),
-                (true, Some(old), false, false) => errors.push(error(
-                    entry,
-                    format!(
-                        "the `{}` entry `{}` already exists at {}, {}; replace it with `replace = true` or patch it with `patch = true`",
-                        entry.kind, entry.id, old.file, old.position
-                    ),
-                )),
-                (true, None, true, _) | (true, None, _, true) => {
-                    let what = if entry.replace { "replace" } else { "patch" };
-                    errors.push(error(
-                        entry,
-                        format!("there is no earlier `{}` entry `{}` to {what}", entry.kind, entry.id),
-                    ));
-                }
-                (true, Some(old), false, true) => {
-                    let schema = kinds.get(&entry.kind).map(|k| k.schema.clone()).unwrap_or_default();
-                    changed.push((key.clone(), Changes::of(entry, &schema)));
-                    candidate.insert(key.clone(), merge_entry(old, entry, &schema));
-                }
-                _ => {
-                    if earlier.is_some() && entry.replace {
-                        changed.push((key.clone(), vec![String::new()]));
-                    }
-                    candidate.insert(key.clone(), entry.clone());
-                }
+    let mut next = 0;
+    while next < prepared.len() {
+        // The game's content first, alone; then rounds of mods. Each mod of a round is
+        // validated over the content before it, assuming every mod before it in the round
+        // runs and keeps all its entries. The results are taken in load order, and once a
+        // mod doesn't, the rest of the round is validated again over what it left.
+        let round = if prepared[next].0.is_none() {
+            next..next + 1
+        } else {
+            next..(next + ROUND).min(prepared.len())
+        };
+        let jobs: Vec<usize> = round.clone().collect();
+        let results = in_parallel(&jobs, |_, &k| {
+            let mut candidate = active.clone();
+            for (mod_id, root, _) in &prepared[round.start..k] {
+                candidate = apply_layer(candidate, mod_id.is_some(), root, kinds).candidate;
             }
-        }
-        let mut with = files.clone();
-        with.extend(layer_files.iter().cloned());
-        let validated = validate_entries(&candidate, errors.clone(), &with, kinds, logic);
-        match &mod_id {
-            None => {
-                // The game's content: invalid entries are dropped, the rest stay.
-                for (key, entry) in &root.entries {
-                    if validated.entries.contains_key(key) {
-                        texts.put(GAME_ROOT, entry, kinds);
-                    }
-                }
-                base_errors = validated.errors.clone();
-                active = validated
-                    .entries
-                    .iter()
-                    .map(|(k, c)| (k.clone(), c.entry.clone()))
-                    .collect();
-                files = with;
-                report.content = validated;
-                report.content.warnings = root.warnings;
+            let (mod_id, root, _) = &prepared[k];
+            let applied = apply_layer(candidate, mod_id.is_some(), root, kinds);
+            let mut with = files.clone();
+            for (_, _, layer_files) in &prepared[round.start..=k] {
+                with.extend(layer_files.iter().map(|(n, t)| (n.as_str(), t.as_str())));
             }
-            Some(mod_id) => {
-                // Errors the game's content had already don't count against the mod.
-                let mut new: Vec<ContentError> = validated
-                    .errors
-                    .iter()
-                    .filter(|e| !base_errors.contains(e))
-                    .cloned()
-                    .collect();
-                for e in &mut new {
-                    // A missing entry that a disabled mod holds names that mod as the cause.
-                    if let Some(owner) = disabled_entries.iter().find_map(|((_, id), m)| {
-                        e.message.contains(&format!("`{id}`")).then_some(m.clone())
-                    }) {
-                        e.message
-                            .push_str(&format!(" (it is in the disabled mod `{owner}`)"));
-                    }
-                }
-                if new.is_empty() {
-                    for (key, paths) in changed {
-                        for c in changes.add(&key, mod_id, paths) {
-                            log::warn!("mod conflict: {c}");
-                            report.conflicts.push(c);
+            let validated = validate_texts(
+                &applied.candidate,
+                applied.errors.clone(),
+                &with,
+                kinds,
+                logic,
+            );
+            (applied, validated)
+        });
+        for (k, (applied, validated)) in jobs.into_iter().zip(results) {
+            next = k + 1;
+            let (mod_id, root, layer_files) = &prepared[k];
+            let layer_texts = layer_files.iter().map(|(n, t)| (n.as_str(), t.as_str()));
+            // Whether the content after this layer is its candidate, as the later results
+            // of the round assumed.
+            let mut kept_all = validated.entries.len() == applied.candidate.len();
+            match mod_id {
+                None => {
+                    // The game's content: invalid entries are dropped, the rest stay.
+                    for (key, entry) in &root.entries {
+                        if validated.entries.contains_key(key) {
+                            texts.put(GAME_ROOT, entry, kinds);
                         }
                     }
-                    for entry in root.entries.values() {
-                        if entry.patch {
-                            texts.patch(mod_id, entry, kinds);
-                        } else {
-                            texts.put(mod_id, entry, kinds);
-                        }
-                    }
-                    active = validated
-                        .entries
-                        .iter()
-                        .map(|(k, c)| (k.clone(), c.entry.clone()))
-                        .collect();
-                    files = with;
+                    base_errors = validated.errors.clone();
+                    active = kept(applied.candidate, &validated, kept_all);
+                    files.extend(layer_texts);
                     report.content = validated;
-                    report.mods.push(ModStatus {
-                        mod_id: mod_id.clone(),
-                        active: true,
-                        errors: Vec::new(),
-                    });
-                } else {
-                    for key in root.entries.keys() {
-                        disabled_entries.insert(key.clone(), mod_id.clone());
-                    }
-                    // Entries that failed their own checks belong to the mod too.
-                    for e in new
+                    report.content.warnings = root.warnings.clone();
+                }
+                Some(mod_id) => {
+                    // Errors the game's content had already don't count against the mod.
+                    let mut new: Vec<ContentError> = validated
+                        .errors
                         .iter()
-                        .filter(|e| layer_files.iter().any(|(f, _)| f == e.location.file()))
-                    {
-                        if !e.location.entry().is_empty() {
-                            disabled_entries.insert(
-                                (String::new(), e.location.entry().to_owned()),
-                                mod_id.clone(),
-                            );
+                        .filter(|e| !base_errors.contains(e))
+                        .cloned()
+                        .collect();
+                    for e in &mut new {
+                        // A missing entry that a disabled mod holds names that mod as the cause.
+                        if let Some(owner) = disabled_entries.iter().find_map(|((_, id), m)| {
+                            e.message.contains(&format!("`{id}`")).then_some(m.clone())
+                        }) {
+                            e.message
+                                .push_str(&format!(" (it is in the disabled mod `{owner}`)"));
                         }
                     }
-                    log::error!("the mod `{mod_id}` is disabled: {} errors", new.len());
-                    report.mods.push(ModStatus {
-                        mod_id: mod_id.clone(),
-                        active: false,
-                        errors: new
-                            .into_iter()
-                            .map(|e| ContentError {
-                                location: e.location.in_mod(mod_id),
-                                ..e
-                            })
-                            .collect(),
-                    });
+                    if new.is_empty() {
+                        for (key, paths) in applied.changed {
+                            for c in changes.add(&key, mod_id, paths) {
+                                log::warn!("mod conflict: {c}");
+                                report.conflicts.push(c);
+                            }
+                        }
+                        for entry in root.entries.values() {
+                            if entry.patch {
+                                texts.patch(mod_id, entry, kinds);
+                            } else {
+                                texts.put(mod_id, entry, kinds);
+                            }
+                        }
+                        active = kept(applied.candidate, &validated, kept_all);
+                        files.extend(layer_texts);
+                        report.content = validated;
+                        report.mods.push(ModStatus {
+                            mod_id: mod_id.clone(),
+                            active: true,
+                            errors: Vec::new(),
+                        });
+                    } else {
+                        kept_all = false;
+                        for key in root.entries.keys() {
+                            disabled_entries.insert(key.clone(), mod_id.clone());
+                        }
+                        // Entries that failed their own checks belong to the mod too.
+                        for e in new
+                            .iter()
+                            .filter(|e| layer_files.iter().any(|(f, _)| f == e.location.file()))
+                        {
+                            if !e.location.entry().is_empty() {
+                                disabled_entries.insert(
+                                    (String::new(), e.location.entry().to_owned()),
+                                    mod_id.clone(),
+                                );
+                            }
+                        }
+                        log::error!("the mod `{mod_id}` is disabled: {} errors", new.len());
+                        report.mods.push(ModStatus {
+                            mod_id: mod_id.clone(),
+                            active: false,
+                            errors: new
+                                .into_iter()
+                                .map(|e| ContentError {
+                                    location: e.location.in_mod(mod_id),
+                                    ..e
+                                })
+                                .collect(),
+                        });
+                    }
                 }
+            }
+            if !kept_all {
+                break;
             }
         }
     }
     report.texts = texts.into_messages();
     report
+}
+
+/// The content after a layer that runs: its candidate when validation kept every entry,
+/// otherwise the entries validation kept.
+fn kept(candidate: BTreeMap<Key, Entry>, validated: &Validated, all: bool) -> BTreeMap<Key, Entry> {
+    if all {
+        candidate
+    } else {
+        validated
+            .entries
+            .iter()
+            .map(|(k, c)| (k.clone(), c.entry.clone()))
+            .collect()
+    }
 }
 
 #[cfg(test)]

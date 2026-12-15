@@ -19,6 +19,7 @@ pub mod mod_boot;
 pub mod mod_cook;
 pub mod mods;
 pub mod overrides;
+mod parallel;
 pub mod parse;
 pub mod po;
 pub mod reload;

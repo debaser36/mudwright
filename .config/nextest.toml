@@ -44,3 +44,7 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(mudwright_screens) & test(=budget_scene::navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms_and_formatting_within_0_1_ms)"
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "binary(mudwright_content) & test(=mod_boot::tests::two_hundred_unchanged_mods_check_within_1_s_and_their_data_content_cooks_within_10_s)"
+threads-required = "num-test-threads"

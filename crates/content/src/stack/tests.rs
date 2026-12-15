@@ -366,3 +366,59 @@ fn a_patch_needs_none_of_the_kinds_required_fields() {
         ValueKind::Int(3)
     ));
 }
+
+// req: ENG-MOD-033
+#[test]
+fn mods_validated_in_rounds_each_see_only_the_running_mods_before_them() {
+    let item = |id: &str, value: &str| format!("[[item]]\nid = \"{id}\"\nvalue = {value}\n");
+    let quest =
+        |id: &str, reward: &str| format!("[[quest]]\nid = \"{id}\"\nreward = \"{reward}\"\n");
+    let texts = [
+        item("relic", "1"),
+        // Refers to an entry of a later mod.
+        quest("early", "gem"),
+        item("gem", "2"),
+        item("broken", "\"lots\""),
+        // Refers to the disabled mod's entry.
+        quest("lost", "broken"),
+        "[[item]]\nid = \"relic\"\npatch = true\nvalue = 5\n".to_owned(),
+        "[[item]]\nid = \"sword\"\nreplace = true\nvalue = 20\n".to_owned(),
+        "[[item]]\nid = \"relic\"\npatch = true\nvalue = 7\n".to_owned(),
+        quest("late", "gem"),
+        item("coin", "3"),
+    ];
+    let mut layers = vec![game(&[("items.toml", ITEMS)])];
+    for (i, text) in texts.iter().enumerate() {
+        layers.push(modded(&format!("m{i}"), &[("content.toml", text)]));
+    }
+    let report = validate_stack(&layers, &kinds(), &logic());
+    let active: Vec<bool> = report.mods.iter().map(|m| m.active).collect();
+    assert_eq!(
+        active,
+        [
+            true, false, true, false, false, true, true, true, true, true
+        ],
+        "{:?}",
+        report.mods
+    );
+    assert!(report.mods[1].errors[0].message.contains("`gem`"));
+    assert!(
+        report.mods[4].errors[0]
+            .message
+            .contains("disabled mod `m3`"),
+        "{}",
+        report.mods[4].errors[0]
+    );
+    assert_eq!(value(&report, "relic"), Some(7));
+    assert_eq!(value(&report, "sword"), Some(20));
+    assert_eq!(value(&report, "coin"), Some(3));
+    assert!(report.content.get("quest", "late").is_some());
+    assert!(report.content.get("quest", "early").is_none());
+    assert_eq!(report.content.entries.len(), 5);
+    let pairs: Vec<(&str, &str)> = report
+        .conflicts
+        .iter()
+        .map(|c| (c.earlier.as_str(), c.later.as_str()))
+        .collect();
+    assert_eq!(pairs, [("m5", "m7")]);
+}

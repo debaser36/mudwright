@@ -65,7 +65,8 @@ impl Validated {
 
 struct Pipeline<'a> {
     kinds: &'a KindRegistry,
-    texts: BTreeMap<&'a str, (&'a str, LineIndex)>,
+    /// Each file's text, which positions point into; a line index is built only for an error.
+    texts: BTreeMap<&'a str, &'a str>,
     errors: BTreeMap<(String, String), Vec<ContentError>>,
     file_errors: Vec<ContentError>,
 }
@@ -73,7 +74,7 @@ struct Pipeline<'a> {
 impl Pipeline<'_> {
     fn position(&self, file: &str, offset: usize) -> Position {
         match self.texts.get(file) {
-            Some((text, lines)) => lines.position(text, offset),
+            Some(text) => LineIndex::new(text).position(text, offset),
             None => Position::LineColumn { line: 1, column: 1 },
         }
     }
@@ -131,7 +132,7 @@ impl Pipeline<'_> {
     /// The source offset of a byte offset inside a string value.
     fn in_string(&self, file: &str, value: &Value, at: usize) -> usize {
         match self.texts.get(file) {
-            Some((text, _)) => {
+            Some(text) => {
                 let map = decode_map(text, value.span.clone());
                 map.get(at)
                     .or(map.last())
@@ -521,22 +522,30 @@ pub fn validate_entries(
     kinds: &KindRegistry,
     logic: &LogicRegistry,
 ) -> Validated {
-    let root = crate::index::RootReport {
-        entries: entries.clone(),
-        errors: early,
-        warnings: Vec::new(),
-    };
+    let texts: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    validate_texts(entries, early, &texts, kinds, logic)
+}
+
+/// [`validate_entries`] with the files' names and texts borrowed, so a caller that
+/// validates many stacks of one set of files never copies them.
+pub(crate) fn validate_texts(
+    entries: &BTreeMap<(String, String), Entry>,
+    early: Vec<ContentError>,
+    files: &[(&str, &str)],
+    kinds: &KindRegistry,
+    logic: &LogicRegistry,
+) -> Validated {
     let mut p = Pipeline {
         kinds,
-        texts: files
-            .iter()
-            .map(|(n, t)| (n.as_str(), (t.as_str(), LineIndex::new(t))))
-            .collect(),
+        texts: files.iter().copied().collect(),
         errors: BTreeMap::new(),
         file_errors: Vec::new(),
     };
     // Stages 1 and 2 errors without an entry belong to their file.
-    for e in root.errors {
+    for e in early {
         if e.location.entry().is_empty() {
             p.file_errors.push(e);
         } else {
@@ -547,7 +556,7 @@ pub fn validate_entries(
     // Stage 3: the index, with every declared variable.
     let mut names = Names::default();
     let mut checked: BTreeMap<(String, String), Checked> = BTreeMap::new();
-    for (key, entry) in &root.entries {
+    for (key, entry) in entries {
         names
             .entries
             .entry(entry.kind.clone())
@@ -593,7 +602,10 @@ pub fn validate_entries(
     // Stage 4: logic, against the index.
     let mut refs: BTreeMap<(String, String), Refs> = BTreeMap::new();
     for (key, c) in checked.iter_mut() {
-        let entry = c.entry.clone();
+        // The same entry as `c.entry`, borrowed from the input so `c` stays writable.
+        let Some(entry) = entries.get(key) else {
+            continue;
+        };
         let Some(kind) = kinds.get(&entry.kind) else {
             continue;
         };
@@ -606,7 +618,7 @@ pub fn validate_entries(
         if let ValueKind::Table(t) = &entry.fields.kind {
             logic_fields(
                 &mut p,
-                &entry,
+                entry,
                 &kind.schema,
                 t,
                 "",
@@ -674,10 +686,11 @@ pub fn validate_entries(
     // Stage 6: references between entries.
     for (key, r) in &refs {
         let Some(c) = checked.get(key) else { continue };
-        let entry = c.entry.clone();
+        let entry = &c.entry;
         for (kind, id, sub, at, path) in &r.fields {
             let exists = match sub {
-                None => names.entries.get(kind).is_some_and(|l| l.contains(id)),
+                // `entries` holds the same keys as the index, with a lookup that isn't a scan.
+                None => entries.contains_key(&(kind.clone(), id.clone())),
                 Some(s) => names
                     .sub_entries
                     .get(&(kind.clone(), id.clone()))
@@ -688,7 +701,7 @@ pub fn validate_entries(
                     .as_ref()
                     .map_or_else(|| format!("`{id}`"), |s| format!("`{id}#{s}`"));
                 p.fail(
-                    &entry,
+                    entry,
                     Some(*at),
                     format!("`{path}`: no `{kind}` entry {what} exists"),
                 );
@@ -711,7 +724,8 @@ pub fn validate_entries(
         );
         errors.extend(errs);
     }
-    loop {
+    // With nothing dropped, nothing refers to a dropped entry.
+    while !dropped.is_empty() {
         let mut more = Vec::new();
         for (key, c) in &checked {
             if dropped.contains_key(key) {

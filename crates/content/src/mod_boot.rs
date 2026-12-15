@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::hash::Hasher as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mudwright_assets::archive::Archive;
 use mudwright_assets::rules::RULES_FILE;
@@ -18,6 +18,7 @@ use crate::cooked::{Decode, Reader, Writer};
 use crate::logic::LogicRegistry;
 use crate::mod_cook::{ModCook, build_id, cook_and_store, stored_mods};
 use crate::mods::{MANIFEST, ModError, ModForm, ModList, ModState};
+use crate::parallel::in_parallel;
 use crate::parse::{ContentError, SOURCE_EXTENSIONS};
 use crate::schema::KindRegistry;
 use crate::stack::{Layer, ModStatus, validate_mods_over};
@@ -61,6 +62,9 @@ pub struct BootCook {
     pub reused: bool,
     /// How many asset files were cooked, not taken from the cook cache.
     pub assets_cooked: usize,
+    /// How long the data content step took: reading, validating, merging, and storing every
+    /// running mod's data content (ENG-MOD-033); zero when the cooked packages were used.
+    pub data_content: Duration,
     /// Info lines for the log, such as each mod reused or cooked.
     pub log: Vec<String>,
 }
@@ -261,11 +265,12 @@ fn ready_mods(list: &ModList) -> Vec<ToCook> {
 pub fn mod_layers(list: &mut ModList) -> Vec<Layer> {
     let mut layers = Vec::new();
     let mut unreadable = Vec::new();
-    for m in ready_mods(list) {
-        match read_layer(&m) {
+    let mods = ready_mods(list);
+    for (m, read) in mods.iter().zip(in_parallel(&mods, |_, m| read_layer(m))) {
+        match read {
             Ok(layer) => layers.push(layer),
             Err(e) => unreadable.push(ModStatus {
-                mod_id: m.id,
+                mod_id: m.id.clone(),
                 active: false,
                 errors: vec![e],
             }),
@@ -347,9 +352,13 @@ pub fn cook_mod_list_until(
     let mods = ready_mods(list);
     let current = Record {
         build,
+        // On Linux, file metadata is read on several workers at once (ENG-MOD, Budget).
         mods: mods
             .iter()
-            .map(|m| (m.id.clone(), fingerprint(&m.location, m.form, setup.assets)))
+            .zip(in_parallel(&mods, |_, m| {
+                fingerprint(&m.location, m.form, setup.assets)
+            }))
+            .map(|(m, fp)| (m.id.clone(), fp))
             .collect(),
     };
     let record = read_record(cache);
@@ -368,6 +377,7 @@ pub fn cook_mod_list_until(
                 packages,
                 reused: true,
                 assets_cooked: 0,
+                data_content: Duration::ZERO,
                 log,
             };
         }
@@ -399,18 +409,28 @@ pub fn cook_mod_list_until(
                 cache.display()
             ));
         }
+        let started = Instant::now();
         let (cook, packages) = merge_in_memory(list, setup);
         return BootCook {
             content: cook.content,
             packages,
             reused: false,
             assets_cooked: 0,
+            data_content: started.elapsed(),
             log,
         };
     }
+    let started = Instant::now();
     let layers = mod_layers(list);
     let cook = cook_and_store(setup.shipped, &layers, setup.kinds, setup.logic, cache, 0);
     let packages = apply(list, &cook, cache);
+    let data_content = started.elapsed();
+    log.push(format!(
+        "mods' data content cooked: {} mods, {} entries, in {:.2} s",
+        layers.len(),
+        cook.content.len(),
+        data_content.as_secs_f64()
+    ));
     let mut assets_cooked = 0;
     let mut failed = Vec::new();
     let mut skipped = Vec::new();
@@ -461,6 +481,7 @@ pub fn cook_mod_list_until(
             packages,
             reused: false,
             assets_cooked,
+            data_content,
             log,
         };
     }
@@ -480,6 +501,7 @@ pub fn cook_mod_list_until(
         packages,
         reused: false,
         assets_cooked,
+        data_content,
         log,
     }
 }

@@ -28,6 +28,8 @@ mudwright-terrain = { workspace = true, features = ["testkit"] }
 [features]
 # Readbacks of what a frame drew, for other crates' GPU tests.
 testkit = []
+# The terrain stroke preview of edit mode (ENG-EDIT, Terrain sculpt and paint).
+editor = ["mudwright-terrain/editor"]
 
 [lints]
 workspace = true

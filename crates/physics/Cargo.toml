@@ -20,6 +20,10 @@ meshopt-pure.workspace = true
 rapier3d.workspace = true
 parry3d.workspace = true
 
+[features]
+# The terrain stroke preview of edit mode (ENG-EDIT, Terrain sculpt and paint).
+editor = ["mudwright-terrain/editor"]
+
 [dev-dependencies]
 serde_json.workspace = true
 mudwright-terrain = { workspace = true, features = ["testkit"] }

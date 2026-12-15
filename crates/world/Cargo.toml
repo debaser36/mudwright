@@ -9,6 +9,14 @@ publish.workspace = true
 [package.metadata.mudwright]
 layer = 3
 
+[features]
+# The terrain stroke preview of edit mode (ENG-EDIT, Terrain sculpt and paint).
+editor = [
+    "mudwright-terrain/editor",
+    "mudwright-physics/editor",
+    "mudwright-render/editor",
+]
+
 [dev-dependencies]
 png.workspace = true
 serde_json.workspace = true

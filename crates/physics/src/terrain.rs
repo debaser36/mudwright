@@ -202,6 +202,32 @@ impl TerrainField {
         Some(top - toi)
     }
 
+    /// The field with the heights of `patch`, stored values of `terrain`'s grid, in place of
+    /// its own: a terrain stroke's preview in collision (ENG-EDIT, Terrain sculpt and paint).
+    /// The new field copies the heights and the holes, so its cost grows with the grid.
+    #[cfg(feature = "editor")]
+    pub fn patched(&self, terrain: &Terrain, patch: &mudwright_terrain::HeightPatch) -> Self {
+        let Some(old) = self.shape.as_heightfield() else {
+            return self.clone();
+        };
+        let mut heights = old.heights().clone();
+        let rows = heights.nrows();
+        for (i, raw) in patch.heights.iter().enumerate() {
+            let width = patch.width.max(1) as usize;
+            let (x, z) = (patch.x as usize + i % width, patch.z as usize + i / width);
+            if z < rows && x < heights.ncols() {
+                heights[(z, x)] = terrain.height_of(*raw);
+            }
+        }
+        let mut field = ParryField::with_flags(heights, old.scale(), old.flags());
+        *field.cells_statuses_mut() = old.cells_statuses().clone();
+        Self {
+            shape: rp::SharedShape::new(field),
+            extent: self.extent,
+            origin: self.origin,
+        }
+    }
+
     /// The rapier shape and the offset that centers it on the part's origin as rapier's are.
     pub(crate) fn to_rapier(&self) -> (rp::SharedShape, Vec3) {
         (self.shape.clone(), self.extent * 0.5)

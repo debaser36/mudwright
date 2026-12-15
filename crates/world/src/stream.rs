@@ -1015,6 +1015,25 @@ impl Streaming {
             })
     }
 
+    /// Previews a terrain stroke on the region's loaded terrain, in collision and drawing at
+    /// once, until a re-cook that includes it replaces the terrain (ENG-EDIT, Terrain sculpt
+    /// and paint). False if no terrain is loaded.
+    #[cfg(feature = "editor")]
+    pub fn preview_terrain(
+        &mut self,
+        world: &mut World,
+        patch: mudwright_terrain::HeightPatch,
+    ) -> bool {
+        self.terrain.preview(world, patch)
+    }
+
+    /// The version of the region's terrain in use, once it is loaded: its grid is released,
+    /// but its size, spacing, origin, and height range stay.
+    #[cfg(feature = "editor")]
+    pub fn loaded_terrain(&self) -> Option<Arc<mudwright_terrain::Terrain>> {
+        self.terrain.in_use()
+    }
+
     /// The region's terrain stage, or `None` before the first load-set update requests it and
     /// for a region without terrain.
     pub fn terrain_stage(&self) -> Option<crate::terrain::TerrainStage> {

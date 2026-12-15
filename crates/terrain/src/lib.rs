@@ -11,6 +11,8 @@ pub mod cooked;
 pub mod cover;
 pub mod lod;
 pub mod quadtree;
+#[cfg(feature = "editor")]
+pub mod sculpt;
 pub mod source;
 
 #[cfg(any(test, feature = "testkit"))]
@@ -24,6 +26,8 @@ pub use cooked::{FORMAT_VERSION, Grid, GridSlot, LayerMap, Terrain, WeightPoint,
 pub use cover::{CoverInstance, CoverKind, MAX_INSTANCES, Scatter, scatter};
 pub use lod::{BLEND_FRACTION, Block, FINEST_RANGE_CELLS, Lod, LodView, MESH_QUADS, mesh_indices};
 pub use quadtree::{Quadtree, block_cells, root_level};
+#[cfg(feature = "editor")]
+pub use sculpt::{Brush, Falloff, HeightPatch, Sculpt, sculpt};
 pub use source::{
     Cover, Layer, TerrainError, TerrainSource, WeightResolution, is_logical_path, parse_source,
 };

@@ -538,3 +538,45 @@ fn an_overlap_test_finds_the_terrain_with_every_query_shape() {
         assert!(at(1.0).is_empty(), "{shape:?}");
     }
 }
+
+#[cfg(feature = "editor")]
+#[test]
+fn a_patched_field_replaces_the_terrains_collision_and_keeps_its_holes() {
+    use mudwright_terrain::HeightPatch;
+    // A 32 × 32 cell flat terrain at 0 m with a hole at cell (2, 2), around the origin.
+    let mut files = Files::flat(33);
+    files.png("t/holes", gray8(33, 33, |c, r| u8::from((c, r) == (2, 2))));
+    let t = cook(&files, "hole_mask = \"t/holes\"", 1);
+    let mut w = PhysicsWorld::new(Layers::new(), TICK);
+    let field = build(&t);
+    let body = w
+        .add_terrain(field.clone(), Arc::new(t.layer_map()), Layer::WORLD)
+        .unwrap();
+    w.step();
+    // Samples 15..=17 along both axes, around the origin, raised to the range's top.
+    let patch = HeightPatch {
+        x: 15,
+        z: 15,
+        width: 3,
+        depth: 3,
+        heights: vec![u16::MAX; 9],
+    };
+    let top = t.height_of(u16::MAX);
+    let patched = field.patched(&t, &patch);
+    assert!((patched.height_at(0.0, 0.0).unwrap() - top).abs() < 1e-3);
+    assert_eq!(
+        field.height_at(0.0, 0.0),
+        Some(t.height_of(t.grid().unwrap().heights[0]))
+    );
+    assert!(w.set_terrain_field(body, patched, [-1.0, -1.0, 1.0, 1.0]));
+    let hit = down(&w, 0.0, top + 10.0, 0.0).unwrap();
+    assert!((hit.point.y - top).abs() < 1e-3, "{hit:?}");
+    // The hole stays a hole.
+    let corner = t.sample_position(2, 2);
+    assert_eq!(patched_hole(&w, corner), None);
+}
+
+#[cfg(feature = "editor")]
+fn patched_hole(w: &PhysicsWorld, corner: [f32; 2]) -> Option<Hit> {
+    down(w, corner[0] + 0.5, 100.0, corner[1] + 0.5)
+}

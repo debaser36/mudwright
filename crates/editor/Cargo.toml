@@ -14,7 +14,7 @@ mudwright-assets.workspace = true
 mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-ui.workspace = true
-mudwright-world.workspace = true
+mudwright-world = { workspace = true, features = ["editor"] }
 egui.workspace = true
 log.workspace = true
 toml.workspace = true

@@ -242,3 +242,34 @@ fn in_a_hot_reload_the_drawn_terrain_stays_until_the_scene_names_the_new_one() {
     assert!(is(passes.uploaded_terrain(), &new));
     assert_no_gpu_errors(&gpu);
 }
+
+#[cfg(feature = "editor")]
+#[test]
+#[ignore = "device: GPU"]
+fn a_terrain_patch_reaches_the_drawn_heights_in_the_next_frame() {
+    use mudwright_terrain::HeightPatch;
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    let t = Arc::new(shaped(65, 1.0, |c, r| (c + r) as f32 * 0.01));
+    scene.terrain = Some(Arc::clone(&t));
+    while passes.uploaded_terrain().upgrade().is_none() {
+        draw(&mut gpu, &mut passes, &mut scene);
+    }
+    let mut heights = t.grid().unwrap().heights.clone();
+    let patch = HeightPatch {
+        x: 30,
+        z: 20,
+        width: 5,
+        depth: 3,
+        heights: (0..15).map(|i| 60_000 + i).collect(),
+    };
+    patch.apply(&mut heights, t.width);
+    scene.terrain_patches.push(Arc::new(patch));
+    draw(&mut gpu, &mut passes, &mut scene);
+    let g = passes.opaque().terrain().terrain.as_ref().unwrap();
+    let drawn = read_texels(&mut gpu, &g.heights.texture, 2);
+    let want: Vec<u8> = heights.iter().flat_map(|h| h.to_le_bytes()).collect();
+    assert!(drawn == want, "the drawn heights aren't the patched ones");
+    assert_no_gpu_errors(&gpu);
+}

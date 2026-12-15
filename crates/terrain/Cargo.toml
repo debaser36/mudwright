@@ -17,6 +17,8 @@ toml.workspace = true
 [features]
 # The test helpers (PNG encoders, files to cook from, painted terrains), for other crates' tests.
 testkit = []
+# Sculpting the heightmap, for edit mode (ENG-EDIT, Terrain sculpt and paint).
+editor = []
 
 [lints]
 workspace = true

@@ -292,6 +292,44 @@ impl PhysicsWorld {
         Ok(id)
     }
 
+    /// Gives the terrain body `id` the field `field` in place of its own, as a terrain
+    /// stroke's preview does (ENG-EDIT, Terrain sculpt and paint); the navmesh tiles under
+    /// `changed`, the rectangle seen from above whose heights changed (min X, min Z, max X,
+    /// max Z), are rebuilt. False if `id` is no terrain body.
+    #[cfg(feature = "editor")]
+    pub fn set_terrain_field(
+        &mut self,
+        id: BodyId,
+        field: TerrainField,
+        changed: [f32; 4],
+    ) -> bool {
+        let handle = rapier_handle(id);
+        if !self.terrain_layers.contains_key(&handle) {
+            return false;
+        }
+        let Some(&c) = self
+            .rapier
+            .bodies
+            .get(handle)
+            .and_then(|b| b.colliders().first())
+        else {
+            return false;
+        };
+        let prediction = self.rapier.integration_parameters.prediction_distance();
+        let Some(collider) = self.rapier.colliders.get_mut(c) else {
+            return false;
+        };
+        collider.set_shape(field.to_rapier().0);
+        let aabb = collider.compute_collision_aabb(prediction);
+        self.rapier
+            .broad_phase
+            .set_aabb(&self.rapier.integration_parameters, c, aabb);
+        if self.is_nav_input(handle) {
+            self.note_nav_rect(changed);
+        }
+        true
+    }
+
     pub(crate) fn collider(
         &self,
         shape: rp::SharedShape,

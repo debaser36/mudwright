@@ -415,7 +415,7 @@ impl PhysicsWorld {
     }
 
     /// Records that the inputs of the tiles under a rectangle seen from above changed.
-    fn note_nav_rect(&mut self, rect: [f32; 4]) {
+    pub(crate) fn note_nav_rect(&mut self, rect: [f32; 4]) {
         let changed = &mut self.navmesh.changed;
         if changed.len() >= MAX_CHANGES {
             // Too many to keep apart: one rectangle holds them all, which may rebuild more.

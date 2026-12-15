@@ -342,3 +342,77 @@ fn a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_ove
         bound,
     );
 }
+
+/// Where a ray straight down at (`x`, `z`) hits the world layer.
+#[cfg(feature = "editor")]
+fn ground(f: &Fixture, x: f32, z: f32) -> f32 {
+    f.world
+        .resource::<Physics>()
+        .world
+        .cast_ray(
+            Vec3::new(x, 100.0, z),
+            Vec3::NEG_Y,
+            200.0,
+            QueryFilter::layers(Layer::WORLD.mask()),
+        )
+        .unwrap()
+        .point
+        .y
+}
+
+// req: ENG-EDIT-024
+#[cfg(feature = "editor")]
+#[test]
+fn a_raise_stroke_collides_in_the_next_frame_and_the_recooked_terrain_matches_its_preview() {
+    use mudwright_core::math::Vec2;
+    use mudwright_terrain::{Brush, Falloff, Sculpt, sculpt};
+
+    let src = Dir::new();
+    let (mut f, mut schedule) = development(&src);
+    let mut models = Models::new();
+    f.update(0.0);
+    until(&mut f, &mut schedule, &mut models, |f| {
+        f.streaming.terrain_stage() == Some(TerrainStage::Loaded)
+    });
+    assert!(ground(&f, 0.0, 0.0).abs() < 0.01);
+    let old_scene = scene_terrain(&f).unwrap();
+
+    // A raise stroke of 2 m at the origin, over the source heightmap's samples, as the
+    // editor reads them from the file.
+    let flat = ((0.0 - RANGE.0) / (RANGE.1 - RANGE.0) * 65535.0).round() as u16;
+    let mut heights = vec![flat; (SAMPLES * SAMPLES) as usize];
+    let terrain = f.streaming.loaded_terrain().unwrap();
+    let brush = Brush {
+        radius: 5.0,
+        strength: 2.0,
+        falloff: Falloff::Smooth,
+    };
+    let patch = sculpt(&terrain, &heights, Sculpt::Raise, &brush, &[Vec2::ZERO]).unwrap();
+    let center = SAMPLES / 2;
+    let preview = terrain.height_of(patch.get(center, center).unwrap());
+    assert!((preview - 2.0).abs() < 0.01, "{preview}");
+    assert!(f.streaming.preview_terrain(&mut f.world, patch.clone()));
+
+    // In the next frame, collision and the scene's drawn terrain have the stroke.
+    frame(&mut f, &mut schedule, &mut models);
+    let hit = ground(&f, 0.0, 0.0);
+    assert!((hit - preview).abs() < 1e-3, "{hit} for {preview}");
+    assert_eq!(f.world.resource::<Scene>().terrain_patches.len(), 1);
+    assert!(Arc::ptr_eq(&scene_terrain(&f).unwrap(), &old_scene));
+
+    // The stroke's commit writes the heightmap; its re-cook replaces the preview.
+    patch.apply(&mut heights, SAMPLES);
+    let png = gray16(SAMPLES, SAMPLES, |c, r| heights[(r * SAMPLES + c) as usize]);
+    std::fs::write(src.0.join("t/height.png"), png).unwrap();
+    f.assets.check_sources();
+    until(&mut f, &mut schedule, &mut models, |f| {
+        !Arc::ptr_eq(&scene_terrain(f).unwrap(), &old_scene)
+    });
+    assert!(f.world.resource::<Scene>().terrain_patches.is_empty());
+    let step = (RANGE.1 - RANGE.0) / 65535.0;
+    let recooked = ground(&f, 0.0, 0.0);
+    assert!(
+        (recooked - preview).abs() <= step,
+        "the re-cooked {recooked} against the preview's {preview}"
+    );
+}

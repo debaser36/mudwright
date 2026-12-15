@@ -192,6 +192,10 @@ pub(crate) struct RegionTerrain {
     log: Vec<TerrainJob>,
     /// Release jobs applied since the last step, for the log.
     freed: Arc<Mutex<Vec<TerrainJob>>>,
+    /// The latest terrain stroke previewed on the version in use, until a re-cook that
+    /// includes it replaces the preview (ENG-EDIT, Terrain sculpt and paint).
+    #[cfg(feature = "editor")]
+    preview: Option<Arc<mudwright_terrain::HeightPatch>>,
 }
 
 /// What a hot reload's swap replaced, freed on a worker by a release job: given back to the OS,
@@ -432,7 +436,16 @@ impl RegionTerrain {
         else {
             return;
         };
-        if let Some(terrain) = assets.value(h.id).and_then(|v| v.downcast().ok()) {
+        if let Some(terrain) = assets
+            .value(h.id)
+            .and_then(|v| v.downcast::<Terrain>().ok())
+        {
+            // A re-cook replaces a stroke's preview only if it includes the latest stroke;
+            // the stroke's own reload follows (ENG-EDIT, Terrain sculpt and paint).
+            #[cfg(feature = "editor")]
+            if self.preview.as_ref().is_some_and(|p| !p.matches(&terrain)) {
+                return;
+            }
             h.incoming = Some(Incoming {
                 terrain,
                 field: None,
@@ -477,6 +490,13 @@ impl RegionTerrain {
         let Some(incoming) = h.incoming.take() else {
             return;
         };
+        #[cfg(feature = "editor")]
+        if self.preview.take().is_some()
+            && let Some(mut scene) = world.try_resource_mut::<Scene>()
+        {
+            // The scene's terrain becomes the new version in this frame, through the models.
+            scene.terrain_patches.clear();
+        }
         let mut replaced = Replaced {
             field: None,
             grid: incoming.terrain.take_grid(),
@@ -542,12 +562,79 @@ impl RegionTerrain {
     pub(crate) fn release(&mut self) {
         self.held = None;
         self.released = true;
+        #[cfg(feature = "editor")]
+        {
+            self.preview = None;
+        }
     }
 
     /// Clears the slot for a region that becomes active.
     pub(crate) fn reset(&mut self) {
         self.held = None;
         self.released = false;
+        #[cfg(feature = "editor")]
+        {
+            self.preview = None;
+        }
+    }
+
+    /// Previews a terrain stroke, the heights `patch` changed, on the loaded terrain at once:
+    /// physics' height field takes them, lifting each character now inside the ground onto
+    /// it, and the scene, which render draws them from (ENG-EDIT, Terrain sculpt and paint).
+    /// The preview stays until a re-cook that includes the stroke replaces the version in
+    /// use; a hot reload's new version without it is dropped. False if no terrain is loaded.
+    #[cfg(feature = "editor")]
+    pub(crate) fn preview(
+        &mut self,
+        world: &mut World,
+        patch: mudwright_terrain::HeightPatch,
+    ) -> bool {
+        let Some(h) = self
+            .held
+            .as_mut()
+            .filter(|h| h.stage == TerrainStage::Loaded)
+        else {
+            return false;
+        };
+        let Some(terrain) = h.terrain.clone() else {
+            return false;
+        };
+        let patch = Arc::new(patch);
+        if let Some(old) = h.field.take() {
+            let field = old.patched(&terrain, &patch);
+            if let Some(mut p) = world.try_resource_mut::<Physics>()
+                && let Some((_, body)) = p.terrain
+            {
+                let lifts = buried(&p, &old, &field);
+                let corner = |sx: u32, sz: u32| terrain.sample_position(sx, sz);
+                let [x0, z0] = corner(patch.x, patch.z);
+                let [x1, z1] = corner(patch.x + patch.width, patch.z + patch.depth);
+                p.world
+                    .set_terrain_field(body, field.clone(), [x0, z0, x1, z1]);
+                for (character, height) in lifts {
+                    p.world.lift_character(character, height);
+                }
+            }
+            h.field = Some(field);
+        }
+        if let Some(mut scene) = world.try_resource_mut::<Scene>() {
+            scene.terrain_patches.push(Arc::clone(&patch));
+        }
+        if h.incoming
+            .as_ref()
+            .is_some_and(|i| !patch.matches(&i.terrain))
+        {
+            h.incoming = None;
+        }
+        self.preview = Some(patch);
+        true
+    }
+
+    /// The version of the held terrain in use, once loaded.
+    #[cfg(feature = "editor")]
+    pub(crate) fn in_use(&self) -> Option<Arc<Terrain>> {
+        let h = self.held.as_ref()?;
+        (h.stage == TerrainStage::Loaded).then(|| h.terrain.clone())?
     }
 
     /// The held terrain's asset and stage.

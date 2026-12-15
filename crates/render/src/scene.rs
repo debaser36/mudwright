@@ -397,6 +397,11 @@ pub struct Scene {
     /// numbered layer by layer as `mudwright_terrain::cover::kinds` numbers them. A kind
     /// without a mesh, or whose mesh isn't uploaded, draws nothing.
     pub terrain_cover: Vec<Option<crate::terrain::CoverMesh>>,
+    /// Terrain strokes previewed on [`Self::terrain`] until a re-cook replaces it (ENG-EDIT,
+    /// Terrain sculpt and paint), in order: render writes each one's heights into the drawn
+    /// terrain's GPU data once. Clearing the list goes with a new terrain.
+    #[cfg(feature = "editor")]
+    pub terrain_patches: Vec<Arc<mudwright_terrain::HeightPatch>>,
     /// Whether the engine is in Edit (ENG-LOOP), where a reflection probe is captured again
     /// when anything in its volume changes (ENG-REN-058).
     pub edit_mode: bool,
@@ -457,6 +462,8 @@ impl Scene {
             terrain_textures: crate::terrain::TerrainTextures::default(),
             terrain_view: crate::terrain::TerrainView::default(),
             terrain_cover: Vec::new(),
+            #[cfg(feature = "editor")]
+            terrain_patches: Vec::new(),
             edit_mode: false,
             wind_seconds: 0.0,
             frame: FrameInputs::default(),

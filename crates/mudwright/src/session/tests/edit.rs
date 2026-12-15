@@ -212,7 +212,7 @@ fn a_raise_stroke_in_edit_collides_in_the_next_frame_and_its_undo_lowers_the_gro
     assert!((ground_at_origin(&h) - written).abs() < 1e-3);
 }
 
-// req: ENG-EDIT-036
+// req: ENG-EDIT-036, ENG-EDIT-037
 #[test]
 fn a_hole_stroke_in_edit_lets_a_ray_through_in_the_next_frame_and_its_undo_closes_it() {
     use mudwright_core::math::Vec2;
@@ -229,6 +229,7 @@ fn a_hole_stroke_in_edit_lets_a_ray_through_in_the_next_frame_and_its_undo_close
     // The middle of the cell from 0 to 1 m along X and Z.
     let center = Vec2::new(0.5, 0.5);
     assert!(ground_at(&h, center.x, center.y).is_some());
+    with_scene(&h);
     let batch = h
         .session
         .borrow_mut()
@@ -244,6 +245,16 @@ fn a_hole_stroke_in_edit_lets_a_ray_through_in_the_next_frame_and_its_undo_close
         None,
         "the ray passes through"
     );
+    // The scene, which render draws from, has the stroke's cells.
+    {
+        use mudwright_render::{Scene, TerrainPatch};
+        let s = h.session.borrow();
+        let patches = &s.world.resource::<Scene>().terrain_patches;
+        assert!(
+            matches!(patches.last(), Some(TerrainPatch::Holes(p)) if p.holes.contains(&true)),
+            "{patches:?}"
+        );
+    }
     assert!(ground_at(&h, 6.5, 6.5).is_some(), "away from the stroke");
 
     // One undo removes the mask and its line in the source, and closes the hole at once.
@@ -259,22 +270,42 @@ fn a_hole_stroke_in_edit_lets_a_ray_through_in_the_next_frame_and_its_undo_close
     assert_eq!(ground_at(&h, center.x, center.y), None);
 }
 
-// req: ENG-EDIT-036
+/// Gives the harness's world the scene that render draws from, once its terrain is loaded.
+fn with_scene(h: &Harness) {
+    let mut s = h.session.borrow_mut();
+    s.world.insert_resource(mudwright_render::Scene::new());
+}
+
+/// The strongest layer at the center point of the scene's latest terrain patch, a paint
+/// stroke's preview that render draws.
+fn previewed_layer(h: &Harness) -> Option<u8> {
+    use mudwright_render::{Scene, TerrainPatch};
+    let s = h.session.borrow();
+    match s.world.resource::<Scene>().terrain_patches.last()? {
+        TerrainPatch::Weights(p) => p
+            .get(p.x + p.width / 2, p.z + p.depth / 2)
+            .map(|w| w.layers()[0]),
+        _ => None,
+    }
+}
+
+// req: ENG-EDIT-036, ENG-EDIT-037
 #[test]
 fn a_paint_stroke_in_edit_writes_a_new_weight_image_in_one_commit() {
     use mudwright_core::math::Vec2;
     use mudwright_editor::{Brush, Falloff, Sources};
 
-    let (h, root) = terrain_edit(3);
+    let (mut h, root) = terrain_edit(3);
     let mut sources = Sources::new(&root.0);
     let brush = Brush {
         radius: 3.0,
         strength: 1.0,
         falloff: Falloff::Smooth,
     };
+    with_scene(&h);
     let batch = h
         .session
-        .borrow()
+        .borrow_mut()
         .paint_stroke(2, &brush, &[Vec2::ZERO], &mut sources)
         .unwrap()
         .unwrap();
@@ -288,4 +319,15 @@ fn a_paint_stroke_in_edit_writes_a_new_weight_image_in_one_commit() {
     );
     assert!(root.0.join(format!("{TERRAIN}_weights0.png")).exists());
     assert_eq!(sources.undo_len(), 1);
+
+    // The scene, which render draws from, has the stroke's weight points in the next frame,
+    // layer 2 at the center; its undo shows layer 0 again, and its redo layer 2.
+    h.frame();
+    assert_eq!(previewed_layer(&h), Some(2));
+    h.session.borrow_mut().undo(&mut sources).unwrap();
+    h.frame();
+    assert_eq!(previewed_layer(&h), Some(0));
+    h.session.borrow_mut().redo(&mut sources).unwrap();
+    h.frame();
+    assert_eq!(previewed_layer(&h), Some(2));
 }

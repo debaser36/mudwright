@@ -206,7 +206,7 @@ The terrain tools edit the source files of the region's terrain (ENG-TER, Source
 | Paint a terrain layer | The weight images, adding one if the layer has none |
 | Cut and fill holes | The hole mask, created if the terrain has none |
 
-One stroke is one commit, written when the mouse button is released. Since terrain hot reload re-cooks the whole terrain and may take seconds (ENG-TER, Hot reload), the editor previews each stroke at once in drawing and collision, and keeps the preview until the re-cooked terrain replaces it. A re-cook replaces the preview only if it includes the latest stroke; otherwise the preview stays, and a re-cook with every stroke so far follows.
+One stroke is one commit, written when the mouse button is released. Since terrain hot reload re-cooks the whole terrain and may take seconds (ENG-TER, Hot reload), the editor previews each stroke at once in drawing and collision, and keeps the preview until the re-cooked terrain replaces it. A re-cook replaces the preview only if it includes the latest stroke; otherwise the preview stays, and a re-cook with every stroke so far follows. The undo or redo of a stroke is previewed as a stroke is.
 
 An undo step for an image holds the changed rectangle of pixels, before and after, rather than the whole file.
 

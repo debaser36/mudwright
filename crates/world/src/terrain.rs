@@ -204,6 +204,7 @@ pub(crate) struct RegionTerrain {
 enum Preview {
     Heights(Arc<mudwright_terrain::HeightPatch>),
     Holes(Arc<mudwright_terrain::HolePatch>),
+    Weights(Arc<mudwright_terrain::WeightPatch>),
 }
 
 #[cfg(feature = "editor")]
@@ -213,6 +214,17 @@ impl Preview {
         match self {
             Self::Heights(p) => p.matches(terrain),
             Self::Holes(p) => p.matches(terrain),
+            Self::Weights(p) => p.matches(terrain),
+        }
+    }
+
+    /// The patch render writes into the drawn terrain.
+    fn patch(&self) -> mudwright_render::TerrainPatch {
+        use mudwright_render::TerrainPatch;
+        match self {
+            Self::Heights(p) => TerrainPatch::Heights(Arc::clone(p)),
+            Self::Holes(p) => TerrainPatch::Holes(Arc::clone(p)),
+            Self::Weights(p) => TerrainPatch::Weights(Arc::clone(p)),
         }
     }
 }
@@ -636,23 +648,13 @@ impl RegionTerrain {
             }
             h.field = Some(field);
         }
-        if let Some(mut scene) = world.try_resource_mut::<Scene>() {
-            scene.terrain_patches.push(Arc::clone(&patch));
-        }
-        let preview = Preview::Heights(patch);
-        if h.incoming
-            .as_ref()
-            .is_some_and(|i| !preview.matches(&i.terrain))
-        {
-            h.incoming = None;
-        }
-        self.preview = Some(preview);
+        self.show(world, Preview::Heights(patch));
         true
     }
 
     /// Previews a hole stroke, the cells `patch` made holes or ground, on the loaded terrain
-    /// in collision at once, as [`Self::preview`] does with heights. False if no terrain is
-    /// loaded.
+    /// in collision and drawing at once, as [`Self::preview`] does with heights. False if no
+    /// terrain is loaded.
     #[cfg(feature = "editor")]
     pub(crate) fn preview_holes(
         &mut self,
@@ -683,15 +685,44 @@ impl RegionTerrain {
             }
             h.field = Some(field);
         }
-        let preview = Preview::Holes(patch);
-        if h.incoming
+        self.show(world, Preview::Holes(patch));
+        true
+    }
+
+    /// Previews a paint stroke, the weight points `patch` changed, on the loaded terrain in
+    /// drawing at once, as [`Self::preview`] does with heights. False if no terrain is loaded.
+    #[cfg(feature = "editor")]
+    pub(crate) fn preview_weights(
+        &mut self,
+        world: &mut World,
+        patch: mudwright_terrain::WeightPatch,
+    ) -> bool {
+        let loaded = self
+            .held
             .as_ref()
-            .is_some_and(|i| !preview.matches(&i.terrain))
+            .is_some_and(|h| h.stage == TerrainStage::Loaded && h.terrain.is_some());
+        if loaded {
+            self.show(world, Preview::Weights(Arc::new(patch)));
+        }
+        loaded
+    }
+
+    /// Hands a stroke's preview to the scene, which render draws it from, and keeps it until a
+    /// re-cook that includes it replaces the version in use; a hot reload's new version
+    /// without it is dropped.
+    #[cfg(feature = "editor")]
+    fn show(&mut self, world: &mut World, preview: Preview) {
+        if let Some(mut scene) = world.try_resource_mut::<Scene>() {
+            scene.terrain_patches.push(preview.patch());
+        }
+        if let Some(h) = self.held.as_mut()
+            && h.incoming
+                .as_ref()
+                .is_some_and(|i| !preview.matches(&i.terrain))
         {
             h.incoming = None;
         }
         self.preview = Some(preview);
-        true
     }
 
     /// The version of the held terrain in use, once loaded.

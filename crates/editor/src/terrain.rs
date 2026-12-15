@@ -8,7 +8,8 @@ use std::ops::Range;
 
 use mudwright_core::math::Vec2;
 use mudwright_terrain::{
-    Brush, HeightPatch, HolePatch, Sculpt, Terrain, TerrainSource, image_file, parse_source, sculpt,
+    Brush, HeightPatch, HolePatch, Sculpt, Terrain, TerrainSource, WeightPatch, WeightPoint,
+    image_file, parse_source, sculpt,
 };
 use mudwright_world::TERRAIN_EXTENSION;
 
@@ -35,6 +36,66 @@ pub fn hole_mask_file(sources: &Sources, file: &str) -> Result<Option<String>, E
         .hole_mask
         .as_deref()
         .map(image_file))
+}
+
+/// The weight image files of the terrain source `file`, in its order.
+pub fn weight_image_files(sources: &Sources, file: &str) -> Result<Vec<String>, EditError> {
+    let source = read_source(sources, file)?.1;
+    Ok(source.weight_images.iter().map(|p| image_file(p)).collect())
+}
+
+/// The weight points that the weight images of the terrain source `file` make over the
+/// rectangle of `width` × `depth` points at (`x`, `z`), as the cook makes them: the preview of
+/// a paint step's undo or redo once it is written. Without weight images, every point is
+/// layer 0 alone.
+pub fn weight_patch(
+    sources: &Sources,
+    file: &str,
+    terrain: &Terrain,
+    (x, z): (u32, u32),
+    (width, depth): (u32, u32),
+) -> Result<WeightPatch, EditError> {
+    let source = read_source(sources, file)?.1;
+    let size = (
+        source.weight_resolution.points(terrain.cells_x()),
+        source.weight_resolution.points(terrain.cells_z()),
+    );
+    let mut rects = Vec::with_capacity(source.weight_images.len());
+    for path in &source.weight_images {
+        let file = image_file(path);
+        let image = read_image(sources, &file, size, 4, "a weight image")?;
+        let rect = image
+            .read(x, z, width, depth)
+            .ok_or_else(|| EditError::Invalid {
+                file: file.clone(),
+                message: "the rectangle lies beyond the weight image".to_owned(),
+            })?;
+        rects.push(rect.bytes);
+    }
+    let points = cooked_points(&rects, width as usize * depth as usize, source.layers.len());
+    Ok(WeightPatch {
+        x,
+        z,
+        width,
+        depth,
+        points,
+    })
+}
+
+/// The weight points the cook makes of `count` pixels of each weight image, given as the RGBA
+/// bytes of the same rectangle of each, on a terrain of `layers` layers.
+fn cooked_points(images: &[Vec<u8>], count: usize, layers: usize) -> Vec<WeightPoint> {
+    (0..count)
+        .map(|n| {
+            let mut w = [0u8; 16];
+            for (i, bytes) in images.iter().take(MAX_WEIGHT_IMAGES).enumerate() {
+                if let Some(px) = bytes.get(n * 4..n * 4 + 4) {
+                    w[4 * i..4 * i + 4].copy_from_slice(px);
+                }
+            }
+            WeightPoint::of_layer_weights(&w, layers)
+        })
+        .collect()
 }
 
 /// The terrain source `file`'s text and what it says.
@@ -140,7 +201,8 @@ fn covered(
 /// (0 to 1) and falloff at each point of `path`, and every other layer's weight shrinks by
 /// the same share. A point with no weight, which is layer 0 alone, starts as layer 0 at full.
 /// The weight images the layer needs are created and named in the source if it lacks them.
-/// `None` if the stroke changes no weight.
+/// Returns the weight points the re-cook will make of the rectangle, for the preview, with the
+/// commit; `None` if the stroke changes no weight.
 pub fn paint_stroke(
     sources: &Sources,
     file: &str,
@@ -148,7 +210,7 @@ pub fn paint_stroke(
     layer: usize,
     brush: &Brush,
     path: &[Vec2],
-) -> Result<Option<Commit>, EditError> {
+) -> Result<Option<(WeightPatch, Commit)>, EditError> {
     let (text, source) = read_source(sources, file)?;
     if layer >= source.layers.len() {
         return Err(EditError::Invalid {
@@ -230,6 +292,7 @@ pub fn paint_stroke(
     }
     let mut commit = Commit::new("paint terrain");
     let mut changed = false;
+    let mut written = Vec::with_capacity(images.len());
     for (i, (image_file, image, created)) in images.iter().enumerate() {
         let bytes: Vec<u8> = (0..points)
             .flat_map(|n| (0..4).map(move |k| (n, k)))
@@ -246,11 +309,19 @@ pub fn paint_stroke(
             commit = commit.create_image(image_file, size.0, size.1, ImageKind::Rgba8);
         }
         changed |= image.read(x, z, width, depth).as_ref() != Some(&rect);
+        written.push(rect.bytes.clone());
         commit = commit.image(image_file, rect);
     }
     if !changed {
         return Ok(None);
     }
+    let patch = WeightPatch {
+        x,
+        z,
+        width,
+        depth,
+        points: cooked_points(&written, points, source.layers.len()),
+    };
     if paths.len() > source.weight_images.len() {
         let list: Vec<String> = paths.iter().map(|p| quoted(p)).collect();
         let edits = set_key(
@@ -261,7 +332,7 @@ pub fn paint_stroke(
         )?;
         commit = commit.replace(file, &text, edits);
     }
-    Ok(Some(commit))
+    Ok(Some((patch, commit)))
 }
 
 /// One hole stroke on the terrain whose source is `file`: every cell whose center lies under
@@ -615,7 +686,7 @@ mod tests {
         }
     }
 
-    // req: ENG-EDIT-036
+    // req: ENG-EDIT-036, ENG-EDIT-037
     #[test]
     fn a_paint_stroke_of_a_layer_no_weight_image_holds_adds_one_and_one_undo_restores_both() {
         let root = tmp();
@@ -623,9 +694,12 @@ mod tests {
         let original = std::fs::read_to_string(root.join(SOURCE)).unwrap();
         assert_eq!(recook(&root).strongest_layer_at(0.0, 0.0), Some(0));
         let mut sources = Sources::new(&root);
-        let commit = paint_stroke(&sources, SOURCE, &terrain, 2, &paint(), &[Vec2::ZERO])
+        let (patch, commit) = paint_stroke(&sources, SOURCE, &terrain, 2, &paint(), &[Vec2::ZERO])
             .unwrap()
             .unwrap();
+        // The preview's points at the center are layer 2's, and the re-cook's are the preview's.
+        let center = patch.get(8, 8).unwrap();
+        assert_eq!((center.layers()[0], center.raw_weights()[0]), (2, 255));
         assert!(
             !sources.commit(&commit).unwrap().is_empty(),
             "the source reloads"
@@ -641,6 +715,7 @@ mod tests {
         // After the re-cook, layer 2 is the strongest at the stroke's center, and layer 0
         // still away from it.
         let cooked = recook(&root);
+        assert!(patch.matches(&cooked));
         assert_eq!(cooked.strongest_layer_at(0.0, 0.0), Some(2));
         assert_eq!(cooked.strongest_layer_at(12.0, 12.0), Some(0));
         // One step, whose image part holds only the brush's rectangle of weight points.
@@ -656,7 +731,17 @@ mod tests {
             original
         );
         assert!(!root.join("terrain/vale_weights0.png").exists());
+        // The undo's preview, read back from the images, is what its re-cook makes.
+        let rect = ((patch.x, patch.z), (patch.width, patch.depth));
+        let undone = weight_patch(&sources, SOURCE, &terrain, rect.0, rect.1).unwrap();
+        assert!(undone.matches(&recook(&root)) && !patch.matches(&recook(&root)));
         sources.redo().unwrap();
+        assert_eq!(
+            weight_image_files(&sources, SOURCE).unwrap(),
+            ["terrain/vale_weights0.png"]
+        );
+        let redone = weight_patch(&sources, SOURCE, &terrain, rect.0, rect.1).unwrap();
+        assert_eq!(redone, patch);
         assert_eq!(recook(&root).strongest_layer_at(0.0, 0.0), Some(2));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -671,7 +756,7 @@ mod tests {
         std::fs::write(root.join("t/w0.png"), &w0).unwrap();
         assert_eq!(recook(&root).strongest_layer_at(0.0, 0.0), Some(1));
         let mut sources = Sources::new(&root);
-        let commit = paint_stroke(&sources, SOURCE, &terrain, 5, &paint(), &[Vec2::ZERO])
+        let (patch, commit) = paint_stroke(&sources, SOURCE, &terrain, 5, &paint(), &[Vec2::ZERO])
             .unwrap()
             .unwrap();
         sources.commit(&commit).unwrap();
@@ -683,6 +768,7 @@ mod tests {
             "{text}"
         );
         let cooked = recook(&root);
+        assert!(patch.matches(&cooked));
         assert_eq!(cooked.strongest_layer_at(0.0, 0.0), Some(5));
         assert_eq!(cooked.strongest_layer_at(12.0, 12.0), Some(1));
         // A layer the terrain doesn't have is refused.

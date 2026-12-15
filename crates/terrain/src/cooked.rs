@@ -49,6 +49,12 @@ impl WeightPoint {
     pub fn weights(self) -> [f32; 4] {
         self.raw_weights().map(|w| f32::from(w) / 255.0)
     }
+
+    /// The point the cook makes of a weight-image pixel's layer weights, `w[n]` being layer
+    /// n's, on a terrain of `layers` layers (ENG-TER-006, ENG-TER-030).
+    pub fn of_layer_weights(w: &[u8; 16], layers: usize) -> Self {
+        crate::cook::top_four(w, layers).0
+    }
 }
 
 /// A cooked terrain (ENG-TER, Cooked form and memory).

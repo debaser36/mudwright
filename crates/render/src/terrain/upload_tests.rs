@@ -265,7 +265,9 @@ fn a_terrain_patch_reaches_the_drawn_heights_in_the_next_frame() {
         heights: (0..15).map(|i| 60_000 + i).collect(),
     };
     patch.apply(&mut heights, t.width);
-    scene.terrain_patches.push(Arc::new(patch));
+    scene
+        .terrain_patches
+        .push(crate::terrain::TerrainPatch::Heights(Arc::new(patch)));
     draw(&mut gpu, &mut passes, &mut scene);
     let g = passes.opaque().terrain().terrain.as_ref().unwrap();
     let drawn = read_texels(&mut gpu, &g.heights.texture, 2);

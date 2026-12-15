@@ -247,7 +247,7 @@ impl Cook<'_> {
 /// The four strongest of a point's layer weights, renormalized to sum to 1 and stored as
 /// three 8-bit weights, with the strongest layer. The lower layer index wins a tie; a point
 /// whose weights are all zero is layer 0 alone (ENG-TER-006, ENG-TER-030).
-fn top_four(w: &[u8; 16], layers: usize) -> (WeightPoint, u8) {
+pub(crate) fn top_four(w: &[u8; 16], layers: usize) -> (WeightPoint, u8) {
     let mut picked = [(0u8, 0u8); 4];
     let mut taken = [false; 16];
     for slot in picked.iter_mut().take(layers) {

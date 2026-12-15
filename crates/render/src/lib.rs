@@ -124,6 +124,8 @@ pub use sky::{
 pub use ssao::SSAO_RADIUS;
 pub use stream::{GpuUploads, TextureStream, TextureUploads};
 pub use taa::{JITTER_SAMPLES, jitter_offset};
+#[cfg(feature = "editor")]
+pub use terrain::TerrainPatch;
 pub use terrain::{
     CoverMesh, TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER, TerrainBlocks,
     TerrainLayerTextures, TerrainTextures, TerrainView,

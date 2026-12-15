@@ -63,6 +63,8 @@ mod cover_tests;
 mod gpu_tests;
 #[cfg(test)]
 mod layer_tests;
+#[cfg(feature = "editor")]
+mod patch;
 #[cfg(test)]
 mod tests;
 mod upload;
@@ -70,6 +72,8 @@ mod upload;
 mod upload_tests;
 
 pub(crate) use cover::{CoverDraw, draw_layout as cover_draw_layout};
+#[cfg(feature = "editor")]
+pub use patch::TerrainPatch;
 pub use upload::{TERRAIN_UPLOAD_CAP_LOADING, TERRAIN_UPLOAD_CAP_OTHER};
 
 const COMMON: &str = include_str!("shaders/terrain.wgsl");
@@ -198,9 +202,9 @@ struct GpuTerrain {
     /// The uniform's bytes, without the camera's position, which each frame sets, and the
     /// terrain's index in the opaque draw buffer, which the prepass sets.
     uniform: Vec<u8>,
-    /// How many of the scene's terrain patches its heights hold.
+    /// The scene's terrain patches it holds.
     #[cfg(feature = "editor")]
-    patched: usize,
+    patched: patch::Patched,
 }
 
 /// Which pipeline a main-view pass draws the terrain with.
@@ -988,14 +992,21 @@ impl TerrainPass {
     }
 }
 
+/// The usage of a terrain's textures.
+fn texture_usage() -> wgpu::TextureUsages {
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    // Tests read the uploaded data back.
+    if cfg!(test) {
+        usage | wgpu::TextureUsages::COPY_SRC
+    } else {
+        usage
+    }
+}
+
 /// Creates a terrain's textures, which its upload fills (see `upload`), and builds the uniform
 /// that describes it.
 fn create(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
-    let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-    // Tests read the uploaded data back.
-    if cfg!(test) {
-        usage |= wgpu::TextureUsages::COPY_SRC;
-    }
+    let usage = texture_usage();
     let mut texture = |label, size, format| create_2d(gpu, label, size, format, usage);
     let heights = texture(
         "terrain heights",
@@ -1049,55 +1060,7 @@ fn create(gpu: &mut Gpu, t: &Arc<Terrain>) -> GpuTerrain {
         third,
         uniform,
         #[cfg(feature = "editor")]
-        patched: 0,
-    }
-}
-
-#[cfg(feature = "editor")]
-impl GpuTerrain {
-    /// Writes the heights of the patches it doesn't hold yet into its height texture: the
-    /// previews of terrain strokes (ENG-EDIT, Terrain sculpt and paint). Culling keeps the
-    /// quadtree's bounds from the cook, so a block raised above them may be culled at the
-    /// view's edge until the re-cooked terrain replaces the preview.
-    fn patch(&mut self, gpu: &Gpu, patches: &[Arc<mudwright_terrain::HeightPatch>]) {
-        if patches.len() < self.patched {
-            self.patched = 0;
-        }
-        let texture = &self.heights.texture;
-        for p in &patches[self.patched..] {
-            let fits = p.width > 0
-                && p.x + p.width <= texture.width()
-                && p.z + p.depth <= texture.height()
-                && p.heights.len() == p.width as usize * p.depth as usize;
-            if !fits {
-                continue;
-            }
-            let bytes: Vec<u8> = p.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
-            gpu.queue().write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: p.x,
-                        y: p.z,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &bytes,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(2 * p.width),
-                    rows_per_image: Some(p.depth),
-                },
-                wgpu::Extent3d {
-                    width: p.width,
-                    height: p.depth,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-        self.patched = patches.len();
+        patched: patch::Patched::new(t),
     }
 }
 

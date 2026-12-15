@@ -6,7 +6,7 @@
 
 use mudwright_core::math::Vec2;
 
-use crate::Terrain;
+use crate::{Terrain, WeightPoint};
 
 /// A rectangle of the grid's samples with their heights as stored: what a stroke changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +118,51 @@ impl HolePatch {
                 (0..self.width).all(|dx| {
                     self.get(self.x + dx, self.z + dz)
                         == Some(terrain.is_hole(self.x + dx, self.z + dz))
+                })
+            })
+    }
+}
+
+/// A rectangle of the weight grid's points as the cook makes them: what a paint stroke changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeightPatch {
+    /// The first point's column, along +X.
+    pub x: u32,
+    /// The first point's row, along +Z.
+    pub z: u32,
+    /// The points along X.
+    pub width: u32,
+    /// The points along Z.
+    pub depth: u32,
+    /// The points, row by row.
+    pub points: Vec<WeightPoint>,
+}
+
+impl WeightPatch {
+    /// The point at (`px`, `pz`) of the weight grid, if the patch holds it.
+    pub fn get(&self, px: u32, pz: u32) -> Option<WeightPoint> {
+        let (dx, dz) = (px.checked_sub(self.x)?, pz.checked_sub(self.z)?);
+        if dx >= self.width || dz >= self.depth {
+            return None;
+        }
+        self.points
+            .get(dz as usize * self.width as usize + dx as usize)
+            .copied()
+    }
+
+    /// Whether the terrain's grid holds the patch's points, as a re-cook that includes the
+    /// stroke does; a released grid holds none, and a grid without weight points holds layer
+    /// 0 alone at each point.
+    pub fn matches(&self, terrain: &Terrain) -> bool {
+        let (nx, nz) = terrain.weight_points();
+        terrain.grid().is_some()
+            && self.points.len() == self.width as usize * self.depth as usize
+            && self.x + self.width <= nx
+            && self.z + self.depth <= nz
+            && (0..self.depth).all(|dz| {
+                (0..self.width).all(|dx| {
+                    let (px, pz) = (self.x + dx, self.z + dz);
+                    self.get(px, pz) == terrain.weight_point(px, pz)
                 })
             })
     }

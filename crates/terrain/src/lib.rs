@@ -27,7 +27,7 @@ pub use cover::{CoverInstance, CoverKind, MAX_INSTANCES, Scatter, scatter};
 pub use lod::{BLEND_FRACTION, Block, FINEST_RANGE_CELLS, Lod, LodView, MESH_QUADS, mesh_indices};
 pub use quadtree::{Quadtree, block_cells, root_level};
 #[cfg(feature = "editor")]
-pub use sculpt::{Brush, Falloff, HeightPatch, HolePatch, Sculpt, sculpt};
+pub use sculpt::{Brush, Falloff, HeightPatch, HolePatch, Sculpt, WeightPatch, sculpt};
 pub use source::{
     Cover, Layer, TerrainError, TerrainSource, WeightResolution, is_logical_path, parse_source,
 };

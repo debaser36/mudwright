@@ -9,9 +9,9 @@ use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::{Entity, Transform};
 use mudwright_editor::{
     Brush, Commit, EditError, EditorState, EntryOp, Ground, HandleDrag, HeightPatch, HolePatch,
-    MoveHandle, ReloadBatch, Sculpt, Sources, Step, Stroke, ViewportCamera, egui, erase_commit,
-    height_patch, heightmap_file, hole_mask_file, hole_stroke, paint_stroke, scatter,
-    scatter_commit, sculpt_stroke, terrain_file,
+    MoveHandle, ReloadBatch, Sculpt, Sources, Step, Stroke, ViewportCamera, WeightPatch, egui,
+    erase_commit, height_patch, heightmap_file, hole_mask_file, hole_stroke, paint_stroke, scatter,
+    scatter_commit, sculpt_stroke, terrain_file, weight_image_files, weight_patch,
 };
 use mudwright_physics::{Layer, LayerMask, QueryFilter};
 use mudwright_world::access::lend;
@@ -30,7 +30,11 @@ use crate::states::{HookCx, PlayTestChange, Request, ShownError, StateId};
 enum Shown {
     Heights(HeightPatch),
     Holes(HolePatch),
+    Weights(WeightPatch),
 }
+
+/// The rectangle of weight points a paint step changed: its first point and its size.
+type WeightRect = ((u32, u32), (u32, u32));
 
 /// How far below the editor camera a play test looks for the ground, in meters.
 pub const GROUND_RAY: f32 = 1000.0;
@@ -653,19 +657,25 @@ impl Session {
 
     /// Ends a paint stroke of terrain layer `layer` on the region's terrain: one commit writes
     /// the changed rectangle of its weight images, adding one the layer needs to the terrain
-    /// source (ENG-EDIT, Terrain sculpt and paint). The batch, which holds the source if the
-    /// stroke changed it, is for hot reload; `None` if the stroke changes no weight.
+    /// source, and the stroke shows in drawing from the next frame on, until the re-cooked
+    /// terrain replaces it (ENG-EDIT, Terrain sculpt and paint). The batch, which holds the
+    /// source if the stroke changed it, is for hot reload; `None` if the stroke changes no
+    /// weight.
     pub fn paint_stroke(
-        &self,
+        &mut self,
         layer: usize,
         brush: &Brush,
         path: &[Vec2],
         sources: &mut Sources,
     ) -> Result<Option<ReloadBatch>, EditError> {
         let (file, terrain) = self.region_terrain()?;
-        paint_stroke(sources, &file, &terrain, layer, brush, path)?
-            .map(|commit| sources.commit(&commit))
-            .transpose()
+        let Some((patch, commit)) = paint_stroke(sources, &file, &terrain, layer, brush, path)?
+        else {
+            return Ok(None);
+        };
+        let batch = sources.commit(&commit)?;
+        self.show_strokes(vec![Shown::Weights(patch)]);
+        Ok(Some(batch))
     }
 
     /// Ends a hole stroke on the region's terrain, cutting holes (`cut`) or filling them: one
@@ -689,11 +699,15 @@ impl Session {
         Ok(Some(batch))
     }
 
-    /// Undoes the history's last step. A step of the region's heightmap or hole mask shows its
-    /// undone rectangle at once, as a stroke does. The batch is for hot reload.
+    /// Undoes the history's last step. A step of the region's heightmap, hole mask, or weight
+    /// images shows its undone rectangle at once, as a stroke does. The batch is for hot
+    /// reload.
     pub fn undo(&mut self, sources: &mut Sources) -> Result<ReloadBatch, EditError> {
-        let shown = self.stroke_sides(sources, sources.next_undo(), true);
+        let mut shown = self.stroke_sides(sources, sources.next_undo(), true);
+        let weights = self.weight_rect(sources, sources.next_undo());
         let batch = sources.undo()?;
+        // The weight points are read once the images are written.
+        shown.extend(self.weights_shown(sources, weights));
         self.show_strokes(shown);
         Ok(batch)
     }
@@ -702,10 +716,30 @@ impl Session {
     /// does.
     pub fn redo(&mut self, sources: &mut Sources) -> Result<ReloadBatch, EditError> {
         let batch = sources.redo()?;
-        // Read after the redo, which names a hole mask the step created in the source.
-        let shown = self.stroke_sides(sources, sources.next_undo(), false);
+        // Read after the redo, which names an image the step created in the source.
+        let mut shown = self.stroke_sides(sources, sources.next_undo(), false);
+        let weights = self.weight_rect(sources, sources.next_undo());
+        shown.extend(self.weights_shown(sources, weights));
         self.show_strokes(shown);
         Ok(batch)
+    }
+
+    /// The rectangle of weight points of `step`, if it writes the region's weight images. The
+    /// terrain source must name the files, as it does before an undo and after a redo.
+    fn weight_rect(&self, sources: &Sources, step: Option<&Step>) -> Option<WeightRect> {
+        let (file, _) = self.region_terrain().ok()?;
+        let files = weight_image_files(sources, &file).ok()?;
+        let rect = &step?.images.iter().find(|i| files.contains(&i.file))?.after;
+        Some(((rect.x, rect.y), (rect.width, rect.height)))
+    }
+
+    /// The preview of the weight points over `rect` as the weight images hold them now.
+    fn weights_shown(&self, sources: &Sources, rect: Option<WeightRect>) -> Option<Shown> {
+        let (at, size) = rect?;
+        let (file, terrain) = self.region_terrain().ok()?;
+        weight_patch(sources, &file, &terrain, at, size)
+            .ok()
+            .map(Shown::Weights)
     }
 
     /// The source file of the region's terrain, with its loaded version.
@@ -779,6 +813,7 @@ impl Session {
             match stroke {
                 Shown::Heights(patch) => streaming.preview_terrain(&mut self.world, patch),
                 Shown::Holes(patch) => streaming.preview_terrain_holes(&mut self.world, patch),
+                Shown::Weights(patch) => streaming.preview_terrain_weights(&mut self.world, patch),
             };
         }
     }

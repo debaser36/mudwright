@@ -28,7 +28,7 @@ pub use foreign::{Access, Confirm, Foreign, Removal, Roots};
 pub use image::{ImageKind, ImageRect};
 pub use inspector::{Control, FieldView, FieldWidget, FieldWidgets, Inspected, Inspector, Target};
 /// The sculpting brush and tools a terrain stroke takes (ENG-EDIT, Terrain sculpt and paint).
-pub use mudwright_terrain::{Brush, Falloff, HeightPatch, HolePatch, Sculpt, Terrain};
+pub use mudwright_terrain::{Brush, Falloff, HeightPatch, HolePatch, Sculpt, Terrain, WeightPatch};
 pub use pane::{PANE_COMMIT_DELAY, PaneCommit, Template, TextPane};
 pub use panel::{EditorFrame, Edits, Panel, Panels, editor_context, editor_frame};
 pub use rename::{
@@ -42,7 +42,7 @@ pub use sources::{
 pub use state::EditorState;
 pub use terrain::{
     Heightmap, height_patch, height_rect, heightmap_file, hole_mask_file, hole_stroke,
-    paint_stroke, sculpt_stroke, terrain_file,
+    paint_stroke, sculpt_stroke, terrain_file, weight_image_files, weight_patch,
 };
 pub use topics::{OfferedTopic, offered_topics};
 pub use viewport::{GRID, HANDLE_LENGTH, HANDLE_PICK, HandleDrag, MoveHandle, ViewportCamera};

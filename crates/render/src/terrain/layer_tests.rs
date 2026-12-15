@@ -243,3 +243,114 @@ fn a_layer_whose_base_color_failed_shows_the_checkerboard_on_its_ground() {
     );
     assert_no_gpu_errors(&gpu);
 }
+
+/// The weight points and hole cells around the center of the 33-sample test terrain, whose
+/// weight point (8, 8) and the corner of cells (15, 15) and (16, 16) lie at the origin.
+#[cfg(feature = "editor")]
+const STROKE_POINTS: std::ops::Range<u32> = 6..12;
+#[cfg(feature = "editor")]
+const STROKE_CELLS: std::ops::Range<u32> = 14..18;
+
+// req: ENG-EDIT-037
+#[cfg(feature = "editor")]
+#[test]
+#[ignore = "device: GPU"]
+fn paint_and_hole_strokes_draw_in_the_next_frame_as_their_recooked_terrain_does() {
+    use mudwright_terrain::testkit::gray8;
+    use mudwright_terrain::{HolePatch, WeightPatch, WeightPoint};
+
+    use crate::terrain::TerrainPatch;
+
+    let mut gpu = gpu();
+    let mut passes = Passes::new(&mut gpu);
+    let mut scene = Scene::new();
+    scene.terrain_textures = layer_textures(&mut gpu, &mut passes, &mut scene);
+    noon(&mut scene);
+    let at = |f: &Frame, x: u32, y: u32| (y * f.size.0 + x) as usize;
+    let in_stroke = |x: u32, z: u32| STROKE_POINTS.contains(&x) && STROKE_POINTS.contains(&z);
+    let in_hole = |x: u32, z: u32| STROKE_CELLS.contains(&x) && STROKE_CELLS.contains(&z);
+    let mut w = [0; 16];
+    w[2] = 255;
+    let side = STROKE_POINTS.end - STROKE_POINTS.start;
+    let paint = TerrainPatch::Weights(Arc::new(WeightPatch {
+        x: STROKE_POINTS.start,
+        z: STROKE_POINTS.start,
+        width: side,
+        depth: side,
+        points: vec![WeightPoint::of_layer_weights(&w, MAX_LAYERS); (side * side) as usize],
+    }));
+    let side = STROKE_CELLS.end - STROKE_CELLS.start;
+    let hole = TerrainPatch::Holes(Arc::new(HolePatch {
+        x: STROKE_CELLS.start,
+        z: STROKE_CELLS.start,
+        width: side,
+        depth: side,
+        holes: vec![true; (side * side) as usize],
+    }));
+    // The terrain as cooked after the strokes: weight images and a hole mask holding them.
+    let recooked = |holes: bool| {
+        let mut files = Files::flat(33);
+        let mut top = with_weights(
+            &mut files,
+            weight_pngs(17, 4, |x, z| {
+                let mut w = vec![0; 16];
+                if in_stroke(x, z) {
+                    w[2] = 255;
+                }
+                w
+            }),
+        );
+        if holes {
+            files.png(
+                "t/holes",
+                gray8(33, 33, |x, z| if in_hole(x, z) { 255 } else { 0 }),
+            );
+            top.push_str("\nhole_mask = \"t/holes\"");
+        }
+        cooked(&files, &top)
+    };
+    let unpainted = || {
+        let t = cooked(&Files::flat(33), "");
+        assert!(!t.has_weights() && !t.has_holes());
+        t
+    };
+
+    // Layer 2's look at the center, on a terrain painted with it everywhere.
+    let layer_2 = noon_frame(&mut gpu, &mut passes, &mut scene, painted(|_, _| 2));
+    let (cx, cy) = (OUTPUT.0 / 2, OUTPUT.1 / 2);
+    let (c, corner) = (at(&layer_2, cx, cy), at(&layer_2, cx / 2, cy / 2));
+    let want = layer_2.image[c];
+
+    // A paint stroke on a terrain without weight images shows in the next frame, and the
+    // ground away from it stays layer 0 alone.
+    let before = noon_frame(&mut gpu, &mut passes, &mut scene, unpainted());
+    assert!(before.depth[c] > 0.0 && before.depth[corner] > 0.0);
+    assert!(!same(before.image[c], want));
+    scene.terrain_patches.push(paint.clone());
+    let previewed = draw(&mut gpu, &mut passes, &mut scene, true, OUTPUT);
+    assert!(
+        same(previewed.image[c], want),
+        "the stroke's center is {:?}, layer 2 is {want:?}",
+        previewed.image[c]
+    );
+    assert!(same(previewed.image[corner], before.image[corner]));
+    // Its re-cook draws the center as the preview did.
+    scene.terrain_patches.clear();
+    let after = noon_frame(&mut gpu, &mut passes, &mut scene, recooked(false));
+    assert!(same(after.image[c], previewed.image[c]));
+
+    // A hole stroke there, on a terrain without a hole mask, draws no terrain at the center
+    // in the next frame, and its re-cook neither.
+    noon_frame(&mut gpu, &mut passes, &mut scene, unpainted());
+    scene.terrain_patches.push(paint);
+    draw(&mut gpu, &mut passes, &mut scene, true, OUTPUT);
+    scene.terrain_patches.push(hole);
+    let previewed = draw(&mut gpu, &mut passes, &mut scene, true, OUTPUT);
+    assert_eq!(previewed.depth[c], 0.0, "the hole's center shows terrain");
+    assert!(previewed.depth[corner] > 0.0);
+    scene.terrain_patches.clear();
+    let after = noon_frame(&mut gpu, &mut passes, &mut scene, recooked(true));
+    assert_eq!(after.depth[c], 0.0);
+    assert!(same(after.image[c], previewed.image[c]));
+    assert_no_gpu_errors(&gpu);
+}

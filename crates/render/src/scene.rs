@@ -398,10 +398,10 @@ pub struct Scene {
     /// without a mesh, or whose mesh isn't uploaded, draws nothing.
     pub terrain_cover: Vec<Option<crate::terrain::CoverMesh>>,
     /// Terrain strokes previewed on [`Self::terrain`] until a re-cook replaces it (ENG-EDIT,
-    /// Terrain sculpt and paint), in order: render writes each one's heights into the drawn
-    /// terrain's GPU data once. Clearing the list goes with a new terrain.
+    /// Terrain sculpt and paint), in order: render writes each one into the drawn terrain's
+    /// GPU data once. Clearing the list goes with a new terrain.
     #[cfg(feature = "editor")]
-    pub terrain_patches: Vec<Arc<mudwright_terrain::HeightPatch>>,
+    pub terrain_patches: Vec<crate::terrain::TerrainPatch>,
     /// Whether the engine is in Edit (ENG-LOOP), where a reflection probe is captured again
     /// when anything in its volume changes (ENG-REN-058).
     pub edit_mode: bool,

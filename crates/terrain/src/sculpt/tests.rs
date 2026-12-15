@@ -143,3 +143,42 @@ fn a_patch_matches_a_terrain_whose_grid_holds_it() {
     t.release_grid();
     assert!(!p.matches(&t));
 }
+
+// req: ENG-EDIT-037
+#[test]
+fn a_weight_patch_matches_a_terrain_whose_weight_points_hold_it() {
+    let (mut t, _) = flat();
+    let mut w = [0u8; 16];
+    w[2] = 255;
+    let layer2 = WeightPoint::of_layer_weights(&w, 3);
+    assert_eq!(layer2.layers()[0], 2);
+    assert_eq!(layer2.raw_weights()[0], 255);
+    let patch = WeightPatch {
+        x: 1,
+        z: 2,
+        width: 2,
+        depth: 1,
+        points: vec![layer2; 2],
+    };
+    assert_eq!(patch.get(2, 2), Some(layer2));
+    assert_eq!(patch.get(3, 2), None);
+    // Without weight points, every point is layer 0 alone.
+    assert!(!patch.matches(&t));
+    let (nx, nz) = t.weight_points();
+    let alone = WeightPoint::of_layer_weights(&[0; 16], 3);
+    let unpainted = WeightPatch {
+        points: vec![alone; 2],
+        ..patch.clone()
+    };
+    assert!(unpainted.matches(&t));
+    let mut points = vec![alone; (nx * nz) as usize];
+    t.grid_mut().weights = points.clone();
+    assert!(!patch.matches(&t));
+    for px in 1..3 {
+        points[(2 * nx + px) as usize] = layer2;
+    }
+    t.grid_mut().weights = points;
+    assert!(patch.matches(&t));
+    t.release_grid();
+    assert!(!patch.matches(&t));
+}

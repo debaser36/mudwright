@@ -67,7 +67,7 @@ A mod in this run is in one of these states:
 
 | State | Means |
 | --- | --- |
-| **Running** | Active in the list, cooked, and loaded this run. Saves and the mod cook record list exactly the running mods. |
+| **Running** | Active in the list, cooked, and loaded this run. Saves list exactly the running mods. |
 | **Skipped** | Active in the list, but its cook didn't finish this run (see Cooking mods). Not running. |
 | **Disabled** | Active in the list, but taken out for this run by a failed requirement or invalid data content. Not running. |
 | **Broken** | Never loadable as installed, such as with a missing manifest or an unsafe path. |
@@ -106,7 +106,7 @@ Translation conflicts appear in the log only, not in the mod list, because a fan
 
 Release builds use only cooked content, so a release build cooks its active mods itself (ENG-GOAL-033), into packages in the cache directory (ENG-ASSET, Packages). A development build runs mods from sources like game content (see Mods in development builds).
 
-At Boot, the engine compares the current state with the **mod cook record**, a file in the cache directory written by the last cook. It holds the game build's identity, a hash of the game executable computed once per start, the running mods in load order, and a fingerprint of each mod's sources: the path, size, and modification time of every file the cooker reads, which are the manifest, translation files, import rules, and files with an extension of a registered content or asset kind, outside hidden directories; or, for an archive, the archive's size and modification time. If all three match, Boot uses the cooked packages as they are. Otherwise it cooks:
+At Boot, the engine compares the current state with the **mod cook record**, a file in the cache directory written by the last cook. It holds the game build's identity, a hash of the game executable computed once per start, the mods it cooked in load order, and a fingerprint of each mod's sources: the path, size, and modification time of every file the cooker reads, which are the manifest, translation files, import rules, and files with an extension of a registered content or asset kind; or, for an archive, the archive's size and modification time. The cooked mods are the running ones and those disabled by invalid data content, so an unchanged invalid mod isn't cooked again at every start; skipped mods are left out, so they cook at the next start. If all three match, Boot uses the cooked packages as they are. Otherwise it cooks:
 
 1. **Data content**: every active mod's data content is validated, merged, and cooked again, in load order (ENG-DATA, Validation and invalid content; ADR-0031). This always covers all active mods, since references and patches depend on the mods before them. It is fast compared with assets.
 2. **Assets**: each active mod's assets go through the cook cache (ENG-ASSET, Cooking), so only changed source files are cooked. Reordering mods, or adding one, cooks no asset that was cooked before.

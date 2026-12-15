@@ -15,6 +15,7 @@ pub mod language;
 pub mod lines;
 pub mod logic;
 pub mod message;
+pub mod mod_boot;
 pub mod mod_cook;
 pub mod mods;
 pub mod overrides;
@@ -61,6 +62,10 @@ pub use logic::{
 pub use message::{
     Arg, MAX_NESTING, Message, MessageError, MessageFormatter, NoValues, ValueProblem, Values,
     parse_message,
+};
+pub use mod_boot::{
+    BootCook, MOD_PACKAGES_DIR, ModCookSetup, RECORD_FILE, cook_mod_list, executable_hash,
+    fingerprint,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
 pub use mods::{

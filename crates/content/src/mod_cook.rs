@@ -140,10 +140,15 @@ fn write_index(key: u64, mods: &[ModStatus], conflicts: &[Conflict]) -> Vec<u8> 
 /// What the index caches: each mod's status and the conflicts.
 type Index = (Vec<ModStatus>, Vec<Conflict>);
 
-/// The cached statuses and conflicts, if the index matches the key.
-fn read_index(bytes: &[u8], key: u64) -> Decode<Option<Index>> {
+/// The cached statuses and conflicts, if the index matches the key; with no key, whatever
+/// key it was written with.
+fn read_index(bytes: &[u8], key: Option<u64>) -> Decode<Option<Index>> {
     let mut r = Reader { bytes, depth: 0 };
-    if r.u8()? != INDEX_FORMAT || r.i64()? as u64 != key {
+    if r.u8()? != INDEX_FORMAT {
+        return Ok(None);
+    }
+    let written = r.i64()? as u64;
+    if key.is_some_and(|k| k != written) {
         return Ok(None);
     }
     let n = r.count()?;
@@ -175,7 +180,7 @@ fn read_index(bytes: &[u8], key: u64) -> Decode<Option<Index>> {
     Ok(Some((mods, conflicts)))
 }
 
-fn reuse(cache: &Path, key: u64) -> Option<(Vec<Checked>, Index)> {
+fn reuse(cache: &Path, key: Option<u64>) -> Option<(Vec<Checked>, Index)> {
     let index = std::fs::read(cache.join(MODS_INDEX)).ok()?;
     let index = read_index(&index, key).ok()??;
     let package = Package::open(&cache.join(MODS_PACKAGE)).ok()?;
@@ -194,17 +199,35 @@ pub fn cook_mods(
     cache: &Path,
 ) -> ModCook {
     let key = cache_key(build_id(kinds, logic), shipped, mods);
-    if let Some((content, (mods, conflicts))) = reuse(cache, key) {
-        for c in &conflicts {
-            log::warn!("mod conflict: {c}");
-        }
-        return ModCook {
-            content,
-            mods,
-            conflicts,
-            reused: true,
-        };
+    stored_mods(cache, Some(key))
+        .unwrap_or_else(|| cook_and_store(shipped, mods, kinds, logic, cache, key))
+}
+
+/// The stored result of the last mod cook in the cache directory, if it matches the key or,
+/// with no key, whatever its key; its conflicts are logged again.
+pub(crate) fn stored_mods(cache: &Path, key: Option<u64>) -> Option<ModCook> {
+    let (content, (mods, conflicts)) = reuse(cache, key)?;
+    for c in &conflicts {
+        log::warn!("mod conflict: {c}");
     }
+    Some(ModCook {
+        content,
+        mods,
+        conflicts,
+        reused: true,
+    })
+}
+
+/// Validates and merges the mods over the game's entries and stores the result under `key`.
+/// A cache that can't be written is logged; the result stands without it.
+pub(crate) fn cook_and_store(
+    shipped: &[Checked],
+    mods: &[Layer],
+    kinds: &KindRegistry,
+    logic: &LogicRegistry,
+    cache: &Path,
+    key: u64,
+) -> ModCook {
     let report = validate_mods_over(shipped, mods, kinds, logic);
     // The index goes last, so a cache cut short never matches.
     let index = cache.join(MODS_INDEX);

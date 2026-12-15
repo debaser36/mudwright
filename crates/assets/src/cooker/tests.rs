@@ -776,3 +776,20 @@ fn identical_files_at_two_paths_keep_their_own_names_through_the_cache() {
         assert_eq!(r.assets[0].name, name);
     }
 }
+
+#[test]
+fn a_file_changed_back_takes_its_earlier_result_from_the_cache() {
+    let kinds = kinds();
+    let src = Dir::new();
+    let cache = Dir::new();
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    let mut progress = Vec::new();
+    for (text, cooked) in [("one", 1), ("two", 1), ("one", 0), ("three", 1), ("two", 0)] {
+        src.write("textures/wall.tex", text);
+        let report = cooker.cook_all_with(&mut |done, total| progress.push((done, total)));
+        assert_eq!(report.cooked, cooked, "{text}");
+        let r = &report.results[&LogicalPath::new("textures/wall").unwrap()];
+        assert_eq!(r.assets[0].parts, [text.as_bytes()]);
+    }
+    assert_eq!(progress[..2], [(0, 1), (1, 1)]);
+}

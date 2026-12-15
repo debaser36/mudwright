@@ -45,6 +45,20 @@ pub struct CookReport {
     pub warnings: Vec<String>,
 }
 
+/// How many versions of a file's cooked result its cache index points to.
+const INDEX_VERSIONS: usize = 4;
+
+/// The versions in a file's cache index, newest first: each starts with its `key` line.
+fn versions(index: &str) -> impl Iterator<Item = &str> {
+    let mut starts: Vec<usize> = index
+        .match_indices("key ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || index.as_bytes()[i - 1] == b'\n')
+        .collect();
+    starts.push(index.len());
+    (0..starts.len() - 1).map(move |i| &index[starts[i]..starts[i + 1]])
+}
+
 /// Cooks a content root's sources.
 pub struct Cooker<'a> {
     kinds: &'a KindRegistry,
@@ -120,7 +134,17 @@ impl<'a> Cooker<'a> {
     /// one package with an atomic replace, so the package is whole or the earlier one stays
     /// (ENG-MOD, Cooking mods). Failed assets are left out, for their kind's placeholder.
     pub fn cook_into(&self, package: &Path) -> std::io::Result<CookReport> {
-        let report = self.cook_all();
+        self.cook_into_with(package, &mut |_, _| {})
+    }
+
+    /// [`Self::cook_into`], calling `progress` with the files cooked and the files to cook,
+    /// first with none cooked and then after each file (ENG-MOD-020).
+    pub fn cook_into_with(
+        &self,
+        package: &Path,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> std::io::Result<CookReport> {
+        let report = self.cook_all_with(progress);
         let assets: Vec<CookedAsset> = report
             .results
             .values()
@@ -155,6 +179,11 @@ impl<'a> Cooker<'a> {
     /// afresh. The identity, reference, and cycle checks run on every result, cached or
     /// not (ENG-ASSET-041).
     pub fn cook_all(&self) -> CookReport {
+        self.cook_all_with(&mut |_, _| {})
+    }
+
+    /// [`Self::cook_all`], calling `progress` as [`Self::cook_into_with`] does.
+    pub fn cook_all_with(&self, progress: &mut dyn FnMut(usize, usize)) -> CookReport {
         let mut report = CookReport::default();
         let (sources, rule_files) = self.scan();
         let mut rules = RuleSet::new();
@@ -179,9 +208,12 @@ impl<'a> Cooker<'a> {
         }
         let (paths, errors) = check_sources(&refs, LogicalPath::id);
         report.errors.extend(errors.iter().map(ToString::to_string));
-        for (path, file) in &paths {
+        progress(0, paths.len());
+        for (done, (path, file)) in paths.iter().enumerate() {
             let file = PathBuf::from(file);
-            match self.cook_file(&file, path, &rules) {
+            let cooked = self.cook_file(&file, path, &rules);
+            progress(done + 1, paths.len());
+            match cooked {
                 Ok((result, fresh)) => {
                     report.cooked += usize::from(fresh);
                     report.warnings.extend(result.warnings.iter().cloned());
@@ -447,6 +479,16 @@ impl<'a> Cooker<'a> {
             if let Some(parent) = index_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
+            // The newest version first, then earlier ones, so a file changed back finds its
+            // earlier result (ENG-MOD, Cooking mods).
+            let earlier = std::fs::read_to_string(&index_path).unwrap_or_default();
+            let own = format!("key {key:016x}");
+            for version in versions(&earlier)
+                .filter(|v| v.lines().next() != Some(own.as_str()))
+                .take(INDEX_VERSIONS - 1)
+            {
+                index.push_str(version);
+            }
             let _ = std::fs::write(index_path, index);
         }
     }
@@ -461,6 +503,22 @@ impl<'a> Cooker<'a> {
         settings: &BTreeMap<String, Setting>,
     ) -> Option<CookResult> {
         let index = std::fs::read_to_string(self.index_path(cache, path)).ok()?;
+        versions(&index)
+            .find_map(|v| self.cached_version(cache, kind, file, path, bytes, settings, v))
+    }
+
+    /// The result one version of a file's index points to, if its key matches the inputs.
+    #[allow(clippy::too_many_arguments)]
+    fn cached_version(
+        &self,
+        cache: &Path,
+        kind: &AssetKind,
+        file: &Path,
+        path: &LogicalPath,
+        bytes: &[u8],
+        settings: &BTreeMap<String, Setting>,
+        index: &str,
+    ) -> Option<CookResult> {
         let mut stored_key = None;
         let mut other_files = Vec::new();
         let mut references = Vec::new();

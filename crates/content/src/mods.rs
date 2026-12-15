@@ -165,6 +165,8 @@ pub enum ModError {
     },
     /// Invalid data content (ENG-DATA-009).
     Content(ContentError),
+    /// The mod's cook can't be stored, so it is skipped for this run (ENG-MOD-030).
+    Cook(String),
 }
 
 impl fmt::Display for ModError {
@@ -192,6 +194,7 @@ impl fmt::Display for ModError {
                 write!(f, "requires the mod `{required}`, {why}")
             }
             Self::Content(e) => e.fmt(f),
+            Self::Cook(message) => write!(f, "the mod's cook can't be stored: {message}"),
         }
     }
 }
@@ -676,6 +679,16 @@ impl ModList {
             if let Some(e) = self.ready_mut(id) {
                 e.state = ModState::Skipped;
             }
+        }
+        self.check_requirements();
+    }
+
+    /// Marks a mod skipped with the error that kept its cook from finishing, such as a cache
+    /// directory that can't be written (ENG-MOD-030), then runs the requirement check again.
+    pub fn skip_with_error(&mut self, id: &str, error: ModError) {
+        if let Some(e) = self.ready_mut(id) {
+            e.state = ModState::Skipped;
+            e.errors.push(error);
         }
         self.check_requirements();
     }

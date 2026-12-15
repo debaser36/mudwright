@@ -795,3 +795,47 @@ fn a_corrupt_dependency_with_a_placeholder_leaves_its_dependents_ready() {
         "{failed:?}"
     );
 }
+
+// req: ENG-MOD-032
+#[test]
+fn an_asset_request_takes_one_table_lookup_with_200_mod_packages() {
+    let dir = Dir::new();
+    let base = dir.0.join("base.pak");
+    write_package(&base, &[asset("a/shared", "collision", b"game", &[])]).unwrap();
+    let mut stack = PackageStack::new();
+    stack.push(Package::open(&base).unwrap());
+    for i in 0..200 {
+        let path = dir.0.join(format!("mod{i}.pak"));
+        let own = format!("mods/m{i}");
+        let shared = format!("mod {i}");
+        write_package(
+            &path,
+            &[
+                asset(&own, "collision", own.as_bytes(), &[]),
+                asset("a/shared", "collision", shared.as_bytes(), &[]),
+            ],
+        )
+        .unwrap();
+        stack.push(Package::open(&path).unwrap());
+    }
+    let stack = Arc::new(stack);
+    let loads = Arc::new(AtomicUsize::new(0));
+    let mut w = World {
+        _dir: dir,
+        pool: WorkerPool::with_logical_cores(4),
+        assets: Assets::new(Arc::new(kinds(loads.clone())), stack.clone()),
+        stack,
+        loads,
+    };
+    // The asset every package holds, and one only the bottom mod holds.
+    let mut handles = Vec::new();
+    for name in ["a/shared", "mods/m0"] {
+        let before = w.stack.lookups();
+        handles.push(w.assets.request(&World::r(name), Priority::Urgent));
+        assert_eq!(w.stack.lookups() - before, 1, "{name}");
+        w.settle();
+        assert_eq!(w.state(name), AssetState::Ready, "{name}");
+    }
+    let value = w.assets.value(AssetId::of("a/shared")).unwrap();
+    assert_eq!(value.downcast_ref::<Vec<u8>>().unwrap(), b"mod 199");
+}

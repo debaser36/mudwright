@@ -301,3 +301,90 @@ fn a_header_that_points_out_of_the_file_is_damaged() {
         Err(PackageError::Damaged { .. })
     ));
 }
+
+// req: ENG-MOD-014
+#[test]
+fn two_mods_providing_one_path_conflict_naming_it_and_the_later_mod_wins() {
+    let dir = Dir::new();
+    let write = |name: &str, assets: &[CookedAsset]| {
+        write_package(&dir.file(name), assets).unwrap();
+        Package::open(&dir.file(name)).unwrap()
+    };
+    let game = write(
+        "game.pak",
+        &[
+            asset("textures/wall", TEXTURE, noise(1, 100)),
+            asset("textures/floor", TEXTURE, noise(2, 100)),
+        ],
+    );
+    let a = write(
+        "a.pak",
+        &[
+            asset("textures/wall", TEXTURE, noise(3, 100)),
+            asset("textures/a_only", TEXTURE, noise(4, 100)),
+        ],
+    );
+    let b = write(
+        "b.pak",
+        &[
+            asset("textures/wall", TEXTURE, noise(5, 100)),
+            // Replacing a game asset that no other mod provides isn't a conflict.
+            asset("textures/floor", TEXTURE, noise(6, 100)),
+        ],
+    );
+    let conflicts = asset_conflicts(&[("mod_a", &a), ("mod_b", &b)]);
+    assert_eq!(
+        conflicts,
+        vec![AssetConflict {
+            path: "textures/wall".to_owned(),
+            earlier: "mod_a".to_owned(),
+            later: "mod_b".to_owned(),
+        }]
+    );
+    let text = conflicts[0].to_string();
+    assert!(
+        text.contains("textures/wall") && text.contains("mod_a") && text.contains("mod_b"),
+        "{text}"
+    );
+    // The later mod's texture is used.
+    let mut stack = PackageStack::new();
+    for p in [game, a, b] {
+        assert!(stack.push(p).is_empty());
+    }
+    let (e, p) = stack.find(AssetId::of("textures/wall")).unwrap();
+    assert_eq!(p.read_part(&e.clone(), 0).unwrap(), noise(5, 100));
+    // Three mods providing one path give two conflicts, each with the most recent earlier.
+    let c = write("c.pak", &[asset("textures/wall", TEXTURE, noise(7, 100))]);
+    let a = Package::open(&dir.file("a.pak")).unwrap();
+    let b = Package::open(&dir.file("b.pak")).unwrap();
+    let three = asset_conflicts(&[("mod_a", &a), ("mod_b", &b), ("mod_c", &c)]);
+    let pairs: Vec<(&str, &str)> = three
+        .iter()
+        .map(|c| (c.earlier.as_str(), c.later.as_str()))
+        .collect();
+    assert_eq!(pairs, [("mod_a", "mod_b"), ("mod_b", "mod_c")]);
+}
+
+#[test]
+fn a_sub_asset_moved_under_another_file_stays_when_its_old_file_is_replaced() {
+    let dir = Dir::new();
+    let mut f = asset("models/f", "model", noise(1, 10));
+    let s = asset("models/f#s", "animation", noise(2, 10));
+    f.sub_assets = vec![s.id];
+    write_package(&dir.file("0.pak"), &[f.clone(), s.clone()]).unwrap();
+    // A package holding `s` alone keeps it after a later package replaces `f` without it.
+    write_package(
+        &dir.file("1.pak"),
+        &[asset("models/f#s", "animation", noise(3, 10))],
+    )
+    .unwrap();
+    let mut f2 = asset("models/f", "model", noise(4, 10));
+    f2.sub_assets = Vec::new();
+    write_package(&dir.file("2.pak"), &[f2]).unwrap();
+    let mut stack = PackageStack::new();
+    for n in ["0.pak", "1.pak", "2.pak"] {
+        stack.push(Package::open(&dir.file(n)).unwrap());
+    }
+    let (e, p) = stack.find(s.id).unwrap();
+    assert_eq!(p.read_part(&e.clone(), 0).unwrap(), noise(3, 10));
+}

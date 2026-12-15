@@ -13,6 +13,7 @@ use crate::identity::{
 use crate::kinds::{AssetKind, CookInput, CookedPart, KindRegistry, Setting};
 use crate::package::{CookedAsset, FORMAT_VERSION, Package, write_package};
 use crate::rules::{RULES_FILE, RuleSet, parse_rules};
+use crate::source::SourceRoot;
 
 /// The cooked result of one source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +48,11 @@ pub struct CookReport {
 /// Cooks a content root's sources.
 pub struct Cooker<'a> {
     kinds: &'a KindRegistry,
-    root: PathBuf,
+    source: SourceRoot,
     cache: Option<PathBuf>,
+    /// The root's own directory of cache indexes, so roots that provide one logical path from
+    /// different sources, such as two mods, don't cook it again for each other.
+    namespace: Option<String>,
     format_version: u32,
 }
 
@@ -62,12 +66,25 @@ fn shown(path: &Path) -> String {
 impl<'a> Cooker<'a> {
     /// A cooker of a content root, without a cache, as cook mode runs.
     pub fn new(kinds: &'a KindRegistry, root: &Path) -> Self {
+        Self::of(kinds, SourceRoot::folder(root))
+    }
+
+    /// A cooker of a content root in either form, folder or archive (ENG-MOD-001).
+    pub fn of(kinds: &'a KindRegistry, source: SourceRoot) -> Self {
         Self {
             kinds,
-            root: root.to_path_buf(),
+            source,
             cache: None,
+            namespace: None,
             format_version: FORMAT_VERSION,
         }
+    }
+
+    /// The same cooker keeping its cache indexes apart from other roots', under a name that
+    /// is a safe file name, such as a mod ID. Cooked results stay shared by their inputs.
+    pub fn with_namespace(mut self, name: &str) -> Self {
+        self.namespace = Some(name.to_owned());
+        self
     }
 
     /// The same cooker with a cook cache, as on-demand and mod cooking run.
@@ -99,34 +116,38 @@ impl<'a> Cooker<'a> {
         Ok(report)
     }
 
+    /// Cooks every asset of the root, through the cache if it has one, and writes them into
+    /// one package with an atomic replace, so the package is whole or the earlier one stays
+    /// (ENG-MOD, Cooking mods). Failed assets are left out, for their kind's placeholder.
+    pub fn cook_into(&self, package: &Path) -> std::io::Result<CookReport> {
+        let report = self.cook_all();
+        let assets: Vec<CookedAsset> = report
+            .results
+            .values()
+            .flat_map(|r| r.assets.iter().cloned())
+            .collect();
+        let mut temp = package.as_os_str().to_owned();
+        temp.push(".partial");
+        let temp = PathBuf::from(temp);
+        write_package(&temp, &assets)?;
+        std::fs::rename(&temp, package)?;
+        Ok(report)
+    }
+
     /// The source files and rules files under the root, relative to it, sorted.
     fn scan(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let (mut sources, mut rules) = (Vec::new(), Vec::new());
-        let mut stack = vec![self.root.clone()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(rel) = path.strip_prefix(&self.root).map(Path::to_path_buf) else {
-                    continue;
-                };
-                if path.is_dir() {
-                    stack.push(path);
-                } else if rel.file_name().is_some_and(|n| n == RULES_FILE) {
-                    rules.push(rel);
-                } else if rel
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| self.kinds.for_extension(e).is_some())
-                {
-                    sources.push(rel);
-                }
+        for rel in self.source.files() {
+            if rel.file_name().is_some_and(|n| n == RULES_FILE) {
+                rules.push(rel);
+            } else if rel
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| self.kinds.for_extension(e).is_some())
+            {
+                sources.push(rel);
             }
         }
-        sources.sort();
-        rules.sort();
         (sources, rules)
     }
 
@@ -138,7 +159,10 @@ impl<'a> Cooker<'a> {
         let (sources, rule_files) = self.scan();
         let mut rules = RuleSet::new();
         for file in &rule_files {
-            let text = std::fs::read_to_string(self.root.join(file)).unwrap_or_default();
+            let text = self
+                .read(file)
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default();
             match parse_rules(&shown(file), &text, self.kinds) {
                 Ok(r) => rules.insert(file.parent().unwrap_or(Path::new("")), r),
                 Err(errors) => report.errors.extend(errors.iter().map(ToString::to_string)),
@@ -179,7 +203,10 @@ impl<'a> Cooker<'a> {
         dirs.reverse();
         for dir in dirs {
             let rules_file = dir.join(RULES_FILE);
-            if let Ok(text) = std::fs::read_to_string(self.root.join(&rules_file)) {
+            if let Some(text) = self
+                .read(&rules_file)
+                .and_then(|b| String::from_utf8(b).ok())
+            {
                 let parsed =
                     parse_rules(&shown(&rules_file), &text, self.kinds).map_err(|errors| {
                         errors
@@ -199,7 +226,7 @@ impl<'a> Cooker<'a> {
     }
 
     fn read(&self, file: &Path) -> Option<Vec<u8>> {
-        std::fs::read(self.root.join(file)).ok()
+        self.source.read(file)
     }
 
     /// The kinds that add a sub-asset to this file.
@@ -209,7 +236,7 @@ impl<'a> Cooker<'a> {
     }
 
     /// The cache key of a file's inputs (ENG-ASSET-040): its kind's and the adding kinds'
-    /// cook versions among them.
+    /// cook versions among them, and its logical path, which names the cooked assets.
     fn key(
         &self,
         kind: &AssetKind,
@@ -220,6 +247,8 @@ impl<'a> Cooker<'a> {
     ) -> u64 {
         let mut input = Vec::new();
         input.extend_from_slice(&self.format_version.to_le_bytes());
+        input.extend_from_slice(shown(file).as_bytes());
+        input.push(0);
         for k in std::iter::once(kind).chain(self.adding(file)) {
             input.extend_from_slice(k.name.as_bytes());
             input.push(0);
@@ -378,8 +407,13 @@ impl<'a> Cooker<'a> {
         Ok((result, true))
     }
 
-    fn index_path(cache: &Path, path: &LogicalPath) -> PathBuf {
-        cache.join("cook").join(format!("{}.idx", path.id()))
+    fn index_path(&self, cache: &Path, path: &LogicalPath) -> PathBuf {
+        let dir = cache.join("cook");
+        let dir = match &self.namespace {
+            Some(name) => dir.join(name),
+            None => dir,
+        };
+        dir.join(format!("{}.idx", path.id()))
     }
 
     fn store(
@@ -409,7 +443,11 @@ impl<'a> Cooker<'a> {
         // The result first, then the index that points to it, so a crash between the two
         // leaves only an unused result.
         if write_package(&dir.join(format!("{key:016x}.pak")), &result.assets).is_ok() {
-            let _ = std::fs::write(Self::index_path(cache, &result.path), index);
+            let index_path = self.index_path(cache, &result.path);
+            if let Some(parent) = index_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(index_path, index);
         }
     }
 
@@ -422,7 +460,7 @@ impl<'a> Cooker<'a> {
         bytes: &[u8],
         settings: &BTreeMap<String, Setting>,
     ) -> Option<CookResult> {
-        let index = std::fs::read_to_string(Self::index_path(cache, path)).ok()?;
+        let index = std::fs::read_to_string(self.index_path(cache, path)).ok()?;
         let mut stored_key = None;
         let mut other_files = Vec::new();
         let mut references = Vec::new();

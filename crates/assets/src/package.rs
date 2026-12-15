@@ -17,12 +17,13 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use mudwright_core::{Classify, Severity};
 use twox_hash::XxHash3_64;
 
-use crate::identity::AssetId;
+use crate::identity::{AssetId, IdMap};
 
 /// The package and block format version; a package of another version isn't read.
 pub const FORMAT_VERSION: u32 = 1;
@@ -499,10 +500,18 @@ impl fmt::Display for KindMismatch {
     }
 }
 
-/// The package stack: shipped packages first, then cooked mods in load order.
+/// The package stack: shipped packages first, then cooked mods in load order. Pushing a
+/// package merges its table of contents into one lookup table, so finding an asset costs one
+/// hash lookup however many packages are stacked (ENG-MOD-032).
 #[derive(Debug, Default)]
 pub struct PackageStack {
-    packages: Vec<(Package, BTreeSet<AssetId>)>,
+    packages: Vec<Package>,
+    /// Where each asset loads from: its package's place in the stack and its entry.
+    table: IdMap<(usize, Arc<Entry>)>,
+    /// The sub-assets in the table, by the file-level asset their package holds them under.
+    subs: IdMap<Vec<AssetId>>,
+    /// How many lookups the table has served, for tests.
+    lookups: AtomicU64,
 }
 
 impl PackageStack {
@@ -512,68 +521,121 @@ impl PackageStack {
     }
 
     /// Puts a package on top. Assets that replace an earlier asset of another kind are left
-    /// out of it and reported.
+    /// out of it and reported. A file the package holds hides the replaced file's sub-assets
+    /// that the package doesn't hold.
     pub fn push(&mut self, package: Package) -> Vec<KindMismatch> {
+        let index = self.packages.len();
         let mut excluded = BTreeSet::new();
         let mut reports = Vec::new();
         for e in package.entries() {
-            if let Some((earlier, pkg)) = self.find_with_package(e.id)
+            if let Some((at, earlier)) = self.table.get(&e.id)
                 && earlier.kind != e.kind
             {
                 excluded.insert(e.id);
                 reports.push(KindMismatch {
                     replacing: (e.name.clone(), package.path().to_path_buf()),
-                    replaced: (earlier.name.clone(), pkg.path().to_path_buf()),
+                    replaced: (
+                        earlier.name.clone(),
+                        self.packages[*at].path().to_path_buf(),
+                    ),
                 });
             }
         }
-        self.packages.push((package, excluded));
-        reports
-    }
-
-    fn find_with_package(&self, id: AssetId) -> Option<(&Entry, &Package)> {
-        for (i, (package, excluded)) in self.packages.iter().enumerate().rev() {
-            if excluded.contains(&id) {
-                continue;
-            }
-            let Some(e) = package.entry(id) else {
-                continue;
-            };
-            // A later package holding this sub-asset's file hides it.
-            if let Some(file) = package.file_of(id) {
-                let replaced = self.packages[i + 1..]
-                    .iter()
-                    .any(|(later, ex)| !ex.contains(&file) && later.entry(file).is_some());
-                if replaced {
-                    return None;
+        for e in package.entries() {
+            if e.file_level && !excluded.contains(&e.id) {
+                for sub in self.subs.remove(&e.id).unwrap_or_default() {
+                    // Only where the sub-asset still loads from a package that holds it under
+                    // this file.
+                    let under_file = self
+                        .table
+                        .get(&sub)
+                        .is_some_and(|(at, _)| self.packages[*at].file_of(sub) == Some(e.id));
+                    if under_file {
+                        self.table.remove(&sub);
+                    }
                 }
             }
-            return Some((e, package));
         }
-        None
+        for (id, entry) in &package.entries {
+            if excluded.contains(id) {
+                continue;
+            }
+            self.table.insert(*id, (index, entry.clone()));
+            if let Some(file) = package.file_of(*id) {
+                self.subs.entry(file).or_default().push(*id);
+            }
+        }
+        self.packages.push(package);
+        reports
     }
 
     /// The package at a place in the stack.
     pub fn package(&self, index: usize) -> Option<&Package> {
-        self.packages.get(index).map(|(p, _)| p)
+        self.packages.get(index)
     }
 
     /// Where an asset loads from, as the package's place in the stack and its entry.
-    pub fn locate(&self, id: AssetId) -> Option<(usize, std::sync::Arc<Entry>)> {
-        let (entry, package) = self.find_with_package(id)?;
-        let index = self
-            .packages
-            .iter()
-            .position(|(p, _)| std::ptr::eq(p, package))?;
-        let shared = self.packages[index].0.entries.get(&entry.id)?.clone();
-        Some((index, shared))
+    pub fn locate(&self, id: AssetId) -> Option<(usize, Arc<Entry>)> {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        self.table.get(&id).cloned()
     }
 
     /// Where an asset loads from: the latest package that holds it, unless a later package
     /// holds its source file and so hides it.
     pub fn find(&self, id: AssetId) -> Option<(&Entry, &Package)> {
-        self.find_with_package(id)
+        let (index, entry) = self.locate(id)?;
+        let package = self.packages.get(index)?;
+        Some((package.entry(entry.id)?, package))
     }
+
+    /// How many table lookups the stack has served (ENG-MOD-032's debug counter).
+    pub fn lookups(&self) -> u64 {
+        self.lookups.load(Ordering::Relaxed)
+    }
+}
+
+/// Two mods that provide one logical path (ENG-MOD, Patches and conflicts); the later mod's
+/// asset is used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetConflict {
+    /// The logical path.
+    pub path: String,
+    /// The earlier mod's ID.
+    pub earlier: String,
+    /// The later mod's ID, whose asset is used.
+    pub later: String,
+}
+
+impl fmt::Display for AssetConflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "`{}` and `{}` both provide the asset `{}`; `{}`'s is used",
+            self.earlier, self.later, self.path, self.later
+        )
+    }
+}
+
+/// The asset conflicts between mods' packages, given in load order with their mod IDs, each
+/// logged as a warning. A file each conflicts with the most recent earlier mod that provides
+/// it, so N mods providing one path give N − 1 conflicts.
+pub fn asset_conflicts(mods: &[(&str, &Package)]) -> Vec<AssetConflict> {
+    let mut latest: BTreeMap<AssetId, &str> = BTreeMap::new();
+    let mut conflicts = Vec::new();
+    for (mod_id, package) in mods {
+        for e in package.entries().filter(|e| e.file_level) {
+            if let Some(earlier) = latest.insert(e.id, mod_id) {
+                let conflict = AssetConflict {
+                    path: e.name.clone(),
+                    earlier: earlier.to_owned(),
+                    later: (*mod_id).to_owned(),
+                };
+                log::warn!("mod conflict: {conflict}");
+                conflicts.push(conflict);
+            }
+        }
+    }
+    conflicts
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ pub mod loader;
 pub mod memory;
 pub mod package;
 pub mod rules;
+pub mod source;
 
 pub use archive::{Archive, ArchiveError, ZipEntry, write_zip};
 pub use cooker::{CookReport, CookResult, Cooker, check_all};
@@ -28,7 +29,9 @@ pub use loader::{
 };
 pub use memory::{Charge, KindMemory};
 pub use package::{
-    Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError, PackageStack, Part,
-    RequiredPackageError, ShippedPackage, open_shipped, write_package,
+    AssetConflict, Block, CookedAsset, Entry, KindId, KindMismatch, Package, PackageError,
+    PackageStack, Part, RequiredPackageError, ShippedPackage, asset_conflicts, open_shipped,
+    write_package,
 };
 pub use rules::{RULES_FILE, Rule, RuleError, RuleSet, matches, parse_rules};
+pub use source::SourceRoot;

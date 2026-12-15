@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
+use crate::archive::ZipEntry;
 use crate::kinds::{AddsTo, CookOutput};
 
 struct Dir(PathBuf);
@@ -658,5 +659,120 @@ fn a_kind_that_names_its_sub_assets_adds_each_of_them_to_another_kinds_files() {
             "{file}: {:?}",
             report.errors
         );
+    }
+}
+
+/// A small mod: rules, a file another one reads, a sub-asset, a reference, and a file of no
+/// asset kind.
+const MOD_FILES: [(&str, &str); 6] = [
+    (
+        "mod.toml",
+        "id = \"stone\"\nname = \"Stone\"\nversion = \"1\"\n",
+    ),
+    (
+        "import-rules.toml",
+        "[[rule]]\nfiles = \"*.tex\"\nmax_size = 64\n",
+    ),
+    (
+        "textures/wood.tex",
+        "wood grain\nsub Detail\nbin data/wood.bin\n",
+    ),
+    ("data/wood.bin", "wood bytes"),
+    ("models/crate.tex", "crate\nref textures/wood\n"),
+    ("notes/readme.txt", "not cooked"),
+];
+
+// req: ENG-MOD-001
+#[test]
+fn a_mod_as_a_folder_and_as_an_archive_cooks_to_identical_packages() {
+    let kinds = kinds();
+    let folder = Dir::new();
+    for (name, text) in MOD_FILES {
+        folder.write(name, text);
+    }
+    let out = Dir::new();
+    let from_folder = Cooker::new(&kinds, &folder.0)
+        .cook_into(&out.0.join("folder.pak"))
+        .unwrap();
+    assert!(from_folder.errors.is_empty(), "{:?}", from_folder.errors);
+    assert_eq!(from_folder.results.len(), 2);
+    let expected = std::fs::read(out.0.join("folder.pak")).unwrap();
+    // As archives: the files at the root, and inside one top-level directory beside the
+    // `__MACOSX` directory a Mac adds; each with and without a cook cache.
+    let zips = Dir::new();
+    for (zip, prefix) in [("flat.zip", ""), ("nested.zip", "stone/")] {
+        let mut entries: Vec<ZipEntry> = MOD_FILES
+            .iter()
+            .map(|(name, text)| ZipEntry::deflated(&format!("{prefix}{name}"), text.as_bytes()))
+            .collect();
+        entries.push(ZipEntry::stored("__MACOSX/textures/._wood.tex", b"junk"));
+        std::fs::write(zips.0.join(zip), crate::archive::write_zip(&entries)).unwrap();
+        let archive = std::sync::Arc::new(crate::Archive::open(&zips.0.join(zip)).unwrap());
+        let root = archive.root("mod.toml").unwrap();
+        assert_eq!(root, prefix);
+        let cache = Dir::new();
+        for cached in [false, true] {
+            let mut cooker = Cooker::of(&kinds, SourceRoot::archive(archive.clone(), &root));
+            if cached {
+                cooker = cooker.with_cache(&cache.0);
+            }
+            let package = out.0.join(format!("{zip}-{cached}.pak"));
+            let report = cooker.cook_into(&package).unwrap();
+            assert!(report.errors.is_empty(), "{zip}: {:?}", report.errors);
+            assert_eq!(std::fs::read(&package).unwrap(), expected, "{zip}");
+        }
+    }
+}
+
+// req: ENG-MOD-018
+#[test]
+fn reordering_mods_cooks_no_asset_and_a_changed_texture_cooks_alone() {
+    let kinds = kinds();
+    let (a, b) = (Dir::new(), Dir::new());
+    for (dir, name) in [(&a, "a"), (&b, "b")] {
+        // Both replace one game texture, with their own bytes.
+        dir.write("textures/wall.tex", &format!("wall from {name}"));
+        for i in 0..3 {
+            dir.write(&format!("textures/{name}{i}.tex"), &format!("{name} {i}"));
+        }
+    }
+    let cache = Dir::new();
+    let out = Dir::new();
+    let cook = |order: &[(&Dir, &str)]| -> Vec<usize> {
+        order
+            .iter()
+            .map(|(dir, id)| {
+                Cooker::new(&kinds, &dir.0)
+                    .with_cache(&cache.0)
+                    .with_namespace(id)
+                    .cook_into(&out.0.join(format!("{id}.pak")))
+                    .unwrap()
+                    .cooked
+            })
+            .collect()
+    };
+    assert_eq!(cook(&[(&a, "a"), (&b, "b")]), [4, 4]);
+    // Swapping the order cooks nothing, though both provide `textures/wall`.
+    assert_eq!(cook(&[(&b, "b"), (&a, "a")]), [0, 0]);
+    // Changing one texture of A cooks only that texture.
+    a.write("textures/a1.tex", "a 1, changed");
+    assert_eq!(cook(&[(&a, "a"), (&b, "b")]), [1, 0]);
+}
+
+#[test]
+fn identical_files_at_two_paths_keep_their_own_names_through_the_cache() {
+    let kinds = kinds();
+    let src = Dir::new();
+    src.write("textures/one.tex", "same bytes");
+    src.write("textures/two.tex", "same bytes");
+    let cache = Dir::new();
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    let fresh = cooker.cook_all();
+    let cached = cooker.cook_all();
+    assert_eq!(cached.cooked, 0);
+    assert_eq!(cached.results, fresh.results);
+    for name in ["textures/one", "textures/two"] {
+        let r = &cached.results[&LogicalPath::new(name).unwrap()];
+        assert_eq!(r.assets[0].name, name);
     }
 }

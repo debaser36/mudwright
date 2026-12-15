@@ -329,3 +329,26 @@ fn a_reused_mod_cook_keeps_and_logs_its_conflicts() {
             .any(|(_, m)| m.contains("conflict") && m.contains("`stats.damage`"))
     );
 }
+
+// req: ENG-MOD-018
+#[test]
+fn reordering_mods_cooks_their_data_content_again() {
+    let dir = Dir::new();
+    let shipped = shipped(&dir);
+    let cache = dir.0.join("cache");
+    let a = layer("mod_a", "[[quest]]\nid = \"a_quest\"\n");
+    let b = layer("mod_b", "[[quest]]\nid = \"b_quest\"\n");
+    let cook = |mods: &[Layer]| cook_mods(&shipped, mods, &kinds(), &logic(true), &cache);
+    let first = cook(&[a.clone(), b.clone()]);
+    assert!(
+        !first.reused && first.mods.iter().all(|m| m.active),
+        "{:?}",
+        first.mods
+    );
+    assert!(cook(&[a.clone(), b.clone()]).reused);
+    // The swapped list validates and merges every mod again, in its new order.
+    let swapped = cook(&[b, a]);
+    assert!(!swapped.reused);
+    let order: Vec<&str> = swapped.mods.iter().map(|m| m.mod_id.as_str()).collect();
+    assert_eq!(order, ["mod_b", "mod_a"]);
+}

@@ -8,8 +8,9 @@ use mudwright_content::{ScatterPreset, Value, ValueKind};
 use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::{Entity, Transform};
 use mudwright_editor::{
-    Commit, EditError, EditorState, EntryOp, Ground, HandleDrag, MoveHandle, ReloadBatch, Sources,
-    Stroke, ViewportCamera, egui, erase_commit, scatter, scatter_commit,
+    Brush, Commit, EditError, EditorState, EntryOp, Ground, HandleDrag, HeightPatch, MoveHandle,
+    ReloadBatch, Sculpt, Sources, Step, Stroke, ViewportCamera, egui, erase_commit, height_patch,
+    heightmap_file, scatter, scatter_commit, sculpt_stroke, terrain_file,
 };
 use mudwright_physics::{Layer, LayerMask, QueryFilter};
 use mudwright_world::access::lend;
@@ -620,6 +621,112 @@ impl Session {
         erase_commit(&entry, preset, stroke)
             .map(|commit| sources.commit(&commit))
             .transpose()
+    }
+
+    /// Ends a sculpting stroke of `tool` on the region's terrain, along `path` in region-space
+    /// X and Z: one commit writes the changed rectangle of the heightmap, and the stroke shows
+    /// in drawing and collision from the next frame on, until the re-cooked terrain replaces
+    /// it (ENG-EDIT, Terrain sculpt and paint). False if the stroke changes no height.
+    pub fn terrain_stroke(
+        &mut self,
+        tool: Sculpt,
+        brush: &Brush,
+        path: &[Vec2],
+        sources: &mut Sources,
+    ) -> Result<bool, EditError> {
+        let (file, terrain) = self.region_terrain()?;
+        let Some((patch, commit)) = sculpt_stroke(sources, &file, &terrain, tool, brush, path)?
+        else {
+            return Ok(false);
+        };
+        sources.commit(&commit)?;
+        if let Some(regions) = self.regions.as_mut() {
+            regions
+                .streaming_mut()
+                .preview_terrain(&mut self.world, patch);
+        }
+        Ok(true)
+    }
+
+    /// Undoes the history's last step. A step of the region's heightmap shows its undone
+    /// rectangle at once, as a stroke does. The batch is for hot reload.
+    pub fn undo(&mut self, sources: &mut Sources) -> Result<ReloadBatch, EditError> {
+        let shown = self.heightmap_side(sources, sources.next_undo(), true);
+        let batch = sources.undo()?;
+        self.preview_heights(shown);
+        Ok(batch)
+    }
+
+    /// Redoes the step undo last reverted, showing a heightmap step at once as [`Self::undo`]
+    /// does.
+    pub fn redo(&mut self, sources: &mut Sources) -> Result<ReloadBatch, EditError> {
+        let shown = self.heightmap_side(sources, sources.next_redo(), false);
+        let batch = sources.redo()?;
+        self.preview_heights(shown);
+        Ok(batch)
+    }
+
+    /// The source file of the region's terrain, with its loaded version.
+    fn region_terrain(
+        &self,
+    ) -> Result<(String, std::sync::Arc<mudwright_editor::Terrain>), EditError> {
+        let invalid = |message: &str| EditError::Invalid {
+            file: String::new(),
+            message: message.to_owned(),
+        };
+        let streaming = self
+            .regions
+            .as_ref()
+            .ok_or_else(|| invalid("no world is loaded"))?
+            .streaming();
+        let terrain = streaming
+            .table()
+            .terrain
+            .as_deref()
+            .ok_or_else(|| invalid("the region has no terrain"))?;
+        let loaded = streaming
+            .loaded_terrain()
+            .ok_or_else(|| invalid("the region's terrain isn't loaded yet"))?;
+        Ok((terrain_file(terrain), loaded))
+    }
+
+    /// The rectangles of `step` that the undo (`undo`) or redo of it writes into the region's
+    /// heightmap, as patches; empty for any other step.
+    fn heightmap_side(
+        &self,
+        sources: &Sources,
+        step: Option<&Step>,
+        undo: bool,
+    ) -> Vec<HeightPatch> {
+        let Some(step) = step.filter(|s| !s.images.is_empty()) else {
+            return Vec::new();
+        };
+        let Ok((file, _)) = self.region_terrain() else {
+            return Vec::new();
+        };
+        let Ok(heightmap) = heightmap_file(sources, &file) else {
+            return Vec::new();
+        };
+        let mut patches: Vec<_> = step
+            .images
+            .iter()
+            .filter(|i| i.file == heightmap)
+            .map(|i| height_patch(if undo { &i.before } else { &i.after }))
+            .collect();
+        if undo {
+            patches.reverse();
+        }
+        patches
+    }
+
+    fn preview_heights(&mut self, patches: Vec<HeightPatch>) {
+        if let Some(regions) = self.regions.as_mut() {
+            for patch in patches {
+                regions
+                    .streaming_mut()
+                    .preview_terrain(&mut self.world, patch);
+            }
+        }
     }
 
     fn place_entry(&self, place: &str) -> Result<mudwright_content::Entry, EditError> {

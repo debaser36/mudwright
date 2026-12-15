@@ -1135,8 +1135,10 @@ dependencies = [
  "mudwright-content",
  "mudwright-core",
  "mudwright-ecs",
+ "mudwright-terrain",
  "mudwright-ui",
  "mudwright-world",
+ "png",
  "toml",
  "toml_edit",
 ]

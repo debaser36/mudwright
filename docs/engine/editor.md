@@ -336,6 +336,8 @@ A busy area is the test game's densest area, with 50 NPCs in view and the routin
   - Accept: After 1,001 commits, 1,000 undos succeed and the 1,001st reports nothing left. After two undos and a new commit, redo reports nothing to redo.
 - **ENG-EDIT-035** (MUST): A rename to an ID that already exists, or that breaks the ID rule, is refused, and so is a rename of something another root declares.
   - Accept: Renaming a test item to an existing item's ID, and to `Iron-Sword`, each write nothing and name the reason. With a test mod as target, the rename command on a game entry is disabled.
+- **ENG-EDIT-036** (MUST): A paint stroke writes the painted layer into the terrain's weight images and a hole stroke writes the hole mask, each in one commit whose undo step holds only the changed rectangle; a stroke adds the weight image or the hole mask to the terrain source when it has none.
+  - Accept: On a test terrain whose weight images hold no layer 2, a paint stroke of layer 2 adds a weight image to the terrain source, and after the re-cook layer 2 is the strongest layer at the stroke's center; one undo restores both files. On a test terrain without a hole mask, a hole stroke creates one, and in the next frame a ray cast at the stroke's center passes through the terrain; one undo removes the mask and its line in the source.
 
 ## Open questions
 

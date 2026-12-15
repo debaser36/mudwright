@@ -31,6 +31,10 @@ threads-required = "num-test-threads"
 filter = "binary(mudwright_world) & test(=terrain::reload_tests::a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_over_5_ms)"
 threads-required = "num-test-threads"
 
+[[profile.default.overrides]]
+filter = "package(mudwright) & test(=session::tests::reload::edit_world::a_hundred_commits_to_a_placed_entity_each_show_within_half_a_second)"
+threads-required = "num-test-threads"
+
 # A test that submits 60,000 particles a frame for 600 frames runs alone, so its memory traffic
 # doesn't slow the budget tests that would run beside it.
 [[profile.default.overrides]]

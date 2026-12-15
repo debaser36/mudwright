@@ -441,7 +441,9 @@ fn a_hundred_commits_to_a_placed_entity_each_show_within_half_a_second() {
             let elapsed = (live.now - saved).max(start.elapsed());
             assert!(
                 elapsed < Duration::from_millis(500),
-                "commit {i}: {elapsed:?}"
+                "commit {i}: {elapsed:?} (simulated {:?}, wall {:?})",
+                live.now - saved,
+                start.elapsed()
             );
         }
         slowest = slowest.max((live.now - saved).max(start.elapsed()));

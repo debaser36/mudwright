@@ -456,6 +456,25 @@ fn a_field_refuses_input_its_type_rejects_before_it_commits() {
     assert_eq!(root.read("things.toml").unwrap(), THINGS);
 }
 
+// req: ENG-EDIT-009
+#[test]
+fn an_entry_a_later_root_declares_is_shown_and_takes_no_edit() {
+    let kinds = thing_kinds();
+    let root = Root::new("read-only", &[("things.toml", THINGS)]);
+    let mut h = Harness::new(components(), FieldWidgets::new(), root.path(), || {
+        Inspected {
+            target: Target::ReadOnly,
+            ..inspect_box(&root, &kinds)
+        }
+    });
+    // Its fields are drawn, but typing into one and pressing Enter writes nothing.
+    h.enter("components.probe.count", Control::Value, "8");
+    h.click_away();
+    assert!(h.errors.is_empty(), "{:?}", h.errors);
+    assert_eq!(root.read("things.toml").unwrap(), THINGS);
+    assert_eq!(h.sources.undo_len(), 0);
+}
+
 /// A field widget for integers: a button that adds one, recording where it was drawn.
 struct Bump(Arc<Mutex<Vec<Vec<String>>>>);
 

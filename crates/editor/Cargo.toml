@@ -14,14 +14,17 @@ mudwright-assets.workspace = true
 mudwright-content.workspace = true
 mudwright-core.workspace = true
 mudwright-ui.workspace = true
+mudwright-terrain = { workspace = true, features = ["editor"] }
 mudwright-world = { workspace = true, features = ["editor"] }
 egui.workspace = true
 log.workspace = true
+png.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 
 [dev-dependencies]
 mudwright-ecs.workspace = true
+mudwright-terrain = { workspace = true, features = ["editor", "testkit"] }
 
 [lints]
 workspace = true

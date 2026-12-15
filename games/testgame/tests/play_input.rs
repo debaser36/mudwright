@@ -286,7 +286,6 @@ fn the_panels_release_the_mouse_and_hiding_them_gives_the_game_input() {
     assert_eq!(t.runner.input_holder(), InputHolder::Panels);
 }
 
-// req: ENG-EDIT-016
 #[test]
 fn the_stop_key_ends_the_play_test_from_the_panels_and_the_next_one_starts_with_the_game() {
     let mut t = Test::new();

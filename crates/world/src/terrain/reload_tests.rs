@@ -400,7 +400,8 @@ fn a_raise_stroke_collides_in_the_next_frame_and_the_recooked_terrain_matches_it
     assert_eq!(f.world.resource::<Scene>().terrain_patches.len(), 1);
     assert!(Arc::ptr_eq(&scene_terrain(&f).unwrap(), &old_scene));
 
-    // The stroke's commit writes the heightmap; its re-cook replaces the preview.
+    // The stroke's commit writes the heightmap, as the editor's `sculpt_stroke` commit does
+    // (mudwright-editor tests it); its re-cook replaces the preview.
     patch.apply(&mut heights, SAMPLES);
     let png = gray16(SAMPLES, SAMPLES, |c, r| heights[(r * SAMPLES + c) as usize]);
     std::fs::write(src.0.join("t/height.png"), png).unwrap();

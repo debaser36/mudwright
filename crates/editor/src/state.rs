@@ -64,6 +64,6 @@ impl EditorState {
         let camera = self.camera.to_array().map(f64::from);
         table.insert("camera".to_owned(), camera.to_vec().into());
         table.insert("music".to_owned(), self.music.into());
-        write_atomic(path, Some(&table.to_string()))
+        write_atomic(path, Some(table.to_string().as_bytes()))
     }
 }

@@ -36,7 +36,7 @@ pub use error::PlatformError;
 pub use files::{ReplaceStep, replace_file, temporary_path};
 pub use locale::preferred_languages;
 pub use mapper::{EnabledSets, InputMapper, ScreenRead, Tuning};
-pub use memory::{CountingAllocator, allocated, thread_calls};
+pub use memory::{CountingAllocator, allocated, peak_allocated, reset_peak, thread_calls};
 pub use names::{keycode_from_name, keycode_name, scancode_from_name, scancode_name};
 pub use options::Options;
 pub use overrides::{

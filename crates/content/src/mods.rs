@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use mudwright_assets::archive::{Archive, ArchiveError};
 use toml::{Table, Value};
 
 use crate::conflict::Conflict;
@@ -18,6 +19,8 @@ pub const MANIFEST: &str = "mod.toml";
 pub const MODS_DIR: &str = "mods";
 /// The stored mod list's file name, in the user data directory.
 pub const MOD_LIST_FILE: &str = "mod_list.toml";
+/// The most bytes a manifest may hold.
+pub const MAX_MANIFEST_SIZE: u64 = 1 << 20;
 /// Mod IDs the engine reserves; a game may reserve more.
 pub const RESERVED_MOD_IDS: [&str; 2] = ["game", "engine"];
 
@@ -152,6 +155,14 @@ pub enum ModError {
         /// Why.
         unmet: Unmet,
     },
+    /// The mod's files can't be read safely: a damaged archive, an unsafe archive entry, a size
+    /// over a limit, or a link that leads outside the mod (ENG-MOD-022, ENG-MOD-023).
+    Files {
+        /// The archive, or the link.
+        path: PathBuf,
+        /// What is wrong.
+        message: String,
+    },
     /// Invalid data content (ENG-DATA-009).
     Content(ContentError),
 }
@@ -160,7 +171,9 @@ impl fmt::Display for ModError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoManifest { path } => write!(f, "{}: the mod has no manifest", path.display()),
-            Self::Manifest { path, message } => write!(f, "{}: {message}", path.display()),
+            Self::Manifest { path, message } | Self::Files { path, message } => {
+                write!(f, "{}: {message}", path.display())
+            }
             Self::DuplicateId { id, locations } => {
                 write!(f, "the mod ID `{id}` is installed more than once:")?;
                 for (i, l) in locations.iter().enumerate() {
@@ -204,8 +217,7 @@ pub struct Scan {
 }
 
 /// Scans each mod directory once (ENG-MOD, Installing and finding mods), then marks every mod
-/// whose ID another installed mod shares as broken. Archives are read by the archive reader,
-/// which isn't built yet, so `.zip` files are not listed.
+/// whose ID another installed mod shares as broken.
 pub fn scan_mod_dirs(dirs: &[PathBuf], reserved: &[String]) -> Scan {
     let mut scan = Scan::default();
     for dir in dirs {
@@ -225,29 +237,23 @@ pub fn scan_mod_dirs(dirs: &[PathBuf], reserved: &[String]) -> Scan {
             let hidden = path
                 .file_name()
                 .is_none_or(|n| n.to_string_lossy().starts_with('.'));
-            if hidden || !path.is_dir() {
+            if hidden {
                 continue;
             }
-            let manifest_path = path.join(MANIFEST);
-            let manifest = match std::fs::read(&manifest_path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ModError::NoManifest {
-                    path: manifest_path,
-                }),
-                Err(e) => Err(ModError::Manifest {
-                    path: manifest_path,
-                    message: e.to_string(),
-                }),
-                Ok(bytes) => String::from_utf8(bytes)
-                    .map_err(|_| "the manifest isn't UTF-8".to_owned())
-                    .and_then(|text| parse_manifest(&text, reserved))
-                    .map_err(|message| ModError::Manifest {
-                        path: manifest_path,
-                        message,
-                    }),
+            let (form, manifest) = if path.is_dir() {
+                (ModForm::Folder, folder_manifest(&path, reserved))
+            } else if path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+            {
+                (ModForm::Archive, archive_manifest(&path, reserved))
+            } else {
+                continue;
             };
             scan.mods.push(Installed {
                 location: path,
-                form: ModForm::Folder,
+                form,
                 manifest,
             });
         }
@@ -271,6 +277,90 @@ pub fn scan_mod_dirs(dirs: &[PathBuf], reserved: &[String]) -> Scan {
         }
     }
     scan
+}
+
+/// A folder mod's manifest, once no link in the folder leads outside it.
+fn folder_manifest(root: &Path, reserved: &[String]) -> Result<Manifest, ModError> {
+    check_links(root)?;
+    let path = root.join(MANIFEST);
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(&path).and_then(|file| {
+        use std::io::Read;
+        file.take(MAX_MANIFEST_SIZE + 1).read_to_end(&mut bytes)
+    });
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ModError::NoManifest { path }),
+        Err(e) => Err(ModError::Manifest {
+            path,
+            message: e.to_string(),
+        }),
+        Ok(_) => manifest_from(bytes, path, reserved),
+    }
+}
+
+/// An archive mod's manifest, at the archive's root or in its one top-level directory.
+fn archive_manifest(archive_path: &Path, reserved: &[String]) -> Result<Manifest, ModError> {
+    let broken = |e: ArchiveError| ModError::Files {
+        path: archive_path.to_owned(),
+        message: e.to_string(),
+    };
+    let archive = Archive::open(archive_path).map_err(broken)?;
+    let Some(root) = archive.root(MANIFEST) else {
+        return Err(ModError::NoManifest {
+            path: archive_path.join(MANIFEST),
+        });
+    };
+    let name = format!("{root}{MANIFEST}");
+    let bytes = archive.read(&name, MAX_MANIFEST_SIZE + 1).map_err(broken)?;
+    manifest_from(bytes, archive_path.join(&name), reserved)
+}
+
+fn manifest_from(bytes: Vec<u8>, path: PathBuf, reserved: &[String]) -> Result<Manifest, ModError> {
+    let parsed = if bytes.len() as u64 > MAX_MANIFEST_SIZE {
+        Err(format!(
+            "the manifest is larger than {MAX_MANIFEST_SIZE} bytes"
+        ))
+    } else {
+        String::from_utf8(bytes)
+            .map_err(|_| "the manifest isn't UTF-8".to_owned())
+            .and_then(|text| parse_manifest(&text, reserved))
+    };
+    parsed.map_err(|message| ModError::Manifest { path, message })
+}
+
+/// Fails on the first link in a folder mod that leads outside it, or nowhere (ENG-MOD-022).
+/// Links aren't followed, so a link back into the mod is walked once, at its target.
+fn check_links(root: &Path) -> Result<(), ModError> {
+    let files = |path: &Path, message: String| ModError::Files {
+        path: path.to_owned(),
+        message,
+    };
+    let real_root = root
+        .canonicalize()
+        .map_err(|e| files(root, e.to_string()))?;
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| files(&dir, e.to_string()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| files(&dir, e.to_string()))?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| files(&path, e.to_string()))?;
+            if kind.is_symlink() {
+                let inside = path
+                    .canonicalize()
+                    .is_ok_and(|target| target.starts_with(&real_root));
+                if !inside {
+                    return Err(files(
+                        &path,
+                        "is a link that leads outside the mod".to_owned(),
+                    ));
+                }
+            } else if kind.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The mod ID of an installed mod, if its manifest named one, broken or not.

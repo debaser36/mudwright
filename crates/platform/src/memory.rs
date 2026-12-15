@@ -11,6 +11,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The bytes alive through [`CountingAllocator`].
 static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+/// The most bytes alive at once since the last [`reset_peak`].
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// Adds to the bytes alive and raises the peak.
+fn grow(bytes: usize) {
+    let now = ALLOCATED.fetch_add(bytes, Ordering::Relaxed) + bytes;
+    PEAK.fetch_max(now, Ordering::Relaxed);
+}
 
 thread_local! {
     /// This thread's allocations, frees, and resizes through [`CountingAllocator`].
@@ -35,7 +43,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let p = unsafe { System.alloc(layout) };
         count_call();
         if !p.is_null() {
-            ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
+            grow(layout.size());
         }
         p
     }
@@ -45,7 +53,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let p = unsafe { System.alloc_zeroed(layout) };
         count_call();
         if !p.is_null() {
-            ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
+            grow(layout.size());
         }
         p
     }
@@ -62,8 +70,11 @@ unsafe impl GlobalAlloc for CountingAllocator {
         let p = unsafe { System.realloc(ptr, layout, new_size) };
         count_call();
         if !p.is_null() {
-            ALLOCATED.fetch_add(new_size, Ordering::Relaxed);
-            ALLOCATED.fetch_sub(layout.size(), Ordering::Relaxed);
+            if new_size >= layout.size() {
+                grow(new_size - layout.size());
+            } else {
+                ALLOCATED.fetch_sub(layout.size() - new_size, Ordering::Relaxed);
+            }
         }
         p
     }
@@ -72,6 +83,16 @@ unsafe impl GlobalAlloc for CountingAllocator {
 /// The bytes alive through [`CountingAllocator`]: 0 in a binary that doesn't install it.
 pub fn allocated() -> usize {
     ALLOCATED.load(Ordering::Relaxed)
+}
+
+/// The most bytes alive at once through [`CountingAllocator`] since the last [`reset_peak`].
+pub fn peak_allocated() -> usize {
+    PEAK.load(Ordering::Relaxed)
+}
+
+/// Starts a new peak at the bytes alive now.
+pub fn reset_peak() {
+    PEAK.store(allocated(), Ordering::Relaxed);
 }
 
 /// The allocations, frees, and resizes the calling thread made through
@@ -89,6 +110,7 @@ mod tests {
         let layout = Layout::from_size_align(1000, 8).unwrap();
         let a = CountingAllocator;
         let before = allocated();
+        reset_peak();
         // SAFETY: a valid non-zero layout; the block is freed below with the layout it has.
         unsafe {
             let p = a.alloc(layout);
@@ -100,6 +122,7 @@ mod tests {
             a.dealloc(p, Layout::from_size_align(3000, 8).unwrap());
         }
         assert_eq!(allocated(), before);
+        assert!(peak_allocated() >= before + 3000);
         let calls = thread_calls();
         let other = std::thread::spawn(thread_calls).join().unwrap();
         assert_eq!(other, 0, "calls are counted per thread");

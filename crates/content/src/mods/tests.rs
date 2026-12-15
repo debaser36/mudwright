@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use mudwright_assets::archive::{ZipEntry, write_zip};
+
 use super::*;
 use crate::logic::LogicRegistry;
 use crate::schema::{ContentKind, Field, FieldType, KindRegistry, Schema};
@@ -443,6 +445,164 @@ fn every_copy_of_a_duplicated_mod_id_is_broken() {
         }
     }
     assert!(list.ready().is_empty());
+}
+
+/// An archive mod at `dir/file`, holding `entries`.
+fn install_zip(dir: &Path, file: &str, entries: &[ZipEntry]) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(file);
+    std::fs::write(&path, write_zip(entries)).unwrap();
+    path
+}
+
+// req: ENG-MOD-016
+#[test]
+fn a_folder_and_an_archive_of_one_mod_id_are_both_broken() {
+    let root = Dir::new();
+    let user_data = root.0.join("user");
+    let store = root.0.join("store");
+    let folder = install(
+        &user_data.join(MODS_DIR),
+        "twice",
+        Some(&manifest_text("twice", &[])),
+    );
+    std::fs::write(folder.join("items.toml"), "").unwrap();
+    let archive = install_zip(
+        &store,
+        "twice.zip",
+        &[
+            ZipEntry::stored("twice/mod.toml", manifest_text("twice", &[]).as_bytes()),
+            ZipEntry::deflated("twice/items.toml", b""),
+        ],
+    );
+    std::fs::write(
+        user_data.join(MOD_LIST_FILE),
+        StoredList {
+            mods: vec![StoredMod {
+                id: "twice".to_owned(),
+                active: true,
+            }],
+        }
+        .to_toml(),
+    )
+    .unwrap();
+    let found = find_mods(&ModSetup {
+        user_data,
+        registered: vec![store],
+        reserved: Vec::new(),
+        new_active: true,
+    });
+    let list = &found.list;
+    assert_eq!(list.entries.len(), 2);
+    let forms: Vec<_> = list.entries.iter().map(|e| e.form).collect();
+    assert!(forms.contains(&Some(ModForm::Folder)) && forms.contains(&Some(ModForm::Archive)));
+    for e in &list.entries {
+        assert_eq!(e.state, ModState::Broken);
+        assert!(!e.active);
+        let text = e.errors[0].to_string();
+        for path in [&folder, &archive] {
+            assert!(text.contains(&path.display().to_string()), "{text}");
+        }
+    }
+    assert!(list.ready().is_empty(), "neither copy's content runs");
+}
+
+#[test]
+fn archive_mods_are_found_beside_folders_and_other_files_are_ignored() {
+    let root = Dir::new();
+    let dir = root.0.join("mods");
+    let manifest = manifest_text("zipped", &[]);
+    install_zip(
+        &dir,
+        "zipped.ZIP",
+        &[
+            ZipEntry::deflated("zipped/mod.toml", manifest.as_bytes()),
+            ZipEntry::stored("__MACOSX/zipped/._mod.toml", b"junk"),
+        ],
+    );
+    install_zip(&dir, "empty.zip", &[ZipEntry::stored("readme.txt", b"")]);
+    std::fs::write(dir.join("damaged.zip"), b"not a zip").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"").unwrap();
+    install_zip(&dir, ".hidden.zip", &[]);
+    let scan = scan_mod_dirs(std::slice::from_ref(&dir), &[]);
+    let found: Vec<_> = scan
+        .mods
+        .iter()
+        .map(|m| (m.location.file_name().unwrap().to_str().unwrap(), m.form))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("damaged.zip", ModForm::Archive),
+            ("empty.zip", ModForm::Archive),
+            ("zipped.ZIP", ModForm::Archive),
+        ]
+    );
+    assert!(
+        matches!(&scan.mods[0].manifest, Err(ModError::Files { path, .. }) if *path == dir.join("damaged.zip"))
+    );
+    assert!(matches!(
+        scan.mods[1].manifest,
+        Err(ModError::NoManifest { .. })
+    ));
+    assert_eq!(scan.mods[2].manifest.as_ref().unwrap().id, "zipped");
+}
+
+// req: ENG-MOD-022
+#[test]
+fn archive_entries_and_folder_links_leading_outside_break_the_mod() {
+    let root = Dir::new();
+    let dir = root.0.join("mods");
+    let bad = ["../x.toml", "/x.toml", "C:\\x.toml", "a\\b.toml"];
+    for (i, entry) in bad.iter().enumerate() {
+        install_zip(
+            &dir,
+            &format!("bad{i}.zip"),
+            &[
+                ZipEntry::stored(
+                    "mod.toml",
+                    manifest_text(&format!("bad{i}"), &[]).as_bytes(),
+                ),
+                ZipEntry::stored(entry, b"x"),
+            ],
+        );
+    }
+    let linked = install(&dir, "linked", Some(&manifest_text("linked", &[])));
+    std::fs::create_dir_all(linked.join("data")).unwrap();
+    let inside = install(&dir, "inside", Some(&manifest_text("inside", &[])));
+    std::fs::create_dir_all(inside.join("data")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/etc", linked.join("data/etc")).unwrap();
+        std::os::unix::fs::symlink("../mod.toml", inside.join("data/again.toml")).unwrap();
+    }
+    let scan = scan_mod_dirs(std::slice::from_ref(&dir), &[]);
+    for (i, entry) in bad.iter().enumerate() {
+        let m = scan
+            .mods
+            .iter()
+            .find(|m| m.location == dir.join(format!("bad{i}.zip")))
+            .unwrap();
+        let text = m.manifest.as_ref().unwrap_err().to_string();
+        assert!(text.contains(&format!("`{entry}`")), "{text}");
+    }
+    let state = |name: &str| {
+        &scan
+            .mods
+            .iter()
+            .find(|m| m.location == dir.join(name))
+            .unwrap()
+            .manifest
+    };
+    assert!(state("inside").is_ok(), "{:?}", state("inside"));
+    #[cfg(unix)]
+    {
+        let error = state("linked").as_ref().unwrap_err();
+        assert!(
+            matches!(error, ModError::Files { path, .. } if *path == linked.join("data/etc")),
+            "{error}"
+        );
+    }
 }
 
 #[test]

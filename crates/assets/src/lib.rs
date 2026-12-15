@@ -3,6 +3,7 @@
 //! denied outside tests (ENG-ARCH-043).
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
+pub mod archive;
 pub mod cooker;
 pub mod identity;
 pub mod kinds;
@@ -11,6 +12,7 @@ pub mod memory;
 pub mod package;
 pub mod rules;
 
+pub use archive::{Archive, ArchiveError, ZipEntry, write_zip};
 pub use cooker::{CookReport, CookResult, Cooker, check_all};
 pub use identity::{
     AssetId, AssetRef, CookError, CookedFile, LogicalPath, PathError, check_references,

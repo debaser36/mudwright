@@ -38,6 +38,10 @@ cc = "=1.11.3"
 png = "=0.18.1"
 jiff = "=0.2.39"
 log = "=0.4.35"
+# The archive reader's inflate and checksum (ENG-MOD, Untrusted mod content): pure Rust, and
+# already built for the png crate.
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+crc32fast = "=1.5.5"
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
 twox-hash = { version = "=2.1.5", default-features = false, features = ["std", "xxhash3_64"] }

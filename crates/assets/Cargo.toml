@@ -12,6 +12,8 @@ layer = 1
 [dependencies]
 mudwright-core.workspace = true
 log.workspace = true
+miniz_oxide.workspace = true
+crc32fast.workspace = true
 ruzstd.workspace = true
 toml.workspace = true
 twox-hash.workspace = true

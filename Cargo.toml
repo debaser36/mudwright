@@ -96,6 +96,13 @@ opt-level = 1
 # full debug info made each test binary several hundred MB.
 debug = "line-tables-only"
 
+# Dependencies build without overflow checks, as in release: a dependency's arithmetic on a
+# mod file's values, such as symphonia's on a WAV header, wraps there, and must not instead
+# crash a development build or a test (ENG-MOD, Untrusted mod content). The engine's own crates
+# keep the checks.
+[profile.dev.package."*"]
+overflow-checks = false
+
 [profile.release]
 panic = "abort"
 

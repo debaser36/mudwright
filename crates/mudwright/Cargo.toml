@@ -31,6 +31,8 @@ toml.workspace = true
 
 [dev-dependencies]
 mudwright-terrain = { workspace = true, features = ["testkit"] }
+serde_json.workspace = true
+vorbis-enc.workspace = true
 
 [lints]
 workspace = true

@@ -232,11 +232,7 @@ impl<'a, 'w> Importer<'a, 'w> {
         let skin = array(self.g.doc, "skins")
             .get(s)
             .ok_or_else(|| format!("skin {s} doesn't exist"))?;
-        let joints: Vec<usize> = array(skin, "joints")
-            .iter()
-            .filter_map(|j| j.as_u64().map(|j| j as usize))
-            .filter(|&j| j < nodes.len())
-            .collect();
+        let joints = skin_joints(skin, nodes.len());
         if joints.len() > MAX_BONES {
             return Err(format!(
                 "skeleton `{}` has {} bones, more than the {MAX_BONES} a skeleton may have",
@@ -268,10 +264,7 @@ impl<'a, 'w> Importer<'a, 'w> {
             return Ok(());
         };
         let skin = &array(self.g.doc, "skins")[*s];
-        let joints: Vec<usize> = array(skin, "joints")
-            .iter()
-            .filter_map(|j| j.as_u64().map(|j| j as usize))
-            .collect();
+        let joints = skin_joints(skin, self.parents.len());
         let inverse = match index(skin, "inverseBindMatrices") {
             Some(a) => self.g.accessor(a)?.0,
             None => Vec::new(),
@@ -644,6 +637,15 @@ impl<'a, 'w> Importer<'a, 'w> {
 }
 
 /// The bounds and texel density over the finest levels, in mesh space.
+/// A skin's joints that name a node of the document's `nodes`; others are left out.
+fn skin_joints(skin: &Value, nodes: usize) -> Vec<usize> {
+    array(skin, "joints")
+        .iter()
+        .filter_map(|j| j.as_u64().and_then(|j| usize::try_from(j).ok()))
+        .filter(|&j| j < nodes)
+        .collect()
+}
+
 fn bounds_and_density(mesh: &mut MeshData) {
     let (mut min, mut max) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
     let (mut uv_area, mut area) = (0.0f64, 0.0f64);

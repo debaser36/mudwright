@@ -131,10 +131,10 @@ pub use terrain::{
     TerrainLayerTextures, TerrainTextures, TerrainView,
 };
 pub use texture::{
-    DEFAULT_MAX_SIZE, Image, MAX_SIZE_SETTING, PLACEHOLDER_MAGENTA, PLACEHOLDER_SQUARE,
-    PLACEHOLDER_TEXELS, TEXTURE_COOK_VERSION, TEXTURE_KIND, TextureData, TextureFormat,
-    TextureLevel, TextureUsage, USAGE_SETTING, base_level, cook_texture, detail_part,
-    image_texture_parts, level_count, level_side, texture_kind,
+    DEFAULT_MAX_SIZE, Image, MAX_SIZE_SETTING, MAX_SOURCE_SIDE, PLACEHOLDER_MAGENTA,
+    PLACEHOLDER_SQUARE, PLACEHOLDER_TEXELS, TEXTURE_COOK_VERSION, TEXTURE_KIND, TextureData,
+    TextureFormat, TextureLevel, TextureUsage, USAGE_SETTING, base_level, cook_texture,
+    detail_part, image_texture_parts, level_count, level_side, texture_kind,
 };
 pub use thumbnail::{
     THUMBNAIL_FORMAT, THUMBNAIL_SIZE, THUMBNAIL_TIMEOUT, ThumbnailRequests, ThumbnailTicket,

@@ -147,7 +147,18 @@ impl Gltf<'_> {
             }
         };
         let normalized = a.get("normalized").and_then(Value::as_bool) == Some(true);
+        let element = comps * size;
+        let past = || format!("accessor {i} runs past its buffer");
         let Some(view_i) = index(a, "bufferView") else {
+            // All zeros, and no larger than the file's buffers, so a count can't make the
+            // import allocate without bound.
+            let buffers: usize = self.buffers.iter().map(Vec::len).sum();
+            count
+                .checked_mul(element)
+                .filter(|&bytes| bytes <= buffers)
+                .ok_or_else(|| {
+                    format!("accessor {i} has no buffer view and is larger than the file's buffers")
+                })?;
             return Ok((vec![0.0; count * comps], comps));
         };
         let view = array(self.doc, "bufferViews")
@@ -156,8 +167,26 @@ impl Gltf<'_> {
         let buffer = index(view, "buffer")
             .and_then(|b| self.buffers.get(b))
             .ok_or_else(|| format!("buffer view {view_i} names no buffer"))?;
-        let start = index(view, "byteOffset").unwrap_or(0) + index(a, "byteOffset").unwrap_or(0);
-        let stride = index(view, "byteStride").unwrap_or(comps * size);
+        let start = index(view, "byteOffset")
+            .unwrap_or(0)
+            .checked_add(index(a, "byteOffset").unwrap_or(0))
+            .ok_or_else(past)?;
+        let stride = index(view, "byteStride").unwrap_or(element);
+        if stride < element {
+            return Err(format!(
+                "accessor {i}'s elements of {element} bytes don't fit buffer view {view_i}'s stride of {stride}"
+            ));
+        }
+        // The last element must end within the buffer, which bounds every offset below and
+        // the values allocated.
+        if count > 0 {
+            (count - 1)
+                .checked_mul(stride)
+                .and_then(|last| last.checked_add(start))
+                .and_then(|last| last.checked_add(element))
+                .filter(|&end| end <= buffer.len())
+                .ok_or_else(past)?;
+        }
         let mut values = Vec::with_capacity(count * comps);
         for e in 0..count {
             for c in 0..comps {
@@ -365,5 +394,56 @@ mod tests {
         for plain in ["fence", "UCX", "fence_UCX_1", "", "ÜCX_a"] {
             assert_eq!(collision_prefix(plain), None, "{plain}");
         }
+    }
+
+    /// An accessor whose declared count or offsets would overflow, outrun its buffer, or
+    /// allocate without bound fails instead.
+    #[test]
+    fn accessors_past_their_buffer_or_without_bound_fail_before_allocating() {
+        let gltf = |accessor: Value, view: Value| {
+            serde_json::json!({
+                "accessors": [accessor],
+                "bufferViews": [view],
+            })
+        };
+        let view = serde_json::json!({"buffer": 0, "byteLength": 16});
+        let cases = [
+            gltf(
+                serde_json::json!({"bufferView": 0, "count": u64::MAX, "type": "MAT4", "componentType": 5126}),
+                view.clone(),
+            ),
+            gltf(
+                serde_json::json!({"bufferView": 0, "count": 2, "byteOffset": u64::MAX, "type": "SCALAR", "componentType": 5126}),
+                view.clone(),
+            ),
+            gltf(
+                serde_json::json!({"bufferView": 0, "count": 1u64 << 40, "type": "SCALAR", "componentType": 5121}),
+                serde_json::json!({"buffer": 0, "byteStride": 0}),
+            ),
+            gltf(
+                serde_json::json!({"count": 1u64 << 40, "type": "VEC3", "componentType": 5126}),
+                view.clone(),
+            ),
+            gltf(
+                serde_json::json!({"bufferView": 0, "count": 5, "type": "SCALAR", "componentType": 5126}),
+                view,
+            ),
+        ];
+        for doc in &cases {
+            let g = Gltf {
+                doc,
+                buffers: vec![vec![0; 16]],
+            };
+            assert!(g.accessor(0).is_err(), "{doc}");
+        }
+        let fits = gltf(
+            serde_json::json!({"bufferView": 0, "count": 4, "type": "SCALAR", "componentType": 5126}),
+            serde_json::json!({"buffer": 0}),
+        );
+        let g = Gltf {
+            doc: &fits,
+            buffers: vec![vec![0; 16]],
+        };
+        assert_eq!(g.accessor(0), Ok((vec![0.0; 4], 1)));
     }
 }

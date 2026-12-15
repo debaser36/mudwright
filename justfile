@@ -75,6 +75,11 @@ test-devices:
 devices +cmd:
     tools/devices.sh {{ cmd }}
 
+# Fuzz what mods hand the engine for SECONDS per target (ENG-DATA-021, ENG-MOD-024); another
+# SEED makes other inputs. A failure names the directory that keeps its input.
+fuzz seconds="600" seed="1":
+    MUDWRIGHT_FUZZ_SECONDS={{ seconds }} MUDWRIGHT_FUZZ_SEED={{ seed }} cargo nextest run -p mudwright -p mudwright-content -E 'binary_id(mudwright::fuzz) | test(=robust::tests::malformed_input_never_panics)' --cargo-quiet --no-fail-fast --success-output final --hide-progress-bar
+
 # Clippy over every crate and target, warnings denied
 clippy:
     @{{ quiet }} cargo clippy --workspace {{ editor }} --all-targets --message-format short -- -D warnings

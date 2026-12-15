@@ -1060,7 +1060,9 @@ dependencies = [
  "mudwright-terrain",
  "mudwright-ui",
  "mudwright-world",
+ "serde_json",
  "toml",
+ "vorbis-enc",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use super::TextureUsage;
+use super::{MAX_SOURCE_SIDE, TextureUsage};
 
 /// The most bytes PNG decoding may allocate: a 16-bit RGBA image of 8192×8192 texels.
 const PNG_LIMIT: usize = 8192 * 8192 * 8;
@@ -87,6 +87,12 @@ impl Image {
         );
         decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder.read_info().map_err(|e| format!("bad PNG: {e}"))?;
+        let (width, height) = (reader.info().width, reader.info().height);
+        if width > MAX_SOURCE_SIDE || height > MAX_SOURCE_SIDE {
+            return Err(format!(
+                "the image is {width}×{height} texels, over the limit of {MAX_SOURCE_SIDE} on each side"
+            ));
+        }
         let size = reader.output_buffer_size().ok_or("PNG too large")?;
         let mut buf = vec![0; size];
         let info = reader

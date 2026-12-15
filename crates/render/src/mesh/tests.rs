@@ -269,6 +269,17 @@ fn a_vertex_keeps_its_4_strongest_influences_with_weights_summing_to_1() {
 }
 
 #[test]
+fn a_skin_joint_naming_no_node_is_left_out_without_a_crash() {
+    let mut b = skinned(2, &[([0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0])]);
+    b.json["skins"][0]["joints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(99));
+    let mesh = b.import().unwrap().mesh;
+    assert_eq!(mesh.bones.len(), 2);
+}
+
+#[test]
 fn bones_come_parents_first_with_their_parents() {
     let mut b = Builder::new();
     let (positions, indices) = strip(1);

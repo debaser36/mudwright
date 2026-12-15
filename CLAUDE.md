@@ -56,5 +56,5 @@ When Nico answers a parked question, record the answer in its doc or ADR, delete
 
 ## Commands
 
-Dev shell (direnv or `nix develop`): docs `just check | fix | index | links`; Rust `just build | test [package] | test-devices | devices <cmd> | clippy | fmt | gate | disk-clean`; specs `just outline | section | req | api`; progress `just trace [next | milestone M<n> | <spec ID> | deferred [reason] | check]`; CI `just ci-wait [commit]`; `just auto [N] [budget] [mode] [jobs]`; in a parallel slot `just claim <IDs> | land`.
+Dev shell (direnv or `nix develop`): docs `just check | fix | index | links`; Rust `just build | test [package] | test-devices | devices <cmd> | clippy | fmt | gate | fuzz [seconds] [seed] | disk-clean`; specs `just outline | section | req | api`; progress `just trace [next | milestone M<n> | <spec ID> | deferred [reason] | check]`; CI `just ci-wait [commit]`; `just auto [N] [budget] [mode] [jobs]`; in a parallel slot `just claim <IDs> | land`.
 Skills: `/status`, `/implement [next | <spec ID> | <IDs>]`, `/implement-batch [N] [budget] [jobs]`, `/milestone-close M<n>`, `/interview <topic>`, `/decide <question>`, `/review <doc ID>`, `/review-batch <doc IDs> | all`.

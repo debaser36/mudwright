@@ -17,13 +17,16 @@ pub use image::Image;
 /// The texture kind's name.
 pub const TEXTURE_KIND: &str = "texture";
 /// The texture cook version.
-pub const TEXTURE_COOK_VERSION: u32 = 1;
+pub const TEXTURE_COOK_VERSION: u32 = 2;
 /// The import setting that says what a texture holds (see [`TextureUsage`]).
 pub const USAGE_SETTING: &str = "usage";
 /// The import setting that caps a texture's largest side in texels.
 pub const MAX_SIZE_SETTING: &str = "max_size";
 /// The default of [`MAX_SIZE_SETTING`]: the largest 2D texture side render's device takes.
 pub const DEFAULT_MAX_SIZE: u32 = 8192;
+/// The longest side a source image may have; a larger one fails before it is decoded
+/// (ENG-MOD-023).
+pub const MAX_SOURCE_SIDE: u32 = 16_384;
 /// The side of the placeholder checkerboard in texels.
 pub const PLACEHOLDER_TEXELS: u32 = 64;
 /// The side of one placeholder checkerboard square in texels.

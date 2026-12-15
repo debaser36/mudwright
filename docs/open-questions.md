@@ -29,10 +29,10 @@ Next free number: 028
 - Context: ENG-PLAT cross-compiles the Windows build from the Linux dev shell, for example with cargo-xwin, which downloads Microsoft's C runtime and Windows SDK and requires accepting their license. Accepting a license in Nico's name is his decision (CLAUDE.md, Implementation authority). Without it, Windows builds come only from the CI runner. The aarch64 dev server can't run the result either way, since Wine there runs only ARM Windows programs.
 - Blocks: ENG-PLAT-003.
 
-## Q-026: May CI run a nightly one-hour fuzz job on GitHub Actions?
+## Q-026: May CI run fuzz jobs on GitHub Actions?
 
-- Context: ENG-DATA-021's Accept asks for a nightly CI fuzz run of 1 hour against the TOML path, the dialogue parser, and the condition and effect parser. The robustness test is in place (`malformed_input_never_panics` in the content crate) and runs for as long as `MUDWRIGHT_FUZZ_SECONDS` says; a short pass runs in every gate. A nightly job of an hour each for the parsers uses about 1,800 runner minutes a month or more, which can exceed a plan's free minutes and cost money, so scheduling it is Nico's decision (CLAUDE.md, Implementation authority). Without it, longer runs happen only by hand.
-- Blocks: ENG-DATA-021.
+- Context: ENG-DATA-021's Accept asks for a nightly CI fuzz run of 1 hour against the TOML path, the dialogue parser, and the condition and effect parser, and ENG-MOD-024's for a fuzz job that runs each of its targets for at least 10 minutes per release: the archive reader, the message parser, and the cook of each of the 8 engine asset kinds. Both are in place as tests: `malformed_input_never_panics` in the content crate and the `fuzz` test binary of the `mudwright` crate, one test per target. A short pass of each runs in every gate, and `just fuzz [seconds] [seed]` runs them for longer. A nightly job of an hour each for the parsers uses about 1,800 runner minutes a month or more, and the release job about 100 minutes per release, which can exceed a plan's free minutes and cost money, so scheduling them is Nico's decision (CLAUDE.md, Implementation authority). Without them, longer runs happen only by hand.
+- Blocks: ENG-DATA-021, ENG-MOD-024.
 
 ## Q-027: May the engine keep symphonia, whose license is MPL-2.0?
 

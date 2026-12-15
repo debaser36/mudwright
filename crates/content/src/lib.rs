@@ -15,6 +15,7 @@ pub mod lines;
 pub mod logic;
 pub mod message;
 pub mod mod_cook;
+pub mod mods;
 pub mod overrides;
 pub mod parse;
 pub mod po;
@@ -60,6 +61,11 @@ pub use message::{
     parse_message,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
+pub use mods::{
+    FoundMods, Installed, MANIFEST, MOD_LIST_FILE, MODS_DIR, Manifest, ModEntry, ModError, ModForm,
+    ModList, ModSetup, ModState, RESERVED_MOD_IDS, Scan, StoredList, StoredMod, Unmet, find_mods,
+    is_valid_mod_id, parse_manifest, scan_mod_dirs,
+};
 pub use overrides::{overrides_from_toml, overrides_to_toml};
 pub use parse::{
     ContentError, Entry, KEYWORDS, ParsedFile, SOURCE_EXTENSIONS, SubEntry, check_parsed,

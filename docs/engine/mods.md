@@ -40,7 +40,7 @@ The manifest is TOML (ADR-0008) and holds:
 | `game_version` | The game version the mod was made for (see Mods across game updates). |
 | `requires` | The mod IDs this mod needs (see Mod list and load order). |
 
-A mod ID is 1–64 characters of lower-case ASCII letters, digits, and underscores, starting with a letter, so it is safe as a file name and a PO file name (ENG-LOC, Translation files). `game` and `engine` are reserved, and a game may reserve more. `version` and `game_version` are free strings; the engine never orders them.
+`id`, `name`, and `version` are required, and any other field may be left out; a key not in the table makes the manifest invalid. A mod ID is 1–64 characters of lower-case ASCII letters, digits, and underscores, starting with a letter, so it is safe as a file name and a PO file name (ENG-LOC, Translation files). `game` and `engine` are reserved, and a game may reserve more. `version` and `game_version` are free strings; the engine never orders them.
 
 An archive mod is read-only: an editor session can't use it as its target root (ENG-EDIT, Content roots), and hot reload treats a change to the archive as a change to every file in it.
 
@@ -51,7 +51,7 @@ A player installs a mod by placing its folder or archive in a **mod directory**.
 - `mods/` in the user data directory (ENG-PLAT, File system paths), which always exists. It survives reinstalls and needs no write access to the install directory.
 - Directories the game registers at startup, such as a store's download folder for subscribed mods. Talking to a store is game code; the engine only reads the directories.
 
-Boot scans every mod directory once. Each folder holding a `mod.toml`, and each `.zip` file, is an installed mod. Anything else is ignored. An archive holds its `mod.toml` at its root or inside exactly one top-level directory, ignoring a `__MACOSX/` directory. A `.zip` that isn't a valid archive is broken, listed under its file name.
+Boot scans every mod directory once. Each folder and each `.zip` file in it, except those whose name starts with a dot, is an installed mod, and one without a `mod.toml` where the engine looks for it is broken. Other files are ignored. An archive holds its `mod.toml` at its root or inside exactly one top-level directory, ignoring a `__MACOSX/` directory. A `.zip` that isn't a valid archive is broken, listed under its file name.
 
 When two installed mods have the same mod ID, wherever they are, all of them are broken, and each one's error names every location, so the player sees which copies to remove. Picking one silently would make the active content depend on scan order.
 

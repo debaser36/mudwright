@@ -319,6 +319,19 @@ pub fn cook_mod_list(
     setup: &ModCookSetup<'_>,
     progress: &mut dyn FnMut(&str, usize, usize),
 ) -> BootCook {
+    cook_mod_list_until(list, setup, progress, &|| false)
+}
+
+/// [`cook_mod_list`], asking `stop` before each asset file. Once it says so, when the player
+/// skips or quits, the mod whose assets are cooking and every later one not yet cooked are
+/// skipped (ENG-MOD-021): no record is written, a file being cooked finishes and stays in the
+/// cook cache, and the data content of the remaining mods is merged again without them.
+pub fn cook_mod_list_until(
+    list: &mut ModList,
+    setup: &ModCookSetup<'_>,
+    progress: &mut dyn FnMut(&str, usize, usize),
+    stop: &dyn Fn() -> bool,
+) -> BootCook {
     let cache = setup.cache.as_path();
     let build = XxHash3_64::oneshot(
         format!(
@@ -398,20 +411,31 @@ pub fn cook_mod_list(
     let packages = apply(list, &cook, cache);
     let mut assets_cooked = 0;
     let mut failed = Vec::new();
+    let mut skipped = Vec::new();
     for m in mods
         .iter()
         .filter(|m| list.ready().contains(&m.id.as_str()))
     {
+        if !skipped.is_empty() || stop() {
+            skipped.push(m.id.clone());
+            continue;
+        }
         let cooked = source_root(m).and_then(|root| {
             Cooker::of(setup.assets, root)
                 .with_cache(&setup.cook_cache)
                 .with_namespace(&m.id)
-                .cook_into_with(&package_of(cache, &m.id), &mut |done, total| {
-                    progress(&m.id, done, total);
-                })
+                .cook_into_with(
+                    &package_of(cache, &m.id),
+                    &mut |done, total| progress(&m.id, done, total),
+                    stop,
+                )
                 .map_err(|e| e.to_string())
         });
         match cooked {
+            Ok(report) if report.stopped => {
+                assets_cooked += report.cooked;
+                skipped.push(m.id.clone());
+            }
             Ok(report) => {
                 assets_cooked += report.cooked;
                 log.extend(report.errors.iter().map(|e| format!("mod `{}`: {e}", m.id)));
@@ -420,7 +444,7 @@ pub fn cook_mod_list(
             Err(e) => failed.push((m.id.clone(), e)),
         }
     }
-    if failed.is_empty() {
+    if failed.is_empty() && skipped.is_empty() {
         let written = mudwright_platform::replace_file(
             &cache.join(RECORD_FILE),
             &encode_record(&current),
@@ -438,7 +462,12 @@ pub fn cook_mod_list(
             log,
         };
     }
-    // A package couldn't be stored: that mod is skipped, and no record says it was cooked.
+    // A package couldn't be stored, or the player skipped: those mods are skipped, and no
+    // record says they were cooked, so the next start cooks them again.
+    for id in &skipped {
+        log.push(format!("mod `{id}` skipped before its cook finished"));
+    }
+    list.skip(&skipped.iter().map(String::as_str).collect::<Vec<_>>());
     for (id, e) in failed {
         log.push(format!("mod `{id}` skipped: {e}"));
         list.skip_with_error(&id, ModError::Cook(e));

@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use mudwright_assets::{ShippedPackage, open_shipped};
 use mudwright_audio::{Audio, MixConfig};
 use mudwright_content::{
-    KindRegistry, LogicRegistry, NoValues, bindings_kind, cook_content_mode, installed_voices_in,
+    KindRegistry, LogicRegistry, ModSetup, NoValues, bindings_kind, cook_content_mode,
+    installed_voices_in,
 };
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
@@ -30,6 +31,7 @@ use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
 use crate::audio::{AudioStateSettings, audio_mode};
+use crate::boot_mods::{BootMods, start_at_boot, take_in};
 use crate::content::{DevContent, content_bindings, touches_bindings};
 use crate::edit_entry::{EDITOR_BUILT, boot_request, editor_request, take_editor_option};
 use crate::events::{EventCx, EventHandler, pass_events};
@@ -101,6 +103,10 @@ pub struct Game {
     pub logic: LogicRegistry,
     /// The data content sources a development build loads and hot reloads, if any.
     pub content_sources: Option<std::path::PathBuf>,
+    /// The mod directories the game registers, its reserved mod IDs, and whether new mods
+    /// start active (ENG-MOD, Installing and finding mods). The engine fills in the user data
+    /// directory at Boot.
+    pub mods: ModSetup,
     /// The dialogue settings; the leave text has no default (ENG-DLG-057).
     pub dialogue: DialogueSettings,
     /// What plays across application states (ENG-AUD, Application states).
@@ -168,6 +174,7 @@ impl Game {
             content_kinds: KindRegistry::with_engine_kinds(),
             logic: LogicRegistry::new(),
             content_sources: None,
+            mods: ModSetup::default(),
             dialogue: DialogueSettings::default(),
             audio: AudioStateSettings::default(),
             settings,
@@ -613,7 +620,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             name: name.clone(),
             required: true,
         }));
-    let packages = match open_shipped(&install, &game.packages) {
+    let mut packages = match open_shipped(&install, &game.packages) {
         Ok((stack, mismatches)) => {
             for m in mismatches {
                 log::error!("{m}");
@@ -709,9 +716,28 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     runner.set_screens(std::mem::take(&mut game.screens));
     #[cfg(feature = "editor")]
     runner.set_play_test_actions(game.play_test_actions);
-    // Boot: no base content is loaded yet (ENG-ASSET), so startup is complete at once. It
-    // ends in Edit with the editor option in a build with the editor (ENG-GOAL-017).
-    runner.request(boot_request(editor_option, EDITOR_BUILT));
+    // Boot: a release build finds its mods and cooks the changed ones on a worker (ENG-MOD,
+    // Cooking mods); a development build runs mods from sources. No base content is loaded
+    // yet (ENG-ASSET), so without a mod cook startup is complete at once. Boot ends in Edit
+    // with the editor option in a build with the editor (ENG-GOAL-017).
+    let mut boot_mods = (!DEVELOPMENT).then(|| {
+        start_at_boot(
+            &mut pool,
+            &game.mods,
+            &dirs.user_data,
+            &packages,
+            (kinds.clone(), logic.clone()),
+            &dirs.cache,
+        )
+    });
+    let request = boot_request(editor_option, EDITOR_BUILT);
+    let mut boot_end = match boot_mods {
+        Some(_) => Some(request),
+        None => {
+            runner.request(request);
+            None
+        }
+    };
 
     let mut close = CloseRequests::new();
     let mut exit: Option<ExitLifecycle> = None;
@@ -761,6 +787,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         };
         let report = runner.frame(frame_time, &mut steps);
         let events = steps.events;
+        // Boot ends once the mod cook has finished or stopped (ENG-LOOP-033); its result was
+        // applied with the frame's job results.
+        if let Some(done) = boot_mods.as_mut().and_then(BootMods::take) {
+            take_in(&done, &mut packages);
+            if runner.states.current() == StateId::BOOT
+                && let Some(request) = boot_end.take()
+            {
+                runner.request(request);
+            }
+        }
         // The game's handler sees the window and device events before step 4, so a screen
         // it opens opens in this frame. The process runs no world session yet, so it has no
         // world for messages.
@@ -932,6 +968,10 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if report.applied.iter().any(|a| a.to == StateId::EXIT) {
             let fatal = runner.states.exit_errors().to_vec();
             exit = Some(ExitLifecycle::enter(Instant::now(), fatal));
+            // A mod cook stops after the file it is cooking (ENG-LOOP-052).
+            if let Some(m) = &boot_mods {
+                m.stop();
+            }
             pool.shutdown();
             platform.stop_rumble();
         }

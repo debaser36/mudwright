@@ -786,10 +786,36 @@ fn a_file_changed_back_takes_its_earlier_result_from_the_cache() {
     let mut progress = Vec::new();
     for (text, cooked) in [("one", 1), ("two", 1), ("one", 0), ("three", 1), ("two", 0)] {
         src.write("textures/wall.tex", text);
-        let report = cooker.cook_all_with(&mut |done, total| progress.push((done, total)));
+        let report =
+            cooker.cook_all_with(&mut |done, total| progress.push((done, total)), &|| false);
         assert_eq!(report.cooked, cooked, "{text}");
         let r = &report.results[&LogicalPath::new("textures/wall").unwrap()];
         assert_eq!(r.assets[0].parts, [text.as_bytes()]);
     }
     assert_eq!(progress[..2], [(0, 1), (1, 1)]);
+}
+
+// req: ENG-MOD-021, ENG-LOOP-052
+#[test]
+fn a_stopped_cook_writes_no_package_and_the_next_cook_continues_from_the_cache() {
+    let kinds = kinds();
+    let src = Dir::new();
+    let cache = Dir::new();
+    let out = Dir::new();
+    for i in 0..10 {
+        src.write(&format!("textures/t{i}.tex"), &format!("texture {i}"));
+    }
+    let package = out.0.join("mod.pak");
+    let cooker = Cooker::new(&kinds, &src.0).with_cache(&cache.0);
+    let done = std::cell::Cell::new(0);
+    let stopped = cooker
+        .cook_into_with(&package, &mut |d, _| done.set(d), &|| done.get() == 4)
+        .unwrap();
+    assert!(stopped.stopped);
+    assert_eq!(stopped.cooked, 4);
+    assert!(!package.exists(), "a stopped cook writes no package");
+    let rest = cooker.cook_into(&package).unwrap();
+    assert!(!rest.stopped);
+    assert_eq!(rest.cooked, 6, "only the files not cooked before");
+    assert!(package.is_file());
 }

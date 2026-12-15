@@ -4,6 +4,7 @@
 pub mod app;
 pub mod asset_kinds;
 pub mod audio;
+pub mod boot_mods;
 pub mod content;
 pub mod edit_entry;
 pub mod events;

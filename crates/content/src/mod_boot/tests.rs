@@ -134,6 +134,15 @@ impl Game {
 
     /// One start: the mod scan, then the mod cook.
     fn start_with(&self, progress: &mut dyn FnMut(&str, usize, usize)) -> (ModList, BootCook) {
+        self.start_until(progress, &|| false)
+    }
+
+    /// One start whose cook `stop` stops, as the player's skip does.
+    fn start_until(
+        &self,
+        progress: &mut dyn FnMut(&str, usize, usize),
+        stop: &dyn Fn() -> bool,
+    ) -> (ModList, BootCook) {
         let mut list = find_mods(&ModSetup {
             user_data: self.dir.0.join("user"),
             new_active: true,
@@ -149,7 +158,7 @@ impl Game {
             cache: self.cache(),
             cook_cache: self.dir.0.join("cook_cache"),
         };
-        let cook = cook_mod_list(&mut list, &setup, progress);
+        let cook = cook_mod_list_until(&mut list, &setup, progress, stop);
         (list, cook)
     }
 
@@ -419,4 +428,48 @@ fn an_archive_fingerprint_is_its_size_and_time_and_a_folder_counts_cooker_files_
         fingerprint(&dir.0.join("m.zip"), ModForm::Archive, &assets),
         zip
     );
+}
+
+// req: ENG-MOD-021
+#[test]
+fn skipping_mid_cook_skips_the_cooking_and_queued_mods_and_the_next_start_cooks_them() {
+    let game = Game::new();
+    game.install("mod_a", "[[item]]\nid = \"a_item\"\n", 2);
+    game.install("mod_b", "[[item]]\nid = \"b_item\"\n", 200);
+    game.install("mod_c", "[[item]]\nid = \"c_item\"\n", 2);
+    let b_done = std::cell::Cell::new(0);
+    let (list, skipped) = game.start_until(
+        &mut |id, done, _| {
+            if id == "mod_b" {
+                b_done.set(done);
+            }
+        },
+        &|| b_done.get() == 100,
+    );
+    assert_eq!(list.ready(), ["mod_a"]);
+    assert!(has(&skipped, "a_item"));
+    assert!(!has(&skipped, "b_item") && !has(&skipped, "c_item"));
+    for id in ["mod_b", "mod_c"] {
+        let e = list.get(id).unwrap();
+        assert_eq!(
+            (e.state, e.active),
+            (ModState::Skipped, true),
+            "skipped, and still active in the list"
+        );
+        assert!(
+            skipped
+                .log
+                .contains(&format!("mod `{id}` skipped before its cook finished"))
+        );
+    }
+    assert_eq!(skipped.packages.len(), 1);
+    assert!(!game.cache().join(RECORD_FILE).exists());
+    let (list, next) = game.start();
+    assert_eq!(list.ready(), ["mod_a", "mod_b", "mod_c"]);
+    assert_eq!(
+        next.assets_cooked, 102,
+        "the finished textures come from the cache"
+    );
+    assert!(has(&next, "b_item") && has(&next, "c_item"));
+    assert!(game.start().1.reused);
 }

@@ -43,6 +43,9 @@ pub struct CookReport {
     pub errors: Vec<String>,
     /// Warnings, such as a rule that matches no file.
     pub warnings: Vec<String>,
+    /// Whether the run was stopped before every file was cooked; the files it cooked are in
+    /// the cook cache, so the next run continues from them.
+    pub stopped: bool,
 }
 
 /// How many versions of a file's cooked result its cache index points to.
@@ -134,17 +137,23 @@ impl<'a> Cooker<'a> {
     /// one package with an atomic replace, so the package is whole or the earlier one stays
     /// (ENG-MOD, Cooking mods). Failed assets are left out, for their kind's placeholder.
     pub fn cook_into(&self, package: &Path) -> std::io::Result<CookReport> {
-        self.cook_into_with(package, &mut |_, _| {})
+        self.cook_into_with(package, &mut |_, _| {}, &|| false)
     }
 
     /// [`Self::cook_into`], calling `progress` with the files cooked and the files to cook,
-    /// first with none cooked and then after each file (ENG-MOD-020).
+    /// first with none cooked and then after each file (ENG-MOD-020). `stop` is asked before
+    /// each file: once it says so, the cook stops, a file being cooked finishes, and no
+    /// package is written (ENG-MOD-021, ENG-LOOP-052).
     pub fn cook_into_with(
         &self,
         package: &Path,
         progress: &mut dyn FnMut(usize, usize),
+        stop: &dyn Fn() -> bool,
     ) -> std::io::Result<CookReport> {
-        let report = self.cook_all_with(progress);
+        let report = self.cook_all_with(progress, stop);
+        if report.stopped {
+            return Ok(report);
+        }
         let assets: Vec<CookedAsset> = report
             .results
             .values()
@@ -179,11 +188,16 @@ impl<'a> Cooker<'a> {
     /// afresh. The identity, reference, and cycle checks run on every result, cached or
     /// not (ENG-ASSET-041).
     pub fn cook_all(&self) -> CookReport {
-        self.cook_all_with(&mut |_, _| {})
+        self.cook_all_with(&mut |_, _| {}, &|| false)
     }
 
-    /// [`Self::cook_all`], calling `progress` as [`Self::cook_into_with`] does.
-    pub fn cook_all_with(&self, progress: &mut dyn FnMut(usize, usize)) -> CookReport {
+    /// [`Self::cook_all`], calling `progress` and asking `stop` as [`Self::cook_into_with`]
+    /// does. A stopped run skips the checks across files.
+    pub fn cook_all_with(
+        &self,
+        progress: &mut dyn FnMut(usize, usize),
+        stop: &dyn Fn() -> bool,
+    ) -> CookReport {
         let mut report = CookReport::default();
         let (sources, rule_files) = self.scan();
         let mut rules = RuleSet::new();
@@ -210,6 +224,10 @@ impl<'a> Cooker<'a> {
         report.errors.extend(errors.iter().map(ToString::to_string));
         progress(0, paths.len());
         for (done, (path, file)) in paths.iter().enumerate() {
+            if stop() {
+                report.stopped = true;
+                return report;
+            }
             let file = PathBuf::from(file);
             let cooked = self.cook_file(&file, path, &rules);
             progress(done + 1, paths.len());

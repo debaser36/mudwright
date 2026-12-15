@@ -64,8 +64,8 @@ pub use message::{
     parse_message,
 };
 pub use mod_boot::{
-    BootCook, MOD_PACKAGES_DIR, ModCookSetup, RECORD_FILE, cook_mod_list, executable_hash,
-    fingerprint,
+    BootCook, MOD_PACKAGES_DIR, ModCookSetup, RECORD_FILE, cook_mod_list, cook_mod_list_until,
+    executable_hash, fingerprint,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
 pub use mods::{

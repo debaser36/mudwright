@@ -255,8 +255,10 @@ fn ready_mods(list: &ModList) -> Vec<ToCook> {
         .collect()
 }
 
-/// Reads every ready mod's data content; a mod that can't be read is disabled.
-fn layers(list: &mut ModList) -> Vec<Layer> {
+/// Reads every ready mod's data content as a layer, in load order, with file names
+/// `mods/<id>/<path>`; a mod that can't be read is disabled. A development build runs these
+/// from sources (ENG-MOD, Mods in development builds).
+pub fn mod_layers(list: &mut ModList) -> Vec<Layer> {
     let mut layers = Vec::new();
     let mut unreadable = Vec::new();
     for m in ready_mods(list) {
@@ -286,7 +288,7 @@ fn apply(list: &mut ModList, cook: &ModCook, cache: &Path) -> Vec<PathBuf> {
 /// Validates and merges the running mods' data content in memory, without storing it, after
 /// mods were skipped (ENG-MOD, Cooking mods).
 fn merge_in_memory(list: &mut ModList, setup: &ModCookSetup<'_>) -> (ModCook, Vec<PathBuf>) {
-    let layers = layers(list);
+    let layers = mod_layers(list);
     let report = validate_mods_over(setup.shipped, &layers, setup.kinds, setup.logic);
     let cook = ModCook {
         content: report.content.entries.into_values().collect(),
@@ -406,7 +408,7 @@ pub fn cook_mod_list_until(
             log,
         };
     }
-    let layers = layers(list);
+    let layers = mod_layers(list);
     let cook = cook_and_store(setup.shipped, &layers, setup.kinds, setup.logic, cache, 0);
     let packages = apply(list, &cook, cache);
     let mut assets_cooked = 0;

@@ -440,3 +440,98 @@ fn an_invalid_edit_keeps_the_previous_version_of_its_own_kind_only() {
     );
     assert_eq!(report.applied, [("quest".to_owned(), "sword".to_owned())]);
 }
+
+fn mod_layer(id: &str, files: &[(&str, &str)]) -> Layer {
+    Layer {
+        mod_id: Some(id.to_owned()),
+        files: files
+            .iter()
+            .map(|(f, t)| (format!("mods/{id}/{f}"), (*t).to_owned()))
+            .collect(),
+    }
+}
+
+// req: ENG-MOD-026
+#[test]
+fn a_mods_content_runs_over_the_games_and_hot_reloads() {
+    let mut store = load(&[("items.toml", "[[item]]\nid = \"sword\"\nvalue = 1\n")]);
+    let statuses = store
+        .set_mods(
+            vec![mod_layer(
+                "a",
+                &[(
+                    "items.toml",
+                    "[[item]]\nid = \"sword\"\npatch = true\nvalue = 5\n\n[[item]]\nid = \"axe\"\nvalue = 3\n",
+                )],
+            )],
+            &kinds(),
+            &logic(),
+        )
+        .to_vec();
+    assert!(statuses.iter().all(|s| s.active), "{statuses:?}");
+    assert_eq!(value(&store, "sword"), Some(5));
+    assert_eq!(value(&store, "axe"), Some(3));
+
+    // Editing one of the mod's items changes only it.
+    let report = reload(
+        &mut store,
+        &[(
+            "mods/a/items.toml",
+            Some(
+                "[[item]]\nid = \"sword\"\npatch = true\nvalue = 5\n\n[[item]]\nid = \"axe\"\nvalue = 4\n",
+            ),
+        )],
+    );
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(report.applied, [("item".to_owned(), "axe".to_owned())]);
+    assert_eq!(value(&store, "axe"), Some(4));
+    assert_eq!(value(&store, "sword"), Some(5));
+
+    // A game edit stays under the mod's patch; the manifest isn't content.
+    let report = reload(
+        &mut store,
+        &[
+            (
+                "items.toml",
+                Some("[[item]]\nid = \"sword\"\nvalue = 2\n\n[[item]]\nid = \"bow\"\nvalue = 7\n"),
+            ),
+            ("mods/a/mod.toml", Some("id = \"a\"\n")),
+        ],
+    );
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(
+        report
+            .applied
+            .contains(&("item".to_owned(), "bow".to_owned()))
+    );
+    assert_eq!(value(&store, "sword"), Some(5));
+    assert_eq!(value(&store, "bow"), Some(7));
+
+    // An invalid edit disables the whole mod, with its error, and the game's content stays.
+    let report = reload(
+        &mut store,
+        &[(
+            "mods/a/items.toml",
+            Some(
+                "[[item]]\nid = \"sword\"\npatch = true\nvalue = 5\n\n[[item]]\nid = \"axe\"\nvalue = \"x\"\n",
+            ),
+        )],
+    );
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert!(report.errors[0].location.file().starts_with("mods/a/"));
+    assert_eq!(report.removed, [("item".to_owned(), "axe".to_owned())]);
+    assert_eq!(value(&store, "sword"), Some(2));
+    assert!(!store.mod_status()[0].active);
+
+    // Fixing it runs the mod again.
+    let report = reload(
+        &mut store,
+        &[(
+            "mods/a/items.toml",
+            Some("[[item]]\nid = \"axe\"\nvalue = 9\n"),
+        )],
+    );
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(value(&store, "axe"), Some(9));
+    assert!(store.mod_status()[0].active);
+}

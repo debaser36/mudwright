@@ -65,13 +65,13 @@ pub use message::{
 };
 pub use mod_boot::{
     BootCook, MOD_PACKAGES_DIR, ModCookSetup, RECORD_FILE, cook_mod_list, cook_mod_list_until,
-    executable_hash, fingerprint,
+    executable_hash, fingerprint, mod_layers,
 };
 pub use mod_cook::{MODS_INDEX, MODS_PACKAGE, ModCook, build_id, cook_mods};
 pub use mods::{
     FoundMods, Installed, MANIFEST, MOD_LIST_FILE, MODS_DIR, Manifest, ModEntry, ModError, ModForm,
     ModList, ModSetup, ModState, RESERVED_MOD_IDS, Scan, StoredList, StoredMod, Unmet, find_mods,
-    is_valid_mod_id, parse_manifest, scan_mod_dirs,
+    find_mods_for_run, is_valid_mod_id, parse_manifest, scan_mod_dirs,
 };
 pub use overrides::{overrides_from_toml, overrides_to_toml};
 pub use parse::{

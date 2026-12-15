@@ -33,6 +33,7 @@ use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 use crate::audio::{AudioStateSettings, audio_mode};
 use crate::boot_mods::{BootMods, start_at_boot, take_in};
 use crate::content::{DevContent, content_bindings, touches_bindings};
+use crate::dev_mods::{MODS_OPTION, find_dev_mods, run_dev_mods, take_mods_option};
 use crate::edit_entry::{EDITOR_BUILT, boot_request, editor_request, take_editor_option};
 use crate::events::{EventCx, EventHandler, pass_events};
 use crate::exit::{CloseAction, CloseRequests, ExitLifecycle, ExitReport, ExitStep};
@@ -545,6 +546,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
     };
     let (editor_option, rest) = take_editor_option(rest);
+    let (mods_option, rest) = take_mods_option(rest);
     let (hooks, _rest) = TestHooks::parse(rest);
     let dirs = match Environment::with_process(|env| {
         Ok(Dirs::resolve(&game.dir, options.user_data.as_deref(), env))
@@ -654,12 +656,21 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         .or_else(|| game.content_sources.clone())
         .filter(|_| DEVELOPMENT);
     let mut content = sources.map(|root| {
-        let (content, errors) = DevContent::boot(&root, kinds.clone(), logic.clone());
+        let (mut content, errors) = DevContent::boot(&root, kinds.clone(), logic.clone());
         for e in errors {
             log::error!("{e}");
         }
+        // The active mods run from sources over it (ENG-MOD, Mods in development builds).
+        let mut list = find_dev_mods(&game.mods, &dirs.user_data, mods_option.ids.as_deref());
+        run_dev_mods(&mut list, &mut content);
         content
     });
+    if let Some(e) = &mods_option.error {
+        log::error!("{e}");
+    }
+    if !DEVELOPMENT && mods_option.ids.is_some() {
+        log::warn!("ignored `{MODS_OPTION}`: a release build runs the stored mod list");
+    }
     if let Some(b) = content
         .as_ref()
         .and_then(DevContent::store)

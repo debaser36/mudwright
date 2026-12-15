@@ -1,6 +1,7 @@
 //! Data content in a development build: loaded from the sources at Boot, then hot reloaded
 //! in batches parsed on a worker and applied between frames as one unit (ENG-DATA, Hot
-//! reload).
+//! reload). The running mods' content comes from their sources too, over the game's, and
+//! folder mods are watched like the game's root (ENG-MOD, Mods in development builds).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -10,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mudwright_content::{
-    BINDINGS_KIND, BatchWindow, ContentError, ContentStore, KindRegistry, LogicRegistry,
-    ReloadReport, SourceWatcher, collect_bindings, read_root,
+    BINDINGS_KIND, BatchWindow, ContentError, ContentStore, KindRegistry, Layer, LogicRegistry,
+    ModStatus, ReloadReport, SourceWatcher, collect_bindings, read_root,
 };
 use mudwright_core::{JobClass, WorkerPool};
 use mudwright_platform::{ActionRegistry, Bindings};
@@ -26,6 +27,8 @@ pub struct DevContent {
     root: PathBuf,
     store: Option<ContentStore>,
     watcher: SourceWatcher,
+    /// Each folder mod's watcher, by mod ID.
+    mod_watchers: Vec<(String, SourceWatcher)>,
     window: BatchWindow,
     pending: BTreeMap<String, Option<String>>,
     /// Files a tool handed over, not yet submitted.
@@ -55,6 +58,7 @@ impl DevContent {
             root: root.to_path_buf(),
             store: Some(store),
             watcher,
+            mod_watchers: Vec::new(),
             window: BatchWindow::default(),
             pending: BTreeMap::new(),
             handed: BTreeMap::new(),
@@ -65,6 +69,32 @@ impl DevContent {
             applied: Rc::default(),
         };
         (content, errors)
+    }
+
+    /// Runs the mods' data content over the game's, in load order, as [`ContentStore::set_mods`]
+    /// does, and watches each folder mod in `folders`, given as mod ID and folder. Call at
+    /// Boot, before the first poll. Returns each mod's status, and logs the disabled ones'
+    /// errors.
+    pub fn run_mods(
+        &mut self,
+        layers: Vec<Layer>,
+        folders: Vec<(String, PathBuf)>,
+    ) -> Vec<ModStatus> {
+        let Some(store) = self.store.as_mut() else {
+            return Vec::new();
+        };
+        let statuses = store.set_mods(layers, &self.kinds, &self.logic).to_vec();
+        for e in statuses.iter().flat_map(|s| &s.errors) {
+            log::error!("{e}");
+        }
+        self.mod_watchers = folders
+            .into_iter()
+            .map(|(id, folder)| {
+                let watcher = SourceWatcher::new(&folder);
+                (id, watcher)
+            })
+            .collect();
+        statuses
     }
 
     /// The content root.
@@ -98,7 +128,14 @@ impl DevContent {
     pub fn poll(&mut self, now: Instant, pool: &mut WorkerPool<()>) {
         if self.last_poll.is_none_or(|t| now >= t + POLL_INTERVAL) {
             self.last_poll = Some(now);
-            for (file, text) in self.watcher.poll() {
+            let mods = self.mod_watchers.iter_mut().flat_map(|(id, w)| {
+                w.poll()
+                    .into_iter()
+                    .map(move |(file, text)| (format!("mods/{id}/{file}"), text))
+                    .collect::<Vec<_>>()
+            });
+            let changed: Vec<_> = self.watcher.poll().into_iter().chain(mods).collect();
+            for (file, text) in changed {
                 if self.written.remove(&file).is_some_and(|w| w == text) {
                     continue;
                 }

@@ -6,9 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::conflict::Conflict;
 use crate::logic::{LogicRegistry, Type};
+use crate::mods::MANIFEST;
 use crate::parse::{ContentError, Entry, parse_source};
 use crate::schema::KindRegistry;
+use crate::stack::{Layer, ModStatus, validate_mods_over};
 use crate::validate::{Checked, Variable, validate, validate_entries};
 use crate::value::{Value, ValueKind};
 
@@ -133,12 +136,31 @@ impl SourceWatcher {
 
 type Key = (String, String);
 
-/// The active data content of a development build, with the source text it came from.
+/// The active data content of a development build, with the source text it came from: the
+/// game's content root, and the running mods' over it (ENG-MOD, Mods in development builds).
 #[derive(Debug, Default)]
 pub struct ContentStore {
     files: BTreeMap<String, String>,
+    /// The game's active entries.
     active: BTreeMap<Key, Checked>,
     failed: BTreeSet<String>,
+    /// The mods' data content from sources, in load order.
+    mods: Vec<Layer>,
+    /// The content with the mods over the game's, when there are mods.
+    stacked: Option<Stacked>,
+}
+
+/// The game's content with the mods' validated over it.
+#[derive(Debug, Default)]
+struct Stacked {
+    entries: BTreeMap<Key, Checked>,
+    mods: Vec<ModStatus>,
+    conflicts: Vec<Conflict>,
+}
+
+/// The mod ID and the path in the mod of a file named `mods/<id>/<path>`.
+fn mod_file(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("mods/")?.split_once('/')
 }
 
 /// What one reload batch did.
@@ -191,18 +213,61 @@ impl ContentStore {
             files: files.into_iter().collect(),
             active: validated.entries,
             failed,
+            mods: Vec::new(),
+            stacked: None,
         };
         (store, validated.errors)
     }
 
+    /// Runs `mods`' data content from sources over the game's, in load order: a mod with
+    /// any invalid content is disabled as a whole (ENG-DATA-009). Each layer's files are named
+    /// `mods/<id>/<path>`, as [`crate::mod_layers`] reads them. Returns each mod's status.
+    pub fn set_mods(
+        &mut self,
+        mods: Vec<Layer>,
+        kinds: &KindRegistry,
+        logic: &LogicRegistry,
+    ) -> &[ModStatus] {
+        self.mods = mods;
+        self.restack(kinds, logic);
+        self.mod_status()
+    }
+
+    /// Each mod's status, in load order: active, or disabled with its errors.
+    pub fn mod_status(&self) -> &[ModStatus] {
+        self.stacked.as_ref().map_or(&[], |s| &s.mods)
+    }
+
+    /// The running mods' overlapping changes to one entry (ENG-MOD-013).
+    pub fn conflicts(&self) -> &[Conflict] {
+        self.stacked.as_ref().map_or(&[], |s| &s.conflicts)
+    }
+
+    fn restack(&mut self, kinds: &KindRegistry, logic: &LogicRegistry) {
+        self.stacked = (!self.mods.is_empty()).then(|| {
+            let game: Vec<Checked> = self.active.values().cloned().collect();
+            let report = validate_mods_over(&game, &self.mods, kinds, logic);
+            Stacked {
+                entries: report.content.entries,
+                mods: report.mods,
+                conflicts: report.conflicts,
+            }
+        });
+    }
+
+    /// The active entries: the game's with the running mods' over them.
+    fn view(&self) -> &BTreeMap<Key, Checked> {
+        self.stacked.as_ref().map_or(&self.active, |s| &s.entries)
+    }
+
     /// The active entry of a kind and ID.
     pub fn get(&self, kind: &str, id: &str) -> Option<&Checked> {
-        self.active.get(&(kind.to_owned(), id.to_owned()))
+        self.view().get(&(kind.to_owned(), id.to_owned()))
     }
 
     /// Every active entry.
     pub fn entries(&self) -> impl Iterator<Item = &Checked> {
-        self.active.values()
+        self.view().values()
     }
 
     /// The files that failed and are retried with the next batch.
@@ -211,8 +276,77 @@ impl ContentStore {
     }
 
     /// Applies one reload batch as one unit: each file with its new text, or `None` if it
-    /// was removed. Files that failed earlier are parsed again with it (ENG-DATA-052).
+    /// was removed. Files that failed earlier are parsed again with it (ENG-DATA-052). A
+    /// file of a mod, named `mods/<id>/<path>`, changes that mod's layer, and the mods are
+    /// validated again over the game's content: a mod made invalid is disabled as a whole,
+    /// with its errors in the report (ENG-MOD-026).
     pub fn reload(
+        &mut self,
+        batch: Vec<(String, Option<String>)>,
+        kinds: &KindRegistry,
+        logic: &LogicRegistry,
+    ) -> ReloadReport {
+        if self.mods.is_empty() {
+            return self.reload_game(batch, kinds, logic);
+        }
+        let (mod_files, game_files): (Vec<_>, Vec<_>) = batch.into_iter().partition(|(name, _)| {
+            mod_file(name)
+                .is_some_and(|(id, _)| self.mods.iter().any(|l| l.mod_id.as_deref() == Some(id)))
+        });
+        let before = self.view().clone();
+        let statuses_before = self.mod_status().to_vec();
+        let mut report = if game_files.is_empty() && self.failed.is_empty() {
+            ReloadReport::default()
+        } else {
+            self.reload_game(game_files, kinds, logic)
+        };
+        for (name, text) in mod_files {
+            let Some((id, path)) = mod_file(&name) else {
+                continue;
+            };
+            let file_name = path.rsplit('/').next().unwrap_or(path);
+            if path == MANIFEST || file_name == mudwright_assets::RULES_FILE {
+                continue;
+            }
+            let Some(layer) = self
+                .mods
+                .iter_mut()
+                .find(|l| l.mod_id.as_deref() == Some(id))
+            else {
+                continue;
+            };
+            let at = layer.files.iter().position(|(f, _)| *f == name);
+            match (at, text) {
+                (Some(i), Some(t)) => layer.files[i].1 = t,
+                (None, Some(t)) => layer.files.push((name, t)),
+                (Some(i), None) => {
+                    layer.files.remove(i);
+                }
+                (None, None) => {}
+            }
+        }
+        self.restack(kinds, logic);
+        let after = self.view();
+        report.applied = after
+            .iter()
+            .filter(|(k, c)| before.get(*k).map(|b| &b.entry) != Some(&c.entry))
+            .map(|(k, _)| k.clone())
+            .collect();
+        report.removed = before
+            .keys()
+            .filter(|k| !after.contains_key(*k))
+            .cloned()
+            .collect();
+        for status in self.mod_status() {
+            if !status.active && !statuses_before.contains(status) {
+                report.errors.extend(status.errors.iter().cloned());
+            }
+        }
+        report
+    }
+
+    /// [`Self::reload`] for the game's content root.
+    fn reload_game(
         &mut self,
         batch: Vec<(String, Option<String>)>,
         kinds: &KindRegistry,
@@ -403,7 +537,7 @@ impl ContentStore {
         values: &mut BTreeMap<String, Value>,
     ) -> Vec<String> {
         let now: BTreeMap<&str, &Variable> = self
-            .active
+            .view()
             .values()
             .flat_map(|c| c.vars.iter())
             .map(|v| (v.full_name.as_str(), v))

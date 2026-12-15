@@ -656,3 +656,48 @@ fn the_mod_list_shows_the_conflicts_between_running_mods() {
     list.skip(&["b"]);
     assert!(list.conflicts().is_empty());
 }
+
+// req: ENG-MOD-027
+#[test]
+fn a_run_list_replaces_the_mod_list_without_changing_the_stored_one() {
+    let root = Dir::new();
+    let user_data = root.0.join("user");
+    for id in ["a", "b", "c"] {
+        install(&user_data.join(MODS_DIR), id, Some(&manifest_text(id, &[])));
+    }
+    let setup = ModSetup {
+        user_data: user_data.clone(),
+        ..ModSetup::default()
+    };
+    // The stored list, as the player left it: A, then C, both active, and B inactive.
+    let path = user_data.join(MOD_LIST_FILE);
+    std::fs::write(
+        &path,
+        stored(&[("a", true), ("c", true), ("b", false)]).to_toml(),
+    )
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let run = |ids: &[&str]| {
+        let ids: Vec<String> = ids.iter().map(|s| (*s).to_owned()).collect();
+        find_mods_for_run(&setup, &ids)
+    };
+    let found = run(&["b", "a"]);
+    assert_eq!(found.list.ready(), ["b", "a"]);
+    assert_eq!(found.list.get("c").unwrap().state, ModState::Inactive);
+    assert!(found.errors.is_empty() && found.log.is_empty(), "{found:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    // An ID that names no installed mod is one error, and the rest loads.
+    let found = run(&["b", "x"]);
+    assert_eq!(found.list.ready(), ["b"]);
+    assert_eq!(found.errors.len(), 1, "{:?}", found.errors);
+    assert!(found.errors[0].contains("`x`"));
+    assert!(found.list.get("x").is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    // With no stored list at all, none is written.
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(run(&["a"]).list.ready(), ["a"]);
+    assert!(!path.exists());
+}

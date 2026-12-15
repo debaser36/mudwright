@@ -754,16 +754,15 @@ pub struct ModSetup {
 pub struct FoundMods {
     /// The run's mod list, after the requirement check.
     pub list: ModList,
-    /// Warnings and errors for the log: unreadable mod directories, an invalid stored list,
-    /// and a stored list that couldn't be written.
+    /// Warnings for the log: unreadable mod directories, an invalid stored list, and a
+    /// stored list that couldn't be written.
     pub log: Vec<String>,
+    /// Errors for the log: IDs a run list names that no installed mod has (ENG-MOD-027).
+    pub errors: Vec<String>,
 }
 
-/// Boot's mod scan (ENG-MOD-015): creates `mods/` in the user data directory, scans it and
-/// every registered directory, reads the stored mod list, places new mods, writes the list
-/// back when that changed it, and checks requirements.
-pub fn find_mods(setup: &ModSetup) -> FoundMods {
-    let mut log = Vec::new();
+/// Scans `mods/` in the user data directory, creating it, and every registered directory.
+fn scan_setup(setup: &ModSetup, log: &mut Vec<String>) -> Scan {
     let user_mods = setup.user_data.join(MODS_DIR);
     if let Err(e) = std::fs::create_dir_all(&user_mods) {
         log.push(format!("{} can't be created: {e}", user_mods.display()));
@@ -772,6 +771,15 @@ pub fn find_mods(setup: &ModSetup) -> FoundMods {
     dirs.extend(setup.registered.iter().cloned());
     let scan = scan_mod_dirs(&dirs, &setup.reserved);
     log.extend(scan.warnings.iter().cloned());
+    scan
+}
+
+/// Boot's mod scan (ENG-MOD-015): creates `mods/` in the user data directory, scans it and
+/// every registered directory, reads the stored mod list, places new mods, writes the list
+/// back when that changed it, and checks requirements.
+pub fn find_mods(setup: &ModSetup) -> FoundMods {
+    let mut log = Vec::new();
+    let scan = scan_setup(setup, &mut log);
     let path = setup.user_data.join(MOD_LIST_FILE);
     let (stored, error) = StoredList::read(&path);
     log.extend(error);
@@ -786,7 +794,44 @@ pub fn find_mods(setup: &ModSetup) -> FoundMods {
             ));
         }
     }
-    FoundMods { list, log }
+    FoundMods {
+        list,
+        log,
+        errors: Vec::new(),
+    }
+}
+
+/// Boot's mod scan with a run list in place of the stored mod list (ENG-MOD-027): the mods
+/// `ids` names are active in that load order, every other installed mod is inactive, and the
+/// stored list is neither read nor written. An ID that names no installed mod, or that is
+/// named twice, is an error and is ignored.
+pub fn find_mods_for_run(setup: &ModSetup, ids: &[String]) -> FoundMods {
+    let mut log = Vec::new();
+    let scan = scan_setup(setup, &mut log);
+    let mut errors = Vec::new();
+    let mut run = StoredList::default();
+    for id in ids {
+        if run.mods.iter().any(|m| &m.id == id) {
+            errors.push(format!(
+                "the run's mod list names `{id}` twice; it loads once"
+            ));
+        } else if scan
+            .mods
+            .iter()
+            .any(|m| installed_id(m) == Some(id.as_str()))
+        {
+            run.mods.push(StoredMod {
+                id: id.clone(),
+                active: true,
+            });
+        } else {
+            errors.push(format!(
+                "the run's mod list names `{id}`, but no installed mod has that ID; it is ignored"
+            ));
+        }
+    }
+    let (list, _) = ModList::build(&run, &scan, false);
+    FoundMods { list, log, errors }
 }
 
 #[cfg(test)]

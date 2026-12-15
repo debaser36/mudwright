@@ -228,6 +228,41 @@ impl TerrainField {
         }
     }
 
+    /// The field with the cells of `patch` made holes or ground as it says: a hole stroke's
+    /// preview in collision (ENG-EDIT, Terrain sculpt and paint). The new field copies the
+    /// heights and the holes, so its cost grows with the grid.
+    #[cfg(feature = "editor")]
+    pub fn holed(&self, patch: &mudwright_terrain::HolePatch) -> Self {
+        let Some(old) = self.shape.as_heightfield() else {
+            return self.clone();
+        };
+        let mut field = ParryField::with_flags(old.heights().clone(), old.scale(), old.flags());
+        *field.cells_statuses_mut() = old.cells_statuses().clone();
+        let (rows, columns) = (old.nrows(), old.ncols());
+        for dz in 0..patch.depth {
+            for dx in 0..patch.width {
+                let (cx, cz) = (patch.x + dx, patch.z + dz);
+                let (Some(hole), true) = (
+                    patch.get(cx, cz),
+                    (cz as usize) < rows && (cx as usize) < columns,
+                ) else {
+                    continue;
+                };
+                let status = if hole {
+                    HeightFieldCellStatus::CELL_REMOVED
+                } else {
+                    HeightFieldCellStatus::empty()
+                };
+                field.set_cell_status(cz as usize, cx as usize, status);
+            }
+        }
+        Self {
+            shape: rp::SharedShape::new(field),
+            extent: self.extent,
+            origin: self.origin,
+        }
+    }
+
     /// The rapier shape and the offset that centers it on the part's origin as rapier's are.
     pub(crate) fn to_rapier(&self) -> (rp::SharedShape, Vec3) {
         (self.shape.clone(), self.extent * 0.5)

@@ -195,7 +195,26 @@ pub(crate) struct RegionTerrain {
     /// The latest terrain stroke previewed on the version in use, until a re-cook that
     /// includes it replaces the preview (ENG-EDIT, Terrain sculpt and paint).
     #[cfg(feature = "editor")]
-    preview: Option<Arc<mudwright_terrain::HeightPatch>>,
+    preview: Option<Preview>,
+}
+
+/// A terrain stroke's preview: the heights or the holes it changed.
+#[cfg(feature = "editor")]
+#[derive(Debug, Clone)]
+enum Preview {
+    Heights(Arc<mudwright_terrain::HeightPatch>),
+    Holes(Arc<mudwright_terrain::HolePatch>),
+}
+
+#[cfg(feature = "editor")]
+impl Preview {
+    /// Whether the terrain's grid holds the stroke, as a re-cook that includes it does.
+    fn matches(&self, terrain: &Terrain) -> bool {
+        match self {
+            Self::Heights(p) => p.matches(terrain),
+            Self::Holes(p) => p.matches(terrain),
+        }
+    }
 }
 
 /// What a hot reload's swap replaced, freed on a worker by a release job: given back to the OS,
@@ -620,13 +639,58 @@ impl RegionTerrain {
         if let Some(mut scene) = world.try_resource_mut::<Scene>() {
             scene.terrain_patches.push(Arc::clone(&patch));
         }
+        let preview = Preview::Heights(patch);
         if h.incoming
             .as_ref()
-            .is_some_and(|i| !patch.matches(&i.terrain))
+            .is_some_and(|i| !preview.matches(&i.terrain))
         {
             h.incoming = None;
         }
-        self.preview = Some(patch);
+        self.preview = Some(preview);
+        true
+    }
+
+    /// Previews a hole stroke, the cells `patch` made holes or ground, on the loaded terrain
+    /// in collision at once, as [`Self::preview`] does with heights. False if no terrain is
+    /// loaded.
+    #[cfg(feature = "editor")]
+    pub(crate) fn preview_holes(
+        &mut self,
+        world: &mut World,
+        patch: mudwright_terrain::HolePatch,
+    ) -> bool {
+        let Some(h) = self
+            .held
+            .as_mut()
+            .filter(|h| h.stage == TerrainStage::Loaded)
+        else {
+            return false;
+        };
+        let Some(terrain) = h.terrain.clone() else {
+            return false;
+        };
+        let patch = Arc::new(patch);
+        if let Some(old) = h.field.take() {
+            let field = old.holed(&patch);
+            if let Some(mut p) = world.try_resource_mut::<Physics>()
+                && let Some((_, body)) = p.terrain
+            {
+                let corner = |sx: u32, sz: u32| terrain.sample_position(sx, sz);
+                let [x0, z0] = corner(patch.x, patch.z);
+                let [x1, z1] = corner(patch.x + patch.width, patch.z + patch.depth);
+                p.world
+                    .set_terrain_field(body, field.clone(), [x0, z0, x1, z1]);
+            }
+            h.field = Some(field);
+        }
+        let preview = Preview::Holes(patch);
+        if h.incoming
+            .as_ref()
+            .is_some_and(|i| !preview.matches(&i.terrain))
+        {
+            h.incoming = None;
+        }
+        self.preview = Some(preview);
         true
     }
 

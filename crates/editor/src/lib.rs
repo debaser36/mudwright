@@ -25,10 +25,10 @@ mod views;
 pub use egui;
 pub use error::EditError;
 pub use foreign::{Access, Confirm, Foreign, Removal, Roots};
-pub use image::ImageRect;
+pub use image::{ImageKind, ImageRect};
 pub use inspector::{Control, FieldView, FieldWidget, FieldWidgets, Inspected, Inspector, Target};
 /// The sculpting brush and tools a terrain stroke takes (ENG-EDIT, Terrain sculpt and paint).
-pub use mudwright_terrain::{Brush, Falloff, HeightPatch, Sculpt, Terrain};
+pub use mudwright_terrain::{Brush, Falloff, HeightPatch, HolePatch, Sculpt, Terrain};
 pub use pane::{PANE_COMMIT_DELAY, PaneCommit, Template, TextPane};
 pub use panel::{EditorFrame, Edits, Panel, Panels, editor_context, editor_frame};
 pub use rename::{
@@ -36,10 +36,13 @@ pub use rename::{
 };
 pub use rewrite::{EntryKey, EntryOp, EntryRange, apply, entry_ranges, float_text};
 pub use scatter::{Ground, ScatterItem, Stroke, erase_commit, fresh_seed, scatter, scatter_commit};
-pub use sources::{Commit, FileStep, HISTORY_LIMIT, ImageStep, ReloadBatch, Sources, Step};
+pub use sources::{
+    Commit, CreatedImage, FileStep, HISTORY_LIMIT, ImageStep, ReloadBatch, Sources, Step,
+};
 pub use state::EditorState;
 pub use terrain::{
-    Heightmap, height_patch, height_rect, heightmap_file, sculpt_stroke, terrain_file,
+    Heightmap, height_patch, height_rect, heightmap_file, hole_mask_file, hole_stroke,
+    paint_stroke, sculpt_stroke, terrain_file,
 };
 pub use topics::{OfferedTopic, offered_topics};
 pub use viewport::{GRID, HANDLE_LENGTH, HANDLE_PICK, HandleDrag, MoveHandle, ViewportCamera};

@@ -80,6 +80,49 @@ impl HeightPatch {
     }
 }
 
+/// A rectangle of the grid's cells with whether each is a hole: what a hole stroke changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HolePatch {
+    /// The first cell's column, along +X.
+    pub x: u32,
+    /// The first cell's row, along +Z.
+    pub z: u32,
+    /// The cells along X.
+    pub width: u32,
+    /// The cells along Z.
+    pub depth: u32,
+    /// Whether each cell is a hole, row by row.
+    pub holes: Vec<bool>,
+}
+
+impl HolePatch {
+    /// Whether cell (`cx`, `cz`) is a hole, if the patch holds it.
+    pub fn get(&self, cx: u32, cz: u32) -> Option<bool> {
+        let (dx, dz) = (cx.checked_sub(self.x)?, cz.checked_sub(self.z)?);
+        if dx >= self.width || dz >= self.depth {
+            return None;
+        }
+        self.holes
+            .get(dz as usize * self.width as usize + dx as usize)
+            .copied()
+    }
+
+    /// Whether the terrain's grid holds the patch's holes, as a re-cook that includes the
+    /// stroke does; a released grid holds none.
+    pub fn matches(&self, terrain: &Terrain) -> bool {
+        terrain.grid().is_some()
+            && self.holes.len() == self.width as usize * self.depth as usize
+            && self.x + self.width <= terrain.cells_x()
+            && self.z + self.depth <= terrain.cells_z()
+            && (0..self.depth).all(|dz| {
+                (0..self.width).all(|dx| {
+                    self.get(self.x + dx, self.z + dz)
+                        == Some(terrain.is_hole(self.x + dx, self.z + dz))
+                })
+            })
+    }
+}
+
 /// What a sculpting stroke does to the heights under the brush.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Sculpt {
@@ -107,7 +150,7 @@ pub enum Falloff {
 
 impl Falloff {
     /// The effect at `t`, the distance from the center over the radius.
-    fn at(self, t: f32) -> f32 {
+    pub fn at(self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         match self {
             Falloff::Constant => 1.0,

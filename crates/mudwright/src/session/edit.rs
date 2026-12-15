@@ -8,9 +8,10 @@ use mudwright_content::{ScatterPreset, Value, ValueKind};
 use mudwright_core::math::{Quat, Vec2, Vec3};
 use mudwright_ecs::{Entity, Transform};
 use mudwright_editor::{
-    Brush, Commit, EditError, EditorState, EntryOp, Ground, HandleDrag, HeightPatch, MoveHandle,
-    ReloadBatch, Sculpt, Sources, Step, Stroke, ViewportCamera, egui, erase_commit, height_patch,
-    heightmap_file, scatter, scatter_commit, sculpt_stroke, terrain_file,
+    Brush, Commit, EditError, EditorState, EntryOp, Ground, HandleDrag, HeightPatch, HolePatch,
+    MoveHandle, ReloadBatch, Sculpt, Sources, Step, Stroke, ViewportCamera, egui, erase_commit,
+    height_patch, heightmap_file, hole_mask_file, hole_stroke, paint_stroke, scatter,
+    scatter_commit, sculpt_stroke, terrain_file,
 };
 use mudwright_physics::{Layer, LayerMask, QueryFilter};
 use mudwright_world::access::lend;
@@ -24,6 +25,12 @@ use mudwright_world::{
 
 use super::{Focus, Session};
 use crate::states::{HookCx, PlayTestChange, Request, ShownError, StateId};
+
+/// A terrain stroke's preview, or that of its undo or redo.
+enum Shown {
+    Heights(HeightPatch),
+    Holes(HolePatch),
+}
 
 /// How far below the editor camera a play test looks for the ground, in meters.
 pub const GROUND_RAY: f32 = 1000.0;
@@ -640,29 +647,64 @@ impl Session {
             return Ok(false);
         };
         sources.commit(&commit)?;
-        if let Some(regions) = self.regions.as_mut() {
-            regions
-                .streaming_mut()
-                .preview_terrain(&mut self.world, patch);
-        }
+        self.show_strokes(vec![Shown::Heights(patch)]);
         Ok(true)
     }
 
-    /// Undoes the history's last step. A step of the region's heightmap shows its undone
-    /// rectangle at once, as a stroke does. The batch is for hot reload.
+    /// Ends a paint stroke of terrain layer `layer` on the region's terrain: one commit writes
+    /// the changed rectangle of its weight images, adding one the layer needs to the terrain
+    /// source (ENG-EDIT, Terrain sculpt and paint). The batch, which holds the source if the
+    /// stroke changed it, is for hot reload; `None` if the stroke changes no weight.
+    pub fn paint_stroke(
+        &self,
+        layer: usize,
+        brush: &Brush,
+        path: &[Vec2],
+        sources: &mut Sources,
+    ) -> Result<Option<ReloadBatch>, EditError> {
+        let (file, terrain) = self.region_terrain()?;
+        paint_stroke(sources, &file, &terrain, layer, brush, path)?
+            .map(|commit| sources.commit(&commit))
+            .transpose()
+    }
+
+    /// Ends a hole stroke on the region's terrain, cutting holes (`cut`) or filling them: one
+    /// commit writes the changed rectangle of the hole mask, created and named in the terrain
+    /// source by a terrain's first cut, and the stroke shows in collision from the next frame
+    /// on, until the re-cooked terrain replaces it (ENG-EDIT, Terrain sculpt and paint). The
+    /// batch is for hot reload; `None` if the stroke changes no cell.
+    pub fn hole_stroke(
+        &mut self,
+        cut: bool,
+        brush: &Brush,
+        path: &[Vec2],
+        sources: &mut Sources,
+    ) -> Result<Option<ReloadBatch>, EditError> {
+        let (file, terrain) = self.region_terrain()?;
+        let Some((patch, commit)) = hole_stroke(sources, &file, &terrain, cut, brush, path)? else {
+            return Ok(None);
+        };
+        let batch = sources.commit(&commit)?;
+        self.show_strokes(vec![Shown::Holes(patch)]);
+        Ok(Some(batch))
+    }
+
+    /// Undoes the history's last step. A step of the region's heightmap or hole mask shows its
+    /// undone rectangle at once, as a stroke does. The batch is for hot reload.
     pub fn undo(&mut self, sources: &mut Sources) -> Result<ReloadBatch, EditError> {
-        let shown = self.heightmap_side(sources, sources.next_undo(), true);
+        let shown = self.stroke_sides(sources, sources.next_undo(), true);
         let batch = sources.undo()?;
-        self.preview_heights(shown);
+        self.show_strokes(shown);
         Ok(batch)
     }
 
-    /// Redoes the step undo last reverted, showing a heightmap step at once as [`Self::undo`]
+    /// Redoes the step undo last reverted, showing a terrain step at once as [`Self::undo`]
     /// does.
     pub fn redo(&mut self, sources: &mut Sources) -> Result<ReloadBatch, EditError> {
-        let shown = self.heightmap_side(sources, sources.next_redo(), false);
         let batch = sources.redo()?;
-        self.preview_heights(shown);
+        // Read after the redo, which names a hole mask the step created in the source.
+        let shown = self.stroke_sides(sources, sources.next_undo(), false);
+        self.show_strokes(shown);
         Ok(batch)
     }
 
@@ -691,41 +733,53 @@ impl Session {
     }
 
     /// The rectangles of `step` that the undo (`undo`) or redo of it writes into the region's
-    /// heightmap, as patches; empty for any other step.
-    fn heightmap_side(
-        &self,
-        sources: &Sources,
-        step: Option<&Step>,
-        undo: bool,
-    ) -> Vec<HeightPatch> {
+    /// heightmap and hole mask, as previews, in the order to show them; empty for any other
+    /// step. The terrain source must name the files, as it does before an undo and after a redo.
+    fn stroke_sides(&self, sources: &Sources, step: Option<&Step>, undo: bool) -> Vec<Shown> {
         let Some(step) = step.filter(|s| !s.images.is_empty()) else {
             return Vec::new();
         };
         let Ok((file, _)) = self.region_terrain() else {
             return Vec::new();
         };
-        let Ok(heightmap) = heightmap_file(sources, &file) else {
-            return Vec::new();
-        };
-        let mut patches: Vec<_> = step
+        let heightmap = heightmap_file(sources, &file).ok();
+        let holes = hole_mask_file(sources, &file).ok().flatten();
+        let mut shown: Vec<_> = step
             .images
             .iter()
-            .filter(|i| i.file == heightmap)
-            .map(|i| height_patch(if undo { &i.before } else { &i.after }))
+            .filter_map(|i| {
+                let rect = if undo { &i.before } else { &i.after };
+                if heightmap.as_deref() == Some(i.file.as_str()) {
+                    Some(Shown::Heights(height_patch(rect)))
+                } else if holes.as_deref() == Some(i.file.as_str()) {
+                    Some(Shown::Holes(HolePatch {
+                        x: rect.x,
+                        z: rect.y,
+                        width: rect.width,
+                        depth: rect.height,
+                        holes: rect.bytes.iter().map(|&b| b != 0).collect(),
+                    }))
+                } else {
+                    None
+                }
+            })
             .collect();
         if undo {
-            patches.reverse();
+            shown.reverse();
         }
-        patches
+        shown
     }
 
-    fn preview_heights(&mut self, patches: Vec<HeightPatch>) {
-        if let Some(regions) = self.regions.as_mut() {
-            for patch in patches {
-                regions
-                    .streaming_mut()
-                    .preview_terrain(&mut self.world, patch);
-            }
+    fn show_strokes(&mut self, shown: Vec<Shown>) {
+        let Some(regions) = self.regions.as_mut() else {
+            return;
+        };
+        let streaming = regions.streaming_mut();
+        for stroke in shown {
+            match stroke {
+                Shown::Heights(patch) => streaming.preview_terrain(&mut self.world, patch),
+                Shown::Holes(patch) => streaming.preview_terrain_holes(&mut self.world, patch),
+            };
         }
     }
 

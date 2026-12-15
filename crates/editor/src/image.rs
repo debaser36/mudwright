@@ -26,6 +26,17 @@ pub struct ImageRect {
     pub bytes: Vec<u8>,
 }
 
+/// The pixel formats of the images the editor creates (ENG-TER, Source files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageKind {
+    /// 8-bit grayscale, such as a hole mask.
+    Gray8,
+    /// 16-bit grayscale, such as a heightmap.
+    Gray16,
+    /// RGBA with 8 bits per channel, such as a weight image.
+    Rgba8,
+}
+
 /// A decoded PNG: its samples as stored, with what it takes to encode it again.
 pub(crate) struct Image {
     width: u32,
@@ -89,6 +100,23 @@ impl Image {
             pixel,
             data,
         })
+    }
+
+    /// An image of `kind` with every sample zero.
+    pub fn blank(width: u32, height: u32, kind: ImageKind) -> Self {
+        let (color, depth, pixel) = match kind {
+            ImageKind::Gray8 => (png::ColorType::Grayscale, png::BitDepth::Eight, 1),
+            ImageKind::Gray16 => (png::ColorType::Grayscale, png::BitDepth::Sixteen, 2),
+            ImageKind::Rgba8 => (png::ColorType::Rgba, png::BitDepth::Eight, 4),
+        };
+        Self {
+            width,
+            height,
+            color,
+            depth,
+            pixel,
+            data: vec![0; width as usize * height as usize * pixel],
+        }
     }
 
     /// Its size in pixels.

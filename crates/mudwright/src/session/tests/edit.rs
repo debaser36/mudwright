@@ -115,6 +115,11 @@ fn a_failed_load_of_the_world_to_edit_ends_in_main_menu_with_the_error() {
 
 /// Where a ray straight down at the region's origin hits the terrain.
 fn ground_at_origin(h: &Harness) -> f32 {
+    ground_at(h, 0.0, 0.0).expect("the terrain is below")
+}
+
+/// Where a ray straight down at (`x`, `z`) hits the world layer, if it does.
+fn ground_at(h: &Harness, x: f32, z: f32) -> Option<f32> {
     use mudwright_physics::{Layer, QueryFilter};
     use mudwright_world::Physics;
     let s = h.session.borrow();
@@ -122,24 +127,19 @@ fn ground_at_origin(h: &Harness) -> f32 {
         .resource::<Physics>()
         .world
         .cast_ray(
-            Vec3::new(0.0, 50.0, 0.0),
+            Vec3::new(x, 50.0, z),
             Vec3::NEG_Y,
             100.0,
             QueryFilter::layers(Layer::WORLD.mask()),
         )
-        .expect("the terrain is below")
-        .point
-        .y
+        .map(|hit| hit.point.y)
 }
 
-// req: ENG-EDIT-024
-#[test]
-fn a_raise_stroke_in_edit_collides_in_the_next_frame_and_its_undo_lowers_the_ground_again() {
-    use mudwright_core::math::Vec2;
-    use mudwright_editor::{Brush, Falloff, Heightmap, Sculpt, Sources};
+/// Edit in the region `vale` of the packaged test terrain, with a target root holding its
+/// source: 33 samples flat at 0 m in ±100 m, with `layers` layers.
+fn terrain_edit(layers: usize) -> (Harness, Dir) {
     use mudwright_physics::{Layers, PhysicsWorld};
     use mudwright_terrain::testkit::{gray16, layer};
-
     let content = format!(
         "[[region]]\nid = \"vale\"\nterrain = \"{TERRAIN}\"\n\n[[region]]\nid = \"cave\"\n\n{}",
         place("home", 0.0, "", "tex/a", "")
@@ -158,19 +158,25 @@ fn a_raise_stroke_in_edit_collides_in_the_next_frame_and_its_undo_lowers_the_gro
         },
     );
     h.edit_world();
-    assert!(ground_at_origin(&h).abs() < 0.01);
-
-    // The target root holds the packaged terrain's source: 33 samples flat at 0 m in ±100 m.
     let root = Dir::new();
-    let flat = 32768;
     std::fs::create_dir_all(root.0.join("terrain")).unwrap();
     std::fs::create_dir_all(root.0.join("t")).unwrap();
-    let source = format!(
-        "heightmap = \"t/height\"\nheight_range = [-100.0, 100.0]\n{}",
-        layer(0, "")
-    );
+    let tables: String = (0..layers).map(|n| layer(n, "")).collect();
+    let source = format!("heightmap = \"t/height\"\nheight_range = [-100.0, 100.0]\n{tables}");
     std::fs::write(root.0.join(format!("{TERRAIN}.terrain")), source).unwrap();
-    std::fs::write(root.0.join("t/height.png"), gray16(33, 33, |_, _| flat)).unwrap();
+    std::fs::write(root.0.join("t/height.png"), gray16(33, 33, |_, _| 32768)).unwrap();
+    (h, root)
+}
+
+// req: ENG-EDIT-024
+#[test]
+fn a_raise_stroke_in_edit_collides_in_the_next_frame_and_its_undo_lowers_the_ground_again() {
+    use mudwright_core::math::Vec2;
+    use mudwright_editor::{Brush, Falloff, Heightmap, Sculpt, Sources};
+
+    let (mut h, root) = terrain_edit(1);
+    assert!(ground_at_origin(&h).abs() < 0.01);
+    let flat = 32768;
     let mut sources = Sources::new(&root.0);
 
     let brush = Brush {
@@ -204,4 +210,82 @@ fn a_raise_stroke_in_edit_collides_in_the_next_frame_and_its_undo_lowers_the_gro
     h.session.borrow_mut().redo(&mut sources).unwrap();
     h.frame();
     assert!((ground_at_origin(&h) - written).abs() < 1e-3);
+}
+
+// req: ENG-EDIT-036
+#[test]
+fn a_hole_stroke_in_edit_lets_a_ray_through_in_the_next_frame_and_its_undo_closes_it() {
+    use mudwright_core::math::Vec2;
+    use mudwright_editor::{Brush, Falloff, Sources};
+
+    let (mut h, root) = terrain_edit(1);
+    let original = std::fs::read_to_string(root.0.join(format!("{TERRAIN}.terrain"))).unwrap();
+    let mut sources = Sources::new(&root.0);
+    let brush = Brush {
+        radius: 1.5,
+        strength: 1.0,
+        falloff: Falloff::Constant,
+    };
+    // The middle of the cell from 0 to 1 m along X and Z.
+    let center = Vec2::new(0.5, 0.5);
+    assert!(ground_at(&h, center.x, center.y).is_some());
+    let batch = h
+        .session
+        .borrow_mut()
+        .hole_stroke(true, &brush, &[center], &mut sources)
+        .unwrap()
+        .unwrap();
+    // The batch holds the terrain source, which now names the new hole mask.
+    assert_eq!(batch.len(), 1);
+    assert!(root.0.join(format!("{TERRAIN}_holes.png")).exists());
+    h.frame();
+    assert_eq!(
+        ground_at(&h, center.x, center.y),
+        None,
+        "the ray passes through"
+    );
+    assert!(ground_at(&h, 6.5, 6.5).is_some(), "away from the stroke");
+
+    // One undo removes the mask and its line in the source, and closes the hole at once.
+    h.session.borrow_mut().undo(&mut sources).unwrap();
+    let text = std::fs::read_to_string(root.0.join(format!("{TERRAIN}.terrain"))).unwrap();
+    assert_eq!(text, original);
+    assert!(!root.0.join(format!("{TERRAIN}_holes.png")).exists());
+    h.frame();
+    assert!(ground_at(&h, center.x, center.y).is_some());
+    // Its redo creates the mask again and opens the hole again.
+    h.session.borrow_mut().redo(&mut sources).unwrap();
+    h.frame();
+    assert_eq!(ground_at(&h, center.x, center.y), None);
+}
+
+// req: ENG-EDIT-036
+#[test]
+fn a_paint_stroke_in_edit_writes_a_new_weight_image_in_one_commit() {
+    use mudwright_core::math::Vec2;
+    use mudwright_editor::{Brush, Falloff, Sources};
+
+    let (h, root) = terrain_edit(3);
+    let mut sources = Sources::new(&root.0);
+    let brush = Brush {
+        radius: 3.0,
+        strength: 1.0,
+        falloff: Falloff::Smooth,
+    };
+    let batch = h
+        .session
+        .borrow()
+        .paint_stroke(2, &brush, &[Vec2::ZERO], &mut sources)
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.len(), 1);
+    assert!(
+        batch[0]
+            .1
+            .as_deref()
+            .unwrap()
+            .starts_with("weight_images = [")
+    );
+    assert!(root.0.join(format!("{TERRAIN}_weights0.png")).exists());
+    assert_eq!(sources.undo_len(), 1);
 }

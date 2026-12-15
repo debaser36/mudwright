@@ -1027,6 +1027,18 @@ impl Streaming {
         self.terrain.preview(world, patch)
     }
 
+    /// Previews a hole stroke on the region's loaded terrain, in collision at once, until a
+    /// re-cook that includes it replaces the terrain (ENG-EDIT, Terrain sculpt and paint).
+    /// False if no terrain is loaded.
+    #[cfg(feature = "editor")]
+    pub fn preview_terrain_holes(
+        &mut self,
+        world: &mut World,
+        patch: mudwright_terrain::HolePatch,
+    ) -> bool {
+        self.terrain.preview_holes(world, patch)
+    }
+
     /// The version of the region's terrain in use, once it is loaded: its grid is released,
     /// but its size, spacing, origin, and height range stay.
     #[cfg(feature = "editor")]

@@ -210,6 +210,8 @@ One stroke is one commit, written when the mouse button is released. Since terra
 
 An undo step for an image holds the changed rectangle of pixels, before and after, rather than the whole file.
 
+A paint stroke moves the painted layer's weight toward full at each weight point under the brush, by the brush's strength and falloff, and shrinks every other layer's weight by the same share; a point with no weight, which is layer 0 alone, starts as layer 0 at full. A cut makes every cell whose center lies under the brush a hole, and a fill makes it ground again. A weight image or hole mask that a stroke creates is named after the terrain source, `<terrain>_weights<n>` or `<terrain>_holes`, and its undo removes the file and its line in the source.
+
 The brush has a radius, a strength, and a falloff curve; heights are edited in the heightmap's 16-bit range, so a stroke can't exceed the terrain source's height range. The preview needs development-only calls on render's and physics' terrain data, which their crates expose behind the editor feature.
 
 ### Play tests
@@ -338,6 +340,8 @@ A busy area is the test game's densest area, with 50 NPCs in view and the routin
   - Accept: Renaming a test item to an existing item's ID, and to `Iron-Sword`, each write nothing and name the reason. With a test mod as target, the rename command on a game entry is disabled.
 - **ENG-EDIT-036** (MUST): A paint stroke writes the painted layer into the terrain's weight images and a hole stroke writes the hole mask, each in one commit whose undo step holds only the changed rectangle; a stroke adds the weight image or the hole mask to the terrain source when it has none.
   - Accept: On a test terrain whose weight images hold no layer 2, a paint stroke of layer 2 adds a weight image to the terrain source, and after the re-cook layer 2 is the strongest layer at the stroke's center; one undo restores both files. On a test terrain without a hole mask, a hole stroke creates one, and in the next frame a ray cast at the stroke's center passes through the terrain; one undo removes the mask and its line in the source.
+- **ENG-EDIT-037** (MUST): A paint or hole stroke shows in drawing in the frame after it ends, including the first one on a terrain without weight images or a hole mask, until the re-cooked terrain replaces it.
+  - Accept: On a test terrain without weight images or a hole mask, after a paint stroke of layer 2, the next frame draws layer 2's base color at the stroke's center; after a hole stroke there, the next frame draws no terrain at its center. After the re-cook replaces the preview, the pixel at the center is the same as in the preview's frame.
 
 ## Open questions
 

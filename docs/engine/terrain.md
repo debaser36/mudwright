@@ -39,7 +39,7 @@ The world is Y-up, as in glTF (ENG-GOAL, Other capabilities), so the grid spans 
 
 ### Source files
 
-Terrain is authored as images in common formats, so any terrain or painting tool can make it, such as Gaea, World Machine, Krita, or GIMP. Edit mode's sculpting tools, once the editor spec adds them, write the same files.
+Terrain is authored as images in common formats, so any terrain or painting tool can make it, such as Gaea, World Machine, Krita, or GIMP. Edit mode's terrain tools write the same files (ENG-EDIT, Terrain sculpt and paint).
 
 | File | Format | Holds |
 | --- | --- | --- |

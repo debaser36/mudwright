@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use crate::EditError;
-use crate::image::{Image, ImageRect};
+use crate::image::{Image, ImageKind, ImageRect};
 use crate::rewrite::{self, EntryOp};
 
 /// How many steps the history holds; a commit beyond that drops the oldest.
@@ -38,6 +38,7 @@ pub struct Commit {
     spans: Vec<SpanEdit>,
     moves: Vec<(String, String)>,
     images: Vec<(String, ImageRect)>,
+    created: Vec<CreatedImage>,
 }
 
 impl Commit {
@@ -49,12 +50,26 @@ impl Commit {
             spans: Vec::new(),
             moves: Vec::new(),
             images: Vec::new(),
+            created: Vec::new(),
         }
     }
 
+    /// Adds creating an image of the target root, every pixel zero, such as a terrain's
+    /// first hole mask; rectangles of the same commit then write into it. The commit is
+    /// refused if the file exists.
+    pub fn create_image(mut self, file: &str, width: u32, height: u32, kind: ImageKind) -> Self {
+        self.created.push(CreatedImage {
+            file: file.to_owned(),
+            width,
+            height,
+            kind,
+        });
+        self
+    }
+
     /// Adds writing a rectangle of pixels into an image of the target root, such as a
-    /// terrain stroke's heightmap rectangle (ENG-EDIT, Terrain sculpt and paint). A commit
-    /// with images edits nothing else; its history step holds only the rectangles.
+    /// terrain stroke's heightmap rectangle (ENG-EDIT, Terrain sculpt and paint); its
+    /// history step holds only the rectangle, before and after.
     pub fn image(mut self, file: &str, rect: ImageRect) -> Self {
         self.images.push((file.to_owned(), rect));
         self
@@ -128,6 +143,21 @@ pub struct Step {
     pub moves: Vec<(String, String)>,
     /// Every rectangle of an image it changed.
     pub images: Vec<ImageStep>,
+    /// Every image it created.
+    pub created: Vec<CreatedImage>,
+}
+
+/// An image a commit creates, every pixel zero before the commit's rectangles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedImage {
+    /// The image, relative to the target root.
+    pub file: String,
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// Its pixel format.
+    pub kind: ImageKind,
 }
 
 /// A rectangle of an image's pixels before and after a history step (ENG-EDIT, Terrain
@@ -185,15 +215,6 @@ impl Sources {
     /// files whose text changed; a moved file reaches the running game through asset hot
     /// reload, which watches the files (ENG-ASSET, Asset hot reload).
     pub fn commit(&mut self, commit: &Commit) -> Result<ReloadBatch, EditError> {
-        if let Some((file, _)) = commit.images.first() {
-            if !commit.files.is_empty() || !commit.spans.is_empty() || !commit.moves.is_empty() {
-                return Err(EditError::Invalid {
-                    file: file.clone(),
-                    message: "a commit that edits an image edits nothing else".to_owned(),
-                });
-            }
-            return self.commit_images(commit);
-        }
         let mut files = Vec::new();
         for (file, ops) in &commit.files {
             // Only TOML is rewritten by entry; dialogue is written from the text pane or by
@@ -242,13 +263,24 @@ impl Sources {
                 });
             }
         }
-        if files.is_empty() && commit.moves.is_empty() {
+        let (images, image_steps) = self.commit_images(commit, &files)?;
+        if files.is_empty()
+            && commit.moves.is_empty()
+            && image_steps.is_empty()
+            && commit.created.is_empty()
+        {
             return Ok(Vec::new());
         }
-        let writes: Vec<_> = files
+        let encoded = images.encode()?;
+        let mut writes: Vec<_> = files
             .iter()
             .map(|f| (f.file.as_str(), bytes(&f.before), bytes(&f.after)))
             .collect();
+        writes.extend(
+            encoded
+                .iter()
+                .map(|(file, old, new)| (*file, old.as_deref(), Some(new.as_slice()))),
+        );
         let moves: Vec<_> = commit
             .moves
             .iter()
@@ -263,7 +295,8 @@ impl Sources {
             label: commit.label.clone(),
             files,
             moves: commit.moves.clone(),
-            images: Vec::new(),
+            images: image_steps,
+            created: commit.created.clone(),
         });
         Ok(batch)
     }
@@ -278,13 +311,33 @@ impl Sources {
         self.done = self.steps.len();
     }
 
-    /// A commit of image rectangles: each image is read as it is on disk now, its rectangles
-    /// written in order, and the image encoded again. The batch is empty: an image reaches
-    /// the running game through asset hot reload, which watches the files.
-    fn commit_images(&mut self, commit: &Commit) -> Result<ReloadBatch, EditError> {
+    /// A commit's images: each read as it is on disk now, or created blank, with its
+    /// rectangles written in order; and the history's rectangles, before and after. An image
+    /// reaches the running game through asset hot reload, which watches the files, so none
+    /// goes into the reload batch.
+    fn commit_images(
+        &self,
+        commit: &Commit,
+        files: &[FileStep],
+    ) -> Result<(Images, Vec<ImageStep>), EditError> {
         let mut images = Images::default();
+        for created in &commit.created {
+            if fs::symlink_metadata(self.path(&created.file)?).is_ok() {
+                return Err(EditError::Invalid {
+                    file: created.file.clone(),
+                    message: "a file already exists there".to_owned(),
+                });
+            }
+            images.create(created);
+        }
         let mut steps = Vec::new();
         for (file, rect) in &commit.images {
+            if files.iter().any(|f| f.file == *file) {
+                return Err(EditError::Invalid {
+                    file: file.clone(),
+                    message: "a commit edits a file either as text or as an image".to_owned(),
+                });
+            }
             let image = images.get(self, file, |e| e)?;
             let before = image
                 .read(rect.x, rect.y, rect.width, rect.height)
@@ -304,44 +357,101 @@ impl Sources {
                 });
             }
         }
-        if steps.is_empty() {
-            return Ok(Vec::new());
-        }
-        images.write(self)?;
-        self.push(Step {
-            label: commit.label.clone(),
-            files: Vec::new(),
-            moves: Vec::new(),
-            images: steps,
-        });
-        Ok(Vec::new())
+        Ok((images, steps))
     }
 
-    /// Writes an image step's rectangles back (`undo`) or again: each image must hold the
-    /// other side of each rectangle, or the step is refused, naming the file.
-    fn restore_images(&self, steps: &[ImageStep], undo: bool) -> Result<(), EditError> {
-        let mut images = Images::default();
-        let ordered: Vec<&ImageStep> = if undo {
-            steps.iter().rev().collect()
-        } else {
-            steps.iter().collect()
-        };
-        for step in ordered {
+    /// Writes a step's other side: back for `undo`, again for redo. Every file must hold the
+    /// side the step left it with, or the step is refused, naming the file; an image the step
+    /// created is removed by its undo and created again by its redo.
+    fn replay(&self, step: &Step, undo: bool) -> Result<ReloadBatch, EditError> {
+        let mut writes: Vec<FileWrite<'_>> = Vec::new();
+        for f in &step.files {
             let (expected, new) = if undo {
-                (&step.after, &step.before)
+                (bytes(&f.after), bytes(&f.before))
             } else {
-                (&step.before, &step.after)
+                (bytes(&f.before), bytes(&f.after))
+            };
+            if self.read(&f.file)?.as_deref().map(str::as_bytes) != expected {
+                return Err(EditError::Changed {
+                    file: f.file.clone(),
+                });
+            }
+            writes.push((f.file.as_str(), expected, new));
+        }
+        let mut images = Images::default();
+        for created in &step.created {
+            if undo {
+                continue;
+            }
+            if fs::symlink_metadata(self.path(&created.file)?).is_ok() {
+                return Err(EditError::Changed {
+                    file: created.file.clone(),
+                });
+            }
+            images.create(created);
+        }
+        let ordered: Vec<&ImageStep> = if undo {
+            step.images.iter().rev().collect()
+        } else {
+            step.images.iter().collect()
+        };
+        for image_step in ordered {
+            let (expected, new) = if undo {
+                (&image_step.after, &image_step.before)
+            } else {
+                (&image_step.before, &image_step.after)
             };
             let changed = || EditError::Changed {
-                file: step.file.clone(),
+                file: image_step.file.clone(),
             };
-            let image = images.get(self, &step.file, |_| changed())?;
+            let image = images.get(self, &image_step.file, |_| changed())?;
             let held = image.read(expected.x, expected.y, expected.width, expected.height);
             if held.as_ref() != Some(expected) || !image.write(new) {
                 return Err(changed());
             }
         }
-        images.write(self)
+        // An image the undone step created goes, once its rectangles were checked.
+        let mut removed = Vec::new();
+        if undo {
+            for created in &step.created {
+                let old = self
+                    .read_bytes(&created.file)
+                    .map_err(|_| EditError::Changed {
+                        file: created.file.clone(),
+                    })?;
+                removed.push((created.file.as_str(), old));
+            }
+        }
+        let encoded = images.encode()?;
+        for (file, old, new) in &encoded {
+            if !removed.iter().any(|(f, _)| f == file) {
+                writes.push((*file, old.as_deref(), Some(new.as_slice())));
+            }
+        }
+        for (file, old) in &removed {
+            writes.push((*file, Some(old.as_slice()), None));
+        }
+        let moves: Vec<_> = if undo {
+            step.moves
+                .iter()
+                .rev()
+                .map(|(a, b)| (b.as_str(), a.as_str()))
+                .collect()
+        } else {
+            step.moves
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect()
+        };
+        self.write_with_moves(&writes, &moves)?;
+        Ok(step
+            .files
+            .iter()
+            .map(|f| {
+                let text = if undo { &f.before } else { &f.after };
+                (f.file.clone(), text.clone())
+            })
+            .collect())
     }
 
     /// A file's bytes as they are on disk now.
@@ -360,23 +470,7 @@ impl Sources {
             .checked_sub(1)
             .and_then(|i| self.steps.get(i))
             .ok_or(EditError::NothingToUndo)?;
-        if !step.images.is_empty() {
-            self.restore_images(&step.images, true)?;
-            self.done -= 1;
-            return Ok(Vec::new());
-        }
-        let writes: Vec<_> = step
-            .files
-            .iter()
-            .map(|f| (f.file.as_str(), bytes(&f.after), bytes(&f.before)))
-            .collect();
-        let moves: Vec<_> = step
-            .moves
-            .iter()
-            .rev()
-            .map(|(a, b)| (b.as_str(), a.as_str()))
-            .collect();
-        let batch = self.restore(&writes, &moves)?;
+        let batch = self.replay(step, true)?;
         self.done -= 1;
         Ok(batch)
     }
@@ -385,22 +479,7 @@ impl Sources {
     /// of its files changed since the step was undone.
     pub fn redo(&mut self) -> Result<ReloadBatch, EditError> {
         let step = self.steps.get(self.done).ok_or(EditError::NothingToRedo)?;
-        if !step.images.is_empty() {
-            self.restore_images(&step.images, false)?;
-            self.done += 1;
-            return Ok(Vec::new());
-        }
-        let writes: Vec<_> = step
-            .files
-            .iter()
-            .map(|f| (f.file.as_str(), bytes(&f.before), bytes(&f.after)))
-            .collect();
-        let moves: Vec<_> = step
-            .moves
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
-        let batch = self.restore(&writes, &moves)?;
+        let batch = self.replay(step, false)?;
         self.done += 1;
         Ok(batch)
     }
@@ -430,29 +509,6 @@ impl Sources {
     /// The step redo would reach next.
     pub fn next_redo(&self) -> Option<&Step> {
         self.steps.get(self.done)
-    }
-
-    /// Checks that each file holds what the step expects, then writes the step's other side.
-    fn restore(
-        &self,
-        writes: &[FileWrite<'_>],
-        moves: &[(&str, &str)],
-    ) -> Result<ReloadBatch, EditError> {
-        for (file, expected, _) in writes {
-            if self.read(file)?.as_deref().map(str::as_bytes) != *expected {
-                return Err(EditError::Changed {
-                    file: (*file).to_owned(),
-                });
-            }
-        }
-        self.write_with_moves(writes, moves)?;
-        Ok(writes
-            .iter()
-            .map(|(file, _, text)| {
-                let text = text.map(|t| String::from_utf8_lossy(t).into_owned());
-                ((*file).to_owned(), text)
-            })
-            .collect())
     }
 
     /// Moves the files, then writes the texts; if a write fails, the files move back.
@@ -599,13 +655,23 @@ fn apply_spans(
     Ok(out)
 }
 
-/// The images one commit or history step edits, each decoded once, with the bytes it held.
+/// An image's file, the bytes it held (`None` if it is created), and its new encoding.
+type Encoded<'a> = (&'a str, Option<Vec<u8>>, Vec<u8>);
+
+/// The images one commit or history step edits, each decoded once, with the bytes it held:
+/// `None` for one it creates.
 #[derive(Default)]
 struct Images {
-    images: Vec<(String, Image, Vec<u8>)>,
+    images: Vec<(String, Image, Option<Vec<u8>>)>,
 }
 
 impl Images {
+    /// Adds an image the commit creates, every pixel zero.
+    fn create(&mut self, created: &CreatedImage) {
+        let image = Image::blank(created.width, created.height, created.kind);
+        self.images.push((created.file.clone(), image, None));
+    }
+
     /// The decoded image `file`, read from disk the first time; `refused` maps a failure to
     /// read or decode it.
     fn get(
@@ -619,29 +685,19 @@ impl Images {
             None => {
                 let old = sources.read_bytes(file).map_err(&refused)?;
                 let image = Image::decode(file, &old).map_err(&refused)?;
-                self.images.push((file.to_owned(), image, old));
+                self.images.push((file.to_owned(), image, Some(old)));
                 self.images.len() - 1
             }
         };
         Ok(&mut self.images[at].1)
     }
 
-    /// Encodes the images and writes them, all or none.
-    fn write(&self, sources: &Sources) -> Result<(), EditError> {
-        let encoded = self
-            .images
+    /// Each image's file, the bytes it held, and its new encoding.
+    fn encode(&self) -> Result<Vec<Encoded<'_>>, EditError> {
+        self.images
             .iter()
-            .map(|(file, image, _)| image.encode(file))
-            .collect::<Result<Vec<_>, _>>()?;
-        let writes: Vec<FileWrite<'_>> = self
-            .images
-            .iter()
-            .zip(&encoded)
-            .map(|((file, _, old), new)| {
-                (file.as_str(), Some(old.as_slice()), Some(new.as_slice()))
-            })
-            .collect();
-        sources.write_with_moves(&writes, &[])
+            .map(|(file, image, old)| Ok((file.as_str(), old.clone(), image.encode(file)?)))
+            .collect()
     }
 }
 

@@ -12,6 +12,7 @@ use mudwright_ui::{Clipboard, Edit, Screen, Ui};
 use mudwright_world::{UiCommand, take_refusal};
 
 use crate::menu_screens::MenuRequest;
+use crate::mod_list_screen::ModListView;
 use crate::rebinding::{BindingRequest, Pressed, Rebinding};
 use crate::save_screen::{SaveRequest, SaveView};
 use crate::settings::{SettingRequest, SettingsView};
@@ -126,6 +127,8 @@ pub struct Views<'a> {
     pub camera: Option<ViewCamera>,
     /// The save list and the save check, where the facade has them.
     pub saves: Option<&'a SaveView>,
+    /// The run's mod list, where the facade has it.
+    pub mods: Option<&'a ModListView>,
     /// The device type the player last used, which input prompts show (ENG-PLAT-014).
     pub device: DeviceType,
     /// The messages screens show by text key, where the facade has them.
@@ -143,6 +146,7 @@ impl<'a> Views<'a> {
             world: None,
             camera: None,
             saves: None,
+            mods: None,
             device: DeviceType::KeyboardMouse,
             texts: None,
             editor: false,
@@ -176,6 +180,12 @@ impl<'a> Views<'a> {
     /// The same views with the save list and the save check.
     pub fn with_saves(mut self, saves: &'a SaveView) -> Self {
         self.saves = Some(saves);
+        self
+    }
+
+    /// The same views with the run's mod list.
+    pub fn with_mods(mut self, mods: &'a ModListView) -> Self {
+        self.mods = Some(mods);
         self
     }
 
@@ -277,6 +287,11 @@ impl<'a> ScreenCx<'a> {
     /// facade has them.
     pub fn saves(&self) -> Option<&'a SaveView> {
         self.views.saves
+    }
+
+    /// The run's mod list, where the facade has it.
+    pub fn mods(&self) -> Option<&'a ModListView> {
+        self.views.mods
     }
 
     /// Asks for a save, a deletion, or a step of loading, which the facade carries out at

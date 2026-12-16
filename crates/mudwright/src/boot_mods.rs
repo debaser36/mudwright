@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mudwright_assets::{KindRegistry as AssetKinds, Package, PackageStack};
+use mudwright_assets::{KindRegistry as AssetKinds, Package, PackageStack, asset_conflicts};
 use mudwright_content::cooked::read_all;
 use mudwright_content::{
     BootCook, Checked, KindRegistry, LogicRegistry, ModCookSetup, ModList, ModSetup, ModState,
@@ -185,10 +185,12 @@ pub fn start_at_boot<C>(
     BootMods::start(pool, found.list, inputs)
 }
 
-/// Takes a finished mod cook in: logs it and each mod's state for this run, and puts the
-/// running mods' packages on the package stack in load order (ENG-MOD-032).
-pub fn take_in(done: &ModCookDone, stack: &mut PackageStack) {
-    let (list, cook) = done;
+/// Takes a finished mod cook in: logs it and each mod's state for this run, logs the asset
+/// conflicts between the running mods' packages and records them in the mod list
+/// (ENG-MOD-014), and puts the packages on the package stack in load order (ENG-MOD-032).
+/// Returns the run's mod list, which the mod list screen shows.
+pub fn take_in(done: ModCookDone, stack: &mut PackageStack) -> ModList {
+    let (mut list, cook) = done;
     for line in &cook.log {
         log::info!("{line}");
     }
@@ -201,16 +203,25 @@ pub fn take_in(done: &ModCookDone, stack: &mut PackageStack) {
             );
         }
     }
+    // A mod's package is named after the mod (`<id>.mwpk`).
+    let mut opened = Vec::new();
     for path in &cook.packages {
         match Package::open(path) {
             Ok(package) => {
-                for m in stack.push(package) {
-                    log::error!("{m}");
-                }
+                let id = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+                opened.push((id.unwrap_or_default(), package));
             }
             Err(e) => log::error!("the mod package can't be opened: {e}"),
         }
     }
+    let mods: Vec<(&str, &Package)> = opened.iter().map(|(id, p)| (id.as_str(), p)).collect();
+    list.set_asset_conflicts(&asset_conflicts(&mods));
+    for (_, package) in opened {
+        for m in stack.push(package) {
+            log::error!("{m}");
+        }
+    }
+    list
 }
 
 #[cfg(test)]

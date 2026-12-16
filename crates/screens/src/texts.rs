@@ -352,6 +352,31 @@ pub const SCREEN_TEXTS: &[(&str, &str)] = &[
     ("text.dialogue_log", "Log"),
     ("text.dialogue_player", "You"),
     ("text.dialogue_option", "{number}. {text}"),
+    // Mod list.
+    ("text.mods_title", "Mods"),
+    ("text.mods_conflicts", "Conflicts"),
+    ("text.mods_back", "Back"),
+    ("text.mods_running", "Running"),
+    ("text.mods_inactive", "Inactive"),
+    ("text.mods_missing", "Not installed"),
+    ("text.mods_broken", "Broken"),
+    ("text.mods_disabled", "Disabled"),
+    ("text.mods_skipped", "Skipped this run"),
+    (
+        "text.mods_versions",
+        "Made for game version {made_for}; this is {running}",
+    ),
+    ("text.mods_pair", "{earlier} and {later}"),
+    (
+        "text.mods_count",
+        "{count, plural, one {# conflict} other {# conflicts}}",
+    ),
+    ("text.mods_conflict_entry", "{kind} {entry}: {path}"),
+    (
+        "text.mods_conflict_whole",
+        "{kind} {entry}: the whole entry",
+    ),
+    ("text.mods_conflict_asset", "Asset {path}"),
 ];
 
 #[cfg(test)]

@@ -21,11 +21,11 @@ use mudwright_platform::{
 
 use mudwright_screens::{
     CLOSE_CONFIRM_SCREEN, DialogueActions, InventorySetup, LocalizerTexts, MAIN_MENU_SCREEN,
-    MenuActions, MenuRequest, MenuSetup, NavRepeat, Rebinding, SETTINGS_FILE, SaveScreenSetup,
-    ScreenDecl, ScreenInput, Screens, Settings, ShownTexts, SubtitleSetup, Views,
+    MenuActions, MenuRequest, MenuSetup, ModListView, NavRepeat, Rebinding, SETTINGS_FILE,
+    SaveScreenSetup, ScreenDecl, ScreenInput, Screens, Settings, ShownTexts, SubtitleSetup, Views,
     register_dialogue_screen, register_inventory_screen, register_menu_screens,
-    register_notification_screen, register_rebinding_screens, register_save_screens,
-    register_settings_screens, register_subtitle_screen,
+    register_mod_list_screens, register_notification_screen, register_rebinding_screens,
+    register_save_screens, register_settings_screens, register_subtitle_screen,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
@@ -147,6 +147,7 @@ impl Game {
         // A game registers the save and load screens again with its lines, such as location.
         let saves = ScreenDecl::modal().sets(vec![menu.set]);
         register_save_screens(&mut screens, saves, SaveScreenSetup::default());
+        register_mod_list_screens(&mut screens, ScreenDecl::modal().sets(vec![menu.set]));
         let mut states = States::new();
         states.set_screens(StateId::MAIN_MENU, &[MAIN_MENU_SCREEN]);
         let mut settings = Settings::new();
@@ -655,6 +656,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         .map(std::path::PathBuf::from)
         .or_else(|| game.content_sources.clone())
         .filter(|_| DEVELOPMENT);
+    // The run's mod list, which the mod list screen shows.
+    let mut mod_view = ModListView::default();
     let mut content = sources.map(|root| {
         let (mut content, errors) = DevContent::boot(&root, kinds.clone(), logic.clone());
         for e in errors {
@@ -663,6 +666,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         // The active mods run from sources over it (ENG-MOD, Mods in development builds).
         let mut list = find_dev_mods(&game.mods, &dirs.user_data, mods_option.ids.as_deref());
         run_dev_mods(&mut list, &mut content);
+        mod_view = ModListView::new(list, None);
         content
     });
     if let Some(e) = &mods_option.error {
@@ -801,7 +805,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         // Boot ends once the mod cook has finished or stopped (ENG-LOOP-033); its result was
         // applied with the frame's job results.
         if let Some(done) = boot_mods.as_mut().and_then(BootMods::take) {
-            take_in(&done, &mut packages);
+            mod_view = ModListView::new(take_in(done, &mut packages), None);
             if runner.states.current() == StateId::BOOT
                 && let Some(request) = boot_end.take()
             {
@@ -830,6 +834,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         let texts = LocalizerTexts::new(localization.localizer(), &NoValues);
         let views = Views::new(&player.settings)
             .with_rebinding(&rebinding)
+            .with_mods(&mod_view)
             .with_texts(&texts)
             .with_editor(EDITOR_BUILT);
         let viewport = Viewport::new(width, height).with_scale_setting(player.targets.ui_scale);

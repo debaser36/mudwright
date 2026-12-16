@@ -304,3 +304,35 @@ fn the_job_decodes_the_shipped_packages_entries_and_logs_one_it_cant_read() {
         cook.log
     );
 }
+
+// req: ENG-MOD-014
+#[test]
+fn taking_the_cook_in_records_two_mods_providing_one_texture_and_stacks_the_later() {
+    let game = Game::new();
+    // Both provide `textures/t0`, mod_b later in the load order.
+    game.install("mod_a", 1);
+    game.install("mod_b", 1);
+    let mut pool = WorkerPool::new();
+    let mut mods = game.start(&mut pool);
+    let done = finish(&mut pool, &mut mods);
+    let mut stack = PackageStack::new();
+    let list = take_in(done, &mut stack);
+    let conflicts = list.asset_conflicts();
+    assert_eq!(conflicts.len(), 1);
+    let c = conflicts[0];
+    assert!(c.path.starts_with("textures/t0"), "{}", c.path);
+    assert_eq!((c.earlier.as_str(), c.later.as_str()), ("mod_a", "mod_b"));
+    let pairs = list.conflict_pairs();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].assets, std::slice::from_ref(&c.path));
+    // The stack gives mod_b's texture.
+    let id = stack
+        .package(1)
+        .unwrap()
+        .entries()
+        .find(|e| e.file_level)
+        .unwrap()
+        .id;
+    let (_, package) = stack.find(id).unwrap();
+    assert_eq!(package.path().file_stem().unwrap(), "mod_b");
+}

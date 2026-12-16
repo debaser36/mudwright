@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use mudwright_assets::AssetConflict;
 use mudwright_assets::archive::{Archive, ArchiveError};
 use toml::{Table, Value};
 
@@ -526,6 +527,28 @@ pub struct ModList {
     pub entries: Vec<ModEntry>,
     /// The conflicts the cook reported, in load order (ENG-MOD-013).
     conflicts: Vec<Conflict>,
+    /// The assets two mods' packages both provide, in load order (ENG-MOD-014).
+    asset_conflicts: Vec<AssetConflict>,
+}
+
+/// One pair of mods' conflicts, as the mod list groups them (ENG-MOD-035).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictPair {
+    /// The earlier mod, whose values are overridden.
+    pub earlier: String,
+    /// The later mod, whose values are used.
+    pub later: String,
+    /// Their conflicts in data content, in load order.
+    pub content: Vec<Conflict>,
+    /// The logical paths of the assets both provide, in load order.
+    pub assets: Vec<String>,
+}
+
+impl ConflictPair {
+    /// How many conflicts the pair has.
+    pub fn count(&self) -> usize {
+        self.content.len() + self.assets.len()
+    }
 }
 
 impl ModList {
@@ -670,6 +693,58 @@ impl ModList {
             .iter()
             .filter(|c| ready.contains(&c.earlier.as_str()) && ready.contains(&c.later.as_str()))
             .collect()
+    }
+
+    /// Takes in the asset conflicts between the running mods' packages.
+    pub fn set_asset_conflicts(&mut self, conflicts: &[AssetConflict]) {
+        self.asset_conflicts = conflicts.to_vec();
+    }
+
+    /// The asset conflicts between mods that run this run, in load order (ENG-MOD-014).
+    pub fn asset_conflicts(&self) -> Vec<&AssetConflict> {
+        let ready = self.ready();
+        self.asset_conflicts
+            .iter()
+            .filter(|c| ready.contains(&c.earlier.as_str()) && ready.contains(&c.later.as_str()))
+            .collect()
+    }
+
+    /// The conflicts between mods that run this run, data content and assets, grouped by pair
+    /// of mods (ENG-MOD-035): pairs in the load order of their later mod, then of their
+    /// earlier one.
+    pub fn conflict_pairs(&self) -> Vec<ConflictPair> {
+        let at: BTreeMap<&str, usize> = self
+            .ready()
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        let mut pairs: BTreeMap<(usize, usize), ConflictPair> = BTreeMap::new();
+        fn pair<'p>(
+            pairs: &'p mut BTreeMap<(usize, usize), ConflictPair>,
+            at: &BTreeMap<&str, usize>,
+            earlier: &str,
+            later: &str,
+        ) -> Option<&'p mut ConflictPair> {
+            let key = (*at.get(later)?, *at.get(earlier)?);
+            Some(pairs.entry(key).or_insert_with(|| ConflictPair {
+                earlier: earlier.to_owned(),
+                later: later.to_owned(),
+                content: Vec::new(),
+                assets: Vec::new(),
+            }))
+        }
+        for c in &self.conflicts {
+            if let Some(p) = pair(&mut pairs, &at, &c.earlier, &c.later) {
+                p.content.push(c.clone());
+            }
+        }
+        for c in &self.asset_conflicts {
+            if let Some(p) = pair(&mut pairs, &at, &c.earlier, &c.later) {
+                p.assets.push(c.path.clone());
+            }
+        }
+        pairs.into_values().collect()
     }
 
     /// Marks the mods the player skipped during their cook, then runs the requirement check

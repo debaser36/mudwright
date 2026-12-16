@@ -657,6 +657,57 @@ fn the_mod_list_shows_the_conflicts_between_running_mods() {
     assert!(list.conflicts().is_empty());
 }
 
+fn conflict(kind: &str, entry: &str, earlier: &str, later: &str) -> Conflict {
+    Conflict {
+        kind: kind.to_owned(),
+        entry: entry.to_owned(),
+        path: String::new(),
+        earlier: earlier.to_owned(),
+        later: later.to_owned(),
+    }
+}
+
+fn asset(path: &str, earlier: &str, later: &str) -> AssetConflict {
+    AssetConflict {
+        path: path.to_owned(),
+        earlier: earlier.to_owned(),
+        later: later.to_owned(),
+    }
+}
+
+// req: ENG-MOD-035, ENG-MOD-014
+#[test]
+fn conflicts_are_grouped_by_pair_of_mods_with_a_count() {
+    let scan = scan_of(&[("a", &[]), ("b", &[]), ("c", &[])]);
+    let stored = stored(&[("a", true), ("b", true), ("c", true)]);
+    let (mut list, _) = ModList::build(&stored, &scan, false);
+    list.set_conflicts(&[
+        conflict("item", "sword", "a", "c"),
+        conflict("item", "sword", "a", "b"),
+        conflict("item", "shield", "a", "b"),
+        conflict("quest", "q1", "b", "c"),
+    ]);
+    list.set_asset_conflicts(&[asset("textures/rock.png", "a", "b")]);
+    let pairs = list.conflict_pairs();
+    let shown: Vec<(&str, &str, usize)> = pairs
+        .iter()
+        .map(|p| (p.earlier.as_str(), p.later.as_str(), p.count()))
+        .collect();
+    // In the load order of the later mod, then of the earlier one.
+    assert_eq!(shown, [("a", "b", 3), ("a", "c", 1), ("b", "c", 1)]);
+    let ab = &pairs[0];
+    let entries: Vec<&str> = ab.content.iter().map(|c| c.entry.as_str()).collect();
+    assert_eq!(entries, ["sword", "shield"]);
+    assert_eq!(ab.assets, ["textures/rock.png"]);
+    assert_eq!(list.asset_conflicts().len(), 1);
+    // A mod that doesn't run takes its pairs with it.
+    list.skip(&["a"]);
+    let pairs = list.conflict_pairs();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!((pairs[0].earlier.as_str(), pairs[0].count()), ("b", 1));
+    assert!(list.asset_conflicts().is_empty());
+}
+
 // req: ENG-MOD-027
 #[test]
 fn a_run_list_replaces_the_mod_list_without_changing_the_stored_one() {

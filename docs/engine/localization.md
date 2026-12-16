@@ -177,7 +177,7 @@ A language's table takes at most 16 MiB, which fits about a million words of Cyr
 
 ## Requirements
 
-- **ENG-LOC-001** (MUST): Engine code and the screens it ships show player-visible text only through text keys, except names that aren't messages: each language's name in itself, mod names and descriptions, save names, version numbers, and key names the OS supplies.
+- **ENG-LOC-001** (MUST): Engine code and the screens it ships show player-visible text only through text keys, except names that aren't messages: each language's name in itself, mod names, authors, and descriptions, the details of the mod errors the mod list shows, save names, version numbers, and key names the OS supplies.
   - Accept: In a test language that prefixes every message with `@`, a scripted visit of every default screen of ENG-UI shows no string without the prefix, other than those exceptions.
   - Refs: ENG-GOAL-023
 - **ENG-LOC-002** (MUST): A message is found by its content root and its text key, so equal keys in different roots never clash.

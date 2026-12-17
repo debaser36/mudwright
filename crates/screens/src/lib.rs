@@ -10,6 +10,7 @@
 //! It is a layer 4 front end (ENG-ARCH, Crate layering); the facade owns the stack and the
 //! settings and carries out what they report.
 
+mod boot_screen;
 #[cfg(test)]
 mod budget_scene;
 mod dialogue_screen;
@@ -32,6 +33,9 @@ mod testlog;
 mod texts;
 mod theme;
 
+pub use boot_screen::{
+    BOOT_MODS_SHOWN, BOOT_SCREEN, BootView, BootWidget, ModProgress, register_boot_screen,
+};
 pub use dialogue_screen::{
     CHOICE_KEYS, CONTINUE_TEXT, DIALOGUE_SCREEN, DIALOGUE_SET, DialogueActions, DialogueWidget,
     LOG_TEXT, PLAYER_TEXT, conversation_frame, dialogue_log_name, dialogue_log_text,

@@ -11,6 +11,7 @@ use mudwright_platform::{
 use mudwright_ui::{Clipboard, Edit, Screen, Ui};
 use mudwright_world::{UiCommand, take_refusal};
 
+use crate::boot_screen::BootView;
 use crate::menu_screens::MenuRequest;
 use crate::mod_list_screen::ModListView;
 use crate::rebinding::{BindingRequest, Pressed, Rebinding};
@@ -129,6 +130,8 @@ pub struct Views<'a> {
     pub saves: Option<&'a SaveView>,
     /// The run's mod list, where the facade has it.
     pub mods: Option<&'a ModListView>,
+    /// Boot's mod cook, while one runs.
+    pub boot: Option<&'a BootView>,
     /// The device type the player last used, which input prompts show (ENG-PLAT-014).
     pub device: DeviceType,
     /// The messages screens show by text key, where the facade has them.
@@ -147,6 +150,7 @@ impl<'a> Views<'a> {
             camera: None,
             saves: None,
             mods: None,
+            boot: None,
             device: DeviceType::KeyboardMouse,
             texts: None,
             editor: false,
@@ -186,6 +190,12 @@ impl<'a> Views<'a> {
     /// The same views with the run's mod list.
     pub fn with_mods(mut self, mods: &'a ModListView) -> Self {
         self.mods = Some(mods);
+        self
+    }
+
+    /// The same views with Boot's mod cook.
+    pub fn with_boot(mut self, boot: &'a BootView) -> Self {
+        self.boot = Some(boot);
         self
     }
 
@@ -292,6 +302,11 @@ impl<'a> ScreenCx<'a> {
     /// The run's mod list, where the facade has it.
     pub fn mods(&self) -> Option<&'a ModListView> {
         self.views.mods
+    }
+
+    /// Boot's mod cook, while one runs.
+    pub fn boot(&self) -> Option<&'a BootView> {
+        self.views.boot
     }
 
     /// Asks for a save, a deletion, or a step of loading, which the facade carries out at

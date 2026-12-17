@@ -368,6 +368,12 @@ impl Bindings {
         }
     }
 
+    /// Adds the actions registered since these bindings were made, unbound.
+    pub fn cover(&mut self, registry: &ActionRegistry) {
+        let count = registry.action_count().max(self.actions.len());
+        self.actions.resize(count, ActionBindings::default());
+    }
+
     /// An action's bindings.
     pub fn of(&self, action: ActionId) -> &ActionBindings {
         &self.actions[action.index()]

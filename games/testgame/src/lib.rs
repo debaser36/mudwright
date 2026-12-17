@@ -33,6 +33,16 @@ fn content_root() -> std::path::PathBuf {
     std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/content"))
 }
 
+/// The directory next to the executable whose mods the test game finds beside those in the
+/// user data directory (ENG-MOD-015), if it exists.
+pub const INSTALLED_MODS: &str = "mods";
+
+/// [`INSTALLED_MODS`] in the install directory, if there is one.
+fn installed_mods() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(INSTALLED_MODS)).filter(|dir| dir.is_dir())
+}
+
 /// The set Play enables after the on-foot set, whose lantern shares F with the on-foot
 /// attack (ENG-PLAT-020).
 pub const TOOLS: &str = "tools";
@@ -172,6 +182,7 @@ pub fn game() -> Game {
         .add_action(tools, "lantern", ValueType::Button, false);
     // The default bindings are data content (ENG-PLAT-017).
     game.content_sources = Some(content_root());
+    game.mods.registered.extend(installed_mods());
     // Startup messages show before content loads, so their German is compiled in
     // (ENG-PLAT-053).
     game.startup_translations = mudwright::startup_translations!("content", "de");

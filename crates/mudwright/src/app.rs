@@ -20,19 +20,20 @@ use mudwright_platform::{
 };
 
 use mudwright_screens::{
-    CLOSE_CONFIRM_SCREEN, DialogueActions, InventorySetup, LocalizerTexts, MAIN_MENU_SCREEN,
-    MenuActions, MenuRequest, MenuSetup, ModListView, NavRepeat, Rebinding, SETTINGS_FILE,
-    SaveScreenSetup, ScreenDecl, ScreenInput, Screens, Settings, ShownTexts, SubtitleSetup, Views,
-    register_dialogue_screen, register_inventory_screen, register_menu_screens,
-    register_mod_list_screens, register_notification_screen, register_rebinding_screens,
-    register_save_screens, register_settings_screens, register_subtitle_screen,
+    BOOT_SCREEN, CLOSE_CONFIRM_SCREEN, DialogueActions, InventorySetup, LocalizerTexts,
+    MAIN_MENU_SCREEN, MenuActions, MenuRequest, MenuSetup, ModListView, NavRepeat, Rebinding,
+    SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput, Screens, Settings, ShownTexts,
+    SubtitleSetup, Views, register_boot_screen, register_dialogue_screen,
+    register_inventory_screen, register_menu_screens, register_mod_list_screens,
+    register_notification_screen, register_rebinding_screens, register_save_screens,
+    register_settings_screens, register_subtitle_screen,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 
 use crate::audio::{AudioStateSettings, audio_mode};
 use crate::boot_mods::{BootMods, start_at_boot, take_in};
-use crate::content::{DevContent, content_bindings, touches_bindings};
+use crate::content::{DevContent, content_bindings, entry_bindings, touches_bindings};
 use crate::dev_mods::{MODS_OPTION, find_dev_mods, run_dev_mods, take_mods_option};
 use crate::edit_entry::{EDITOR_BUILT, boot_request, editor_request, take_editor_option};
 use crate::events::{EventCx, EventHandler, pass_events};
@@ -148,7 +149,9 @@ impl Game {
         let saves = ScreenDecl::modal().sets(vec![menu.set]);
         register_save_screens(&mut screens, saves, SaveScreenSetup::default());
         register_mod_list_screens(&mut screens, ScreenDecl::modal().sets(vec![menu.set]));
+        register_boot_screen(&mut screens, &[menu.set]);
         let mut states = States::new();
+        states.set_screens(StateId::BOOT, &[BOOT_SCREEN]);
         states.set_screens(StateId::MAIN_MENU, &[MAIN_MENU_SCREEN]);
         let mut settings = Settings::new();
         if let Err(e) = register_engine_settings(&mut settings) {
@@ -243,6 +246,13 @@ pub struct TestHooks {
     pub keys_at_frames: Vec<(u64, String)>,
     /// Screens whose drawn texts are logged whenever they change, to see what a screen shows.
     pub log_texts: Vec<String>,
+    /// Keys, as `keys_at_frames` names them, each pressed once after a screen first shows a
+    /// text holding the given one: screen, text, and key. Keys due at once are pressed one
+    /// after another, in the order given.
+    pub keys_on_texts: Vec<(String, String, String)>,
+    /// A development build boots as a release build does: no content from sources, and the
+    /// mods cooked (ENG-MOD, Cooking mods).
+    pub release: bool,
     /// The hook options given without [`TEST_HOOKS`], ignored.
     pub ignored: Vec<String>,
 }
@@ -280,6 +290,13 @@ impl TestHooks {
                         hooks.keys_at_frames.push((frame, key));
                     }
                 }
+                "--test-key-on-text" => {
+                    let mut text = || args.next().and_then(|v| v.into_string().ok());
+                    if let (Some(screen), Some(shown), Some(key)) = (text(), text(), text()) {
+                        hooks.keys_on_texts.push((screen, shown, key));
+                    }
+                }
+                "--test-release" => hooks.release = true,
                 "--test-require-package" => {
                     if let Some(name) = args.next().and_then(|v| v.into_string().ok()) {
                         hooks.require_packages.push(name);
@@ -648,6 +665,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     };
 
     // Boot: data content from sources in a development build.
+    let development = DEVELOPMENT && !hooks.release;
     let kinds = Arc::new(std::mem::take(&mut game.content_kinds));
     let logic = Arc::new(std::mem::take(&mut game.logic));
     let sources = hooks
@@ -655,7 +673,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         .clone()
         .map(std::path::PathBuf::from)
         .or_else(|| game.content_sources.clone())
-        .filter(|_| DEVELOPMENT);
+        .filter(|_| development);
     // The run's mod list, which the mod list screen shows.
     let mut mod_view = ModListView::default();
     let mut content = sources.map(|root| {
@@ -672,7 +690,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     if let Some(e) = &mods_option.error {
         log::error!("{e}");
     }
-    if !DEVELOPMENT && mods_option.ids.is_some() {
+    if !development && mods_option.ids.is_some() {
         log::warn!("ignored `{MODS_OPTION}`: a release build runs the stored mod list");
     }
     if let Some(b) = content
@@ -682,6 +700,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     {
         game.bindings = b;
     }
+    // Without content, they were made before the game registered its actions.
+    game.bindings.cover(&game.registry);
 
     // The active content's languages and translations (ENG-LOC, Languages). Its language
     // settings are registered once they are known, before the settings file is read.
@@ -732,10 +752,10 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     #[cfg(feature = "editor")]
     runner.set_play_test_actions(game.play_test_actions);
     // Boot: a release build finds its mods and cooks the changed ones on a worker (ENG-MOD,
-    // Cooking mods); a development build runs mods from sources. No base content is loaded
-    // yet (ENG-ASSET), so without a mod cook startup is complete at once. Boot ends in Edit
-    // with the editor option in a build with the editor (ENG-GOAL-017).
-    let mut boot_mods = (!DEVELOPMENT).then(|| {
+    // Cooking mods), which loads the base content too; a development build runs mods from
+    // sources, loaded above, so its startup is complete at once. Boot ends in Edit with the
+    // editor option in a build with the editor (ENG-GOAL-017).
+    let mut boot_mods = (!development).then(|| {
         start_at_boot(
             &mut pool,
             &game.mods,
@@ -765,6 +785,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         .iter()
         .map(|screen| (screen.clone(), String::new()))
         .collect();
+    let mut keys_at_frames = hooks.keys_at_frames.clone();
+    let mut keys_on_texts = hooks.keys_on_texts.clone();
     let code = loop {
         let start = Instant::now();
         let frame_time = baseline.map_or(Duration::ZERO, |b| start - b);
@@ -775,7 +797,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         // A development build's changed PO files (ENG-LOC, Hot reload).
         localization.poll(start, &mut pool);
         // The key hook's events, queued before step 1 reads the OS events.
-        for (at, name) in &hooks.keys_at_frames {
+        for (at, name) in &keys_at_frames {
             if *at == frame || *at + 1 == frame {
                 match scancode_from_name(name) {
                     Some(key) => {
@@ -802,10 +824,24 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         };
         let report = runner.frame(frame_time, &mut steps);
         let events = steps.events;
+        // The game's own bindings, so the player can skip the mod cook.
+        if let Some(bindings) = boot_mods
+            .as_ref()
+            .and_then(BootMods::take_base_bindings)
+            .and_then(|base| entry_bindings(&base, &game.registry))
+        {
+            use_defaults(&game, bindings, &mut rebinding, &mut runner);
+        }
         // Boot ends once the mod cook has finished or stopped (ENG-LOOP-033); its result was
         // applied with the frame's job results.
         if let Some(done) = boot_mods.as_mut().and_then(BootMods::take) {
-            mod_view = ModListView::new(take_in(done, &mut packages), None);
+            let (list, active) = take_in(done, &mut packages);
+            mod_view = ModListView::new(list, None);
+            // The active content, the mods' included. Its languages, texts, and theme don't
+            // reach a release build's main loop yet.
+            if let Some(bindings) = entry_bindings(&active, &game.registry) {
+                use_defaults(&game, bindings, &mut rebinding, &mut runner);
+            }
             if runner.states.current() == StateId::BOOT
                 && let Some(request) = boot_end.take()
             {
@@ -832,11 +868,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         // The screens show text in the current language; the process runs no world session
         // yet, so the message globals have no values.
         let texts = LocalizerTexts::new(localization.localizer(), &NoValues);
-        let views = Views::new(&player.settings)
+        let boot_view = boot_mods
+            .as_ref()
+            .filter(|_| runner.states.current() == StateId::BOOT)
+            .map(BootMods::view);
+        let mut views = Views::new(&player.settings)
             .with_rebinding(&rebinding)
             .with_mods(&mod_view)
             .with_texts(&texts)
             .with_editor(EDITOR_BUILT);
+        views.boot = boot_view.as_ref();
         let viewport = Viewport::new(width, height).with_scale_setting(player.targets.ui_scale);
         runner.ui_update(viewport, views);
         for (screen, last) in &mut logged_texts {
@@ -846,6 +887,15 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                 *last = shown;
             }
         }
+        keys_on_texts.retain(|(screen, text, key)| {
+            let shown = runner.ui.texts(screen).iter().any(|t| t.contains(text));
+            if shown {
+                // A key is pressed for one frame, so the next one comes 2 frames later.
+                let last = keys_at_frames.iter().map(|&(at, _)| at + 2).max();
+                keys_at_frames.push((last.unwrap_or(0).max(frame + 1), key.clone()));
+            }
+            !shown
+        });
         // The game process runs no world session yet, so UI commands have nothing to apply
         // to; the session applies them where one runs (`Session::ui_commands`).
         drop(runner.screens.take_commands());
@@ -867,6 +917,12 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                 }
                 // Nor a world to start.
                 MenuRequest::NewGame => log::warn!("no world session runs to start a new game"),
+                MenuRequest::SkipMods => {
+                    if let Some(mods) = &boot_mods {
+                        log::info!("the player starts without the mods still cooking");
+                        mods.stop();
+                    }
+                }
                 MenuRequest::Editor => {
                     if let Some(request) = editor_request(EDITOR_BUILT) {
                         runner.request(request);
@@ -922,10 +978,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         {
             let bindings =
                 content_bindings(store, &game.registry).unwrap_or_else(|| game.bindings.clone());
-            rebinding.set_defaults(with_engine_defaults(&game, bindings));
-            if let Err(errors) = runner.mapper.set_bindings(rebinding.bindings().clone()) {
-                log::error!("the reloaded bindings are invalid: {errors:?}");
-            } else {
+            if use_defaults(&game, bindings, &mut rebinding, &mut runner) {
                 log::info!("bindings reloaded");
             }
         }
@@ -1077,6 +1130,22 @@ fn with_engine_defaults(game: &Game, mut bindings: Bindings) -> Bindings {
     bindings
 }
 
+/// Makes `bindings` the default bindings, under the player's overrides, from the next step 1
+/// on (ENG-PLAT-017). Returns whether they are valid.
+fn use_defaults(
+    game: &Game,
+    bindings: Bindings,
+    rebinding: &mut Rebinding,
+    runner: &mut Runner,
+) -> bool {
+    rebinding.set_defaults(with_engine_defaults(game, bindings));
+    let set = runner.mapper.set_bindings(rebinding.bindings().clone());
+    if let Err(errors) = &set {
+        log::error!("the content's bindings are invalid: {errors:?}");
+    }
+    set.is_ok()
+}
+
 /// Requests Exit with a fatal error, as a hook that meets one it can't handle does.
 pub fn fatal(error: FatalError) -> Request {
     Request::to(StateId::EXIT, "fatal error")
@@ -1168,8 +1237,15 @@ mod tests {
             "--test-unwritable-log-at-frame",
             "7",
             "--test-unwritable-log",
+            "--test-key-on-text",
+            "boot",
+            "of 200",
+            "Return",
+            "--test-release",
         ]));
-        assert!(rest.is_empty());
+        assert!(rest.is_empty() && hooks.release);
+        let on_text = ["boot", "of 200", "Return"].map(str::to_owned);
+        assert_eq!(hooks.keys_on_texts, [on_text.into()]);
         assert_eq!(
             hooks.keys_at_frames,
             [(30, "Return".to_owned()), (40, "Down".to_owned())]

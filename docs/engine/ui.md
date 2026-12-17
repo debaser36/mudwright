@@ -211,7 +211,7 @@ The mod list shows the installed mods in load order: each one active or inactive
 
 | State | Default screen |
 | --- | --- |
-| Boot | The game's logo, if it registers one, else an empty screen. |
+| Boot | The game's logo, if it registers one, else an empty screen. While mods cook, each cooking mod's progress and a button that starts the game without them (ENG-MOD, Cooking mods). |
 | Loading | A progress indicator, and the prompt of a key-press ready gate when one is waiting (ENG-LOOP, Built-in state lifecycles). |
 | Hold | A fade to black with a small indicator after 1 s. |
 | Exit | "Saving" while a save is being written, and the failure with a confirmation when it fails (ENG-LOOP, Built-in state lifecycles). |

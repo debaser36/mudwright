@@ -3,6 +3,7 @@
 //! the player's skip, and Exit stopping it without waiting for it to finish.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,23 +12,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mudwright_assets::{KindRegistry as AssetKinds, Package, PackageStack, asset_conflicts};
 use mudwright_content::cooked::read_all;
 use mudwright_content::{
-    BootCook, Checked, KindRegistry, LogicRegistry, ModCookSetup, ModList, ModSetup, ModState,
-    cook_mod_list_until, executable_hash, find_mods,
+    BINDINGS_KIND, BootCook, Checked, KindRegistry, LogicRegistry, ModCookSetup, ModList, ModSetup,
+    ModState, cook_mod_list_until, executable_hash, find_mods,
 };
 use mudwright_core::{JobClass, WorkerPool};
+use mudwright_screens::{BootView, ModProgress};
 
 use crate::asset_kinds::register_engine_asset_kinds;
-
-/// One mod's cook progress, as the boot screen shows it (ENG-MOD-020).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModProgress {
-    /// The mod ID.
-    pub id: String,
-    /// Files cooked so far.
-    pub done: usize,
-    /// Files to cook.
-    pub total: usize,
-}
 
 /// What the mod cook needs, owned, so it runs on a worker.
 pub struct ModCookInputs {
@@ -53,6 +44,8 @@ pub struct ModCookInputs {
 struct Shared {
     stop: AtomicBool,
     progress: Mutex<Vec<ModProgress>>,
+    /// The game's own `bindings` entries, once decoded.
+    base_bindings: Mutex<Option<Vec<Checked>>>,
 }
 
 /// The mod list after the cook, which marks disabled and skipped mods, and the cook's result.
@@ -73,6 +66,11 @@ impl BootMods {
         let result = Rc::new(RefCell::new(None));
         let worker = shared.clone();
         let into = result.clone();
+        let names: BTreeMap<String, String> = list
+            .entries
+            .iter()
+            .filter_map(|e| Some((e.id.clone()?, e.manifest.as_ref()?.name.clone())))
+            .collect();
         pool.submit_long(
             JobClass::Background,
             move || {
@@ -89,6 +87,12 @@ impl BootMods {
                         }
                     }
                 }
+                // The boot screen's skip needs the game's bindings while mods cook.
+                let bindings = shipped.iter().filter(|c| c.entry.kind == BINDINGS_KIND);
+                *worker
+                    .base_bindings
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(bindings.cloned().collect());
                 let setup = ModCookSetup {
                     shipped: &shipped,
                     kinds: &inputs.kinds,
@@ -108,6 +112,7 @@ impl BootMods {
                             Some(p) => (p.done, p.total) = (done, total),
                             None => all.push(ModProgress {
                                 id: id.to_owned(),
+                                name: names.get(id).map_or(id, String::as_str).to_owned(),
                                 done,
                                 total,
                             }),
@@ -130,6 +135,25 @@ impl BootMods {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// What the boot screen shows: each mod's progress, and whether the cook was asked to
+    /// stop.
+    pub fn view(&self) -> BootView {
+        BootView {
+            mods: self.progress(),
+            skipping: self.shared.stop.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Takes the game's own `bindings` entries, once the job has decoded the shipped
+    /// packages: the boot screen's input until the cook's content, with the mods', is active.
+    pub fn take_base_bindings(&self) -> Option<Vec<Checked>> {
+        self.shared
+            .base_bindings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     /// The player starts without the mods still cooking (ENG-MOD-021), or Exit stops the cook
@@ -188,8 +212,9 @@ pub fn start_at_boot<C>(
 /// Takes a finished mod cook in: logs it and each mod's state for this run, logs the asset
 /// conflicts between the running mods' packages and records them in the mod list
 /// (ENG-MOD-014), and puts the packages on the package stack in load order (ENG-MOD-032).
-/// Returns the run's mod list, which the mod list screen shows.
-pub fn take_in(done: ModCookDone, stack: &mut PackageStack) -> ModList {
+/// Returns the run's mod list, which the mod list screen shows, and the active content: the
+/// game's entries with the running mods applied.
+pub fn take_in(done: ModCookDone, stack: &mut PackageStack) -> (ModList, Vec<Checked>) {
     let (mut list, cook) = done;
     for line in &cook.log {
         log::info!("{line}");
@@ -221,7 +246,7 @@ pub fn take_in(done: ModCookDone, stack: &mut PackageStack) -> ModList {
             log::error!("{m}");
         }
     }
-    list
+    (list, cook.content)
 }
 
 #[cfg(test)]

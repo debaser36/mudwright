@@ -26,7 +26,7 @@ pub use app::{
 };
 pub use asset_kinds::{engine_asset_kinds, register_engine_asset_kinds};
 pub use audio::{AudioStateSettings, audio_mode};
-pub use content::{DevContent, POLL_INTERVAL, content_bindings, touches_bindings};
+pub use content::{DevContent, POLL_INTERVAL, content_bindings, entry_bindings, touches_bindings};
 pub use dev_mods::{MODS_OPTION, ModsOption, find_dev_mods, run_dev_mods, take_mods_option};
 pub use edit_entry::{EDITOR_BUILT, EDITOR_OPTION, take_editor_option};
 pub use events::{EventCx, EventHandler, for_game, pass_events};

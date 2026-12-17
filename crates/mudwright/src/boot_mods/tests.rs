@@ -189,6 +189,7 @@ fn a_cooking_mods_progress_rises_from_0_to_200() {
             mods.progress(),
             [ModProgress {
                 id: "textures".to_owned(),
+                name: "textures".to_owned(),
                 done: i,
                 total: 200
             }]
@@ -316,7 +317,8 @@ fn taking_the_cook_in_records_two_mods_providing_one_texture_and_stacks_the_late
     let mut mods = game.start(&mut pool);
     let done = finish(&mut pool, &mut mods);
     let mut stack = PackageStack::new();
-    let list = take_in(done, &mut stack);
+    let (list, content) = take_in(done, &mut stack);
+    assert!(content.iter().any(|c| c.entry.id == "mod_b_item"));
     let conflicts = list.asset_conflicts();
     assert_eq!(conflicts.len(), 1);
     let c = conflicts[0];

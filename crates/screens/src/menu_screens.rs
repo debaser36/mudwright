@@ -53,6 +53,8 @@ pub enum MenuRequest {
     DismissClose,
     /// Open the editor: request Edit, which only a build with the editor allows.
     Editor,
+    /// The boot screen's skip: start without the mods still cooking (ENG-MOD-021).
+    SkipMods,
 }
 
 /// The game function that decides whether saving is allowed at the moment: `Err` holds the

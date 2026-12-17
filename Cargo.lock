@@ -2225,6 +2225,7 @@ dependencies = [
  "mudwright-physics",
  "mudwright-platform",
  "mudwright-screens",
+ "mudwright-terrain",
  "mudwright-ui",
  "mudwright-world",
  "toml",

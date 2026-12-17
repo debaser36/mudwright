@@ -335,3 +335,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `defer` ENG-MOD-031: the 1 s cold-start bound for 200 unchanged mods is measured on the reference machine; on the dev server the mod scan and check take about 0.4 s with a warm file cache.
 - `defer` ENG-MOD-033: the 10 s bound for the data content of 200 mods is measured on the reference machine in a release build; the dev server's test build takes about 11.5 s, down from about 45 s before mods were validated in parallel rounds.
 - `spec` ENG-LOC-001: mod authors and the details of the mod errors the mod list shows join the names that aren't messages; the errors are the validator's and the mod scan's diagnostics for modders, which the engine doesn't translate.
+- `spec` ENG-UI (Screens of the built-in states): the boot screen shows the cooking mods' progress and the skip button; the table named only the logo, while ENG-MOD-020 and ENG-MOD-021 need both on it.

@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mudwright_content::{
-    BINDINGS_KIND, BatchWindow, ContentError, ContentStore, KindRegistry, Layer, LogicRegistry,
-    ModStatus, ReloadReport, SourceWatcher, collect_bindings, read_root,
+    BINDINGS_KIND, BatchWindow, Checked, ContentError, ContentStore, KindRegistry, Layer,
+    LogicRegistry, ModStatus, ReloadReport, SourceWatcher, collect_bindings, read_root,
 };
 use mudwright_core::{JobClass, WorkerPool};
 use mudwright_platform::{ActionRegistry, Bindings};
@@ -181,8 +181,17 @@ impl DevContent {
 
 /// The default bindings the content holds, or `None` if it has no `bindings` entry.
 pub fn content_bindings(store: &ContentStore, registry: &ActionRegistry) -> Option<Bindings> {
-    let entries: Vec<_> = store
-        .entries()
+    entry_bindings(store.entries(), registry)
+}
+
+/// The default bindings of the active content's `entries`, or `None` if none is a `bindings`
+/// entry.
+pub fn entry_bindings<'a>(
+    entries: impl IntoIterator<Item = &'a Checked>,
+    registry: &ActionRegistry,
+) -> Option<Bindings> {
+    let entries: Vec<_> = entries
+        .into_iter()
         .filter(|c| c.entry.kind == BINDINGS_KIND)
         .map(|c| &c.entry)
         .collect();

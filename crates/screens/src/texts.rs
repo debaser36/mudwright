@@ -352,6 +352,14 @@ pub const SCREEN_TEXTS: &[(&str, &str)] = &[
     ("text.dialogue_log", "Log"),
     ("text.dialogue_player", "You"),
     ("text.dialogue_option", "{number}. {text}"),
+    // Boot's mod cook.
+    ("text.boot_mods", "Preparing mods"),
+    ("text.boot_progress", "{name}: {done} of {total} files"),
+    ("text.boot_skip", "Start without these mods"),
+    (
+        "text.boot_skipping",
+        "Starting without the mods still being prepared",
+    ),
     // Mod list.
     ("text.mods_title", "Mods"),
     ("text.mods_conflicts", "Conflicts"),

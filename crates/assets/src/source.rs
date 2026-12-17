@@ -4,8 +4,21 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+#[cfg(debug_assertions)]
+use std::time::SystemTime;
 
 use crate::archive::{Archive, MACOS_DIR, MAX_FILE_SIZE};
+
+/// A file's size and modification time, by which hot reload sees a change; no time when the
+/// file is gone.
+#[cfg(debug_assertions)]
+pub(crate) type Stamp = (u64, Option<SystemTime>);
+
+/// The stamp of a file on disk.
+#[cfg(debug_assertions)]
+pub(crate) fn stamp(path: &Path) -> Stamp {
+    std::fs::metadata(path).map_or((0, None), |m| (m.len(), m.modified().ok()))
+}
 
 /// A content root's sources.
 #[derive(Debug, Clone)]
@@ -91,5 +104,39 @@ impl SourceRoot {
                 .read(&format!("{prefix}{}", parts.join("/")), MAX_FILE_SIZE)
                 .ok(),
         }
+    }
+
+    /// The folder or the archive file.
+    pub fn location(&self) -> &Path {
+        match self {
+            Self::Folder(root) => root,
+            Self::Archive { archive, .. } => archive.path(),
+        }
+    }
+
+    /// A file's stamp, by its path relative to the root: in an archive the archive's own, so a
+    /// change to the archive is a change to every file in it (ENG-MOD, What a mod is).
+    #[cfg(debug_assertions)]
+    pub(crate) fn stamp(&self, file: &Path) -> Stamp {
+        match self {
+            Self::Folder(root) => stamp(&root.join(file)),
+            Self::Archive { archive, prefix } => {
+                let name = file.to_string_lossy().replace('\\', "/");
+                match archive.contains(&format!("{prefix}{name}")) {
+                    true => stamp(archive.path()),
+                    false => (0, None),
+                }
+            }
+        }
+    }
+
+    /// Reads a changed archive's table again; a folder has none. An archive that can't be
+    /// opened stays as it was, and the error says why.
+    #[cfg(debug_assertions)]
+    pub(crate) fn reopen(&mut self) -> Result<(), String> {
+        if let Self::Archive { archive, .. } = self {
+            *archive = Arc::new(Archive::open(archive.path()).map_err(|e| e.to_string())?);
+        }
+        Ok(())
     }
 }

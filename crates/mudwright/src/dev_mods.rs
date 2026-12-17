@@ -11,6 +11,29 @@ use mudwright_content::{
 
 use crate::content::DevContent;
 
+/// The content roots a development build's assets cook from on demand: the game's at `game`,
+/// then each mod [`run_dev_mods`] left running, in load order (ENG-MOD, Mods in development
+/// builds), for [`mudwright_assets::Assets::with_roots`]. A mod whose sources can't be read is
+/// logged and left out.
+#[cfg(debug_assertions)]
+pub fn dev_roots(game: &Path, list: &ModList) -> Vec<mudwright_assets::DevRoot> {
+    use mudwright_assets::{DevRoot, SourceRoot};
+    let mut roots = vec![DevRoot {
+        mod_id: None,
+        source: SourceRoot::folder(game),
+    }];
+    for (id, source) in mudwright_content::mod_sources(list) {
+        match source {
+            Ok(source) => roots.push(DevRoot {
+                mod_id: Some(id),
+                source,
+            }),
+            Err(e) => log::error!("mod `{id}`: its assets can't be read: {e}"),
+        }
+    }
+    roots
+}
+
 /// The command-line option that replaces the mod list for one run: `--mods <id>,<id>,…`.
 pub const MODS_OPTION: &str = "--mods";
 

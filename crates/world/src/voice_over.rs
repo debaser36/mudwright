@@ -176,7 +176,7 @@ impl VoiceOver {
                 None => {
                     let handle = self.language.as_deref().and_then(|language| {
                         let path = AssetRef::parse(&clip_path(language, tag)).ok()?;
-                        Some(assets.request(&path, Priority::Urgent))
+                        Some(assets.request_optional(&path, Priority::Urgent))
                     });
                     self.held.entry(tag.clone()).or_insert(Held {
                         handle,

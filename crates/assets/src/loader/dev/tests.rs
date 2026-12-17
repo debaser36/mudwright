@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::SystemTime;
 
 use super::*;
 use crate::kinds::{AssetKind, CookOutput, CookedPart};
@@ -44,9 +45,15 @@ impl Drop for Dir {
 /// truncated file would fail.
 fn kinds() -> Arc<KindRegistry> {
     let mut kinds = KindRegistry::new();
-    kinds.register(AssetKind {
-        name: "texture".to_owned(),
-        extensions: vec!["tex".to_owned()],
+    kinds.register(kind("texture", "tex"));
+    kinds.register(kind("sound", "snd"));
+    Arc::new(kinds)
+}
+
+fn kind(name: &str, extension: &str) -> AssetKind {
+    AssetKind {
+        name: name.to_owned(),
+        extensions: vec![extension.to_owned()],
         cook_version: 1,
         settings: Default::default(),
         cook: Box::new(|input, _| {
@@ -80,8 +87,7 @@ fn kinds() -> Arc<KindRegistry> {
         })),
         placeholder: true,
         adds_to: None,
-    });
-    Arc::new(kinds)
+    }
 }
 
 struct Dev {
@@ -92,24 +98,40 @@ struct Dev {
 }
 
 fn dev(files: &[(&str, &str)]) -> Dev {
-    let src = Dir::new();
-    for (f, t) in files {
-        src.write(f, t);
-    }
+    dev_over(PackageStack::new(), files, Vec::new())
+}
+
+/// A development runtime of a game root with `files`, over `stack` and under `mods`.
+fn dev_over(stack: PackageStack, files: &[(&str, &str)], mods: Vec<DevRoot>) -> Dev {
+    let src = folder(files);
     let cache = Dir::new();
     let pool = WorkerPool::with_logical_cores(5);
-    let assets = Assets::with_sources(
-        kinds(),
-        Arc::new(PackageStack::new()),
-        &src.0,
-        &cache.0,
-        pool.workers(),
-    );
+    let mut roots = vec![DevRoot {
+        mod_id: None,
+        source: SourceRoot::folder(&src.0),
+    }];
+    roots.extend(mods);
+    let assets = Assets::with_roots(kinds(), Arc::new(stack), roots, &cache.0, pool.workers());
     Dev {
         src,
         _cache: cache,
         pool,
         assets,
+    }
+}
+
+fn folder(files: &[(&str, &str)]) -> Dir {
+    let dir = Dir::new();
+    for (f, t) in files {
+        dir.write(f, t);
+    }
+    dir
+}
+
+fn mod_root(id: &str, source: SourceRoot) -> DevRoot {
+    DevRoot {
+        mod_id: Some(id.to_owned()),
+        source,
     }
 }
 
@@ -291,4 +313,70 @@ fn an_asset_that_fails_to_cook_uses_its_placeholder() {
     );
     assert!(d.value("textures/wood").is_none());
     assert_eq!(d.assets.state(h.id()), AssetState::Ready);
+}
+
+// req: ENG-ASSET-008
+#[test]
+fn a_later_root_replaces_the_earlier_ones_files_and_a_packages() {
+    let packaged = Dir::new();
+    let path = packaged.0.join("game.pak");
+    let shipped = folder(&[("t/packed.tex", "packed"), ("t/kept.tex", "kept")]);
+    Cooker::cook_mode(&kinds(), &shipped.0, &path).unwrap();
+    let mut stack = PackageStack::new();
+    stack.push(crate::Package::open(&path).unwrap());
+    let a = folder(&[("t/wall.tex", "wall a"), ("t/packed.tex", "packed a")]);
+    let b = folder(&[
+        ("t/wall.tex", "wall b"),
+        ("t/new.tex", "new b\nref t/wall\n"),
+        // Of another kind than what it would replace, in a root and in the package.
+        ("t/floor.snd", "floor b"),
+        ("t/kept.snd", "kept b"),
+    ]);
+    let mods = [("a", &a), ("b", &b)].map(|(id, d)| mod_root(id, SourceRoot::folder(&d.0)));
+    let game = [("t/wall.tex", "wall"), ("t/floor.tex", "floor")];
+    let mut d = dev_over(stack, &game, mods.to_vec());
+    let names = ["t/wall", "t/floor", "t/packed", "t/kept", "t/new"];
+    let _handles = names.map(|n| d.assets.request(&r(n), Priority::Urgent));
+    d.settle();
+    let values = names.map(|n| String::from_utf8(d.value(n).unwrap()).unwrap());
+    let expected = ["wall b", "floor", "packed a", "kept", "new b\nref t/wall\n"];
+    assert_eq!(values, expected);
+
+    // A mod's loaded file is reloaded; the game's file it replaces no longer matters.
+    d.src.write("t/wall.tex", "wall of the game, changed");
+    b.write("t/wall.tex", "wall b, changed");
+    d.assets.check_sources();
+    d.settle();
+    assert_eq!(d.value("t/wall").unwrap(), b"wall b, changed");
+    assert_eq!(d.assets.cooked_count(), 5);
+}
+
+#[test]
+fn a_changed_archive_reloads_the_loaded_assets_of_its_mod() {
+    let dir = Dir::new();
+    let path = dir.0.join("m.zip");
+    let write = |wall: &str| {
+        let files = [
+            crate::ZipEntry::stored("m/mod.toml", b"id = \"m\"\n"),
+            crate::ZipEntry::stored("m/t/wall.tex", wall.as_bytes()),
+        ];
+        std::fs::write(&path, crate::write_zip(&files)).unwrap();
+    };
+    write("wall m");
+    let open = crate::Archive::open(&path).unwrap();
+    let prefix = open.root("mod.toml").unwrap();
+    let root = mod_root("m", SourceRoot::archive(Arc::new(open), &prefix));
+    let mut d = dev_over(PackageStack::new(), &[("t/wall.tex", "wall")], vec![root]);
+    let _wall = d.assets.request(&r("t/wall"), Priority::Urgent);
+    d.settle();
+    assert_eq!(d.value("t/wall").unwrap(), b"wall m");
+    write("another wall m");
+    d.assets.check_sources();
+    d.settle();
+    assert_eq!(d.value("t/wall").unwrap(), b"another wall m");
+    // An archive that can't be opened keeps the loaded version.
+    std::fs::write(&path, "no archive").unwrap();
+    d.assets.check_sources();
+    d.settle();
+    assert_eq!(d.value("t/wall").unwrap(), b"another wall m");
 }

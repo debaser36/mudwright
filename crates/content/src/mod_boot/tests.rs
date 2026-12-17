@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mudwright_assets::AssetKind;
 use mudwright_assets::kinds::{CookOutput, CookedPart};
+use mudwright_assets::package::FORMAT_VERSION;
 
 use super::*;
 use crate::cooked::{cook_content_mode, read_all};
@@ -85,6 +86,7 @@ struct Game {
     kinds: KindRegistry,
     logic: LogicRegistry,
     assets: AssetKinds,
+    format_version: u32,
 }
 
 impl Game {
@@ -105,6 +107,7 @@ impl Game {
             kinds,
             logic,
             assets: assets(),
+            format_version: FORMAT_VERSION,
         }
     }
 
@@ -157,6 +160,7 @@ impl Game {
             game_build: 7,
             cache: self.cache(),
             cook_cache: self.dir.0.join("cook_cache"),
+            format_version: self.format_version,
         };
         let cook = cook_mod_list_until(&mut list, &setup, progress, stop);
         (list, cook)
@@ -229,6 +233,19 @@ fn a_changed_build_order_or_source_cooks_again() {
     assert!(!reordered.reused);
     assert_eq!(reordered.assets_cooked, 0);
     assert_eq!(list.ready(), ["mod_c", "mod_b", "mod_a"]);
+}
+
+// req: ENG-ASSET-040
+#[test]
+fn another_format_version_cooks_every_asset_of_a_cooked_mod_again() {
+    let mut game = three_mods();
+    assert_eq!(game.start().1.assets_cooked, 6);
+    assert!(game.start().1.reused);
+    game.format_version += 1;
+    let (list, cook) = game.start();
+    assert_eq!((cook.reused, cook.assets_cooked), (false, 6));
+    assert_eq!(list.ready(), ["mod_a", "mod_b", "mod_c"]);
+    assert!(game.start().1.reused);
 }
 
 // req: ENG-MOD-028

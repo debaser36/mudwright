@@ -28,6 +28,7 @@ log.workspace = true
 mudwright-assets.workspace = true
 mudwright-audio.workspace = true
 mudwright-physics.workspace = true
+mudwright-render.workspace = true
 mudwright-terrain = { workspace = true, features = ["testkit"] }
 toml.workspace = true
 

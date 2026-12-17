@@ -158,6 +158,7 @@ impl Game {
             game_build: Some(1),
             cache: self.dir.0.join("cache"),
             cook_cache: self.dir.0.join("cache"),
+            format_version: FORMAT_VERSION,
         };
         BootMods::start(pool, list, inputs)
     }

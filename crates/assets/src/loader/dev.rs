@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use mudwright_core::{JobClass, WorkerPool};
 
@@ -14,33 +13,63 @@ use super::{Assets, Next, OwningHandle, Part, PartBytes, Priority, Slot, Stage, 
 use crate::cooker::{CookResult, Cooker};
 use crate::identity::{AssetId, AssetRef, LogicalPath};
 use crate::kinds::KindRegistry;
-use crate::package::{CookedAsset, PackageStack};
+use crate::package::{CookedAsset, KindId, KindMismatch, PackageStack};
 use crate::rules::RULES_FILE;
+use crate::source::{SourceRoot, Stamp, stamp};
+
+/// A content root a development build runs from sources: the game's, or a mod's over it
+/// (ENG-MOD, Mods in development builds).
+#[derive(Debug, Clone)]
+pub struct DevRoot {
+    /// The mod's ID, or `None` for the game's root.
+    pub mod_id: Option<String>,
+    /// The root's sources.
+    pub source: SourceRoot,
+}
+
+/// A source file: its root's place in load order, and its path relative to that root.
+type FileKey = (usize, PathBuf);
+
+/// A root with the stamps of its import rules files.
+struct WatchedRoot {
+    root: DevRoot,
+    rules: Vec<(PathBuf, Stamp)>,
+}
+
+impl WatchedRoot {
+    /// A message about one of the root's files, naming the mod it is in.
+    fn message(&self, text: impl std::fmt::Display) -> String {
+        match &self.root.mod_id {
+            Some(id) => format!("mod `{id}`: {text}"),
+            None => text.to_string(),
+        }
+    }
+}
 
 /// The development source of an [`Assets`].
 pub(super) struct DevSource {
-    root: PathBuf,
+    /// The game's root, then the running mods' in load order.
+    roots: Vec<WatchedRoot>,
     cache: PathBuf,
     /// Cook jobs that may run at once: half the workers, rounded down (ENG-ASSET-049).
     max_cooks: usize,
     running: usize,
-    queue: VecDeque<PathBuf>,
-    queued: HashSet<PathBuf>,
-    reloading: HashSet<PathBuf>,
+    queue: VecDeque<FileKey>,
+    queued: HashSet<FileKey>,
+    reloading: HashSet<FileKey>,
     /// Failed assets a changed source retries, listed as reloaded once they load.
     retried: HashSet<AssetId>,
-    /// Each file-level asset's source file.
-    files: HashMap<AssetId, PathBuf>,
+    /// Each file-level asset's source file: the last root's that has one.
+    files: HashMap<AssetId, FileKey>,
     /// The cooked assets of every cooked file, by asset ID.
     results: HashMap<AssetId, Arc<CookedAsset>>,
     /// The references of each cooked asset, which are its dependencies, by name.
     references: HashMap<AssetId, Vec<AssetRef>>,
     /// Each source file's size and modification time, and the other files its cook read.
-    stamps: HashMap<PathBuf, (u64, Option<SystemTime>)>,
-    reads: HashMap<PathBuf, Vec<PathBuf>>,
-    /// The stamps of other files cooks read, and of the rules files.
-    read_stamps: HashMap<PathBuf, (u64, Option<SystemTime>)>,
-    rules: Vec<(PathBuf, (u64, Option<SystemTime>))>,
+    stamps: HashMap<FileKey, Stamp>,
+    reads: HashMap<FileKey, Vec<PathBuf>>,
+    /// The stamps of other files cooks read.
+    read_stamps: HashMap<FileKey, Stamp>,
     cooked: usize,
     peak: usize,
 }
@@ -50,10 +79,13 @@ impl DevSource {
     pub(super) fn forget_retry(&mut self, id: AssetId) -> bool {
         self.retried.remove(&id)
     }
-}
 
-fn stamp(path: &Path) -> (u64, Option<SystemTime>) {
-    std::fs::metadata(path).map_or((0, None), |m| (m.len(), m.modified().ok()))
+    /// Whether a mod's sources hold the file of an asset, whatever the packages hold.
+    pub(super) fn mod_provides(&self, asset: &AssetRef) -> bool {
+        self.files
+            .get(&asset.path().id())
+            .is_some_and(|&(root, _)| self.roots[root].root.mod_id.is_some())
+    }
 }
 
 impl Assets {
@@ -66,9 +98,27 @@ impl Assets {
         cache: &Path,
         workers: usize,
     ) -> Self {
+        let game = DevRoot {
+            mod_id: None,
+            source: SourceRoot::folder(root),
+        };
+        Self::with_roots(kinds, stack, vec![game], cache, workers)
+    }
+
+    /// [`Self::with_sources`] over several content roots: the game's, then each running mod's
+    /// in load order. A file of a later root replaces the earlier ones at its logical path,
+    /// sub-assets included, and a mod's file also replaces a package's; one of another kind
+    /// than the asset it would replace is left out and reported (ENG-ASSET, Packages).
+    pub fn with_roots(
+        kinds: Arc<KindRegistry>,
+        stack: Arc<PackageStack>,
+        roots: Vec<DevRoot>,
+        cache: &Path,
+        workers: usize,
+    ) -> Self {
         let mut assets = Self::new(kinds, stack);
         let mut dev = DevSource {
-            root: root.to_path_buf(),
+            roots: Vec::new(),
             cache: cache.to_path_buf(),
             max_cooks: (workers / 2).max(1),
             running: 0,
@@ -82,31 +132,40 @@ impl Assets {
             stamps: HashMap::new(),
             reads: HashMap::new(),
             read_stamps: HashMap::new(),
-            rules: rules_stamp(root),
             cooked: 0,
             peak: 0,
         };
         // Map logical paths to source files, as the startup scan does.
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                let Ok(rel) = path.strip_prefix(root) else {
-                    continue;
-                };
-                let known = rel
+        for (index, root) in roots.into_iter().enumerate() {
+            for file in root.source.files() {
+                let kind = file
                     .extension()
                     .and_then(|e| e.to_str())
-                    .is_some_and(|e| assets.kinds.for_extension(e).is_some());
-                if known && let Ok(lp) = LogicalPath::of_source(rel) {
-                    dev.files.insert(lp.id(), rel.to_path_buf());
-                    dev.stamps.insert(rel.to_path_buf(), stamp(&path));
+                    .and_then(|e| assets.kinds.for_extension(e));
+                let (Some(kind), Ok(path)) = (kind, LogicalPath::of_source(&file)) else {
+                    continue;
+                };
+                if root.mod_id.is_some()
+                    && let Some(replaced) = replaced(&assets, &dev, &path, kind.id())
+                {
+                    let replacing = (path.to_string(), root.source.location().to_path_buf());
+                    log::error!(
+                        "{}",
+                        KindMismatch {
+                            replacing,
+                            replaced
+                        }
+                    );
+                    continue;
+                }
+                let key = (index, file);
+                dev.stamps.insert(key.clone(), root.source.stamp(&key.1));
+                if let Some(earlier) = dev.files.insert(path.id(), key) {
+                    dev.stamps.remove(&earlier);
                 }
             }
+            let rules = rules_stamp(&root.source);
+            dev.roots.push(WatchedRoot { root, rules });
         }
         assets.dev = Some(dev);
         assets
@@ -146,6 +205,7 @@ impl Assets {
                 jobs: Vec::new(),
                 group: None,
                 cooked: None,
+                missing: false,
             },
         );
         // The kind is known from the source file's extension and the sub-asset's name before
@@ -155,7 +215,7 @@ impl Assets {
             .dev
             .as_ref()
             .and_then(|d| d.files.get(&asset.path().id()))
-            .and_then(|f| f.extension().and_then(|e| e.to_str()))
+            .and_then(|(_, f)| f.extension().and_then(|e| e.to_str()))
             .and_then(|e| self.kinds.of_asset(e, asset.sub_asset()))
             .is_some_and(|k| k.placeholder);
         if let Some(slot) = self.slots.get_mut(&id) {
@@ -177,6 +237,7 @@ impl Assets {
                 None => {
                     if let Some(slot) = self.slots.get_mut(&id) {
                         slot.base = Part::Failed(format!("the asset `{asset}` doesn't exist"));
+                        slot.missing = true;
                     }
                 }
             }
@@ -240,26 +301,28 @@ impl Assets {
             dev.running += 1;
             dev.peak = dev.peak.max(dev.running);
             let kinds = self.kinds.clone();
-            let (root, cache) = (dev.root.clone(), dev.cache.clone());
+            let (root, cache) = (dev.roots[file.0].root.clone(), dev.cache.clone());
             let class = if urgent {
                 JobClass::Urgent
             } else {
                 JobClass::Background
             };
-            let job_file = file.clone();
+            let job_file = file.1.clone();
             pool.submit_long(
                 class,
                 move || {
-                    Cooker::new(&kinds, &root)
-                        .with_cache(&cache)
-                        .cook_one(&job_file)
+                    let mut cooker = Cooker::of(&kinds, root.source).with_cache(&cache);
+                    if let Some(id) = &root.mod_id {
+                        cooker = cooker.with_namespace(id);
+                    }
+                    cooker.cook_one(&job_file)
                 },
                 move |result, assets: &mut Assets| assets.cook_done(&file, result),
             );
         }
     }
 
-    fn cook_done(&mut self, file: &Path, result: Result<(CookResult, bool), String>) {
+    fn cook_done(&mut self, file: &FileKey, result: Result<(CookResult, bool), String>) {
         let Some(dev) = self.dev.as_mut() else {
             return;
         };
@@ -272,6 +335,7 @@ impl Assets {
                 result
             }
             Err(e) => {
+                let e = dev.roots[file.0].message(e);
                 // A failed cook: requested assets of the file fail; a reload keeps the
                 // previous version. The error is logged once: by a failing asset that reports
                 // it, else here.
@@ -305,11 +369,10 @@ impl Assets {
             }
         };
         for other in &result.other_files {
-            let s = stamp(&dev.root.join(other));
-            dev.read_stamps.insert(other.clone(), s);
+            let s = dev.roots[file.0].root.source.stamp(other);
+            dev.read_stamps.insert((file.0, other.clone()), s);
         }
-        dev.reads
-            .insert(file.to_path_buf(), result.other_files.clone());
+        dev.reads.insert(file.clone(), result.other_files.clone());
         let ids: Vec<AssetId> = result.assets.iter().map(|a| a.id).collect();
         for (name, r) in &result.references {
             dev.references
@@ -382,7 +445,7 @@ impl Assets {
                     && AssetRef::parse(&s.name)
                         .ok()
                         .and_then(|r| self.dev.as_ref()?.files.get(&r.path().id()).cloned())
-                        .is_some_and(|f| f == file)
+                        .is_some_and(|f| f == *file)
             })
             .map(|(id, s)| (*id, s.name.clone()))
             .collect();
@@ -397,28 +460,44 @@ impl Assets {
         let Some(dev) = self.dev.as_mut() else {
             return;
         };
-        let mut changed: Vec<PathBuf> = Vec::new();
-        let files: Vec<PathBuf> = dev.stamps.keys().cloned().collect();
-        let rules_now = rules_stamp(&dev.root);
-        let rules_changed = rules_now != dev.rules;
-        dev.rules = rules_now;
-        let mut reads_now: HashMap<PathBuf, (u64, Option<SystemTime>)> = HashMap::new();
-        for read in dev.read_stamps.keys() {
-            reads_now.insert(read.clone(), stamp(&dev.root.join(read)));
-        }
+        let mut changed: Vec<FileKey> = Vec::new();
+        let rules_changed: Vec<bool> = dev
+            .roots
+            .iter_mut()
+            .map(|r| {
+                let now = rules_stamp(&r.root.source);
+                let changed = now != r.rules;
+                r.rules = now;
+                if changed && let Err(e) = r.root.source.reopen() {
+                    log::error!("{}", r.message(e));
+                }
+                changed
+            })
+            .collect();
+        let files: Vec<FileKey> = dev.stamps.keys().cloned().collect();
+        let stamp_of = |(root, file): &FileKey| dev.roots[*root].root.source.stamp(file);
+        let reads_now: HashMap<FileKey, Stamp> = dev
+            .read_stamps
+            .keys()
+            .map(|read| (read.clone(), stamp_of(read)))
+            .collect();
         for file in files {
-            let now = stamp(&dev.root.join(&file));
+            let now = stamp_of(&file);
             let reads_changed = dev.reads.get(&file).is_some_and(|reads| {
-                reads
-                    .iter()
-                    .any(|r| reads_now.get(r) != dev.read_stamps.get(r))
+                reads.iter().any(|r| {
+                    let read = (file.0, r.clone());
+                    reads_now.get(&read) != dev.read_stamps.get(&read)
+                })
             });
-            if dev.stamps.get(&file) != Some(&now) || reads_changed || rules_changed {
+            if dev.stamps.get(&file) != Some(&now) || reads_changed || rules_changed[file.0] {
                 dev.stamps.insert(file.clone(), now);
                 if now.1.is_none() {
                     log::error!(
-                        "the source file {} was deleted; the loaded version stays",
-                        file.display()
+                        "{}",
+                        dev.roots[file.0].message(format_args!(
+                            "the source file {} was deleted; the loaded version stays",
+                            file.1.display()
+                        ))
                     );
                     continue;
                 }
@@ -448,22 +527,41 @@ impl Assets {
     }
 }
 
-/// The combined stamp of every rules file under the root.
-fn rules_stamp(root: &Path) -> Vec<(PathBuf, (u64, Option<SystemTime>))> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.file_name().is_some_and(|n| n == RULES_FILE) {
-                out.push((path.clone(), stamp(&path)));
-            }
-        }
+/// The asset a mod's file at `path` would replace, with the package or root that holds it, if
+/// it is of another kind than `kind`.
+fn replaced(
+    assets: &Assets,
+    dev: &DevSource,
+    path: &LogicalPath,
+    kind: KindId,
+) -> Option<(String, PathBuf)> {
+    if let Some((root, file)) = dev.files.get(&path.id()) {
+        let ext = file.extension().and_then(|e| e.to_str())?;
+        let earlier = assets.kinds.for_extension(ext)?.id();
+        let location = dev.roots[*root].root.source.location();
+        return (earlier != kind).then(|| (path.to_string(), location.to_path_buf()));
     }
-    out.sort();
-    out
+    let (entry, package) = assets.stack.find(path.id())?;
+    (entry.kind != kind).then(|| (entry.name.clone(), package.path().to_path_buf()))
+}
+
+/// The stamps of every rules file of a folder root. An archive's is its own, since a change to
+/// it counts as a change to every file in it (ENG-MOD, What a mod is).
+fn rules_stamp(source: &SourceRoot) -> Vec<(PathBuf, Stamp)> {
+    match source {
+        SourceRoot::Archive { archive, .. } => {
+            vec![(archive.path().to_path_buf(), stamp(archive.path()))]
+        }
+        SourceRoot::Folder(_) => source
+            .files()
+            .into_iter()
+            .filter(|f| f.file_name().is_some_and(|n| n == RULES_FILE))
+            .map(|f| {
+                let now = source.stamp(&f);
+                (f, now)
+            })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

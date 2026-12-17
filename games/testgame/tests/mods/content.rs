@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use mudwright::boot_mods::{BootMods, ModCookDone, ModCookInputs};
+use mudwright_assets::package::FORMAT_VERSION;
 use mudwright_assets::{KindRegistry as AssetKinds, Package};
 use mudwright_content::cooked::read_all;
 use mudwright_content::{
@@ -15,6 +16,7 @@ use mudwright_content::{
 };
 use mudwright_core::WorkerPool;
 use mudwright_ecs::{Phase, ScheduleBuilder, World};
+use mudwright_screens::{ThemeAssets, theme_kind};
 use mudwright_world::effects::{SharedLogic, initial_run_value};
 use mudwright_world::quest::{QuestStates, QuestTable, register_quests, set_quests, set_step};
 use mudwright_world::{NamedConditions, NoBounds, WorldVars, install_effects};
@@ -60,7 +62,7 @@ fn tale(name: &str) -> Fixture {
 }
 
 /// The entries of a cooked package.
-fn entries(package: &Path) -> Vec<Checked> {
+pub fn entries(package: &Path) -> Vec<Checked> {
     read_all(&Package::open(package).unwrap()).unwrap()
 }
 
@@ -74,7 +76,7 @@ fn active(f: &Fixture) -> Vec<Checked> {
     entries(&f.cache().join(MODS_PACKAGE))
 }
 
-fn ids(content: &[Checked], kind: &str) -> Vec<String> {
+pub fn ids(content: &[Checked], kind: &str) -> Vec<String> {
     let of_kind = content.iter().filter(|c| c.entry.kind == kind);
     of_kind.map(|c| c.entry.id.clone()).collect()
 }
@@ -241,30 +243,63 @@ fn a_mod_package_with_a_corrupted_table_of_contents_is_cooked_again() {
     }
 }
 
+/// The test game's registrations for a mod cook, the `theme` kind among them, with an effect
+/// `reward` that takes `param`.
+pub struct Registries {
+    pub kinds: KindRegistry,
+    pub logic: LogicRegistry,
+    pub assets: AssetKinds,
+}
+
+/// The cook knows no theme's fonts and images here, so it takes every one.
+struct AnyAsset;
+
+impl ThemeAssets for AnyAsset {
+    fn has_font(&self, _: &str) -> bool {
+        true
+    }
+    fn has_image(&self, _: &str) -> bool {
+        true
+    }
+}
+
+impl Registries {
+    pub fn new(param: Type) -> Self {
+        let mut game = testgame::game();
+        let mut kinds: KindRegistry = std::mem::take(&mut game.content_kinds);
+        kinds.register(bindings_kind(Arc::new(game.registry.clone())));
+        kinds.register(theme_kind(Arc::new(AnyAsset)));
+        mudwright_world::register_world_kinds(&mut kinds, Arc::new(NoBounds));
+        let mut logic: LogicRegistry = std::mem::take(&mut game.logic);
+        logic.effect("reward", vec![param]);
+        let mut assets = AssetKinds::new();
+        mudwright::register_engine_asset_kinds(&mut assets);
+        Self {
+            kinds,
+            logic,
+            assets,
+        }
+    }
+}
+
 /// The mod cook of one start of a game build whose `reward` effect takes `param`, over the
 /// test game's other registrations.
-fn boot(f: &Fixture, param: Type) -> ModCookDone {
-    let mut game = testgame::game();
-    let mut kinds: KindRegistry = std::mem::take(&mut game.content_kinds);
-    kinds.register(bindings_kind(Arc::new(game.registry.clone())));
-    mudwright_world::register_world_kinds(&mut kinds, Arc::new(NoBounds));
-    let mut logic: LogicRegistry = std::mem::take(&mut game.logic);
-    logic.effect("reward", vec![param]);
-    let mut assets = AssetKinds::new();
-    mudwright::register_engine_asset_kinds(&mut assets);
+pub fn boot(f: &Fixture, param: Type) -> ModCookDone {
+    let build = Registries::new(param);
     let list = find_mods(&ModSetup {
         user_data: f.user(),
-        ..game.mods
+        ..testgame::game().mods
     })
     .list;
     let inputs = ModCookInputs {
         shipped: vec![f.dir.join("game.mwpk")],
-        kinds: Arc::new(kinds),
-        logic: Arc::new(logic),
-        assets: Arc::new(assets),
+        kinds: Arc::new(build.kinds),
+        logic: Arc::new(build.logic),
+        assets: Arc::new(build.assets),
         game_build: None,
         cache: f.cache(),
         cook_cache: f.cache(),
+        format_version: FORMAT_VERSION,
     };
     let mut pool: WorkerPool<()> = WorkerPool::new();
     let mut mods = BootMods::start(&mut pool, list, inputs);

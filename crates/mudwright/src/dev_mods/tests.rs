@@ -2,11 +2,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use mudwright_assets::{AssetRef, Assets, Priority, step2};
 use mudwright_content::{
     ContentKind, Field, FieldType, KindRegistry, LogicRegistry, MANIFEST, MOD_LIST_FILE, MODS_DIR,
     Schema, StoredList, StoredMod,
 };
 use mudwright_core::WorkerPool;
+use mudwright_render::TextureData;
 
 use super::*;
 
@@ -224,4 +226,50 @@ fn the_mods_option_parses_its_list() {
         take_mods_option(args(&["--vsync"])).0,
         ModsOption::default()
     );
+}
+
+/// A root's files: a 64-texel texture, and an import rule for every texture of its own.
+fn textured(root: &Path, texture: &str, max_size: Option<u32>) {
+    let png = mudwright_terrain::testkit::rgba8(64, 64, |x, y| [x as u8, y as u8, 7, 255]);
+    std::fs::create_dir_all(root.join("textures")).unwrap();
+    std::fs::write(root.join("textures").join(texture), png).unwrap();
+    if let Some(size) = max_size {
+        let rule = format!("[[rule]]\nfiles = \"*_tile.png\"\nmax_size = {size}\n");
+        std::fs::write(root.join(mudwright_assets::RULES_FILE), rule).unwrap();
+    }
+}
+
+// req: ENG-ASSET-055
+#[test]
+fn import_rules_of_the_game_and_of_each_mod_apply_to_their_own_files_only() {
+    let setup = Setup::new(&[("plain", ""), ("ruled", ""), ("off", "")]);
+    let mods = setup.user_data.join(MODS_DIR);
+    textured(&setup.game, "game_tile.png", Some(16));
+    textured(&mods.join("plain"), "plain_tile.png", None);
+    textured(&mods.join("ruled"), "ruled_tile.png", Some(32));
+    textured(&mods.join("off"), "off_tile.png", None);
+    setup.store_list(&[("plain", true), ("ruled", true), ("off", false)]);
+    let (_, list) = setup.boot(None);
+
+    let roots = dev_roots(&setup.game, &list);
+    let ids: Vec<Option<&str>> = roots.iter().map(|r| r.mod_id.as_deref()).collect();
+    assert_eq!(ids, [None, Some("plain"), Some("ruled")]);
+    let mut kinds = mudwright_assets::KindRegistry::new();
+    crate::register_engine_asset_kinds(&mut kinds);
+    let mut pool = WorkerPool::with_logical_cores(4);
+    let cache = setup.user_data.join("cache");
+    let mut assets = Assets::with_roots(Arc::new(kinds), Arc::default(), roots, &cache, 4);
+    let names = ["game", "plain", "ruled", "off"].map(|n| format!("textures/{n}_tile"));
+    let refs = names.map(|n| AssetRef::parse(&n).unwrap());
+    let _handles = refs.clone().map(|r| assets.request(&r, Priority::Urgent));
+    step2(&mut pool, &mut assets);
+    while pool.pending() > 0 {
+        pool.wait_for_results(1);
+        step2(&mut pool, &mut assets);
+    }
+    let widths = refs.map(|r| {
+        let texture = assets.value(r.id())?.downcast::<TextureData>().ok()?;
+        Some(texture.width)
+    });
+    assert_eq!(widths, [Some(16), Some(64), Some(32), None]);
 }

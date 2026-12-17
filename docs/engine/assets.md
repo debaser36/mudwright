@@ -119,6 +119,8 @@ Each source file is one cook job. One cook can take seconds and can't be split, 
 
 The engine scans the content root at startup to map logical paths to source files, and hashes a source file only if its size or modification time has changed since the last run. A cook job takes the priority of the load that needs it.
 
+With mods running from sources (ENG-MOD, Mods in development builds), the roots stack as packages do: the game's root first, then the mods' in load order. A source file of a later root replaces the earlier ones at its logical path, sub-assets included, and a mod's file also replaces a package's. One whose kind differs from the kind it would replace is left out and reported.
+
 ### Lifetime and memory
 
 An asset is reference counted through **owning handles**, built on the core crate's handles (ENG-CORE, Handles). Requesting an asset returns an owning handle at once, whether or not the asset is ready. The first request starts the load, and later requests share it. An asset holds owning handles to its dependencies, so a dependency cycle would never unload, and the cooker rejects one as invalid content.
@@ -190,7 +192,7 @@ Assumption: the test game's cooked content compresses at about 2:1 with zstd, an
 
 ### Failure handling
 
-A failed asset never crashes the engine (ENG-GOAL-032), and one with a placeholder doesn't interrupt play. In every build, an asset that can't be cooked, can't be read, fails its checksum, or fails its load function is reported, and the owning subsystem uses the kind's placeholder. One bad texture, in a mod or a damaged install, costs one checkered object. A request for an asset that doesn't exist fails in the same way, for example a logical path from a mod that is no longer active.
+A failed asset never crashes the engine (ENG-GOAL-032), and one with a placeholder doesn't interrupt play. In every build, an asset that can't be cooked, can't be read, fails its checksum, or fails its load function is reported, and the owning subsystem uses the kind's placeholder. One bad texture, in a mod or a damaged install, costs one checkered object. A request for an asset that doesn't exist fails in the same way, for example a logical path from a mod that is no longer active. A subsystem that asks for an asset that may be absent by design, such as a line's voice clip (ENG-LOC, Voice clips and language packages), requests it as optional, and its absence isn't reported as an error.
 
 - **Placeholders**: a placeholder is built into the executable, so it can't fail to load. The spec that owns the kind defines what it is: a checkered texture, silence. A kind declares that it has none when a stand-in would be unsafe: a collision mesh with no collision would drop the player through the world.
 - **Reporting**: the error names the asset through a content location (ENG-CORE) and is logged once per asset.

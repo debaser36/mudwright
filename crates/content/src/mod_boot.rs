@@ -49,6 +49,10 @@ pub struct ModCookSetup<'a> {
     pub cache: PathBuf,
     /// The cook cache, shared with on-demand cooking (ENG-ASSET, Cooking).
     pub cook_cache: PathBuf,
+    /// The package and block format version,
+    /// [`FORMAT_VERSION`](mudwright_assets::package::FORMAT_VERSION); a test sets another one to
+    /// cook every mod again (ENG-ASSET-040).
+    pub format_version: u32,
 }
 
 /// What Boot's mod cook gave. The mod list it was given now marks disabled and skipped mods.
@@ -259,6 +263,16 @@ fn ready_mods(list: &ModList) -> Vec<ToCook> {
         .collect()
 }
 
+/// The sources of every ready mod, by mod ID in load order, which a development build runs
+/// its assets from (ENG-MOD, Mods in development builds); or why one can't be read.
+pub fn mod_sources(list: &ModList) -> Vec<(String, Result<SourceRoot, String>)> {
+    let read = |m: ToCook| {
+        let root = source_root(&m);
+        (m.id, root)
+    };
+    ready_mods(list).into_iter().map(read).collect()
+}
+
 /// Reads every ready mod's data content as a layer, in load order, with file names
 /// `mods/<id>/<path>`; a mod that can't be read is disabled. A development build runs these
 /// from sources (ENG-MOD, Mods in development builds).
@@ -345,7 +359,7 @@ pub fn cook_mod_list_until(
             "{}|{}|{}",
             build_id(setup.kinds, setup.logic),
             setup.game_build,
-            mudwright_assets::package::FORMAT_VERSION
+            setup.format_version
         )
         .as_bytes(),
     );
@@ -446,6 +460,7 @@ pub fn cook_mod_list_until(
             Cooker::of(setup.assets, root)
                 .with_cache(&setup.cook_cache)
                 .with_namespace(&m.id)
+                .with_format_version(setup.format_version)
                 .cook_into_with(
                     &package_of(cache, &m.id),
                     &mut |done, total| progress(&m.id, done, total),

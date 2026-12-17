@@ -23,6 +23,8 @@ pub use kinds::{
     AddsTo, AssetKind, Blocks, CookFn, CookInput, CookOutput, CookedPart, KindRegistry, LoadFn,
     Setting,
 };
+#[cfg(debug_assertions)]
+pub use loader::DevRoot;
 pub use loader::{
     AssetState, Assets, GROUP_JOBS_PER_WORKER, LIST_READS, LoadGroup, OwningHandle, Priority,
     Value, WishListId, step2, step2_sliced,

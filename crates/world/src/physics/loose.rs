@@ -198,7 +198,7 @@ pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mu
         loads
             .handles
             .entry(id)
-            .or_insert_with(|| assets.request(&r, MODEL_PRIORITY));
+            .or_insert_with(|| assets.request_optional(&r, MODEL_PRIORITY));
         match assets.state(id) {
             AssetState::Loading => {}
             AssetState::Ready => {
@@ -243,7 +243,7 @@ pub fn load_body_collision(world: &mut World, streaming: &Streaming, assets: &mu
         loads
             .handles
             .entry(id)
-            .or_insert_with(|| assets.request(&r, MODEL_PRIORITY));
+            .or_insert_with(|| assets.request_optional(&r, MODEL_PRIORITY));
         match assets.state(id) {
             AssetState::Loading => {}
             AssetState::Ready => {

@@ -4,7 +4,7 @@ use log::Level;
 use mudwright_assets::{CookedAsset, KindId, step2};
 use mudwright_content::LogicRegistry;
 use mudwright_core::math::{Quat, Vec3, Vec4};
-use mudwright_core::serial::EntryRef;
+use mudwright_core::serial::{AssetPath, EntryRef};
 use mudwright_ecs::{Phase, Schedule, ScheduleBuilder, Transform, add_transform_propagation};
 use mudwright_render::{
     GraphicsSettings, InteriorVolume, MaterialAsset, MeshInstance, Preset, TextureFormat,
@@ -13,6 +13,7 @@ use mudwright_render::{
 
 use super::*;
 use crate::extract::{Extracted, add_extract_systems};
+use crate::placed_id;
 use crate::stream::{AreaStage, EntityState, Resolved, Slice};
 use crate::testkit::*;
 
@@ -25,7 +26,11 @@ struct Kit {
 
 impl Kit {
     fn new(content: &str, extra: Vec<CookedAsset>) -> Self {
-        let mut f = Fixture::rendered_with(content, extra);
+        Self::over(Fixture::rendered_with(content, extra))
+    }
+
+    /// The frames of a rendered fixture.
+    fn over(mut f: Fixture) -> Self {
         let mut b = ScheduleBuilder::new();
         add_transform_propagation(&mut b);
         add_extract_systems(&mut b);
@@ -915,6 +920,116 @@ fn a_reloaded_mesh_and_material_are_drawn_in_their_new_versions_by_every_instanc
         "{:?}",
         logs::at(Level::Error)
     );
+}
+
+// req: ENG-ASSET-040
+#[test]
+fn a_changed_bin_of_a_drawn_gltf_cooks_it_again_and_reaches_every_instance() {
+    let (mut k, src, e) = wood(&png(8, [200, 120, 40, 255]));
+    let mesh = k.drawn(e).expect("the wood item is drawn").mesh;
+    assert_ne!(mesh, k.placeholders().mesh);
+    let cooked = k.f.assets.cooked_count();
+    k.models.gpu.clear();
+    // The first vertex moves from the origin to 3 m below it.
+    let mut bin = wood_gltf(1.0, WHITE).1;
+    bin[4..8].copy_from_slice(&(-3.0f32).to_le_bytes());
+    bin.push(0);
+    save_file(&mut k, &src, "props/wood.bin", &bin);
+    assert_eq!(k.f.assets.cooked_count(), cooked + 1, "only the glTF file");
+    let uploads = k.mesh_uploads();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].0, mesh);
+    assert_eq!(uploads[0].1.bounds_min, Vec3::new(0.0, -3.0, 0.0));
+    assert_eq!(k.drawn(e).unwrap().mesh, mesh);
+}
+
+// req: ENG-ASSET-052
+#[test]
+fn a_missing_asset_is_logged_once_and_an_optional_one_not_at_all() {
+    logs::start();
+    let mut f = Fixture::rendered(&place("yard", 0.0, "", "", "tex/other"));
+    let gone = AssetRef::parse("voice/de/gone").unwrap();
+    let optional = f.assets.request_optional(&gone, MODEL_PRIORITY);
+    assert!(matches!(
+        f.assets.state(optional.id()),
+        AssetState::Failed(_)
+    ));
+    assert!(logs::at(Level::Error).is_empty());
+    let _needed = f.assets.request(&gone, MODEL_PRIORITY);
+    drop(optional);
+    let _again = f.assets.request(&gone, MODEL_PRIORITY);
+    let errors = logs::at(Level::Error);
+    assert_eq!(errors, ["the asset `voice/de/gone` doesn't exist"]);
+}
+
+mudwright_core::serial_struct! {
+    /// A game's component that names the mesh its entity shows.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Disguise { pub mesh: AssetPath }
+}
+
+/// A rendered yard with a crate, whose world registers [`Disguise`], over a package that
+/// also holds `extra`.
+fn disguises(extra: Vec<CookedAsset>) -> Kit {
+    let crates = "{ id = \"crate\", position = [0, 0, 0] }";
+    let content = place("yard", 0.0, "load_distance = 50\n", crates, "tex/other");
+    let register = |w: &mut World| w.register_serial::<Disguise>("disguise");
+    let f = Fixture::packaged(&content, register, &LogicRegistry::new(), extra, true);
+    Kit::over(f)
+}
+
+/// The yard's crate, showing the mesh its disguise names.
+fn disguised(k: &mut Kit) -> Entity {
+    k.f.update(0.0);
+    k.settle();
+    let Resolved::Live(e) = k.f.streaming.resolve(placed_id("yard", "crate")) else {
+        panic!("the crate isn't live");
+    };
+    let mesh = k.f.world.get::<Disguise>(e).map(|d| d.mesh.0.clone());
+    if let Some(mesh) = mesh {
+        let mesh = AssetRef::parse(&mesh).unwrap();
+        k.f.world.insert(e, ModelAsset(mesh));
+    }
+    k.settle();
+    e
+}
+
+// req: ENG-ASSET-052
+#[test]
+fn a_loaded_save_naming_a_disabled_mods_mesh_shows_the_placeholder_with_one_error() {
+    use crate::state::{capture, decode_body, encode_body, install, schema_of};
+    logs::start();
+    // With the mod's package, the crate shows the mod's mesh, which a save then names.
+    let mut k = disguises(good());
+    let e = disguised(&mut k);
+    let disguise = Disguise {
+        mesh: AssetPath("items/good".to_owned()),
+    };
+    k.f.world.insert(e, disguise.clone());
+    disguised(&mut k);
+    let drawn = k.drawn(e).expect("the crate is drawn");
+    assert_ne!(drawn.mesh, k.placeholders().mesh);
+    let schema = schema_of(&k.f.world);
+    let state = capture(&k.f.world, &k.f.streaming, "vale", 0);
+    let body = encode_body(&state, &schema).unwrap();
+
+    // Without it, the same save loads.
+    let mut k = disguises(Vec::new());
+    let saved = decode_body(&body, &schema).unwrap();
+    let table = k.f.tables["vale"].clone();
+    let warnings = install(&saved, &mut k.f.world, &mut k.f.streaming, &table);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let e = disguised(&mut k);
+    assert_eq!(*k.f.world.get::<Disguise>(e).unwrap(), disguise);
+    let p = k.placeholders();
+    for _ in 0..10 {
+        let drawn = k.drawn(e).expect("the placeholder is drawn");
+        assert_eq!((drawn.mesh, &*drawn.materials), (p.mesh, &[p.material][..]));
+        k.frame();
+    }
+    let errors = logs::at(Level::Error);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("`items/good`"), "{errors:?}");
 }
 
 // req: ENG-REN-062

@@ -5,6 +5,7 @@
 //! and in a development build the hook that boots it as a release build. What a mod changes in
 //! the game shows through the menu keys it binds.
 
+mod active;
 mod content;
 
 use std::path::{Path, PathBuf};
@@ -142,6 +143,12 @@ impl Fixture {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        Self { dir, exe }
+    }
+
+    /// A directory that already holds the shipped package.
+    fn over(dir: PathBuf) -> Self {
+        let exe = PathBuf::from(env!("CARGO_BIN_EXE_testgame"));
         Self { dir, exe }
     }
 

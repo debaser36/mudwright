@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use mudwright_assets::package::FORMAT_VERSION;
 use mudwright_assets::{KindRegistry as AssetKinds, Package, PackageStack, asset_conflicts};
 use mudwright_content::cooked::read_all;
 use mudwright_content::{
@@ -37,6 +38,8 @@ pub struct ModCookInputs {
     pub cache: PathBuf,
     /// The cook cache.
     pub cook_cache: PathBuf,
+    /// The package and block format version, [`FORMAT_VERSION`] except in tests.
+    pub format_version: u32,
 }
 
 /// What the worker and the main thread share.
@@ -101,6 +104,7 @@ impl BootMods {
                     game_build: inputs.game_build.unwrap_or_else(executable_hash),
                     cache: inputs.cache.clone(),
                     cook_cache: inputs.cook_cache.clone(),
+                    format_version: inputs.format_version,
                 };
                 let progress = &worker.progress;
                 let cook = cook_mod_list_until(
@@ -205,6 +209,7 @@ pub fn start_at_boot<C>(
         game_build: None,
         cache: cache.to_path_buf(),
         cook_cache: cache.to_path_buf(),
+        format_version: FORMAT_VERSION,
     };
     BootMods::start(pool, found.list, inputs)
 }

@@ -124,6 +124,8 @@ struct Slot {
     group: Option<Rc<GroupJobs>>,
     /// In development builds, the cooked asset its parts load from.
     cooked: Option<Arc<crate::package::CookedAsset>>,
+    /// No package or source holds it.
+    missing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -291,8 +293,17 @@ impl Assets {
 
     /// Requests an asset: returns an owning handle at once, starting the load on the first
     /// request and sharing it on later ones (ENG-ASSET-015, ENG-ASSET-016). A later request
-    /// at a higher priority raises the load.
+    /// at a higher priority raises the load. An asset that doesn't exist is a failed asset,
+    /// logged once (ENG-ASSET-052).
     pub fn request(&mut self, asset: &AssetRef, priority: Priority) -> OwningHandle {
+        let handle = self.request_optional(asset, priority);
+        self.report_missing(handle.id());
+        handle
+    }
+
+    /// [`Self::request`] for an asset that may not exist, such as a line's voice clip: its
+    /// absence fails it without logging an error.
+    pub fn request_optional(&mut self, asset: &AssetRef, priority: Priority) -> OwningHandle {
         let id = asset.id();
         if let Some(slot) = self.slots.get(&id)
             && let Some(token) = slot.token.upgrade()
@@ -308,7 +319,9 @@ impl Assets {
         self.next_generation += 1;
         let entry = self.stack.locate(id);
         #[cfg(debug_assertions)]
-        if entry.is_none() && self.dev.is_some() {
+        if let Some(dev) = &self.dev
+            && (entry.is_none() || dev.mod_provides(asset))
+        {
             return self.request_dev(asset, priority, token);
         }
         let placeholder = entry
@@ -328,11 +341,13 @@ impl Assets {
             jobs: Vec::new(),
             group: None,
             cooked: None,
+            missing: false,
         };
         match entry {
             None => {
                 // A request for an asset that doesn't exist is a failed asset (ENG-ASSET-052).
                 slot.base = Part::Failed(format!("the asset `{asset}` doesn't exist"));
+                slot.missing = true;
             }
             Some((_, e)) => {
                 slot.base = self.start_part(id, generation, &e, 0);
@@ -379,9 +394,22 @@ impl Assets {
                 jobs: Vec::new(),
                 group: None,
                 cooked: None,
+                missing: true,
             },
         );
+        self.report_missing(id);
         OwningHandle(token)
+    }
+
+    /// Logs that a requested asset doesn't exist, once per asset.
+    fn report_missing(&mut self, id: AssetId) {
+        if let Some(slot) = self.slots.get(&id)
+            && slot.missing
+            && let Part::Failed(error) = &slot.base
+            && self.reported.insert(id)
+        {
+            log::error!("{error}");
+        }
     }
 
     /// Queues the block reads of one part.
@@ -1139,5 +1167,7 @@ impl LoadGroup {
 
 #[cfg(debug_assertions)]
 mod dev;
+#[cfg(debug_assertions)]
+pub use dev::DevRoot;
 #[cfg(test)]
 mod tests;

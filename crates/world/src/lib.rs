@@ -103,8 +103,9 @@ pub use define::{
     PLAYER_NAME, SLOT_KIND, character_kind, item_kind, slot_kind,
 };
 pub use effects::{
-    DEFERRED_LIMIT, DEFERRED_WARNING, Effect, EffectCx, EffectFn, EffectQueue, LogicFns, QueryFn,
-    WorldEnv, WorldVars, apply_ui, content_effects, install_effects, queue_effect,
+    DEFERRED_LIMIT, DEFERRED_WARNING, Effect, EffectCx, EffectFn, EffectQueue, LogicFns,
+    NamedConditions, QueryFn, WorldEnv, WorldVars, apply_ui, content_effects, install_effects,
+    queue_effect,
 };
 pub use effects::{
     EffectTypes, REFRESH_EFFECT, RefreshRequested, SavedEffect, condition_holds,

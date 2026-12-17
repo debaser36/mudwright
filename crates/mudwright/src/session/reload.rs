@@ -10,7 +10,9 @@ use mudwright_core::math::Vec3;
 use mudwright_world::area::area_tables_sim;
 use mudwright_world::dialogue::{DIALOGUE_KIND, DialogueTable, reload_dialogues};
 use mudwright_world::quest::{QUEST_KIND, QuestTable, reload_quests};
-use mudwright_world::{BoundsSource, ClockSettings, EntityKinds, PLACE_KIND, RouteSource, SimCook};
+use mudwright_world::{
+    BoundsSource, ClockSettings, EntityKinds, NamedConditions, PLACE_KIND, RouteSource, SimCook,
+};
 
 use super::{Session, WorldSource};
 
@@ -48,6 +50,7 @@ impl WorldContent {
             places: Arc::new(places),
             start,
             definitions: Arc::new(self.entity_kinds.definitions(store.entries())),
+            conditions: NamedConditions::of(store.entries()),
         }
     }
 }
@@ -55,7 +58,7 @@ impl WorldContent {
 impl Session {
     /// Applies a reload batch's result as one unit, between frames: `store` holds the content
     /// the batch left active and `report` what it changed. A loaded world takes the new
-    /// definitions, area tables, routines, place entries, dialogues, and quests, and areas,
+    /// definitions, named conditions, area tables, routines, place entries, dialogues, and quests, and areas,
     /// new games, and loads read the new content from here on. Returns the warnings, which
     /// `reports` also holds.
     pub fn reload(
@@ -69,6 +72,8 @@ impl Session {
             return Vec::new();
         }
         self.source = content.source(store, self.source.start.clone());
+        // First, since the areas' conditions are evaluated below.
+        self.world.insert_resource(self.source.conditions.clone());
         let mut warnings = Vec::new();
         if let Some(regions) = self.regions.as_mut() {
             // Definitions first: the place entries are read against them, and a changed

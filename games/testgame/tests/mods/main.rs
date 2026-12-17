@@ -5,6 +5,8 @@
 //! and in a development build the hook that boots it as a release build. What a mod changes in
 //! the game shows through the menu keys it binds.
 
+mod content;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -92,7 +94,29 @@ impl Run {
 }
 
 impl Fixture {
+    /// The test game's own content as the shipped package.
     fn new(name: &str) -> Self {
+        let dir = Self::dir(name);
+        Self::ship(dir, &Path::new(env!("CARGO_MANIFEST_DIR")).join("content"))
+    }
+
+    /// The test game's bindings and these files, by name, as the shipped package. Their
+    /// sources are gone once it is cooked.
+    fn with_content(name: &str, files: &[(&str, &str)]) -> Self {
+        let dir = Self::dir(name);
+        let root = dir.join("sources");
+        std::fs::create_dir_all(&root).unwrap();
+        let bindings = include_str!("../../content/bindings.toml");
+        for (file, text) in files.iter().chain(&[("bindings.toml", bindings)]) {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let f = Self::ship(dir, &root);
+        std::fs::remove_dir_all(&root).unwrap();
+        f
+    }
+
+    /// A fresh directory.
+    fn dir(name: &str) -> PathBuf {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "mudwright-mods-{name}-{}-{}",
@@ -101,10 +125,15 @@ impl Fixture {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("user")).unwrap();
+        dir
+    }
+
+    /// Cooks the shipped package from `root` with the game's cook mode.
+    fn ship(dir: PathBuf, root: &Path) -> Self {
         let exe = PathBuf::from(env!("CARGO_BIN_EXE_testgame"));
         let out = Command::new(&exe)
             .arg(mudwright::COOK_CONTENT)
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/content"))
+            .arg(root)
             .arg(dir.join("game.mwpk"))
             .output()
             .unwrap();
@@ -335,7 +364,7 @@ fn closing_2_s_into_a_60_s_cook_exits_within_1_s_without_the_confirmation() {
     assert!((1..=10).contains(&rest), "{rest}:\n{log}");
 }
 
-// req: ENG-MOD-017, ENG-MOD-028
+// req: ENG-MOD-017, ENG-MOD-028, ENG-DATA-049
 #[test]
 fn unchanged_mods_are_reused_and_without_the_record_cook_only_their_data_content() {
     let f = Fixture::new("reuse");

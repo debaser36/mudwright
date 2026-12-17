@@ -264,6 +264,40 @@ fn a_content_effect_list_applies_in_written_order() {
     );
 }
 
+#[test]
+fn a_condition_in_the_world_uses_the_named_conditions_it_names() {
+    let content = |above: i64| {
+        let text = format!(
+            "[[vars]]\nid = \"world\"\nvars = {{ n = 5 }}\n\n\
+             [[condition]]\nid = \"many\"\nwhen = 'vars.world.n > {above}'\n\n\
+             [[condition]]\nid = \"not_many\"\nwhen = 'not many'\n"
+        );
+        let files = [("a.toml".to_owned(), text)];
+        let v = mudwright_content::validate(
+            &files,
+            &mudwright_content::KindRegistry::with_engine_kinds(),
+            &LogicRegistry::new(),
+        );
+        assert!(v.errors.is_empty(), "{:?}", v.errors);
+        v.entries
+    };
+    let entries = content(3);
+    let key = ("condition".to_owned(), "not_many".to_owned());
+    let not_many = entries[&key].conditions[0].1.clone();
+    let mut sim = Sim::new(|_| {});
+    let fns = LogicFns::default();
+    sim.world.insert_resource(WorldVars(
+        [("vars.world.n".to_owned(), RunValue::Int(5))].into(),
+    ));
+    sim.world
+        .insert_resource(NamedConditions::of(entries.values()));
+    assert!(!condition_holds(&sim.world, &fns, &not_many));
+    // Replacing one changes what uses it by name.
+    sim.world
+        .insert_resource(NamedConditions::of(content(8).values()));
+    assert!(condition_holds(&sim.world, &fns, &not_many));
+}
+
 // req: ENG-DATA-020, ENG-DATA-059
 #[test]
 fn hot_reload_drops_resets_and_empties_world_state_variables_with_a_warning_each() {

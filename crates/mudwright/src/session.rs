@@ -14,9 +14,9 @@ use mudwright_render::ThumbnailRequests;
 use mudwright_world::access::lend;
 use mudwright_world::{
     AreaTable, BoundCheck, BuildInfo, Capture, CharacterMotion, CheckedSave, Current, Declared,
-    Listing, LogicFns, Migration, MovementMode, Places, PlayerStuck, Playthrough, RefreshRequested,
-    Regions, SaveError, SaveKind, SaveProblem, SaveStore, SaveWriter, SavedMod, Slice, Slot,
-    UiCommand, apply_ui_commands, capture, capture_shared, check_save, clear_queues,
+    Listing, LogicFns, Migration, MovementMode, NamedConditions, Places, PlayerStuck, Playthrough,
+    RefreshRequested, Regions, SaveError, SaveKind, SaveProblem, SaveStore, SaveWriter, SavedMod,
+    Slice, Slot, UiCommand, apply_ui_commands, capture, capture_shared, check_save, clear_queues,
     condition_holds, install, new_playthrough, queue_ui_commands, schema_of, ui_commands_queued,
 };
 
@@ -64,6 +64,8 @@ pub struct WorldSource {
     /// The definitions of the defining entries, which load at Boot (ENG-ENT, Entity
     /// definitions).
     pub definitions: std::sync::Arc<mudwright_world::Definitions>,
+    /// The named conditions, which areas' conditions and the world's logic use.
+    pub conditions: NamedConditions,
 }
 
 /// What saving needs: the store, the build, its migration steps, the declared variables,
@@ -282,6 +284,7 @@ impl Session {
         self.counter = PLAYER_ID + 1;
         // A new game's clock starts where the game set it (ENG-SIM, In-game clock).
         mudwright_world::reset_clock(&self.world);
+        self.world.insert_resource(self.source.conditions.clone());
         let mut regions = Regions::new(self.source.tables.clone(), region);
         regions
             .streaming_mut()
@@ -340,6 +343,7 @@ impl Session {
     /// positions, as in Edit. Returns the regions, with nothing loaded yet.
     fn install_state(&mut self, state: &mudwright_world::WorldState, placed: bool) -> Regions {
         self.counter = state.counter;
+        self.world.insert_resource(self.source.conditions.clone());
         let mut regions = Regions::new(self.source.tables.clone(), &state.region);
         let table = self
             .source

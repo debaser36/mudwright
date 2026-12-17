@@ -755,3 +755,36 @@ fn a_saved_quest_ends_the_running_state_of_a_removed_step_with_a_warning() {
     );
     assert_eq!(live.session.borrow().reports, live.warnings);
 }
+
+/// [`QUEST`] with its step transition on a named condition.
+const NAMED: &str = "[[condition]]\nid = \"answered\"\nwhen = \"false\"\n";
+
+// A quest's step transition takes the named condition it uses, and its edit, from the world.
+#[test]
+fn a_saved_named_condition_changes_the_quest_that_uses_it_within_2_s() {
+    let quest = QUEST.replace("\"false\"", "\"answered\"");
+    let mut live = Live::new(&[
+        ("region.toml", REGION),
+        ("yard.toml", YARD),
+        ("hero.toml", HERO),
+        ("quest.toml", &quest),
+        ("condition.toml", NAMED),
+    ]);
+    {
+        let world = &mut live.session.borrow_mut().world;
+        world.insert_resource(mudwright_world::effects::SharedLogic::default());
+        mudwright_world::quest::set_quests(
+            world,
+            Arc::new(mudwright_world::quest::QuestTable::of(
+                live.content.store().unwrap().entries(),
+            )),
+        );
+        mudwright_world::quest::set_step(world, "errand", "ask_around");
+    }
+    live.frames(10);
+    let finished = |s: &Session| s.world.resource::<QuestStates>().quests[0].finished;
+    assert!(!finished(&live.session.borrow()));
+    live.edit("condition.toml", "\"false\"", "\"true\"");
+    live.within_budget("the quest taking its step transition", |s| finished(s));
+    assert!(live.warnings.is_empty(), "{:?}", live.warnings);
+}

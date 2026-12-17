@@ -383,6 +383,7 @@ impl Harness {
         assert!(allow_errors || v.errors.is_empty(), "{:?}", v.errors);
         let tables = area_tables(v.entries.values(), &*bounds);
         let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
+        let conditions = mudwright_world::NamedConditions::of(v.entries.values());
         let entries = v
             .entries
             .into_iter()
@@ -400,6 +401,7 @@ impl Harness {
             }),
             start: ("vale".to_owned(), Vec3::new(start, 0.0, 0.0)),
             definitions,
+            conditions,
         };
         let session = Rc::new(RefCell::new(Session::new(
             world,

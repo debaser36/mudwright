@@ -2,11 +2,12 @@
 //! queued them; effects queued while effects apply wait for the next tick's pre-tick phase
 //! (ENG-ARCH, Logic in content).
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use mudwright_content::{Compiled, CompiledEffect, Env, RunValue, eval};
+use mudwright_content::{CONDITION_KIND, Checked, Compiled, CompiledEffect, Env, RunValue, eval};
 use mudwright_ecs::{Commands, Context, Phase, PhaseEdge, PhaseHook, World};
 
 /// More deferred effects than this applied in one tick draws a warning (ENG-ARCH-035).
@@ -260,6 +261,26 @@ pub fn apply_ui(world: &mut World, effect: Effect) {
 #[derive(Debug, Default, Clone)]
 pub struct WorldVars(pub BTreeMap<String, RunValue>);
 
+/// The world resource holding the active content's named conditions by ID. Content uses them
+/// by name, so one a mod replaces changes for every entry that uses it (ENG-DATA-053).
+#[derive(Debug, Default, Clone)]
+pub struct NamedConditions(pub Arc<BTreeMap<String, Compiled>>);
+
+impl NamedConditions {
+    /// The named conditions among validated entries.
+    pub fn of<'a>(entries: impl IntoIterator<Item = &'a Checked>) -> Self {
+        let named = entries
+            .into_iter()
+            .filter(|c| c.entry.kind == CONDITION_KIND)
+            .filter_map(|c| {
+                let (_, when) = c.conditions.iter().find(|(path, _)| path == "when")?;
+                Some((c.entry.id.clone(), when.tree.clone()))
+            })
+            .collect();
+        Self(Arc::new(named))
+    }
+}
+
 /// An effect type's implementation: its evaluated arguments, and the effect's context.
 pub type EffectFn = Rc<dyn Fn(&[RunValue], &mut EffectCx<'_, '_>)>;
 /// A query function's implementation.
@@ -384,22 +405,25 @@ pub struct WorldEnv<'w> {
     world: &'w World,
     fns: &'w LogicFns,
     bound: &'w [(String, RunValue)],
+    /// The world's named conditions, taken when the first one is used.
+    named: OnceCell<NamedConditions>,
 }
 
 impl<'w> WorldEnv<'w> {
     /// The environment of a world and the logic implementations.
     pub fn new(world: &'w World, fns: &'w LogicFns) -> Self {
-        Self {
-            world,
-            fns,
-            bound: &[],
-        }
+        Self::bound(world, fns, &[])
     }
 
     /// The environment with the values of the names a kind binds, such as a use block's
     /// `user` and `item` (ADR-0013).
     pub fn bound(world: &'w World, fns: &'w LogicFns, bound: &'w [(String, RunValue)]) -> Self {
-        Self { world, fns, bound }
+        Self {
+            world,
+            fns,
+            bound,
+            named: OnceCell::new(),
+        }
     }
 }
 
@@ -427,8 +451,12 @@ impl Env for WorldEnv<'_> {
             .find(|(n, _)| n == name)
             .map_or(RunValue::Bool(false), |(_, v)| v.clone())
     }
-    fn named(&self, _: &str) -> Option<&Compiled> {
-        None
+    fn named(&self, id: &str) -> Option<&Compiled> {
+        let named = self.named.get_or_init(|| {
+            let conditions = self.world.try_resource::<NamedConditions>();
+            conditions.map(|c| c.clone()).unwrap_or_default()
+        });
+        named.0.get(id)
     }
     fn entity(&self, name: &mudwright_content::EntityName) -> RunValue {
         crate::access::entity_of(self.world, name).map_or(RunValue::Bool(false), RunValue::Entity)

@@ -7,15 +7,20 @@
 //! texture sub-asset named by its image's name, or `image_<n>`, cooked with the usage of the
 //! first slot that uses it. Other image formats leave their slot empty, with a warning.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use mudwright_assets::{AssetRef, CookedPart, LogicalPath, normalize_name};
 use mudwright_core::math::{Vec3, Vec4};
-use mudwright_gltf::{Gltf, Value, array, base64, floats, index, name, percent_decode};
+use mudwright_gltf::{Gltf, MAX_BYTES, Value, array, base64, floats, index, name, percent_decode};
 
 use crate::material::{AlphaMode, MATERIAL_KIND, Material, MaterialAsset, TextureSlot};
-use crate::texture::{DEFAULT_MAX_SIZE, TEXTURE_KIND, TextureUsage, texture_parts};
+use crate::texture::{DEFAULT_MAX_SIZE, TEXTURE_KIND, TextureUsage, png_size, texture_parts};
+
+/// The most texels a file's embedded images may hold together, 8 images of 4,096×4,096, since
+/// one cook job cooks them all; external images cook on their own (ENG-REN, Asset kinds).
+pub const MAX_EMBEDDED_TEXELS: u64 = 1 << 27;
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -114,6 +119,21 @@ pub(super) fn cook(
         .iter()
         .filter_map(|(&i, r)| Some((i, r.as_ref()?.1?)))
         .collect();
+    let (mut texels, mut bytes) = (0, 0);
+    for &(i, _) in &used {
+        let image = &array(g.doc, "images")[i];
+        let png = c.embedded(image).unwrap_or_default();
+        let (w, h) =
+            png_size(&png).map_err(|e| format!("image `{}`: {e}", image_name(image, i)))?;
+        texels += u64::from(w) * u64::from(h);
+        bytes += png.len();
+        // Images may share their bytes, so both totals are bounded.
+        if texels > MAX_EMBEDDED_TEXELS || bytes > MAX_BYTES {
+            return Err(format!(
+                "its embedded images hold more than {MAX_EMBEDDED_TEXELS} texels or {MAX_BYTES} bytes together"
+            ));
+        }
+    }
     for (i, usage) in used {
         let image = &array(g.doc, "images")[i];
         let raw = image_name(image, i);
@@ -282,16 +302,16 @@ impl Cook<'_, '_> {
     }
 
     /// An embedded image's bytes, from a data URI or a buffer view.
-    fn embedded(&self, image: &Value) -> Option<Vec<u8>> {
+    fn embedded(&self, image: &Value) -> Option<Cow<'_, [u8]>> {
         if let Some(uri) = image.get("uri").and_then(Value::as_str) {
             let (_, data) = uri.strip_prefix("data:")?.split_once(',')?;
-            return base64(data);
+            return base64(data).map(Cow::Owned);
         }
         let view = array(self.g.doc, "bufferViews").get(index(image, "bufferView")?)?;
         let buffer = self.g.buffers.get(index(view, "buffer")?)?;
         let start = index(view, "byteOffset").unwrap_or(0);
         buffer
-            .get(start..start + index(view, "byteLength")?)
-            .map(<[u8]>::to_vec)
+            .get(start..start.checked_add(index(view, "byteLength")?)?)
+            .map(Cow::Borrowed)
     }
 }

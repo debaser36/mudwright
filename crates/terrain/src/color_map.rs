@@ -11,6 +11,10 @@ use crate::cooked::Terrain;
 /// The color map's texel size in meters.
 pub const COLOR_MAP_TEXEL: f64 = 2.0;
 
+/// The longest side of a layer texture the color map bakes from, the largest texture render
+/// takes, so the terrain's cook stays within the cook budget (ENG-MOD-034).
+pub const MAX_LAYER_SIDE: u32 = 8192;
+
 /// The most bytes decoding a layer texture may allocate: a 16-bit RGBA image of 8192 × 8192
 /// texels, the largest texture render takes.
 const PNG_LIMIT: usize = 8192 * 8192 * 8;
@@ -101,6 +105,12 @@ fn rgba(bytes: &[u8]) -> Result<Vec<[u8; 4]>, String> {
     let mut reader = decoder
         .read_info()
         .map_err(|e| format!("isn't a PNG: {e}"))?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if w.max(h) > MAX_LAYER_SIDE {
+        return Err(format!(
+            "is {w} × {h} texels, over the {MAX_LAYER_SIDE} on a side that the color map bakes from"
+        ));
+    }
     let size = reader.output_buffer_size().ok_or("is too large")?;
     let mut buf = vec![0; size];
     let info = reader

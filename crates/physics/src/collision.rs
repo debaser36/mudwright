@@ -29,6 +29,9 @@ pub const COLLISION_SUB_ASSET: &str = "collision";
 pub const SURFACE_SETTING: &str = "surface";
 /// A generated convex hull has at most this many vertices.
 pub const MAX_HULL_VERTICES: usize = 64;
+/// The most vertices a `UCX_` node's mesh may have, so its hull cooks within the cook budget
+/// (ENG-MOD-034).
+pub const MAX_AUTHORED_HULL_VERTICES: usize = 4096;
 /// A generated triangle mesh lies within this distance of the render mesh, in meters.
 pub const SIMPLIFY_ERROR: f32 = 0.02;
 
@@ -135,7 +138,7 @@ pub fn collision_kind() -> AssetKind {
     AssetKind {
         name: COLLISION_KIND.to_owned(),
         extensions: Vec::new(),
-        cook_version: 2,
+        cook_version: 3,
         settings: [(SURFACE_SETTING.to_owned(), Setting::String(String::new()))].into(),
         cook: Box::new(|input, read| {
             let surface = match input.settings.get(SURFACE_SETTING) {
@@ -182,7 +185,7 @@ fn cook(
 ) -> Result<(CollisionAsset, Vec<PathBuf>), String> {
     let (doc, bin) = parse(bytes)?;
     let (buffers, other_files) = load_buffers(&doc, bin, file, read)?;
-    let g = Gltf { doc: &doc, buffers };
+    let g = Gltf::new(&doc, buffers);
     let parents = g.parents()?;
     let world = g.world(&parents)?;
     let nodes = array(&doc, "nodes");
@@ -323,6 +326,12 @@ fn authored_shape(
     };
     Ok(match prefix {
         CollisionPrefix::ConvexHull => {
+            if mesh.positions.len() > MAX_AUTHORED_HULL_VERTICES {
+                return Err(format!(
+                    "has {} vertices, over the limit of {MAX_AUTHORED_HULL_VERTICES} for a convex hull",
+                    mesh.positions.len()
+                ));
+            }
             let points = hull_vertices(&in_file()).ok_or("has no volume")?;
             (Pose::IDENTITY, Shape::ConvexHull { points })
         }
@@ -399,9 +408,7 @@ fn generate(render: &Triangles) -> CollisionAsset {
         .filter(|[a, b, c]| a != b && b != c && a != c)
         .flatten()
         .collect();
-    let hull = hull_vertices(&positions).map(|points| Shape::ConvexHull {
-        points: reduce_hull(points),
-    });
+    let hull = reduced_hull(&positions).map(|points| Shape::ConvexHull { points });
     if indices.is_empty() {
         return CollisionAsset {
             parts: Vec::new(),
@@ -431,9 +438,11 @@ fn generate(render: &Triangles) -> CollisionAsset {
         )
         .unwrap_or(0);
         let candidate: Vec<[u32; 3]> = out[..kept].as_chunks::<3>().0.to_vec();
-        let fits = deviation((&positions, &source), (&positions, &candidate))
-            .is_some_and(|d| d <= SIMPLIFY_ERROR);
-        if fits {
+        if within(
+            (&positions, &source),
+            (&positions, &candidate),
+            SIMPLIFY_ERROR,
+        ) {
             simplified = out[..kept].to_vec();
             break;
         }
@@ -467,31 +476,26 @@ fn generate(render: &Triangles) -> CollisionAsset {
     }
 }
 
-/// The largest distance between two meshes, measured from each one's vertices, edge midpoints,
-/// and triangle centers to the other's surface; `None` if either has no triangles.
-fn deviation(a: (&[Vec3], &[[u32; 3]]), b: (&[Vec3], &[[u32; 3]])) -> Option<f32> {
-    let one_way = |from: (&[Vec3], &[[u32; 3]]), to: (&[Vec3], &[[u32; 3]])| -> Option<f32> {
+/// Whether two meshes lie within `limit` of each other, measured from each one's vertices,
+/// edge midpoints, and triangle centers to the other's surface, up to the first one farther
+/// away; false if either has no triangles.
+fn within(a: (&[Vec3], &[[u32; 3]]), b: (&[Vec3], &[[u32; 3]]), limit: f32) -> bool {
+    let one_way = |from: (&[Vec3], &[[u32; 3]]), to: (&[Vec3], &[[u32; 3]])| {
         let vertices = to.0.iter().map(|p| parry_vector(*p)).collect();
-        let surface = parry3d::shape::TriMesh::new(vertices, to.1.to_vec()).ok()?;
-        let mut worst = 0.0f32;
-        let mut measure = |p: Vec3| {
-            worst = worst.max(surface.distance_to_local_point(parry_vector(p), false));
+        let Ok(surface) = parry3d::shape::TriMesh::new(vertices, to.1.to_vec()) else {
+            return false;
         };
-        from.1.iter().for_each(|t| {
+        let near = |p: Vec3| surface.distance_to_local_point(parry_vector(p), false) <= limit;
+        from.1.iter().all(|t| {
             let [p, q, r] = t.map(|i| from.0[i as usize]);
-            [
-                p,
-                (p + q) * 0.5,
-                (q + r) * 0.5,
-                (r + p) * 0.5,
-                (p + q + r) / 3.0,
-            ]
-            .into_iter()
-            .for_each(&mut measure);
-        });
-        Some(worst)
+            near(p)
+                && near((p + q) * 0.5)
+                && near((q + r) * 0.5)
+                && near((r + p) * 0.5)
+                && near((p + q + r) / 3.0)
+        })
     };
-    Some(one_way(a, b)?.max(one_way(b, a)?))
+    one_way(a, b) && one_way(b, a)
 }
 
 fn parry_vector(p: Vec3) -> parry3d::math::Vector3 {
@@ -521,13 +525,17 @@ fn hull(points: &[Vec3]) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
     Some((vertices, faces))
 }
 
-/// Hull vertices cut down to at most [`MAX_HULL_VERTICES`]: starting from a tetrahedron, the
-/// vertex farthest outside the hull chosen so far joins it, until the limit.
-fn reduce_hull(points: Vec<Vec3>) -> Vec<Vec3> {
+/// The vertices of a convex hull of at most [`MAX_HULL_VERTICES`] of `points`, or `None` if
+/// they have no volume: starting from a tetrahedron, the point farthest outside the hull chosen
+/// so far joins it, until the limit. Hull vertices are always the farthest, so the points of a
+/// large mesh need no hull of their own first.
+fn reduced_hull(points: &[Vec3]) -> Option<Vec<Vec3>> {
     if points.len() <= MAX_HULL_VERTICES {
-        return points;
+        return hull_vertices(points);
     }
-    let mut chosen = tetrahedron(&points);
+    let mut chosen = tetrahedron(points);
+    let mut taken = vec![false; points.len()];
+    chosen.iter().for_each(|&i| taken[i] = true);
     while chosen.len() < MAX_HULL_VERTICES {
         let hull: Vec<Vec3> = chosen.iter().map(|&i| points[i]).collect();
         let planes = planes(&hull);
@@ -538,16 +546,19 @@ fn reduce_hull(points: Vec<Vec3>) -> Vec<Vec3> {
                 .fold(f32::MIN, f32::max)
         };
         let next = (0..points.len())
-            .filter(|i| !chosen.contains(i))
+            .filter(|&i| !taken[i])
             .map(|i| (i, outside(points[i])))
             .max_by(|a, b| a.1.total_cmp(&b.1));
         match next {
-            Some((i, d)) if d > 1e-6 => chosen.push(i),
+            Some((i, d)) if d > 1e-6 => {
+                chosen.push(i);
+                taken[i] = true;
+            }
             _ => break,
         }
     }
     let hull: Vec<Vec3> = chosen.iter().map(|&i| points[i]).collect();
-    hull_vertices(&hull).unwrap_or(hull)
+    hull_vertices(&hull)
 }
 
 /// Four of `points` spanning a volume: the two farthest apart along the longest axis, the

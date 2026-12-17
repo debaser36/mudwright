@@ -60,8 +60,9 @@ pub fn terrain_kind() -> AssetKind {
     AssetKind {
         name: TERRAIN_KIND.to_owned(),
         extensions: vec![TERRAIN_EXTENSION.to_owned()],
-        // Covers the color map too: bumped with render's texture cook version.
-        cook_version: 2,
+        // Covers the color map too: bumped with render's texture cook version, and when the
+        // rules for the layer textures it bakes from change.
+        cook_version: 3,
         settings: Default::default(),
         cook: Box::new(|input, read| {
             let file = input.file.to_string_lossy().replace('\\', "/");

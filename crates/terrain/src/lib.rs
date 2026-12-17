@@ -20,7 +20,7 @@ pub mod testkit;
 #[cfg(test)]
 mod tests;
 
-pub use color_map::{COLOR_MAP_TEXEL, ColorMap, LayerLook, bake, color_map_side};
+pub use color_map::{COLOR_MAP_TEXEL, ColorMap, LayerLook, MAX_LAYER_SIDE, bake, color_map_side};
 pub use cook::{Cooked, Inputs, cook, image_file};
 pub use cooked::{FORMAT_VERSION, Grid, GridSlot, LayerMap, Terrain, WeightPoint, valid_side};
 pub use cover::{CoverInstance, CoverKind, MAX_INSTANCES, Scatter, scatter};

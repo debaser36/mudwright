@@ -24,7 +24,7 @@ pub use simplify::{LEVEL_SHARES, MAX_LEVEL_STEP, MIN_LEVEL_TRIANGLES, MIN_SOURCE
 /// The asset kind's name.
 pub const MESH_KIND: &str = "mesh";
 /// The cook function's version: bumped when the cooked form or the import changes.
-pub const MESH_COOK_VERSION: u32 = 5;
+pub const MESH_COOK_VERSION: u32 = 6;
 /// The most bones a skeleton has (ENG-REN-056).
 pub const MAX_BONES: usize = 256;
 /// The most bones that influence a vertex (ENG-REN-048).

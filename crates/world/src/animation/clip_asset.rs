@@ -30,6 +30,9 @@ const INVALID: u8 = 1;
 /// The longest an animation may be, in seconds; a longer one is invalid, so a bad keyframe
 /// time can't make the cook resample millions of keys.
 const MAX_LENGTH: f32 = 600.0;
+/// The most keys a file's animations may be resampled to together, about 100 minutes of 100
+/// bones that each rotate and move (ENG-MOD-034).
+const MAX_KEYS: usize = 36_000_000;
 /// Two samples of a track closer than this are the same, so a track whose samples all are
 /// is stored once.
 const SAME: f32 = 1.0e-6;
@@ -80,10 +83,11 @@ fn cook(
     }
     let (buffers, other_files) = load_buffers(&doc, bin, file, read)?;
     out.other_files = other_files;
-    let g = Gltf { doc: &doc, buffers };
+    let g = Gltf::new(&doc, buffers);
     let path = LogicalPath::of_source(file)
         .map_err(|e| format!("the file has no valid logical path: {e}"))?;
     let shown = file.to_string_lossy().replace('\\', "/");
+    let mut keys = 0;
     for (i, animation) in animations.iter().enumerate() {
         let raw = name(animation);
         if raw.is_empty() {
@@ -93,7 +97,7 @@ fn cook(
             continue;
         }
         let asset = format!("{path}#{}", normalize_name(raw));
-        let part = match import(&g, animation) {
+        let part = match import(&g, animation, &mut keys) {
             Ok((length, tracks)) => encode(&asset, length, &tracks),
             Err(e) => {
                 let error =
@@ -238,8 +242,9 @@ fn channel(g: &Gltf<'_>, sampler: &Value, components: usize) -> Result<Channel, 
 }
 
 /// An animation's length and its tracks, one per named node it rotates or moves; a node's
-/// unanimated rotation is its rest rotation. Scale and morph weights aren't played.
-fn import(g: &Gltf<'_>, animation: &Value) -> Result<(f32, Vec<Track>), String> {
+/// unanimated rotation is its rest rotation. Scale and morph weights aren't played. `keys`
+/// counts the file's resampled keys, and an animation that takes it past [`MAX_KEYS`] fails.
+fn import(g: &Gltf<'_>, animation: &Value, keys: &mut usize) -> Result<(f32, Vec<Track>), String> {
     let nodes = array(g.doc, "nodes");
     let samplers = array(animation, "samplers");
     // Per node: its rotation and translation channels.
@@ -291,6 +296,14 @@ fn import(g: &Gltf<'_>, animation: &Value) -> Result<(f32, Vec<Track>), String> 
     } else {
         1
     };
+    let channels = animated.values().flatten().flatten().count();
+    let total = keys.saturating_add(count.saturating_mul(channels));
+    if total > MAX_KEYS {
+        return Err(format!(
+            "with it, the file's animations are resampled to more than {MAX_KEYS} keys"
+        ));
+    }
+    *keys = total;
     let at = |k: usize| {
         if count > 1 {
             length * k as f32 / (count - 1) as f32

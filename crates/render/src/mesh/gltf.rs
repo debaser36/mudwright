@@ -58,7 +58,7 @@ pub fn import(
     let mut out = Imported::default();
     let (buffers, other_files) = load_buffers(&doc, bin, file, read)?;
     out.other_files = other_files;
-    let g = Gltf { doc: &doc, buffers };
+    let g = Gltf::new(&doc, buffers);
     let logical = LogicalPath::of_source(file)
         .map_err(|e| format!("the file has no valid logical path: {e}"))?;
     let materials = materials::cook(&g, file, &logical, &mut out.warnings)?;
@@ -301,12 +301,14 @@ impl<'a, 'w> Importer<'a, 'w> {
     /// The sockets: each node named `socket_<name>` with a joint above it, placed relative to
     /// the nearest one (ENG-ANIM, Worn items).
     fn sockets(&mut self, mesh: &mut MeshData, joints: &[usize]) {
+        let mut joint = vec![false; self.parents.len()];
+        joints.iter().for_each(|&j| joint[j] = true);
         for (i, node) in array(self.g.doc, "nodes").iter().enumerate() {
             let Some(socket) = name(node).strip_prefix("socket_") else {
                 continue;
             };
             let mut at = self.parents[i];
-            while let Some(p) = at.filter(|p| !joints.contains(p)) {
+            while let Some(p) = at.filter(|&p| !joint[p]) {
                 at = self.parents[p];
             }
             let Some(joint) = at else {
@@ -371,10 +373,14 @@ impl<'a, 'w> Importer<'a, 'w> {
                 name(&meshes[m])
             ));
         }
+        let per_level = chain
+            .iter()
+            .map(|&(lod, lm)| Ok((lod, prims(lm)?)))
+            .collect::<Result<Vec<_>, String>>()?;
         for (k, prim) in base.iter().enumerate() {
             let mut levels = Vec::new();
-            for &(lod, lm) in &chain {
-                let lp = prims(lm)?;
+            for (lod, lp) in &per_level {
+                let lod = *lod;
                 let p = lp.get(k).ok_or_else(|| {
                     format!(
                         "node `{}` has fewer primitives than its level 0",

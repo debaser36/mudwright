@@ -2,12 +2,16 @@
 //! read in place (ENG-MOD, What a mod is). Both list and read the same files, so a mod cooks to
 //! the same bytes in either form (ENG-MOD-001).
 
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 #[cfg(debug_assertions)]
 use std::time::SystemTime;
 
-use crate::archive::{Archive, MACOS_DIR, MAX_FILE_SIZE};
+use crate::archive::{Archive, MACOS_DIR};
+
+/// The most bytes a source file may hold (ENG-MOD, Untrusted mod content).
+pub const MAX_SOURCE_SIZE: u64 = 256 << 20;
 
 /// A file's size and modification time, by which hot reload sees a change; no time when the
 /// file is gone.
@@ -18,6 +22,22 @@ pub(crate) type Stamp = (u64, Option<SystemTime>);
 #[cfg(debug_assertions)]
 pub(crate) fn stamp(path: &Path) -> Stamp {
     std::fs::metadata(path).map_or((0, None), |m| (m.len(), m.modified().ok()))
+}
+
+/// A path relative to a root with `.` and `..` resolved, or `None` if it leaves the root.
+fn inside(file: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for c in file.components() {
+        match c {
+            Component::Normal(p) => parts.push(p.to_str()?),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(parts.join("/"))
 }
 
 /// A content root's sources.
@@ -84,25 +104,34 @@ impl SourceRoot {
         files
     }
 
-    /// A file's bytes, by its path relative to the root. A path that leaves the root, and an
-    /// archive file over the per-file limit, read as missing.
-    pub fn read(&self, file: &Path) -> Option<Vec<u8>> {
-        let mut parts = Vec::new();
-        for c in file.components() {
-            match c {
-                Component::Normal(p) => parts.push(p.to_str()?),
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    parts.pop()?;
-                }
-                Component::RootDir | Component::Prefix(_) => return None,
-            }
-        }
+    /// A file's bytes, by its path relative to the root, or why it can't be read: it isn't
+    /// there, its path leaves the root, or it holds more than [`MAX_SOURCE_SIZE`], which fails
+    /// before it is read.
+    pub fn read(&self, file: &Path) -> Result<Vec<u8>, String> {
+        let path = inside(file).ok_or("the path leaves the content root")?;
         match self {
-            Self::Folder(root) => std::fs::read(root.join(parts.join("/"))).ok(),
+            Self::Folder(root) => {
+                let failed = |e: std::io::Error| format!("can't read the file: {e}");
+                let source = std::fs::File::open(root.join(path)).map_err(failed)?;
+                let size = source.metadata().map_err(failed)?.len();
+                let mut bytes = Vec::new();
+                if size <= MAX_SOURCE_SIZE {
+                    bytes.reserve(size as usize);
+                    // One byte more, so a file that grows meanwhile is over the limit too.
+                    let mut source = source.take(MAX_SOURCE_SIZE + 1);
+                    source.read_to_end(&mut bytes).map_err(failed)?;
+                }
+                let size = size.max(bytes.len() as u64);
+                if size > MAX_SOURCE_SIZE {
+                    return Err(format!(
+                        "the file holds {size} bytes, over the limit of {MAX_SOURCE_SIZE}"
+                    ));
+                }
+                Ok(bytes)
+            }
             Self::Archive { archive, prefix } => archive
-                .read(&format!("{prefix}{}", parts.join("/")), MAX_FILE_SIZE)
-                .ok(),
+                .read(&format!("{prefix}{path}"), MAX_SOURCE_SIZE)
+                .map_err(|e| e.to_string()),
         }
     }
 

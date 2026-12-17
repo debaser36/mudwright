@@ -78,6 +78,14 @@ fn average(texels: &[[u8; 4]], usage: TextureUsage) -> [u8; 4] {
     }
 }
 
+/// A PNG's width and height, from its header.
+pub(crate) fn png_size(bytes: &[u8]) -> Result<(u32, u32), String> {
+    let limits = png::Limits { bytes: PNG_LIMIT };
+    let decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits);
+    let reader = decoder.read_info().map_err(|e| format!("bad PNG: {e}"))?;
+    Ok((reader.info().width, reader.info().height))
+}
+
 impl Image {
     /// Decodes a PNG of any color type and bit depth to RGBA8.
     pub fn decode_png(bytes: &[u8]) -> Result<Self, String> {

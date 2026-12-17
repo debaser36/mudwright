@@ -298,11 +298,24 @@ Render registers three asset kinds with the assets crate (ENG-ASSET, Asset kinds
 | Mesh | Vertex and index data per level of detail, with a vegetation mesh's sway weights, bounds, texel density, the lights the source defines (`KHR_lights_punctual`, ADR-0018), and, for skinned meshes, bone weights and the skeleton's bind pose. | A 0.5 m checkered cube. |
 | Material | Material type (standard or a custom material), parameters, and texture references. | The standard material with the checkerboard texture. |
 
-A glTF or GLB file cooks to one mesh, its file-level asset: the nodes of its default scene with their transforms, the triangle primitives of their meshes, its `KHR_lights_punctual` point and spot lights, and the skin its meshes use. A file whose meshes use more than one skin fails the cook. A primitive's name, which hidden parts use, is its glTF mesh's name, with `_<n>` added for the n-th primitive after the first. Primitives that aren't triangle lists, and directional lights, are left out with a warning. Collision nodes, marked by name prefix, are left out with their children (ENG-PHYS, Collision shapes). A light without a range gets the distance at which its reach falls to 0.1, and an imported light casts no shadows; a light that must is placed as a scenery item (ADR-0018).
+A glTF or GLB file cooks to one mesh, its file-level asset: the nodes of its default scene with their transforms, the triangle primitives of their meshes, its `KHR_lights_punctual` point and spot lights, and the skin its meshes use. A file whose meshes use more than one skin fails the cook. A primitive's name, which hidden parts use, is its glTF mesh's name, with `_<n>` added for the n-th primitive after the first. Primitives that aren't triangle lists, and directional lights, are left out with a warning. The default scene lists only nodes without a parent, each once, as glTF requires; a file that breaks this fails. Collision nodes, marked by name prefix, are left out with their children (ENG-PHYS, Collision shapes). A light without a range gets the distance at which its reach falls to 0.1, and an imported light casts no shadows; a light that must is placed as a scenery item (ADR-0018).
 
 Each material of a glTF file cooks to a material sub-asset of the file, named by the material's name, or `material_<n>` for the material at index n when it has none. Each primitive names the material it uses, and the mesh depends on those materials; a primitive without one uses glTF's default material. A material's external textures are PNG files referred to by logical path, which cook with their own import settings, so a normal map or a metallic-roughness texture needs its `usage` set by an import rule. An embedded PNG becomes a texture sub-asset, named by its image's name or `image_<n>`, and cooks with the usage of the first slot that uses it. A texture whose image isn't a PNG leaves its slot empty, and one that uses a texture coordinate set other than the first is sampled with the first, each with a warning.
 
 Color textures use BC7, normal maps BC5, and single-channel textures BC4; UI textures may stay uncompressed. Textures cook from PNG files. Their import setting `usage` picks the format: `color`, the default, for BC7 in sRGB; `normal` for BC5, whose third component is rebuilt when sampled; `mask` for BC4 of the red channel; `data` for BC7 in linear, for channels packed into one texture such as glTF's metallic-roughness texture; and `ui` for uncompressed sRGB. The setting `max_size`, 8192 texels by default and at most that, caps the largest side: a larger source is halved until it fits. A source image may be at most 16,384 texels on each side; a larger one fails before it is decoded (ENG-MOD, Untrusted mod content). A compressed texture whose sides aren't multiples of 4 is resampled up to the next multiples, with a warning, since block compression needs whole blocks. Mip levels of color average in linear light, and those of normal maps renormalize. Detail part 1 holds the level just finer than the base part, part 2 the next finer, and so on. Meshes are imported from glTF 2.0 (ENG-GOAL, Other capabilities). If the texture compressor is a native library, it gets its own wrapper crate (ENG-ARCH, Crate layering); the choice is left to implementation.
+
+One cook job cooks a glTF file's mesh, materials, embedded images, collision, and clips, so the file has limits that keep the job within the cook budget (ENG-MOD, Budget), and a file over one fails the cook with an error naming the limit:
+
+| Limit | At most |
+| --- | --- |
+| JSON | 64 MiB |
+| Buffers together, external ones included | 256 MiB |
+| Nodes, and primitives placed by them | 16,384 each |
+| Triangles placed by its nodes, and vertices | 1,048,576 each |
+| Numbers read from its accessors, per asset kind | 134,217,728 |
+| Embedded images together | 134,217,728 texels, as 8 images of 4096×4096, and 256 MiB |
+
+What the nodes place counts with levels of detail and collision meshes, and a mesh that several nodes share counts once for each. An external image is a source file of its own and doesn't count.
 
 ### Shaders and pipelines
 

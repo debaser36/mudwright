@@ -13,6 +13,7 @@ use mudwright_assets::{AssetKind, CookFn, CookOutput, CookedPart, LoadFn, Settin
 use crate::residency::{BASE_SIDE, TextureInfo};
 
 pub use image::Image;
+pub(crate) use image::png_size;
 
 /// The texture kind's name.
 pub const TEXTURE_KIND: &str = "texture";

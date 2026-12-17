@@ -646,6 +646,21 @@ fn a_flat_ucx_node_fails_the_cook_naming_it() {
     assert!(error.contains("UCX_sheet"), "{error}");
 }
 
+// req: ENG-MOD-034
+#[test]
+fn a_ucx_node_over_4096_vertices_fails_the_cook_naming_it() {
+    let (positions, indices) = bumpy_sphere(64, 64);
+    assert!(positions.len() > MAX_AUTHORED_HULL_VERTICES);
+    let mut file = File::new();
+    let mesh = file.mesh(&positions, &indices);
+    file.node(json!({"name": "UCX_ball", "mesh": mesh}));
+    let error = cook(&file.glb(), Path::new("models/test.glb"), &|_| None).unwrap_err();
+    assert!(
+        error.contains("UCX_ball") && error.contains("over the limit of 4096"),
+        "{error}"
+    );
+}
+
 #[test]
 fn a_volume_takes_the_generated_hull_or_authored_shapes_with_an_inside_never_a_triangle_mesh() {
     let (p, i) = unit_cube();

@@ -5,10 +5,29 @@
 
 #![forbid(clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use mudwright_core::math::{Mat4, Quat, Vec3};
 pub use serde_json::Value;
+
+// What one file may hold (ENG-REN, Asset kinds), so that its cook ends within the cook budget
+// whatever a mod's file declares (ENG-MOD-034). Nodes may share meshes and channels accessors,
+// so what counts is what the nodes place and the accessors give, not what the file stores.
+
+/// The most bytes of JSON.
+pub const MAX_JSON: usize = 64 << 20;
+/// The most bytes the file and its buffers hold together.
+pub const MAX_BYTES: usize = 256 << 20;
+/// The most nodes.
+pub const MAX_NODES: usize = 16_384;
+/// The most primitives its nodes place.
+pub const MAX_PRIMITIVES: usize = 16_384;
+/// The most triangles its nodes place, and the most vertices, levels of detail and collision
+/// meshes included.
+pub const MAX_TRIANGLES: usize = 1 << 20;
+/// The most numbers one importer reads from its accessors.
+pub const MAX_VALUES: usize = 1 << 27;
 
 /// A glTF document with its buffers loaded.
 #[derive(Debug)]
@@ -17,22 +36,74 @@ pub struct Gltf<'a> {
     pub doc: &'a Value,
     /// The buffers' bytes, by index.
     pub buffers: Vec<Vec<u8>>,
+    /// The numbers read from accessors so far.
+    values: Cell<usize>,
 }
 
-/// The JSON document of a glTF or GLB file and the GLB binary chunk, if any.
+/// The JSON document of a glTF or GLB file and the GLB binary chunk, if any. Fails on a
+/// document over a limit above.
 pub fn parse(bytes: &[u8]) -> Result<(Value, Option<&[u8]>), String> {
     let (json, bin) = if bytes.starts_with(b"glTF") {
         split_glb(bytes)?
     } else {
         (bytes, None)
     };
+    if json.len() > MAX_JSON {
+        return Err(format!(
+            "its JSON holds {} bytes, over the limit of {MAX_JSON}; a GLB file keeps its buffers apart",
+            json.len()
+        ));
+    }
     let doc = serde_json::from_slice(json).map_err(|e| format!("invalid glTF JSON: {e}"))?;
+    check_size(&doc)?;
     Ok((doc, bin))
+}
+
+/// Checks the nodes and what they place against the limits, from the declared counts alone.
+fn check_size(doc: &Value) -> Result<(), String> {
+    let nodes = array(doc, "nodes");
+    if nodes.len() > MAX_NODES {
+        return Err(format!(
+            "it has {} nodes, over the limit of {MAX_NODES}",
+            nodes.len()
+        ));
+    }
+    let accessors = array(doc, "accessors");
+    let count = |i: Option<usize>| {
+        i.and_then(|i| index(accessors.get(i)?, "count"))
+            .unwrap_or(0)
+    };
+    let (mut primitives, mut vertices, mut triangles) = (0, 0usize, 0usize);
+    for mesh in nodes.iter().filter_map(|n| index(n, "mesh")) {
+        let Some(mesh) = array(doc, "meshes").get(mesh) else {
+            continue;
+        };
+        for p in array(mesh, "primitives") {
+            let positions = count(p.get("attributes").and_then(|a| index(a, "POSITION")));
+            primitives += 1;
+            vertices = vertices.saturating_add(positions);
+            triangles = triangles.saturating_add(match index(p, "indices") {
+                Some(i) => count(Some(i)) / 3,
+                None => positions / 3,
+            });
+            for (n, limit, what) in [
+                (primitives, MAX_PRIMITIVES, "primitives"),
+                (vertices, MAX_TRIANGLES, "vertices"),
+                (triangles, MAX_TRIANGLES, "triangles"),
+            ] {
+                if n > limit {
+                    return Err(format!("its nodes place more than {limit} {what}"));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reads a document's buffers: the GLB chunk, data URIs, and external files. `file` is the
 /// glTF file's path relative to the content root, and `read` reads other files by such a
-/// path. Returns the buffers and the external files read.
+/// path. Returns the buffers and the external files read. Fails once the buffers hold more
+/// than [`MAX_BYTES`].
 pub fn load_buffers(
     doc: &Value,
     bin: Option<&[u8]>,
@@ -41,6 +112,7 @@ pub fn load_buffers(
 ) -> Result<(Vec<Vec<u8>>, Vec<PathBuf>), String> {
     let mut buffers = Vec::new();
     let mut other_files = Vec::new();
+    let mut total = 0usize;
     for (i, buffer) in array(doc, "buffers").iter().enumerate() {
         let data = match buffer.get("uri").and_then(Value::as_str) {
             None if i == 0 => bin.map(<[u8]>::to_vec).ok_or("buffer 0 has no data")?,
@@ -59,6 +131,12 @@ pub fn load_buffers(
                 data
             }
         };
+        total = total.saturating_add(data.len());
+        if total > MAX_BYTES {
+            return Err(format!(
+                "its buffers hold more than {MAX_BYTES} bytes together"
+            ));
+        }
         buffers.push(data);
     }
     Ok((buffers, other_files))
@@ -116,7 +194,27 @@ pub fn name(v: &Value) -> &str {
     v.get("name").and_then(Value::as_str).unwrap_or("")
 }
 
-impl Gltf<'_> {
+impl<'a> Gltf<'a> {
+    /// A document with its buffers, as [`parse`] and [`load_buffers`] give them.
+    pub fn new(doc: &'a Value, buffers: Vec<Vec<u8>>) -> Self {
+        Self {
+            doc,
+            buffers,
+            values: Cell::new(0),
+        }
+    }
+
+    /// Counts `n` numbers against [`MAX_VALUES`], before they are read.
+    fn meter(&self, n: usize) -> Result<(), String> {
+        self.values.set(self.values.get().saturating_add(n));
+        if self.values.get() > MAX_VALUES {
+            return Err(format!(
+                "its accessors give more than {MAX_VALUES} numbers together"
+            ));
+        }
+        Ok(())
+    }
+
     /// An accessor's values, flattened, with its number of components per element.
     /// Normalized integers come back in [0, 1] or [-1, 1].
     pub fn accessor(&self, i: usize) -> Result<(Vec<f64>, usize), String> {
@@ -159,6 +257,7 @@ impl Gltf<'_> {
                 .ok_or_else(|| {
                     format!("accessor {i} has no buffer view and is larger than the file's buffers")
                 })?;
+            self.meter(count * comps)?;
             return Ok((vec![0.0; count * comps], comps));
         };
         let view = array(self.doc, "bufferViews")
@@ -187,6 +286,7 @@ impl Gltf<'_> {
                 .filter(|&end| end <= buffer.len())
                 .ok_or_else(past)?;
         }
+        self.meter(count.saturating_mul(comps))?;
         let mut values = Vec::with_capacity(count * comps);
         for e in 0..count {
             for c in 0..comps {
@@ -248,40 +348,59 @@ impl Gltf<'_> {
 
     /// Each node's world transform in the file; fails on a cycle.
     pub fn world(&self, parents: &[Option<usize>]) -> Result<Vec<Mat4>, String> {
-        let mut world = vec![Mat4::IDENTITY; parents.len()];
-        for (i, w) in world.iter_mut().enumerate() {
-            let (mut m, mut at, mut depth) = (self.local(i), parents[i], 0);
-            while let Some(p) = at {
-                depth += 1;
-                if depth > parents.len() {
+        let mut world: Vec<Option<Mat4>> = vec![None; parents.len()];
+        let mut chain = Vec::new();
+        for i in 0..parents.len() {
+            // Up to the nearest ancestor already placed, then back down.
+            let mut at = Some(i);
+            let mut above = Mat4::IDENTITY;
+            while let Some(n) = at {
+                if let Some(m) = world[n] {
+                    above = m;
+                    break;
+                }
+                if chain.len() == parents.len() {
                     return Err("the node hierarchy has a cycle".into());
                 }
-                m = self.local(p) * m;
-                at = parents.get(p).copied().flatten();
+                chain.push(n);
+                at = parents[n];
             }
-            *w = m;
+            for n in chain.drain(..).rev() {
+                above *= self.local(n);
+                world[n] = Some(above);
+            }
         }
-        Ok(world)
+        Ok(world.into_iter().flatten().collect())
     }
 
     /// The root nodes of the default scene: the `scene` named, else the first, else every
-    /// node without a parent.
+    /// node without a parent. Fails on a scene that lists a node twice or one with a parent,
+    /// which would be imported more than once.
     pub fn roots(&self, parents: &[Option<usize>]) -> Result<Vec<usize>, String> {
         let doc = self.doc;
         let count = parents.len();
         let scene = index(doc, "scene").or_else(|| (!array(doc, "scenes").is_empty()).then_some(0));
         Ok(match scene {
-            Some(s) => array(
-                array(doc, "scenes")
+            Some(s) => {
+                let scene = array(doc, "scenes")
                     .get(s)
-                    .ok_or("its scene doesn't exist")?,
-                "nodes",
-            )
-            .iter()
-            .filter_map(Value::as_u64)
-            .map(|n| n as usize)
-            .filter(|&n| n < count)
-            .collect(),
+                    .ok_or("its scene doesn't exist")?;
+                let mut listed = vec![false; count];
+                let mut roots = Vec::new();
+                for n in array(scene, "nodes").iter().filter_map(Value::as_u64) {
+                    let n = n as usize;
+                    if n >= count {
+                        continue;
+                    }
+                    if parents[n].is_some() || std::mem::replace(&mut listed[n], true) {
+                        return Err(format!(
+                            "its scene lists node {n}, which has a parent or is listed twice"
+                        ));
+                    }
+                    roots.push(n);
+                }
+                roots
+            }
             None => (0..count).filter(|&n| parents[n].is_none()).collect(),
         })
     }
@@ -396,6 +515,59 @@ mod tests {
         }
     }
 
+    /// A scene that lists a node twice, or one with a parent, would import it more than once.
+    #[test]
+    fn a_scene_listing_a_node_twice_or_a_child_fails() {
+        for listed in [serde_json::json!([0, 0]), serde_json::json!([0, 1])] {
+            let doc = serde_json::json!({
+                "scenes": [{"nodes": listed}],
+                "nodes": [{"children": [1]}, {}],
+            });
+            let g = Gltf::new(&doc, Vec::new());
+            let error = g.roots(&g.parents().unwrap()).unwrap_err();
+            assert!(error.contains("listed twice"), "{error}");
+        }
+    }
+
+    /// A chain of nodes places each one under all its ancestors, in time linear in the nodes.
+    #[test]
+    fn a_deep_chain_of_nodes_places_each_under_all_its_ancestors() {
+        let nodes: Vec<Value> = (0..MAX_NODES)
+            .map(|i| {
+                let mut n = serde_json::json!({"translation": [1.0, 0.0, 0.0]});
+                if i + 1 < MAX_NODES {
+                    n["children"] = serde_json::json!([i + 1]);
+                }
+                n
+            })
+            .collect();
+        let doc = serde_json::json!({ "nodes": nodes });
+        let g = Gltf::new(&doc, Vec::new());
+        let world = g.world(&g.parents().unwrap()).unwrap();
+        for i in [0, 1, 1000, MAX_NODES - 1] {
+            let x = world[i].transform_point3(Vec3::ZERO).x;
+            assert_eq!(x, (i + 1) as f32);
+        }
+        let cycle = serde_json::json!({"nodes": [{"children": [1]}, {"children": [0]}]});
+        let g = Gltf::new(&cycle, Vec::new());
+        let parents = g.parents().unwrap();
+        assert!(g.world(&parents).unwrap_err().contains("cycle"));
+    }
+
+    /// Accessors read again and again count each time against [`MAX_VALUES`].
+    #[test]
+    fn rereading_an_accessor_counts_against_the_values_read() {
+        let doc = serde_json::json!({
+            "accessors": [{"bufferView": 0, "count": 1 << 20, "type": "SCALAR", "componentType": 5121}],
+            "bufferViews": [{"buffer": 0}],
+        });
+        let g = Gltf::new(&doc, vec![vec![0; 1 << 20]]);
+        for _ in 0..MAX_VALUES >> 20 {
+            g.accessor(0).unwrap();
+        }
+        assert!(g.accessor(0).unwrap_err().contains("more than"));
+    }
+
     /// An accessor whose declared count or offsets would overflow, outrun its buffer, or
     /// allocate without bound fails instead.
     #[test]
@@ -430,20 +602,14 @@ mod tests {
             ),
         ];
         for doc in &cases {
-            let g = Gltf {
-                doc,
-                buffers: vec![vec![0; 16]],
-            };
+            let g = Gltf::new(doc, vec![vec![0; 16]]);
             assert!(g.accessor(0).is_err(), "{doc}");
         }
         let fits = gltf(
             serde_json::json!({"bufferView": 0, "count": 4, "type": "SCALAR", "componentType": 5126}),
             serde_json::json!({"buffer": 0}),
         );
-        let g = Gltf {
-            doc: &fits,
-            buffers: vec![vec![0; 16]],
-        };
+        let g = Gltf::new(&fits, vec![vec![0; 16]]);
         assert_eq!(g.accessor(0), Ok((vec![0.0; 4], 1)));
     }
 }

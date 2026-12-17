@@ -36,4 +36,4 @@ pub use package::{
     write_package,
 };
 pub use rules::{RULES_FILE, Rule, RuleError, RuleSet, matches, parse_rules};
-pub use source::SourceRoot;
+pub use source::{MAX_SOURCE_SIZE, SourceRoot};

@@ -235,9 +235,7 @@ fn read_layer(m: &ToCook) -> Result<Layer, ContentError> {
             continue;
         }
         let shown = format!("mods/{}/{name}", m.id);
-        let bytes = root
-            .read(&rel)
-            .ok_or_else(|| fail(&shown, "the file can't be read".to_owned()))?;
+        let bytes = root.read(&rel).map_err(|e| fail(&shown, e))?;
         let text = String::from_utf8(bytes)
             .map_err(|_| fail(&shown, "the file isn't valid UTF-8".to_owned()))?;
         files.push((shown, text));

@@ -123,6 +123,18 @@ fn a_missing_layer_texture_bakes_as_the_neutral_surface_and_one_that_doesnt_deco
     assert!(cooked.images.iter().any(|i| i == "t/l0_orm.png"));
 }
 
+// req: ENG-MOD-034
+#[test]
+fn a_layer_texture_over_8192_texels_on_a_side_bakes_as_the_neutral_surface() {
+    let wide = rgba8(MAX_LAYER_SIDE + 1, 1, |_, _| [200, 0, 0, 255]);
+    let (look, problems) = LayerLook::of(Some(&wide), None);
+    assert_eq!(look, LayerLook::neutral());
+    let problem = problems[0].as_deref().unwrap();
+    assert!(problem.contains("over the 8192 on a side"), "{problem}");
+    let fits = rgba8(MAX_LAYER_SIDE, 1, |_, _| [200, 0, 0, 255]);
+    assert_eq!(LayerLook::of(Some(&fits), None).1, [None, None]);
+}
+
 #[test]
 fn a_side_is_one_texel_per_2_m_in_whole_blocks_of_4() {
     assert_eq!(color_map_side(16.0), 8);

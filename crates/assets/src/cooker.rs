@@ -276,7 +276,7 @@ impl<'a> Cooker<'a> {
     }
 
     fn read(&self, file: &Path) -> Option<Vec<u8>> {
-        self.source.read(file)
+        self.source.read(file).ok()
     }
 
     /// The kinds that add a sub-asset to this file.
@@ -330,8 +330,9 @@ impl<'a> Cooker<'a> {
             .kind_of(file)
             .ok_or_else(|| format!("{}: no asset kind cooks this file", shown(file)))?;
         let bytes = self
+            .source
             .read(file)
-            .ok_or_else(|| format!("{}: can't read the file", shown(file)))?;
+            .map_err(|e| format!("{}: {e}", shown(file)))?;
         // The adding kinds' settings join the file's, which keeps its own where both name one.
         let adding = self.adding(file);
         let mut defaults = kind.settings.clone();

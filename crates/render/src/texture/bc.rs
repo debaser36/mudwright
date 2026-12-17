@@ -96,7 +96,9 @@ pub(crate) fn bc4_palette(r0: u8, r1: u8) -> [u8; 8] {
 /// One BC7 mode 6 block. The endpoints start at the extremes along the block's principal
 /// axis and are refitted twice by least squares to the chosen steps.
 fn bc7_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
-    let px: Vec<[f32; 4]> = texels.iter().map(|t| t.map(f32::from)).collect();
+    // The inner loops are written out: cooks also run in development builds, which optimize
+    // closures and iterators little.
+    let px: [[f32; 4]; 16] = texels.map(|t| t.map(f32::from));
     let mean = px.iter().fold([0.0f32; 4], |mut m, p| {
         for c in 0..4 {
             m[c] += p[c] / 16.0;
@@ -115,6 +117,9 @@ fn bc7_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
     let mut e1: [f32; 4] = std::array::from_fn(|c| mean[c] + axis[c] * tmax);
     let mut best = quantize(e0, e1, texels);
     for _ in 0..2 {
+        if best.error == 0 {
+            break;
+        }
         let Some((r0, r1)) = refit(&px, &best.indices) else {
             break;
         };
@@ -134,21 +139,27 @@ fn bc7_block(texels: &[[u8; 4]; 16]) -> [u8; 16] {
 fn principal_axis(px: &[[f32; 4]], mean: [f32; 4]) -> [f32; 4] {
     let mut cov = [[0.0f32; 4]; 4];
     for p in px {
-        let d: [f32; 4] = std::array::from_fn(|c| p[c] - mean[c]);
-        for (i, row) in cov.iter_mut().enumerate() {
-            for (j, v) in row.iter_mut().enumerate() {
-                *v += d[i] * d[j];
+        let d: [f32; 4] = [
+            p[0] - mean[0],
+            p[1] - mean[1],
+            p[2] - mean[2],
+            p[3] - mean[3],
+        ];
+        for (row, di) in cov.iter_mut().zip(d) {
+            for (v, dj) in row.iter_mut().zip(d) {
+                *v += di * dj;
             }
         }
     }
     let mut v = [1.0f32, 1.0, 1.0, 1.0];
     for _ in 0..8 {
-        let next: [f32; 4] = std::array::from_fn(|i| (0..4).map(|j| cov[i][j] * v[j]).sum());
-        let len = next.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let dot = |r: &[f32; 4]| r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3] * v[3];
+        let n = [dot(&cov[0]), dot(&cov[1]), dot(&cov[2]), dot(&cov[3])];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2] + n[3] * n[3]).sqrt();
         if len < 1e-6 {
             return [0.5; 4];
         }
-        v = next.map(|x| x / len);
+        v = [n[0] / len, n[1] / len, n[2] / len, n[3] / len];
     }
     v
 }
@@ -183,22 +194,36 @@ fn quantize(e0: [f32; 4], e1: [f32; 4], texels: &[[u8; 4]; 16]) -> Mode6 {
     let (q1, p1) = endpoint(e1);
     let a = q0.map(|q| u32::from(q * 2 + p0));
     let b = q1.map(|q| u32::from(q * 2 + p1));
-    let palette: [[u32; 4]; 16] =
-        std::array::from_fn(|k| std::array::from_fn(|c| bc7_lerp(a[c], b[c], BC7_WEIGHTS[k])));
+    let mut palette = [[0u32; 4]; 16];
+    for (step, &w) in palette.iter_mut().zip(&BC7_WEIGHTS) {
+        for c in 0..4 {
+            step[c] = bc7_lerp(a[c], b[c], w);
+        }
+    }
     let mut indices = [0u8; 16];
     let mut error = 0;
     for (i, t) in texels.iter().enumerate() {
-        let (k, e) = (0..16)
-            .map(|k| {
-                let e: u32 = (0..4)
-                    .map(|c| (palette[k][c] as i32 - i32::from(t[c])).pow(2) as u32)
-                    .sum();
-                (k, e)
-            })
-            .min_by_key(|&(_, e)| e)
-            .unwrap_or((0, 0));
-        indices[i] = k as u8;
-        error += e;
+        let t = [
+            i32::from(t[0]),
+            i32::from(t[1]),
+            i32::from(t[2]),
+            i32::from(t[3]),
+        ];
+        let (mut best, mut least) = (0, u32::MAX);
+        for (k, step) in palette.iter().enumerate() {
+            let d = [
+                step[0] as i32 - t[0],
+                step[1] as i32 - t[1],
+                step[2] as i32 - t[2],
+                step[3] as i32 - t[3],
+            ];
+            let e = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + d[3] * d[3]) as u32;
+            if e < least {
+                (best, least) = (k, e);
+            }
+        }
+        indices[i] = best as u8;
+        error += least;
     }
     Mode6 {
         q: [q0, q1],
@@ -263,4 +288,48 @@ fn pack_mode6(mut m: Mode6) -> [u8; 16] {
         put(u128::from(k), if i == 0 { 3 } else { 4 });
     }
     bits.to_le_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each texel gets the nearest of the 16 steps, the first of equally near ones, for
+    /// endpoints far apart, close together, and equal.
+    #[test]
+    fn each_texel_gets_the_nearest_of_the_16_steps() {
+        let mut seed = 0x9e37_79b9u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for round in 0..6_000 {
+            let texels: [[u8; 4]; 16] = std::array::from_fn(|_| next().to_le_bytes());
+            let e0: [f32; 4] = std::array::from_fn(|_| (next() % 256) as f32);
+            let spread = [256, 128, 64, 40, 8, 1][round % 6];
+            let e1: [f32; 4] = e0.map(|v| (v + (next() % spread) as f32).min(255.0));
+            let m = quantize(e0, e1, &texels);
+            let a = m.q[0].map(|q| u32::from(q * 2 + m.p[0]));
+            let b = m.q[1].map(|q| u32::from(q * 2 + m.p[1]));
+            let error = |t: &[u8; 4], k: usize| -> u32 {
+                (0..4)
+                    .map(|c| {
+                        bc7_lerp(a[c], b[c], BC7_WEIGHTS[k])
+                            .abs_diff(u32::from(t[c]))
+                            .pow(2)
+                    })
+                    .sum()
+            };
+            let mut total = 0;
+            for (t, &k) in texels.iter().zip(&m.indices) {
+                let least = (0..16).min_by_key(|&k| error(t, k)).unwrap();
+                assert_eq!(usize::from(k), least, "round {round}");
+                let least = error(t, least);
+                total += least;
+            }
+            assert_eq!(m.error, total);
+        }
+    }
 }

@@ -48,3 +48,7 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(mudwright_content) & test(=mod_boot::tests::two_hundred_unchanged_mods_check_within_1_s_and_their_data_content_cooks_within_10_s)"
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "binary(cook_limits) & test(=a_source_file_of_every_asset_kind_at_its_size_limits_cooks_within_60_s)"
+threads-required = "num-test-threads"

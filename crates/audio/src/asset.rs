@@ -35,6 +35,9 @@ pub const FORM_SETTING: &str = "form";
 pub const RESIDENT_THRESHOLD: f64 = 10.0;
 /// About how long, in seconds, each detail part of a streamed sound plays.
 pub const STREAM_PART_SECONDS: u32 = 2;
+/// The most samples a source may decode to, over its channels together: about 23 minutes of
+/// stereo at 48 kHz (ENG-MOD-034).
+pub const MAX_SAMPLES: usize = 1 << 27;
 /// The Vorbis quality streamed sounds encode at, from −0.2 to 1.0.
 const VORBIS_QUALITY: f32 = 0.5;
 /// The fixed Ogg serial, so the same source always cooks to the same bytes.
@@ -319,6 +322,15 @@ fn decode_source(bytes: &[u8], ext: Option<&str>) -> Result<Pcm, String> {
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .map_err(|e| decode_error(&e))?;
+    let too_long = || {
+        Err(format!(
+            "the audio is longer than {MAX_SAMPLES} samples over its channels"
+        ))
+    };
+    let declared = params.channels.as_ref().map_or(1, |c| c.count().max(1));
+    if expected.is_some_and(|n| n > (MAX_SAMPLES / declared) as u64) {
+        return too_long();
+    }
     let (mut rate, mut channels, mut samples) = (0, 0, Vec::new());
     let mut block = Vec::new();
     loop {
@@ -335,6 +347,9 @@ fn decode_source(bytes: &[u8], ext: Option<&str>) -> Result<Pcm, String> {
         rate = buf.spec().rate();
         channels = buf.spec().channels().count();
         buf.copy_to_vec_interleaved(&mut block);
+        if samples.len() + block.len() > MAX_SAMPLES {
+            return too_long();
+        }
         samples.extend_from_slice(&block);
     }
     let channels = match channels {

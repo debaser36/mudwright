@@ -129,7 +129,7 @@ Mods can't run code (ENG-GOAL, Non-goals), but they are downloaded files read by
 - **Time**: a cook job can't be interrupted (ENG-CORE, Worker pool), so the limits are set so that one job within them finishes within the cook budget (see Budget).
 - **Fuzzing**: the archive reader, the TOML and dialogue parsers, the message parser (ADR-0030), and each asset kind's cook function have fuzz targets that CI runs.
 
-An archive may hold at most 4 GiB uncompressed in total, 1 GiB per file, and 65,536 entries, with a per-file compression ratio of at most 1:200. A TOML table may nest at most 64 levels deep. Each asset kind's spec owns its limits; where it sets none, a source file may be at most 256 MiB.
+An archive may hold at most 4 GiB uncompressed in total, 1 GiB per file, and 65,536 entries, with a per-file compression ratio of at most 1:200. A TOML table may nest at most 64 levels deep. A source file of any kind may hold at most 256 MiB, and one over it fails before it is read. What a cook makes of a small file can still be large, so each asset kind's spec also limits that where it matters: an image's size, what a glTF file's nodes place, and how long a sound and a file's animations are. These limits hold for the game's own content too.
 
 ### Mods across game updates
 

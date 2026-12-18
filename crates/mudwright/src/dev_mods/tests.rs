@@ -122,6 +122,19 @@ fn an_active_folder_mod_runs_from_sources_and_its_items_hot_reload_within_2_s() 
     let (mut content, list) = setup.boot(None);
     assert_eq!(list.ready(), ["a"]);
     // No cook: nothing is written to a cache or a mod package.
+    let names = |dir: &std::path::Path| {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&setup.user_data), [MOD_LIST_FILE, MODS_DIR]);
+    assert_eq!(
+        names(&setup.user_data.join(MODS_DIR).join("a")),
+        ["items.toml", MANIFEST]
+    );
     assert_eq!(value(&content, "axe"), Some("Int(3)".to_owned()));
     assert_eq!(value(&content, "sword"), Some("Int(1)".to_owned()));
 

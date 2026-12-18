@@ -424,3 +424,56 @@ fn a_run_list_offers_no_changes_to_the_stored_list() {
     assert_eq!(h.text(mod_part("a", ModPart::Active)), None);
     assert_eq!(h.text(mod_part("a", ModPart::Up)), None);
 }
+
+// req: ENG-MOD-002
+#[test]
+fn a_mod_without_a_manifest_and_one_with_an_invalid_id_are_broken_and_cannot_be_turned_on() {
+    let scan = mudwright_content::scan_mod_dirs(&[fixture_mods()], &[]);
+    let stored = StoredList {
+        mods: vec![StoredMod {
+            id: "a".to_owned(),
+            active: true,
+        }],
+    };
+    let list = ModList::build(&stored, &scan, false).0;
+    let mut h = Harness::new(ModListView::new(list, None), TestTexts::new());
+    for name in ["no_manifest", "bad_id"] {
+        let row = fixture_mods().join(name).to_string_lossy().into_owned();
+        assert_eq!(
+            h.text(mod_part(&row, ModPart::State)),
+            Some(en("text.mods_broken")),
+            "{name}"
+        );
+        assert_eq!(h.text(mod_part(&row, ModPart::Active)), None, "{name}");
+        h.focus(mod_part(&row, ModPart::Name));
+        let error = h.text(ModListWidget::Error(0).id()).unwrap();
+        assert!(
+            error.contains("manifest") || error.contains("mod.toml"),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        h.text(mod_part("a", ModPart::Active)),
+        Some(en("text.mods_on"))
+    );
+    std::fs::remove_dir_all(fixture_mods()).unwrap();
+}
+
+/// A mods folder with mod `a`, a mod without `mod.toml`, and one whose ID is `Game!`.
+fn fixture_mods() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mudwright-broken-mods-{}", std::process::id()));
+    let write = |name: &str, manifest: Option<&str>| {
+        let root = dir.join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        if let Some(text) = manifest {
+            std::fs::write(root.join("mod.toml"), text).unwrap();
+        }
+    };
+    write("a", Some("id = \"a\"\nname = \"Mod a\"\nversion = \"1\"\n"));
+    write("no_manifest", None);
+    write(
+        "bad_id",
+        Some("id = \"Game!\"\nname = \"Bad\"\nversion = \"1\"\n"),
+    );
+    dir
+}

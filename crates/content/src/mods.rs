@@ -332,8 +332,9 @@ fn manifest_from(bytes: Vec<u8>, path: PathBuf, reserved: &[String]) -> Result<M
     parsed.map_err(|message| ModError::Manifest { path, message })
 }
 
-/// Fails on the first link in a folder mod that leads outside it, or nowhere (ENG-MOD-022).
-/// Links aren't followed, so a link back into the mod is walked once, at its target.
+/// Fails on the first link in a folder mod that leads outside it, nowhere, or to a folder
+/// (ENG-MOD-022). A link to a folder inside the mod could form a loop, which every later walk
+/// of the mod's files would follow, so only links to files are kept.
 fn check_links(root: &Path) -> Result<(), ModError> {
     let files = |path: &Path, message: String| ModError::Files {
         path: path.to_owned(),
@@ -358,6 +359,9 @@ fn check_links(root: &Path) -> Result<(), ModError> {
                         &path,
                         "is a link that leads outside the mod".to_owned(),
                     ));
+                }
+                if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+                    return Err(files(&path, "is a link to a folder".to_owned()));
                 }
             } else if kind.is_dir() {
                 dirs.push(path);

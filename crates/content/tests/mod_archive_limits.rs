@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use mudwright_assets::archive::{ZipEntry, write_zip};
+use mudwright_assets::archive::{Archive, ZipEntry, write_zip};
 use mudwright_content::mods::{MANIFEST, ModError, scan_mod_dirs};
 use mudwright_platform::{CountingAllocator, allocated, peak_allocated, reset_peak};
 
@@ -106,4 +106,26 @@ fn zip_bombs_fail_naming_the_file_without_allocating_their_size() {
         assert!(text.contains(&format!("`{entry}`")), "{text}");
         assert!(text.contains(problem), "{text}");
     }
+
+    // A content file that declares 1 KiB and inflates past 1 GiB, read as the cook reads it:
+    // with its declared size as the cap.
+    let mut texture = ZipEntry::stored("textures/big.png", b"");
+    texture.method = 8;
+    texture.data = zeros_stream(1 << 30);
+    texture.size = 1024;
+    let cooked = dir.0.join("cooked.zip");
+    std::fs::write(
+        &cooked,
+        write_zip(&[ZipEntry::stored(MANIFEST, manifest), texture]),
+    )
+    .unwrap();
+    let archive = Archive::open(&cooked).unwrap();
+    let declared = archive.size("textures/big.png").unwrap();
+    let before = allocated();
+    reset_peak();
+    let read = archive.read("textures/big.png", declared);
+    let rise = peak_allocated().saturating_sub(before);
+    assert!(rise < 64 << 20, "peak RAM rose by {rise} bytes");
+    let text = read.unwrap_err().to_string();
+    assert!(text.contains("`textures/big.png`"), "{text}");
 }

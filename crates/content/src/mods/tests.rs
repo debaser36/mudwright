@@ -571,10 +571,15 @@ fn archive_entries_and_folder_links_leading_outside_break_the_mod() {
     std::fs::create_dir_all(linked.join("data")).unwrap();
     let inside = install(&dir, "inside", Some(&manifest_text("inside", &[])));
     std::fs::create_dir_all(inside.join("data")).unwrap();
+    // Two sibling links back up the mod: walked, they would nest about 2^40 folders deep.
+    let looped = install(&dir, "looped", Some(&manifest_text("looped", &[])));
+    std::fs::create_dir_all(looped.join("a")).unwrap();
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("/etc", linked.join("data/etc")).unwrap();
         std::os::unix::fs::symlink("../mod.toml", inside.join("data/again.toml")).unwrap();
+        std::os::unix::fs::symlink("..", looped.join("a/up")).unwrap();
+        std::os::unix::fs::symlink(".", looped.join("a/here")).unwrap();
     }
     let scan = scan_mod_dirs(std::slice::from_ref(&dir), &[]);
     for (i, entry) in bad.iter().enumerate() {
@@ -602,6 +607,12 @@ fn archive_entries_and_folder_links_leading_outside_break_the_mod() {
             matches!(error, ModError::Files { path, .. } if *path == linked.join("data/etc")),
             "{error}"
         );
+        let error = state("looped").as_ref().unwrap_err();
+        assert!(
+            matches!(error, ModError::Files { path, .. } if path.parent() == Some(&looped.join("a"))),
+            "{error}"
+        );
+        assert!(error.to_string().contains("link to a folder"), "{error}");
     }
 }
 

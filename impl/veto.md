@@ -344,3 +344,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `spec` ENG-ANIM (Skeletons and clips): a file's animations are resampled to at most 36 million keys together, about 100 minutes of 100 bones; an animation past it is invalid and plays as the bind pose.
 - `spec` ENG-PHYS (Collision shapes): a `UCX_` node's mesh has at most 4,096 vertices; a 500,000-vertex hull took parry 26 s.
 - `spec` ENG-TER (Failures): the color map bakes only from layer textures of at most 8,192 texels on a side, others as the neutral surface with a warning; 32 layer textures of 16,384² would take minutes to decode.
+- `spec` ENG-MOD (Files, Paths): a folder mod's link to a folder, even one inside the mod, makes the mod broken; two links back up the mod would have every walk of its files nest about 2^40 folders deep.

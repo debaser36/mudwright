@@ -586,7 +586,9 @@ fn with_a_read_only_cache_a_changed_mod_is_skipped_and_the_others_run() {
 
     f.cache_read_only(true);
     if std::fs::write(f.cache().join("probe"), "").is_ok() {
-        return; // running as root
+        // Root writes through a read-only folder: the content crate's tests cover the logic.
+        eprintln!("skipped: running as root, the cache can't be made read-only");
+        return;
     }
     std::fs::write(f.mod_dir("b").join("content.toml"), menu("M", "F6")).unwrap();
     // Down is the game's own key, F5 is C's on the game's entry. In the mod list, focus moves
@@ -625,8 +627,11 @@ fn a_mod_turned_off_and_another_moved_up_change_the_game_only_after_a_restart() 
         &["Right", "F5", "Down", "Right", "F5"],
     ));
     let stored = "the mod list for the next start: b, a (off)";
+    // The list is stored as the key is handled, and shown on the next frame: wait for both.
     let log = f.start(&options).wait_until("both changes shown", |log| {
-        log.contains(stored) && mods_shown(log).contains("next start")
+        log.contains(stored)
+            && mods_shown(log).starts_with("Mods | Mod b")
+            && mods_shown(log).contains("next start")
     });
     assert!(
         log.contains("the mod list for the next start: a (off), b"),

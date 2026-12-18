@@ -15,6 +15,7 @@ jiff.workspace = true
 log.workspace = true
 crash-handler.workspace = true
 minidumper.workspace = true
+minidump-writer.workspace = true
 memmap2.workspace = true
 
 [dev-dependencies]

@@ -1289,6 +1289,7 @@ dependencies = [
  "jiff",
  "log",
  "memmap2",
+ "minidump-writer",
  "minidumper",
  "trybuild",
 ]

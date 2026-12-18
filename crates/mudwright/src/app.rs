@@ -16,7 +16,7 @@ use mudwright_core::{WorkerPool, crash};
 use mudwright_platform::{
     ActionRegistry, ActionSetId, AudioOut, Bindings, Dirs, Environment, FramePacer, GameDir,
     InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError, PlatformEvent,
-    WindowConfig, scancode_from_name, show_error_box, sleep_until,
+    WindowConfig, scancode_from_name, sleep_until,
 };
 
 use mudwright_screens::{
@@ -253,6 +253,18 @@ pub struct TestHooks {
     /// A development build boots as a release build does: no content from sources, and the
     /// mods cooked (ENG-MOD, Cooking mods).
     pub release: bool,
+    /// The crash helper's start fails (ENG-DIAG-020).
+    pub fail_crash_helper: bool,
+    /// The crash helper stops answering from this frame, as if suspended (ENG-DIAG-020).
+    pub stall_crash_helper_at_frame: Option<u64>,
+    /// A debug command blocks the main thread at a frame for some seconds (ENG-DIAG-002).
+    pub block_at_frame: Option<(u64, u64)>,
+    /// The system seems suspended for 60 s at this frame (ENG-DIAG-002).
+    pub suspend_at_frame: Option<u64>,
+    /// A fatal error is forced at this frame, which Exit shows in a message box.
+    pub fatal_at_frame: Option<u64>,
+    /// Each native message box stays open this many seconds, as if the player left it open.
+    pub hold_message_box: Option<u64>,
     /// The hook options given without [`TEST_HOOKS`], ignored.
     pub ignored: Vec<String>,
 }
@@ -297,6 +309,18 @@ impl TestHooks {
                     }
                 }
                 "--test-release" => hooks.release = true,
+                "--test-fail-crash-helper" => hooks.fail_crash_helper = true,
+                "--test-stall-crash-helper-at-frame" => {
+                    hooks.stall_crash_helper_at_frame = number();
+                }
+                "--test-block-at-frame" => {
+                    if let (Some(frame), Some(seconds)) = (number(), number()) {
+                        hooks.block_at_frame = Some((frame, seconds));
+                    }
+                }
+                "--test-suspend-at-frame" => hooks.suspend_at_frame = number(),
+                "--test-fatal-at-frame" => hooks.fatal_at_frame = number(),
+                "--test-hold-message-box" => hooks.hold_message_box = number(),
                 "--test-require-package" => {
                     if let Some(name) = args.next().and_then(|v| v.into_string().ok()) {
                         hooks.require_packages.push(name);
@@ -340,6 +364,35 @@ fn log_dir(user_data: &std::path::Path, hooks: &TestHooks) -> std::path::PathBuf
         eprintln!("test hook: can't block the log directory: {e}");
     }
     blocked.join("log")
+}
+
+/// The folder of the user data directory that holds crash and hang reports (ENG-DIAG, Crash
+/// reports).
+pub const CRASH_REPORTS: &str = "crash-reports";
+
+/// The command that starts the crash helper: the game executable, or with the failing-helper
+/// hook a file that doesn't exist.
+fn helper_command(user_data: &std::path::Path, hooks: &TestHooks) -> std::process::Command {
+    if hooks.fail_crash_helper {
+        return std::process::Command::new(user_data.join("no-crash-helper-by-a-test-hook"));
+    }
+    std::process::Command::new(std::env::current_exe().unwrap_or_default())
+}
+
+/// The running crash helper, told of the clean exit when the run ends.
+struct HelperRun;
+
+impl Drop for HelperRun {
+    fn drop(&mut self) {
+        crash::stop_helper();
+    }
+}
+
+/// A native message box; the hang watch doesn't count the time it is open (ENG-DIAG, Crash
+/// reports).
+fn show_error_box(title: &str, message: &str) -> bool {
+    let _pause = crash::pause_hang_watch();
+    mudwright_platform::show_error_box(title, message)
 }
 
 /// Runs the game with the process's arguments and returns its exit code.
@@ -533,6 +586,10 @@ fn print_reports(game: &Game, root: &std::path::Path) {
 
 /// Runs the game with the given arguments and returns its exit code.
 pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
+    // The game executable started as its own crash helper does nothing else (ADR-0032).
+    if let Some(code) = crash::run_helper_if_asked() {
+        return i32::from(code != std::process::ExitCode::SUCCESS);
+    }
     // The engine's content kinds that need the game's registrations.
     game.content_kinds
         .register(bindings_kind(Arc::new(game.registry.clone())));
@@ -586,7 +643,13 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     };
     let sink = LogSink::start(LogConfig::new(log_dir(&dirs.user_data, &hooks), false));
     logging::install(sink.clone());
-    crash::install_panic_hook(sink.clone(), &dirs.user_data);
+    // Step 4 has the user data directory: the crash helper starts, so a crash during the rest
+    // of Boot is caught (ENG-DIAG, Crash reports).
+    let reports = dirs.user_data.join(CRASH_REPORTS);
+    crash::install_panic_hook(sink.clone(), &reports);
+    let _helper = crash::start_helper(helper_command(&dirs.user_data, &hooks), &reports, &sink)
+        .ok()
+        .map(|()| HelperRun);
     for option in &hooks.ignored {
         log::warn!("ignored the test hook `{option}`: `{TEST_HOOKS}` isn't given");
     }
@@ -1079,6 +1142,11 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                     if hooks.quit_at_frame.is_none() {
                         show_error_box(&game.title, &text.join("\n"));
                     }
+                    if let Some(seconds) = hooks.hold_message_box {
+                        let _pause = crash::pause_hang_watch();
+                        log::info!("test hook: the message box stays open for {seconds} s");
+                        std::thread::sleep(Duration::from_secs(seconds));
+                    }
                     x.confirm();
                 }
                 ExitStep::Done(code) => break code,
@@ -1096,6 +1164,30 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             log::info!("test hook: the log file is unwritable from frame {frame}");
             // The write fails now, not whenever a busy worker runs the writer job.
             sink.write_pending();
+        }
+        if hooks.stall_crash_helper_at_frame == Some(frame) {
+            log::info!("test hook: the crash helper stops answering at frame {frame}");
+            crash::stall_helper_for_test();
+        }
+        if let Some((at, seconds)) = hooks.block_at_frame
+            && at == frame
+        {
+            log::info!("test hook: a debug command blocks the main thread for {seconds} s");
+            sink.flush();
+            std::thread::sleep(Duration::from_secs(seconds));
+            log::info!("test hook: the main thread runs again");
+        }
+        if hooks.suspend_at_frame == Some(frame) {
+            // The main thread stalls; the helper sees it stall, then both clocks jump 60 s
+            // with no frame between, as when the system suspends during a frame.
+            log::info!("test hook: a 60 s suspend at frame {frame}");
+            std::thread::sleep(Duration::from_millis(500));
+            crash::simulate_suspend_for_test(60);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if hooks.fatal_at_frame == Some(frame) {
+            log::info!("test hook: a fatal error at frame {frame}");
+            runner.request(fatal(crate::exit::gpu_failure("a test hook forced it")));
         }
         if hooks.panic_at_frame == Some(frame) {
             panic!("test hook: a debug command panics on purpose at frame {frame}");
@@ -1118,6 +1210,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if report.entry_frame {
             baseline = Some(Instant::now());
         }
+        // The frame signal that hang detection watches.
+        crash::frame_done();
         frame += 1;
     };
     runner.states.run_exit_hooks();

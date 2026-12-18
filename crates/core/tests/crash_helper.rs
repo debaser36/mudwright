@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use mudwright_core::crash::{
-    DUMP_EXTENSION, KEEP, install_panic_hook, register_section, run_helper_if_asked,
+    DUMP_EXTENSION, KEEP, frame_done, install_panic_hook, register_section, run_helper_if_asked,
     stall_helper_for_test, start_helper, stop_helper,
 };
 use mudwright_core::logging::{self, LOG_FILE};
@@ -269,6 +269,7 @@ fn a_clean_exit_leaves_no_report() {
     assert!(run.reports().is_empty());
 }
 
+// req: ENG-DIAG-020
 #[test]
 fn without_a_helper_a_panic_still_writes_its_report() {
     let run = Run::new("no_helper");
@@ -283,9 +284,25 @@ fn without_a_helper_a_panic_still_writes_its_report() {
     assert!(!report.with_extension(DUMP_EXTENSION).exists());
 }
 
+// req: ENG-DIAG-020
 #[test]
 fn with_the_helper_stalled_a_panic_ends_the_process_within_6_s_with_its_report() {
     let run = Run::new("stalled");
+    // The frame signal never waits on the helper: 10,000 frames' signals take as long
+    // stalled as before, far under a frame's time either way.
+    let took = |name: &str| -> Duration {
+        Duration::from_nanos(
+            fs::read_to_string(run.dir.join(name))
+                .unwrap()
+                .parse()
+                .unwrap(),
+        )
+    };
+    let (before, after) = (took("signals before"), took("signals stalled"));
+    assert!(
+        after <= before * 4 + Duration::from_millis(1),
+        "{before:?} {after:?}"
+    );
     let ended = SystemTime::now();
     let at = fs::read_to_string(run.dir.join("panicked")).unwrap();
     let panicked = UNIX_EPOCH + Duration::from_nanos(at.trim().parse().unwrap());
@@ -447,7 +464,16 @@ fn crash_helper_child() {
         "stalled" => {
             let (_sink, started) = start(&dir, helper);
             assert!(started);
+            let signals = || {
+                let start = Instant::now();
+                for _ in 0..10_000 {
+                    frame_done();
+                }
+                start.elapsed().as_nanos()
+            };
+            note(&dir, "signals before", signals());
             stall_helper_for_test();
+            note(&dir, "signals stalled", signals());
             let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
             note(&dir, "panicked", now.as_nanos());
             panic_command();

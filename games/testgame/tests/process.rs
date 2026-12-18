@@ -71,14 +71,29 @@ fn log_of(user_data: &Path) -> String {
     std::fs::read_to_string(user_data.join("log.txt")).unwrap_or_default()
 }
 
+/// The panic reports in `dir` and in its report folder.
 fn crash_reports(dir: &Path) -> usize {
-    std::fs::read_dir(dir)
+    [dir.to_path_buf(), dir.join(mudwright::CRASH_REPORTS)]
+        .iter()
+        .map(|dir| reports_of(dir, "panic").len())
+        .sum()
+}
+
+/// The reports of a kind in a report folder, sorted by name.
+fn reports_of(dir: &Path, kind: &str) -> Vec<PathBuf> {
+    let mut reports: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|d| {
             d.filter_map(Result::ok)
-                .filter(|e| e.file_name().to_string_lossy().contains("panic"))
-                .count()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|e| e == "txt")
+                        && p.file_name().unwrap().to_string_lossy().contains(kind)
+                })
+                .collect()
         })
-        .unwrap_or(0)
+        .unwrap_or_default();
+    reports.sort();
+    reports
 }
 
 /// Every file under a directory with its size and modification time.
@@ -517,14 +532,9 @@ fn a_saved_german_translation_shows_on_the_main_menu_within_1_s() {
     assert!(!log.contains("ERROR"), "{log}");
 }
 
-/// The text of the one crash report in `dir`.
+/// The text of the one panic report in the report folder of `dir`.
 fn crash_report(dir: &Path) -> String {
-    let reports: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().contains("panic"))
-        .map(|e| e.path())
-        .collect();
+    let reports = reports_of(&dir.join(mudwright::CRASH_REPORTS), "panic");
     assert_eq!(reports.len(), 1, "{reports:?}");
     std::fs::read_to_string(&reports[0]).unwrap()
 }
@@ -658,5 +668,211 @@ fn the_test_game_falls_back_to_x11_when_wayland_fails() {
     assert!(
         log.contains("Wayland connection to `mudwright-no-such-socket` failed"),
         "{log}"
+    );
+}
+
+/// The hang reports of a run.
+fn hangs(dir: &Path) -> Vec<PathBuf> {
+    reports_of(&dir.join(mudwright::CRASH_REPORTS), "hang")
+}
+
+/// Waits until the crash helper of a run has exited: it deletes the shared memory then.
+fn helper_exited(dir: &Path) -> bool {
+    let reports = dir.join(mudwright::CRASH_REPORTS);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let shared = || {
+        std::fs::read_dir(&reports)
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .any(|e| e.path().extension().is_some_and(|x| x == "shared"))
+            })
+            .unwrap_or(false)
+    };
+    while shared() {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+// req: ENG-DIAG-002
+#[test]
+fn a_main_thread_blocked_35_s_gives_one_hang_report_within_12_s_and_the_game_runs_on() {
+    const BLOCKED: &str = "blocks the main thread for 35 s";
+    let dir = Dir::new("hang");
+    let child = game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-block-at-frame",
+            "30",
+            "35",
+            "--test-key-at-frame",
+            "40",
+            "Down",
+            "--test-key-at-frame",
+            "50",
+            "Return",
+            "--test-quit-at-frame",
+            "80",
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    assert!(wait_for_log(&dir.0, BLOCKED), "{}", log_of(&dir.0));
+    let blocked = Instant::now();
+    let mut first = None;
+    while blocked.elapsed() < Duration::from_secs(20) {
+        if first.is_none() && !hangs(&dir.0).is_empty() {
+            first = Some(blocked.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    let log = log_of(&dir.0);
+    assert!(out.status.success(), "{log}");
+    let first = first.expect("no hang report");
+    assert!(first <= Duration::from_secs(12), "{first:?}");
+    // The game took input after the block: Return on New game.
+    let after = log
+        .split("the main thread runs again")
+        .nth(1)
+        .unwrap_or_default();
+    assert!(
+        after.contains("no world session runs to start a new game"),
+        "{log}"
+    );
+    assert!(helper_exited(&dir.0));
+    let hangs = hangs(&dir.0);
+    assert_eq!(hangs.len(), 1, "{hangs:?}");
+    let text = std::fs::read_to_string(&hangs[0]).unwrap();
+    assert!(text.starts_with("Hang: "), "{text}");
+    assert!(text.contains(BLOCKED), "{text}");
+    let dump = std::fs::read(hangs[0].with_extension("dmp")).unwrap();
+    assert!(dump.starts_with(b"MDMP"), "{text}");
+    assert_eq!(crash_reports(&dir.0), 0);
+}
+
+// req: ENG-DIAG-002
+#[test]
+fn a_message_box_held_15_s_in_exit_gives_no_hang_report() {
+    let dir = Dir::new("hang-message-box");
+    let out = run(&mut game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-fatal-at-frame",
+            "30",
+            "--test-hold-message-box",
+            "15",
+        ],
+    ));
+    let log = log_of(&dir.0);
+    assert!(!out.status.success(), "{log}");
+    assert!(log.contains("the message box stays open for 15 s"), "{log}");
+    assert!(helper_exited(&dir.0));
+    assert!(hangs(&dir.0).is_empty(), "{log}");
+}
+
+// req: ENG-DIAG-002
+#[test]
+fn a_simulated_60_s_suspend_gives_no_hang_report() {
+    let dir = Dir::new("hang-suspend");
+    let out = run(&mut game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-suspend-at-frame",
+            "30",
+            "--test-quit-at-frame",
+            "60",
+        ],
+    ));
+    let log = log_of(&dir.0);
+    assert!(out.status.success(), "{log}");
+    assert!(log.contains("a 60 s suspend at frame 30"), "{log}");
+    assert!(helper_exited(&dir.0));
+    assert!(hangs(&dir.0).is_empty(), "{log}");
+}
+
+// req: ENG-DIAG-020
+#[test]
+fn without_the_crash_helper_the_game_reaches_the_main_menu_and_a_panic_writes_its_report() {
+    let dir = Dir::new("no-helper");
+    let out = run(&mut game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-fail-crash-helper",
+            "--test-panic-at-frame",
+            "30",
+        ],
+    ));
+    assert!(!out.status.success());
+    let log = log_of(&dir.0);
+    assert!(
+        log.contains("application state: boot -> main_menu"),
+        "{log}"
+    );
+    assert_eq!(
+        log.matches("the crash helper can't start").count(),
+        1,
+        "{log}"
+    );
+    let report = crash_report(&dir.0);
+    assert!(
+        report.contains("a debug command panics on purpose"),
+        "{report}"
+    );
+}
+
+// req: ENG-DIAG-020
+#[test]
+fn with_the_crash_helper_stalled_a_panic_ends_the_game_within_6_s_with_its_report() {
+    use std::io::BufRead as _;
+    let dir = Dir::new("stalled-helper");
+    let mut child = game(
+        &dir.0,
+        &[
+            "--test-hooks",
+            "--test-stall-crash-helper-at-frame",
+            "10",
+            "--test-panic-at-frame",
+            "40",
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    // The panic hook prints where it wrote the report just before it asks for the minidump.
+    let stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut reported = None;
+    for line in stderr.lines() {
+        let line = line.unwrap();
+        if line.starts_with("crash report written to") {
+            reported = Some(Instant::now());
+        }
+    }
+    let status = child.wait().unwrap();
+    let ended = Instant::now();
+    assert!(!status.success());
+    let reported = reported.expect("no crash report on standard error");
+    let took = ended - reported;
+    assert!(took <= Duration::from_secs(6), "{took:?}");
+    let log = log_of(&dir.0);
+    // The frames after the stall ran as before it: the game reached the panic's frame.
+    assert!(
+        log.contains("the crash helper stops answering at frame 10"),
+        "{log}"
+    );
+    let report = crash_report(&dir.0);
+    assert!(
+        report.contains("a debug command panics on purpose"),
+        "{report}"
     );
 }

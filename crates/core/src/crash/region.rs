@@ -22,8 +22,12 @@ const LINE_BYTES: usize = 512;
 const NAME_BYTES: usize = 64;
 const TEXT_BYTES: usize = 2048;
 
-/// The header: the magic number, then words kept for the frame signal.
+/// The header: the magic number, the frame signal, the count of native message boxes open,
+/// and the game's process and main thread IDs.
 const HEADER: usize = 32;
+const FRAMES_AT: usize = 8;
+const PAUSES_AT: usize = 16;
+const IDS_AT: usize = 24;
 /// A slot: the sequence number, the text's length, then the text.
 const SLOT_HEADER: usize = 16;
 const LINE_SLOT: usize = SLOT_HEADER + LINE_BYTES;
@@ -68,6 +72,43 @@ impl Region {
             ));
         }
         Ok(region)
+    }
+
+    /// The frame signal: the main thread counts a finished frame (ENG-DIAG, Crash reports).
+    pub(crate) fn frame_done(&self) {
+        self.word(FRAMES_AT).fetch_add(1, Ordering::Release);
+    }
+
+    /// The frames the game finished.
+    pub(crate) fn frames(&self) -> u64 {
+        self.word(FRAMES_AT).load(Ordering::Acquire)
+    }
+
+    /// Counts a native message box opening (`true`) or closing; the hang watch doesn't count
+    /// time while one is open.
+    pub(crate) fn pause(&self, open: bool) {
+        if open {
+            self.word(PAUSES_AT).fetch_add(1, Ordering::AcqRel);
+        } else {
+            self.word(PAUSES_AT).fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Whether a native message box is open.
+    pub(crate) fn paused(&self) -> bool {
+        self.word(PAUSES_AT).load(Ordering::Acquire) != 0
+    }
+
+    /// Records the game's process ID and main thread ID, which a hang's minidump blames.
+    pub(crate) fn set_ids(&self, process: u32, main_thread: u32) {
+        let ids = u64::from(process) | (u64::from(main_thread) << 32);
+        self.word(IDS_AT).store(ids, Ordering::Release);
+    }
+
+    /// The game's process ID and main thread ID.
+    pub(crate) fn ids(&self) -> (u32, u32) {
+        let ids = self.word(IDS_AT).load(Ordering::Acquire);
+        (ids as u32, (ids >> 32) as u32)
     }
 
     /// Mirrors a ring buffer line with its sequence number.
@@ -230,6 +271,16 @@ mod tests {
                 ("Active mods".to_owned(), "none".to_owned())
             ]
         );
+        assert_eq!(helper.frames(), 0);
+        game.frame_done();
+        game.frame_done();
+        game.pause(true);
+        game.set_ids(41, 42);
+        assert_eq!(helper.frames(), 2);
+        assert!(helper.paused());
+        assert_eq!(helper.ids(), (41, 42));
+        game.pause(false);
+        assert!(!helper.paused());
         drop((game, helper));
         std::fs::remove_file(&path).unwrap();
     }

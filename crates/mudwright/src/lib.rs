@@ -21,8 +21,8 @@ pub mod timing;
 pub mod view;
 
 pub use app::{
-    COOK_CONTENT, CloseHandler, EXPORT_TEXT, Game, RAM_BUDGET, Simulation, TAG_LINES, TEST_HOOKS,
-    TestHooks, confirm_close, fatal, game_settings, run, run_with_args,
+    COOK_CONTENT, CRASH_REPORTS, CloseHandler, EXPORT_TEXT, Game, RAM_BUDGET, Simulation,
+    TAG_LINES, TEST_HOOKS, TestHooks, confirm_close, fatal, game_settings, run, run_with_args,
 };
 pub use asset_kinds::{engine_asset_kinds, register_engine_asset_kinds};
 pub use audio::{AudioStateSettings, audio_mode};

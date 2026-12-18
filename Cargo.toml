@@ -87,6 +87,8 @@ egui = { version = "=0.38.0", default-features = false }
 # the helper process, which writes the minidump.
 crash-handler = "=0.8.1"
 minidumper = "=0.11.0"
+# The crash helper's minidump of a hung game that keeps running (ENG-DIAG, Crash reports).
+minidump-writer = "=0.13.0"
 # The memory the game shares with its crash helper (ENG-DIAG, Crash reports): a file mapping.
 memmap2 = "=0.9.12"
 # The glyph atlas's rectangle allocator (ADR-0029).

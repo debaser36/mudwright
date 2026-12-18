@@ -3,13 +3,17 @@
 //! that are not panics (ENG-DIAG, Crash reports).
 
 mod client;
+mod hang;
 mod helper;
 mod region;
 mod reports;
 
 pub(crate) use region::Region;
 
-pub use client::{HelperError, stall_helper_for_test, start_helper, stop_helper};
+pub use client::{
+    HangPause, HelperError, frame_done, pause_hang_watch, simulate_suspend_for_test,
+    stall_helper_for_test, start_helper, stop_helper,
+};
 pub use helper::run_helper_if_asked;
 pub use reports::{DUMP_EXTENSION, KEEP, Kind, REPORT_EXTENSION};
 

@@ -26,6 +26,7 @@ pub(super) const MSG_CRASH: u32 = 1;
 pub(super) const MSG_PANIC: u32 = 2;
 pub(super) const MSG_EXIT: u32 = 3;
 pub(super) const MSG_STALL: u32 = 4;
+pub(super) const MSG_SUSPEND: u32 = 5;
 
 /// How long the game waits for the helper to connect.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -94,6 +95,7 @@ fn start(mut command: Command, report_dir: &Path, sink: &LogSink) -> Result<(), 
     let region_path = dir.join(format!("crash-helper-{pid}.shared"));
     let region = Region::create(&region_path)
         .map_err(|e| HelperError(format!("can't create {}: {e}", region_path.display())))?;
+    region.set_ids(pid, main_thread_id(pid));
     // Lines and sections from now on are mirrored as they come; copy the earlier ones.
     let region = REGION.get_or_init(|| region);
     sink.mirror_ring(region);
@@ -140,6 +142,53 @@ fn start(mut command: Command, report_dir: &Path, sink: &LogSink) -> Result<(), 
         return Err(HelperError("it was already started once".to_owned()));
     }
     Ok(())
+}
+
+/// The OS ID of the calling thread, the main thread when the game starts the helper. On Linux
+/// that is the process ID.
+#[cfg(windows)]
+fn main_thread_id(_pid: u32) -> u32 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    // SAFETY: the call takes nothing and only reads the calling thread's ID.
+    unsafe { GetCurrentThreadId() }
+}
+
+#[cfg(not(windows))]
+fn main_thread_id(pid: u32) -> u32 {
+    pid
+}
+
+/// The frame signal: the main thread calls this once per finished frame, which hang
+/// detection watches (ENG-DIAG, Crash reports). It never waits on the helper.
+pub fn frame_done() {
+    if let Some(region) = REGION.get() {
+        region.frame_done();
+    }
+}
+
+/// Held while a native message box is open, so the hang watch doesn't count that time.
+#[derive(Debug)]
+#[must_use = "the pause ends when this is dropped"]
+pub struct HangPause(bool);
+
+/// Pauses the hang watch until the returned guard is dropped; nests.
+pub fn pause_hang_watch() -> HangPause {
+    let region = REGION.get();
+    if let Some(region) = region {
+        region.pause(true);
+    }
+    HangPause(region.is_some())
+}
+
+impl Drop for HangPause {
+    fn drop(&mut self) {
+        if let (true, Some(region)) = (self.0, REGION.get()) {
+            region.pause(false);
+        }
+    }
 }
 
 /// A socket name unique to this process: an abstract name on Linux, a path elsewhere.
@@ -277,6 +326,16 @@ pub fn stop_helper() {
         h.detach();
     }
     let _ = active.client.send_message(MSG_EXIT, []);
+}
+
+/// Test hook: the helper sees both clocks jump `seconds` ahead at once, as after the system
+/// resumes from a suspend that long (ENG-DIAG-002).
+pub fn simulate_suspend_for_test(seconds: u64) {
+    if let Some(active) = ACTIVE.get() {
+        let _ = active
+            .client
+            .send_message(MSG_SUSPEND, seconds.to_le_bytes());
+    }
 }
 
 /// Test hook: the helper stops answering, as if it were suspended (ENG-DIAG-020).

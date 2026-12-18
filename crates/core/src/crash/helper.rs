@@ -7,15 +7,16 @@ use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use minidumper::{LoopAction, MinidumpBinary, Server, ServerHandler};
 
 use super::client::{
-    MSG_CRASH, MSG_EXIT, MSG_PANIC, MSG_STALL, REGION_ENV, REPORTS_ENV, SOCKET_ENV,
+    MSG_CRASH, MSG_EXIT, MSG_PANIC, MSG_STALL, MSG_SUSPEND, REGION_ENV, REPORTS_ENV, SOCKET_ENV,
 };
+use super::hang::{SAMPLE_EVERY, Sample, Watch};
 use super::region::Region;
 use super::reports::{self, DUMP_EXTENSION, KEEP, Kind};
 use crate::privacy::Redactor;
@@ -61,14 +62,168 @@ fn run(socket: &Path, region: &Path, dir: PathBuf) -> bool {
                 SHUTDOWN.store(true, Ordering::Release);
             }
         });
+    let redactor = Redactor::from_env();
+    if let Ok(mapping) = Region::open(region) {
+        let (dir, redactor) = (dir.clone(), redactor.clone());
+        let _ = std::thread::Builder::new()
+            .name("crash helper hang watch".to_owned())
+            .spawn(move || watch_hangs(&mapping, &dir, &redactor));
+    }
     let helper = Helper {
         dir,
         region_path: region.to_path_buf(),
         region: Region::open(region).ok(),
-        redactor: Redactor::from_env(),
+        redactor,
         state: Mutex::default(),
     };
     server.run(Box::new(helper), &SHUTDOWN, None).is_ok()
+}
+
+/// What the suspend test hook added to both clocks, in nanoseconds.
+static CLOCK_JUMP: AtomicU64 = AtomicU64::new(0);
+
+/// Samples the frame signal until the helper shuts down, and writes a hang report with a
+/// minidump when one is due (ENG-DIAG, Crash reports).
+fn watch_hangs(region: &Region, dir: &Path, redactor: &Redactor) {
+    let start = Instant::now();
+    let mut watch = Watch::default();
+    while !SHUTDOWN.load(Ordering::Acquire) {
+        std::thread::sleep(SAMPLE_EVERY);
+        let jump = Duration::from_nanos(CLOCK_JUMP.load(Ordering::Acquire));
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let mono = start.elapsed() + jump;
+        let sample = Sample {
+            mono,
+            wall: wall + jump,
+            frames: region.frames(),
+            paused: region.paused(),
+        };
+        if !watch.sample(sample) {
+            continue;
+        }
+        let (process, main_thread) = region.ids();
+        // A breakpoint isn't a hang.
+        if debugger_attached(process) {
+            watch.restart(mono);
+            continue;
+        }
+        write_hang(region, dir, redactor, process, main_thread);
+    }
+}
+
+/// Writes a hang report and the minidump of the running game.
+fn write_hang(region: &Region, dir: &Path, redactor: &Redactor, process: u32, main_thread: u32) {
+    let Ok((mut report, path)) = reports::create(dir, Kind::Hang, SystemTime::now()) else {
+        return;
+    };
+    let dump_path = path.with_extension(DUMP_EXTENSION);
+    let dump = match File::create(&dump_path)
+        .map_err(|e| e.to_string())
+        .and_then(|mut file| dump_running(process, main_thread, &mut file))
+    {
+        Ok(()) => format!("Minidump: {}", file_name(&dump_path)),
+        Err(e) => {
+            let _ = fs::remove_file(&dump_path);
+            format!("Minidump: none, it couldn't be written: {e}")
+        }
+    };
+    let head = format!(
+        "Hang: the main thread finished no frame for {} s; the game kept running.\n\
+         Thread: main\n{dump}\n\nBacktrace: none in this report; the minidump holds the \
+         stack of every thread.\n",
+        super::hang::HANG_AFTER.as_secs()
+    );
+    let _ = report.write_all(body(Some(region), redactor, &head).as_bytes());
+}
+
+/// The minidump of the game while it runs, blaming its main thread.
+#[cfg(target_os = "linux")]
+fn dump_running(process: u32, main_thread: u32, file: &mut File) -> Result<(), String> {
+    let (Ok(process), Ok(thread)) = (i32::try_from(process), i32::try_from(main_thread)) else {
+        return Err("the game's process ID is unknown".to_owned());
+    };
+    minidump_writer::minidump_writer::MinidumpWriterConfig::new(process, thread)
+        .write(file)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn dump_running(process: u32, main_thread: u32, file: &mut File) -> Result<(), String> {
+    let context = minidump_writer::crash_context::CrashContext {
+        exception_pointers: std::ptr::null(),
+        exception_code: 0,
+        process_id: process,
+        thread_id: main_thread,
+    };
+    minidump_writer::minidump_writer::MinidumpWriter::dump_crash_context(&context, None, file)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn dump_running(_: u32, _: u32, _: &mut File) -> Result<(), String> {
+    Err("not supported on this OS".to_owned())
+}
+
+/// Whether a debugger is attached to the game.
+#[cfg(target_os = "linux")]
+fn debugger_attached(process: u32) -> bool {
+    fs::read_to_string(format!("/proc/{process}/status"))
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix("TracerPid:"))
+                .map(|pid| pid.trim() != "0")
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn debugger_attached(process: u32) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, process: u32) -> *mut c_void;
+        fn CheckRemoteDebuggerPresent(process: *mut c_void, present: *mut i32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+    // SAFETY: the handle is checked before use and closed once; `present` is a live local.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_INFORMATION, 0, process);
+        if handle.is_null() {
+            return false;
+        }
+        let mut present = 0;
+        let ok = CheckRemoteDebuggerPresent(handle, &raw mut present);
+        CloseHandle(handle);
+        ok != 0 && present != 0
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn debugger_attached(_: u32) -> bool {
+    false
+}
+
+/// A report's text after its first lines: the sections and the last log lines, with the home
+/// directory hidden.
+fn body(region: Option<&Region>, redactor: &Redactor, head: &str) -> String {
+    let mut out = head.to_owned();
+    let (sections, lines) = region
+        .map(|r| (r.sections(), r.lines()))
+        .unwrap_or_default();
+    for (name, text) in sections {
+        let _ = writeln!(out, "\n{name}:\n{text}");
+    }
+    let _ = writeln!(out, "\nLast {} log lines:", lines.len());
+    for line in lines {
+        out.push_str(&line);
+    }
+    redactor.apply(&out).into_owned()
 }
 
 struct Helper {
@@ -98,23 +253,8 @@ impl Helper {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A report's text after its first lines: the sections and the last log lines, with the
-    /// home directory hidden.
     fn body(&self, head: &str) -> String {
-        let mut out = head.to_owned();
-        let (sections, lines) = self
-            .region
-            .as_ref()
-            .map(|r| (r.sections(), r.lines()))
-            .unwrap_or_default();
-        for (name, text) in sections {
-            let _ = writeln!(out, "\n{name}:\n{text}");
-        }
-        let _ = writeln!(out, "\nLast {} log lines:", lines.len());
-        for line in lines {
-            out.push_str(&line);
-        }
-        self.redactor.apply(&out).into_owned()
+        body(self.region.as_ref(), &self.redactor, head)
     }
 
     fn write_lost(&self) {
@@ -177,6 +317,13 @@ impl ServerHandler for Helper {
                 state.reported = true;
             }
             MSG_EXIT => state.clean = true,
+            MSG_SUSPEND if buffer.len() == 8 => {
+                let mut seconds = [0u8; 8];
+                seconds.copy_from_slice(&buffer);
+                let jump = Duration::from_secs(u64::from_le_bytes(seconds));
+                let nanos = u64::try_from(jump.as_nanos()).unwrap_or(u64::MAX);
+                CLOCK_JUMP.fetch_add(nanos, Ordering::AcqRel);
+            }
             MSG_STALL => {
                 // Long enough for any test; then the helper ends rather than outlive it.
                 drop(state);

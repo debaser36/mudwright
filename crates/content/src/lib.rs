@@ -73,6 +73,7 @@ pub use mods::{
     ConflictPair, FoundMods, Installed, MANIFEST, MOD_LIST_FILE, MODS_DIR, Manifest, ModEntry,
     ModError, ModForm, ModList, ModSetup, ModState, RESERVED_MOD_IDS, Scan, StoredList, StoredMod,
     Unmet, find_mods, find_mods_for_run, is_valid_mod_id, parse_manifest, scan_mod_dirs,
+    store_mod_list,
 };
 pub use overrides::{overrides_from_toml, overrides_to_toml};
 pub use parse::{

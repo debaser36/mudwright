@@ -11,10 +11,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use mudwright_content::{Arg, ConflictPair, ModEntry, ModList, ModState, Number};
+use mudwright_content::{Arg, ConflictPair, ModEntry, ModList, ModState, Number, StoredList};
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
 
-use crate::menu_screens::MOD_LIST_SCREEN;
+use crate::menu_screens::{MOD_LIST_SCREEN, MenuRequest};
 use crate::stack::{ScreenCode, ScreenCx, ScreenDecl, Screens};
 use crate::texts::ShownTexts;
 
@@ -30,6 +30,11 @@ const COUNT_TEXT: &str = "text.mods_count";
 const ENTRY_TEXT: &str = "text.mods_conflict_entry";
 const WHOLE_TEXT: &str = "text.mods_conflict_whole";
 const ASSET_TEXT: &str = "text.mods_conflict_asset";
+const ON_TEXT: &str = "text.mods_on";
+const OFF_TEXT: &str = "text.mods_off";
+const UP_TEXT: &str = "text.mods_up";
+const DOWN_TEXT: &str = "text.mods_down";
+const NEXT_START_TEXT: &str = "text.mods_next_start";
 
 const BODY: Key = Key::Name("body");
 const MAIN: Key = Key::Name("main");
@@ -40,6 +45,9 @@ const PAIRS: Key = Key::Name("pairs");
 const LIST: Key = Key::Name("list");
 const NAME: Key = Key::Name("name");
 const COUNT: Key = Key::Name("count");
+const ACTIVE: Key = Key::Name("active");
+const UP: Key = Key::Name("up");
+const DOWN: Key = Key::Name("down");
 
 const ROW_HEIGHT: f32 = 44.0;
 const ROW_GAP: f32 = 4.0;
@@ -57,12 +65,39 @@ fn height(rows: f32, row: f32) -> Length {
 }
 
 /// What the mod list screen reads: the run's mod list, with its conflicts grouped once when
-/// the view is made, since the list doesn't change during a run.
+/// the view is made, since the list doesn't change during a run, and the player's stored mod
+/// list, which the screen edits for the next start (ENG-UI-040).
 #[derive(Debug, Clone, Default)]
 pub struct ModListView {
     list: ModList,
     pairs: Vec<ConflictPair>,
     game_version: Option<String>,
+    /// The stored list as edited, or `None` when this run's list isn't the stored one.
+    stored: Option<StoredList>,
+    /// Whether the stored list differs from the one this run started with.
+    changed: bool,
+    /// The rows in the order shown.
+    rows: Vec<Row>,
+}
+
+/// A row of the mod list: an entry of the run's list, at its place in the stored list.
+#[derive(Debug, Clone, Copy)]
+struct Row {
+    /// Its index in the run's list.
+    entry: usize,
+    /// Its index in the stored list, if it is there.
+    stored: Option<usize>,
+}
+
+/// The player's change to the stored mod list, by index in it (ENG-UI-040).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModListEdit {
+    /// Turns the mod on or off.
+    Toggle(usize),
+    /// Moves the mod one place earlier in the load order.
+    Up(usize),
+    /// Moves the mod one place later in the load order.
+    Down(usize),
 }
 
 impl ModListView {
@@ -70,11 +105,17 @@ impl ModListView {
     /// beside a disabled mod made for another (ENG-MOD-007).
     pub fn new(list: ModList, game_version: Option<String>) -> Self {
         let pairs = list.conflict_pairs();
-        Self {
+        let stored = list.stored.clone();
+        let mut view = Self {
             list,
             pairs,
             game_version,
-        }
+            stored,
+            changed: false,
+            rows: Vec::new(),
+        };
+        view.place_rows();
+        view
     }
 
     /// The run's mod list.
@@ -85,6 +126,72 @@ impl ModListView {
     /// The conflicts between running mods, by pair (ENG-MOD-035).
     pub fn pairs(&self) -> &[ConflictPair] {
         &self.pairs
+    }
+
+    /// The stored mod list as the player edited it, or `None` when this run's list isn't
+    /// the stored one, as with a run list (ENG-MOD-027).
+    pub fn stored(&self) -> Option<&StoredList> {
+        self.stored.as_ref()
+    }
+
+    /// Applies the player's change to the stored list, leaving the run's list as it is, and
+    /// returns the stored list to write when it changed.
+    pub fn edit(&mut self, edit: ModListEdit) -> Option<&StoredList> {
+        let mods = &mut self.stored.as_mut()?.mods;
+        match edit {
+            ModListEdit::Toggle(i) => {
+                let m = mods.get_mut(i)?;
+                m.active = !m.active;
+            }
+            ModListEdit::Up(i) if i > 0 && i < mods.len() => mods.swap(i - 1, i),
+            ModListEdit::Down(i) if i + 1 < mods.len() => mods.swap(i, i + 1),
+            ModListEdit::Up(_) | ModListEdit::Down(_) => return None,
+        }
+        self.changed = self.stored != self.list.stored;
+        self.place_rows();
+        self.stored.as_ref()
+    }
+
+    /// Orders the rows as the stored list does, each installed copy of a mod at its place
+    /// and broken mods without an ID last; without a stored list, as the run's list does.
+    fn place_rows(&mut self) {
+        let entries = &self.list.entries;
+        let Some(stored) = &self.stored else {
+            self.rows = (0..entries.len())
+                .map(|entry| Row {
+                    entry,
+                    stored: None,
+                })
+                .collect();
+            return;
+        };
+        let mut rows = Vec::with_capacity(entries.len());
+        for (i, m) in stored.mods.iter().enumerate() {
+            let copies = entries.iter().enumerate();
+            rows.extend(
+                copies
+                    .filter(|(_, e)| e.id.as_deref() == Some(m.id.as_str()))
+                    .map(|(entry, _)| Row {
+                        entry,
+                        stored: Some(i),
+                    }),
+            );
+        }
+        let placed = |id: &Option<String>| {
+            id.as_ref()
+                .is_some_and(|id| stored.mods.iter().any(|m| &m.id == id))
+        };
+        rows.extend(
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !placed(&e.id))
+                .map(|(entry, _)| Row {
+                    entry,
+                    stored: None,
+                }),
+        );
+        self.rows = rows;
     }
 }
 
@@ -104,6 +211,9 @@ pub enum ModListWidget {
     Pair(usize),
     /// The conflict count of pair `n`.
     PairCount(usize),
+    /// The notice that changes take effect at the next start, shown once the stored list
+    /// differs from this run's.
+    NextStart,
     /// Closes the mod list.
     Back,
     /// The conflicts screen's heading: the pair.
@@ -128,6 +238,7 @@ impl ModListWidget {
             Self::Error(n) => details.child(ERRORS).child(index(n)),
             Self::Pair(n) => pairs.child(index(n)).child(NAME),
             Self::PairCount(n) => pairs.child(index(n)).child(COUNT),
+            Self::NextStart => body.child(Key::Name("next_start")),
             Self::Back => body.child(Key::Name("back")),
             Self::ConflictsTitle => conflicts.child(Key::Name("title")),
             Self::Conflict(n) => conflicts.child(LIST).child(index(n)),
@@ -149,6 +260,12 @@ pub enum ModPart {
     Version,
     /// Its state for this run.
     State,
+    /// The button that turns it on or off for the next start, showing the player's flag.
+    Active,
+    /// The button that moves it up in the load order.
+    Up,
+    /// The button that moves it down in the load order.
+    Down,
 }
 
 /// The ID of a part of a mod's row, by its row key: the mod ID, or for a broken mod whose
@@ -163,6 +280,9 @@ pub fn mod_part(row: &str, part: ModPart) -> WidgetId {
         ModPart::Name => NAME,
         ModPart::Version => Key::Name("version"),
         ModPart::State => Key::Name("state"),
+        ModPart::Active => ACTIVE,
+        ModPart::Up => UP,
+        ModPart::Down => DOWN,
     })
 }
 
@@ -254,11 +374,10 @@ struct ModListScreen {
 
 impl ModListScreen {
     fn details(&self, s: &mut Screen<'_>, t: ShownTexts<'_>, view: &ModListView) {
-        let entries = &view.list.entries;
-        let Some(e) = self
-            .selected
-            .and_then(|i| entries.get(i))
-            .or(entries.first())
+        let row = self.selected.and_then(|i| view.rows.get(i));
+        let Some(e) = row
+            .or(view.rows.first())
+            .and_then(|r| view.list.entries.get(r.entry))
         else {
             return;
         };
@@ -310,11 +429,12 @@ impl ScreenCode for ModListScreen {
         let view = cx.mods().unwrap_or(&none);
         let t = cx.texts();
         let mut chosen = None;
+        let mut edit = None;
         let body = Decl::new()
             .key(BODY)
             .style("box")
             .gap(16.0)
-            .width(Length::Units(1600.0));
+            .width(Length::Units(1800.0));
         s.panel(body, |s| {
             s.label(Decl::new().style("heading"), &t.engine(TITLE_TEXT));
             s.panel(Decl::new().key(MAIN).row().gap(24.0), |s| {
@@ -322,11 +442,12 @@ impl ScreenCode for ModListScreen {
                 let mods = Decl::new()
                     .key(MODS)
                     .gap(ROW_GAP)
-                    .width(Length::Units(900.0))
+                    .width(Length::Units(1100.0))
                     .height(height(MOD_ROWS, ROW_HEIGHT));
                 let mut selected = None;
-                s.list(mods, entries.len(), ROW_HEIGHT, |s, i| {
-                    let e = &entries[i];
+                s.list(mods, view.rows.len(), ROW_HEIGHT, |s, i| {
+                    let r = view.rows[i];
+                    let e = &entries[r.entry];
                     let row = Decl::new()
                         .key(Key::text(&row_key(e)))
                         .row()
@@ -345,6 +466,27 @@ impl ScreenCode for ModListScreen {
                         s.label(fixed(Key::Name("version"), 140.0), version);
                         let state = t.engine(state_key(e.state));
                         s.label(fixed(Key::Name("state"), 180.0), &state);
+                        // The player's changes, for the next start (ENG-UI-040). A broken mod
+                        // is never active, so it has no switch.
+                        let stored = r.stored.zip(view.stored.as_ref());
+                        let Some((at, list)) = stored else { return };
+                        let on = list.mods.get(at).is_some_and(|m| m.active);
+                        if e.state != ModState::Broken {
+                            let text = t.engine(if on { ON_TEXT } else { OFF_TEXT });
+                            if s.text_button(fixed(ACTIVE, 90.0), &text).activated {
+                                edit = Some(ModListEdit::Toggle(at));
+                            }
+                        }
+                        if s.text_button(fixed(UP, 150.0), &t.engine(UP_TEXT))
+                            .activated
+                        {
+                            edit = Some(ModListEdit::Up(at));
+                        }
+                        if s.text_button(fixed(DOWN, 150.0), &t.engine(DOWN_TEXT))
+                            .activated
+                        {
+                            edit = Some(ModListEdit::Down(at));
+                        }
                     });
                 });
                 self.selected = selected.or(self.selected);
@@ -373,12 +515,19 @@ impl ScreenCode for ModListScreen {
                     s.label(decl, &count);
                 });
             });
+            if view.changed {
+                let decl = Decl::new().key(Key::Name("next_start"));
+                s.label(decl, &t.engine(NEXT_START_TEXT));
+            }
             if s.text_button(Decl::new().key(Key::Name("back")), &t.engine(BACK_TEXT))
                 .activated
             {
                 cx.close(MOD_LIST_SCREEN);
             }
         });
+        if let Some(edit) = edit {
+            cx.request_menu(MenuRequest::EditModList(edit));
+        }
         if let Some(i) = chosen {
             self.shared.pair.set(Some(i));
             cx.open(MOD_CONFLICTS_SCREEN);

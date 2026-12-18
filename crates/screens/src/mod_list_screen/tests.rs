@@ -342,3 +342,85 @@ fn two_hundred_mods_and_ten_thousand_conflicts_stay_within_the_ui_budget() {
     eprintln!("the mod list's UI update: 99th percentile {measured:?} (bound {bound:?})");
     assert!(measured <= bound * factor, "{measured:?} over {bound:?}");
 }
+
+impl Harness {
+    /// Presses a widget, and applies the mod list edits it requested as the facade does.
+    fn edit(&mut self, id: WidgetId) {
+        self.press(id);
+        for request in self.screens.take_menu_requests() {
+            if let MenuRequest::EditModList(edit) = request {
+                self.view.edit(edit);
+            }
+        }
+        self.frame();
+    }
+
+    /// The mods' names in the order shown.
+    fn order(&self) -> Vec<String> {
+        let mut rows: Vec<(f32, String)> = ["a", "b", "c"]
+            .iter()
+            .filter_map(|id| {
+                let name = mod_part(id, ModPart::Name);
+                let rect = self.ui.rect(MOD_LIST_SCREEN, name)?;
+                Some((rect.min.y, self.text(name)?.to_owned()))
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, name)| name).collect()
+    }
+}
+
+// req: ENG-UI-040
+#[test]
+fn turning_a_mod_off_and_moving_another_up_changes_only_the_list_for_the_next_start() {
+    let list = mod_list(&ids(&["a", "b", "c"]), None);
+    let mut h = Harness::new(ModListView::new(list.clone(), None), TestTexts::new());
+    assert_eq!(h.text(ModListWidget::NextStart.id()), None);
+    h.edit(mod_part("a", ModPart::Active));
+    h.edit(mod_part("c", ModPart::Up));
+    // The stored list for the next start: c before b, a off.
+    let stored: Vec<(&str, bool)> = h
+        .view
+        .stored()
+        .unwrap()
+        .mods
+        .iter()
+        .map(|m| (m.id.as_str(), m.active))
+        .collect();
+    assert_eq!(stored, [("a", false), ("c", true), ("b", true)]);
+    assert_eq!(h.order(), ["Mod a", "Mod c", "Mod b"]);
+    assert_eq!(
+        h.text(mod_part("a", ModPart::Active)),
+        Some(en("text.mods_off"))
+    );
+    assert_eq!(
+        h.text(ModListWidget::NextStart.id()),
+        Some(en("text.mods_next_start"))
+    );
+    // This run's list is unchanged: every mod still runs, in the order it started with.
+    assert_eq!(h.view.list().entries, list.entries);
+    for id in ["a", "b", "c"] {
+        assert_eq!(
+            h.text(mod_part(id, ModPart::State)),
+            Some(en("text.mods_running"))
+        );
+    }
+    // Changing it back hides the notice; the ends of the list don't move.
+    h.edit(mod_part("a", ModPart::Active));
+    h.edit(mod_part("b", ModPart::Up));
+    h.edit(mod_part("a", ModPart::Up));
+    h.edit(mod_part("c", ModPart::Down));
+    assert_eq!(h.order(), ["Mod a", "Mod b", "Mod c"]);
+    assert_eq!(h.text(ModListWidget::NextStart.id()), None);
+}
+
+// req: ENG-UI-040
+#[test]
+fn a_run_list_offers_no_changes_to_the_stored_list() {
+    let mut list = mod_list(&ids(&["a"]), None);
+    list.stored = None;
+    let h = Harness::new(ModListView::new(list, None), TestTexts::new());
+    assert!(h.text(mod_part("a", ModPart::Name)).is_some());
+    assert_eq!(h.text(mod_part("a", ModPart::Active)), None);
+    assert_eq!(h.text(mod_part("a", ModPart::Up)), None);
+}

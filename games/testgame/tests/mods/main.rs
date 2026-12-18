@@ -25,6 +25,8 @@ const MAIN_MENU: &str = "application state: boot -> main_menu";
 const DATA_COOKED: &str = "mods' data content cooked: ";
 /// The log line of the mod list screen's texts, up to them.
 const MODS_SHOWN: &str = "test hook: mods shows: ";
+/// The texts of an active mod's buttons in the mod list, after its state.
+const EDITS: &str = " | On | Move up | Move down";
 
 /// A user data folder with mods, and the game's package, removed on drop.
 struct Fixture {
@@ -329,7 +331,9 @@ fn skipping_mid_cook_reaches_the_main_menu_without_the_mod_and_the_next_start_re
     assert_eq!(cooked(&log, "big"), None, "{log}");
     let shown = mods_shown(&log);
     assert!(
-        shown.contains("Mod small | 1 | Running | Mod big | 1 | Skipped this run"),
+        shown.contains(&format!(
+            "Mod small | 1 | Running{EDITS} | Mod big | 1 | Skipped this run{EDITS}"
+        )),
         "{shown}"
     );
     let stored = std::fs::read_to_string(f.user().join("mod_list.toml")).unwrap();
@@ -596,8 +600,56 @@ fn with_a_read_only_cache_a_changed_mod_is_skipped_and_the_others_run() {
         });
     let shown = mods_shown(&log);
     assert!(
-        shown.contains("Mod a | 1 | Running | Mod b | 1 | Skipped this run | Mod c | 1 | Running"),
+        shown.contains(&format!(
+            "Mod a | 1 | Running{EDITS} | Mod b | 1 | Skipped this run{EDITS} | Mod c | 1 | Running"
+        )),
         "{shown}"
     );
     assert!(at(&log, "mod `b` skipped") < at(&log, MAIN_MENU), "{log}");
+}
+
+// req: ENG-UI-040
+#[test]
+fn a_mod_turned_off_and_another_moved_up_change_the_game_only_after_a_restart() {
+    let f = Fixture::new("list-edit");
+    // A's confirm key replaces the game's.
+    f.install("a", &confirm_on("F5"), 0);
+    f.install("b", "", 0);
+    f.activate(&["a", "b"]);
+    // Focus starts on A's name: Right reaches A's switch, which F5 turns off; Down reaches B's
+    // switch, and Right B's up button, which F5 presses again, since A still runs.
+    let mut options = open_mods("Down", "F5");
+    options.extend(press(
+        "mods",
+        "Conflicts",
+        &["Right", "F5", "Down", "Right", "F5"],
+    ));
+    let stored = "the mod list for the next start: b, a (off)";
+    let log = f.start(&options).wait_until("both changes shown", |log| {
+        log.contains(stored) && mods_shown(log).contains("next start")
+    });
+    assert!(
+        log.contains("the mod list for the next start: a (off), b"),
+        "{log}"
+    );
+    // Nothing changed in the running game: both mods still run, and nothing cooked again.
+    let shown = mods_shown(&log);
+    assert!(
+        shown
+            .contains("Mod b | 1 | Running | On | Move up | Move down | Mod a | 1 | Running | Off"),
+        "{shown}"
+    );
+    assert_eq!(log.matches(DATA_COOKED).count(), 1, "{log}");
+
+    // After a restart, A is gone, so the game's own confirm key opens the mod list, and B
+    // comes first.
+    let log = f.start(&open_mods("Down", "Return")).wait_for(MODS_SHOWN);
+    assert!(log.contains(&format!("{DATA_COOKED}1 mods")), "{log}");
+    let shown = mods_shown(&log);
+    assert!(
+        shown.starts_with(&format!(
+            "Mods | Mod b | 1 | Running{EDITS} | Mod a | 1 | Inactive | Off"
+        )),
+        "{shown}"
+    );
 }

@@ -15,6 +15,7 @@ use mudwright_ecs::World;
 use mudwright_platform::ActionSetId;
 use mudwright_ui::{Decl, Key, Length, Screen, WidgetId};
 
+use crate::mod_list_screen::ModListEdit;
 use crate::save_screen::{LOAD_SCREEN, SAVE_SCREEN, SaveRequest, SaveView};
 use crate::settings_screen::SETTINGS_SCREEN;
 use crate::stack::{ScreenCx, ScreenDecl, Screens};
@@ -55,6 +56,8 @@ pub enum MenuRequest {
     Editor,
     /// The boot screen's skip: start without the mods still cooking (ENG-MOD-021).
     SkipMods,
+    /// The mod list's change to the stored mod list, for the next start (ENG-UI-040).
+    EditModList(ModListEdit),
 }
 
 /// The game function that decides whether saving is allowed at the moment: `Err` holds the

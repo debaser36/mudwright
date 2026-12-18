@@ -529,6 +529,10 @@ pub struct ModList {
     conflicts: Vec<Conflict>,
     /// The assets two mods' packages both provide, in load order (ENG-MOD-014).
     asset_conflicts: Vec<AssetConflict>,
+    /// The player's stored list this run's list was built from, with new mods placed, which
+    /// the mod list screen edits for the next start (ENG-UI-040); `None` for a run list
+    /// (ENG-MOD-027), which leaves the stored list alone.
+    pub stored: Option<StoredList>,
 }
 
 /// One pair of mods' conflicts, as the mod list groups them (ENG-MOD-035).
@@ -618,7 +622,9 @@ impl ModList {
             list.entries.push(entry(m, false));
         }
         list.check_requirements();
-        (list, StoredList { mods: order })
+        let stored = StoredList { mods: order };
+        list.stored = Some(stored.clone());
+        (list, stored)
     }
 
     /// Disables each mod in load order whose required mods aren't all ready before it, with
@@ -849,6 +855,14 @@ fn scan_setup(setup: &ModSetup, log: &mut Vec<String>) -> Scan {
     scan
 }
 
+/// Writes `list` as the stored mod list in the user data directory `user_data`, replacing the
+/// file atomically. The error names the file.
+pub fn store_mod_list(user_data: &Path, list: &StoredList) -> Result<(), String> {
+    let path = user_data.join(MOD_LIST_FILE);
+    mudwright_platform::replace_file(&path, list.to_toml().as_bytes(), &mut |_| {}, None)
+        .map_err(|e| format!("the mod list {} can't be written: {e}", path.display()))
+}
+
 /// Boot's mod scan (ENG-MOD-015): creates `mods/` in the user data directory, scans it and
 /// every registered directory, reads the stored mod list, places new mods, writes the list
 /// back when that changed it, and checks requirements.
@@ -860,14 +874,7 @@ pub fn find_mods(setup: &ModSetup) -> FoundMods {
     log.extend(error);
     let (list, placed) = ModList::build(&stored, &scan, setup.new_active);
     if placed != stored || !path.exists() {
-        let written =
-            mudwright_platform::replace_file(&path, placed.to_toml().as_bytes(), &mut |_| {}, None);
-        if let Err(e) = written {
-            log.push(format!(
-                "the mod list {} can't be written: {e}",
-                path.display()
-            ));
-        }
+        log.extend(store_mod_list(&setup.user_data, &placed).err());
     }
     FoundMods {
         list,
@@ -905,7 +912,8 @@ pub fn find_mods_for_run(setup: &ModSetup, ids: &[String]) -> FoundMods {
             ));
         }
     }
-    let (list, _) = ModList::build(&run, &scan, false);
+    let (mut list, _) = ModList::build(&run, &scan, false);
+    list.stored = None;
     FoundMods { list, log, errors }
 }
 

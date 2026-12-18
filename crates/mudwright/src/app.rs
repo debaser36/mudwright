@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use mudwright_assets::{ShippedPackage, open_shipped};
 use mudwright_audio::{Audio, MixConfig};
 use mudwright_content::{
-    KindRegistry, LogicRegistry, ModSetup, NoValues, bindings_kind, cook_content_mode,
-    installed_voices_in,
+    KindRegistry, LogicRegistry, ModSetup, NoValues, StoredList, bindings_kind, cook_content_mode,
+    installed_voices_in, store_mod_list,
 };
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
@@ -923,6 +923,19 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                         mods.stop();
                     }
                 }
+                // The player's change to the mod list takes effect at the next start, so the
+                // run's list stays as it is (ENG-UI-040).
+                MenuRequest::EditModList(edit) => {
+                    if let Some(stored) = mod_view.edit(edit) {
+                        match store_mod_list(&dirs.user_data, stored) {
+                            Ok(()) => log::info!(
+                                "the mod list for the next start: {}",
+                                stored_text(stored)
+                            ),
+                            Err(e) => log::error!("{e}"),
+                        }
+                    }
+                }
                 MenuRequest::Editor => {
                     if let Some(request) = editor_request(EDITOR_BUILT) {
                         runner.request(request);
@@ -1119,6 +1132,19 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     log::info!("exiting with code {code}");
     sink.flush();
     code
+}
+
+/// The stored mod list in load order for the log, such as `b, a (off)`.
+fn stored_text(list: &StoredList) -> String {
+    let mods: Vec<String> = list
+        .mods
+        .iter()
+        .map(|m| match m.active {
+            true => m.id.clone(),
+            false => format!("{} (off)", m.id),
+        })
+        .collect();
+    mods.join(", ")
 }
 
 /// The default bindings with the engine's own defaults for the actions they leave unbound:

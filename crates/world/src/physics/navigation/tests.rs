@@ -124,8 +124,8 @@ fn an_area_spawning_over_tiles_costs_one_build_each_and_shows_its_walls_from_the
     f.update(0.0);
     pump(&mut f);
     // The two nearest tiles start building; the area starts spawning before their results
-    // apply.
-    step_navigation(&mut f.world, &f.streaming, &mut f.pool, PLAY);
+    // apply. The step gathers without a time slice, so a loaded machine gathers both too.
+    step_navigation(&mut f.world, &f.streaming, &mut f.pool, Slice::Unlimited);
     assert_eq!(f.world.resource::<Physics>().nav.building(), 2);
     f.streaming.step(&mut f.world, &f.assets, PLAY);
     assert_eq!(f.stage("quarry"), Some(AreaStage::Spawning));

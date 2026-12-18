@@ -370,6 +370,14 @@ pub const SCREEN_TEXTS: &[(&str, &str)] = &[
     ("text.mods_broken", "Broken"),
     ("text.mods_disabled", "Disabled"),
     ("text.mods_skipped", "Skipped this run"),
+    ("text.mods_on", "On"),
+    ("text.mods_off", "Off"),
+    ("text.mods_up", "Move up"),
+    ("text.mods_down", "Move down"),
+    (
+        "text.mods_next_start",
+        "Changes take effect at the next start",
+    ),
     (
         "text.mods_versions",
         "Made for game version {made_for}; this is {running}",

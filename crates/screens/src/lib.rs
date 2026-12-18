@@ -56,8 +56,8 @@ pub use menu_screens::{
     quit_button, register_menu_screens,
 };
 pub use mod_list_screen::{
-    MOD_CONFLICTS_SCREEN, ModListView, ModListWidget, ModPart, mod_part, register_mod_list_screens,
-    state_key,
+    MOD_CONFLICTS_SCREEN, ModListEdit, ModListView, ModListWidget, ModPart, mod_part,
+    register_mod_list_screens, state_key,
 };
 pub use notification_screen::{
     NOTIFICATION_FADE, NOTIFICATION_SCREEN, NOTIFICATION_TIME, NOTIFICATIONS_SHOWN,

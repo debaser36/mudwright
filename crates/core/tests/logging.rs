@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use log::{Level, Log, Record};
-use mudwright_core::logging::{BUFFER_LIMIT, COOK_LOG, LOG_BACKUP, LOG_FILE};
+use mudwright_core::logging::{
+    BUFFER_LIMIT, COOK_LOG, ERROR_LIMIT, FILE_LIMIT, LOG_BACKUP, LOG_FILE,
+};
 use mudwright_core::{LogConfig, LogSink, WorkerPool};
 
 /// A fresh directory for one test.
@@ -46,13 +48,18 @@ fn config(dir: &Path, cook: bool, stderr: &Captured) -> LogConfig {
         cook,
         filter: None,
         stderr: Some(Box::new(stderr.clone())),
+        home: None,
     }
 }
 
 fn info(sink: &LogSink, message: &str) {
+    at(sink, Level::Info, message);
+}
+
+fn at(sink: &LogSink, level: Level, message: &str) {
     sink.log(
         &Record::builder()
-            .level(Level::Info)
+            .level(level)
             .target("testgame")
             .args(format_args!("{message}"))
             .build(),
@@ -328,4 +335,87 @@ fn the_audio_callback_s_queue_drops_and_counts_beyond_its_limit() {
     let log = read(dir.join(LOG_FILE));
     assert!(log.contains("audio 1023") && !log.contains("audio 1024"));
     assert!(log.contains("76 log lines dropped"), "{log}");
+}
+
+// req: ENG-DIAG-019
+#[test]
+fn a_log_file_keeps_only_errors_past_64_mb_and_grows_to_at_most_80_mb() {
+    let dir = dir("limit");
+    let sink = LogSink::start(LogConfig {
+        stderr: None,
+        ..config(&dir, false, &Captured::default())
+    });
+    // 1 KB lines, each with a counter so none repeats: 100 MB of info lines, then 20 MB of
+    // errors, more than either limit takes. Flushing as the frames' writer jobs would keeps
+    // the buffer from dropping lines.
+    let line = |kind: &str, i: u64| {
+        let head = format!("{kind} {i:08} ");
+        format!("{head}{}", "x".repeat(1_000 - head.len()))
+    };
+    for i in 0..100_000 {
+        info(&sink, &line("info", i));
+        if i % 1_000 == 999 {
+            sink.flush();
+        }
+    }
+    for i in 0..20_000 {
+        at(&sink, Level::Error, &line("error", i));
+        if i % 1_000 == 999 {
+            sink.flush();
+        }
+    }
+    sink.flush();
+    let path = dir.join(LOG_FILE);
+    let size = fs::metadata(&path).unwrap().len();
+    assert!(size <= ERROR_LIMIT, "{size} bytes");
+    assert!(
+        size > ERROR_LIMIT - 2_000,
+        "errors fill the last 16 MB: {size} bytes"
+    );
+    let log = read(path);
+    let notice = log.find("the log file reached 64 MB").unwrap();
+    assert!(notice as u64 <= FILE_LIMIT);
+    assert_eq!(log.matches("the log file reached 64 MB").count(), 1);
+    let after = &log[notice..];
+    assert!(
+        !after.contains(" info "),
+        "no info line after the 64 MB line"
+    );
+    assert!(after.contains(" error 00000000 "));
+    assert!(log.lines().last().unwrap().contains(" ERROR "));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_repeated_line_is_written_once_with_its_count() {
+    let dir = dir("repeat");
+    let stderr = Captured::default();
+    let sink = LogSink::start(config(&dir, false, &stderr));
+    for _ in 0..5 {
+        info(&sink, "the same line");
+    }
+    at(&sink, Level::Warn, "the same line");
+    info(&sink, "the last line");
+    info(&sink, "the last line");
+    sink.flush();
+    let log = read(dir.join(LOG_FILE));
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 5, "{log}");
+    assert!(lines[0].ends_with("testgame: the same line"));
+    assert!(lines[1].ends_with("the line above repeated 4 more times"));
+    assert!(lines[2].contains("WARN") && lines[2].ends_with("the same line"));
+    assert!(lines[3].ends_with("the last line"));
+    assert!(lines[4].ends_with("the line above repeated 1 more times"));
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    assert!(
+        lines[0].contains(&format!(" INFO  {name} testgame: ")),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(
+        stderr.text().lines().count(),
+        5,
+        "standard error folds them too"
+    );
 }

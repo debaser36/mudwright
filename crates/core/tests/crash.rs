@@ -10,6 +10,7 @@ use std::thread;
 
 use mudwright_core::crash::{install_panic_hook, register_section};
 use mudwright_core::logging::{self, LOG_FILE};
+use mudwright_core::privacy::{self, HOME_SHOWN};
 use mudwright_core::{LogConfig, LogSink, WorkerPool};
 
 const SCENARIO: &str = "MUDWRIGHT_CRASH_SCENARIO";
@@ -26,12 +27,31 @@ impl Child {
             std::env::temp_dir().join(format!("mudwright-crash-{}-{scenario}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let out = Command::new(std::env::current_exe().unwrap())
+        Self::spawn(scenario, dir, None)
+    }
+
+    /// Runs a scenario as the user `user`: its home directory is named after the user, and
+    /// the user data directory is inside it.
+    fn run_as(scenario: &str, user: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("mudwright-crash-{}-{scenario}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join(user);
+        let dir = home.join("data");
+        fs::create_dir_all(&dir).unwrap();
+        Self::spawn(scenario, dir, Some(&home))
+    }
+
+    fn spawn(scenario: &str, dir: PathBuf, home: Option<&Path>) -> Self {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
             .env(SCENARIO, scenario)
-            .env(DIR, &dir)
-            .output()
-            .unwrap();
+            .env(DIR, &dir);
+        if let Some(home) = home {
+            command.env("HOME", home).env("USERPROFILE", home);
+        }
+        let out = command.output().unwrap();
         assert!(!out.status.success(), "the child panicked");
         Self { dir }
     }
@@ -60,6 +80,7 @@ fn start(dir: &Path, log_dir: &Path) -> Arc<LogSink> {
         cook: false,
         filter: Some("trace".to_owned()),
         stderr: None,
+        home: privacy::home_from_env(),
     });
     logging::install(Arc::clone(&sink));
     install_panic_hook(Arc::clone(&sink), dir.join("crash-reports"));
@@ -116,6 +137,13 @@ fn crash_child() {
             sink.wait_until_held();
             panic!("test hook: panic while another thread is inside a log call");
         }
+        "private" => {
+            let _sink = start(&dir, &dir);
+            let file = dir.join("mods").join("broken").join("items.ron");
+            log::error!(target: "mudwright_content", "{}: unknown field `colour`", file.display());
+            let save = dir.join("saves").join("slot1.save");
+            panic!("test hook: panic reading {}", save.display());
+        }
         other => panic!("unknown scenario {other}"),
     }
 }
@@ -166,4 +194,44 @@ fn the_report_has_every_section_s_latest_text_and_the_ring_buffer() {
     let reports = child.reports();
     assert_eq!(reports.len(), 1, "the hook didn't wait for the held buffer");
     assert!(reports[0].contains("a line before the hold"));
+}
+
+/// Every file under `dir`, recursively.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(files(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
+// req: ENG-DIAG-004
+#[test]
+fn logs_and_crash_reports_never_name_the_os_user() {
+    let child = Child::run_as("private", "diagtestuser");
+    let files = files(&child.dir);
+    assert!(files.len() >= 2, "a log file and a report: {files:?}");
+    for file in &files {
+        let text = String::from_utf8_lossy(&fs::read(file).unwrap()).into_owned();
+        assert!(!text.contains("diagtestuser"), "{}: {text}", file.display());
+    }
+    let shown = |rest: &[&str]| {
+        let sep = std::path::MAIN_SEPARATOR.to_string();
+        format!("{HOME_SHOWN}{sep}data{sep}{}", rest.join(&sep))
+    };
+    assert!(
+        child
+            .log()
+            .contains(&shown(&["mods", "broken", "items.ron"]))
+    );
+    let report = &child.reports()[0];
+    assert!(report.contains(&format!(
+        "test hook: panic reading {}",
+        shown(&["saves", "slot1.save"])
+    )));
 }

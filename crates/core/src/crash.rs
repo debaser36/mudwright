@@ -67,8 +67,10 @@ pub fn install_panic_hook(sink: Arc<LogSink>, dir: impl Into<PathBuf>) {
 impl Hook {
     fn run(&self, info: &PanicHookInfo<'_>) {
         let _first = REPORTING.lock().unwrap_or_else(PoisonError::into_inner);
-        let report = report(info, &self.sink.ring_lines());
+        // The flush first, so the ring buffer has the count of repeats it writes.
         self.sink.try_flush();
+        let report = report(info, &self.sink.ring_lines());
+        let report = self.sink.redactor().apply(&report).into_owned();
         let mut written = write_report(&self.dir, &report);
         if written.is_none() {
             written = write_report(&std::env::temp_dir(), &report);

@@ -7,6 +7,7 @@ pub mod handle;
 pub mod jobs;
 pub mod logging;
 pub mod math;
+pub mod privacy;
 pub mod serial;
 pub mod timers;
 pub mod timing;

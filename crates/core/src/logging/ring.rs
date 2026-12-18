@@ -31,6 +31,17 @@ impl Ring {
         slot.0 = seq;
         slot.1.clear();
         slot.1.push_str(line);
+        crate::crash::mirror_line(seq, line);
+    }
+
+    /// Copies every line into the crash helper's shared memory, each under its slot's lock.
+    pub(crate) fn mirror_all(&self, region: &crate::crash::Region) {
+        for slot in &self.slots {
+            let slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.0 > 0 {
+                region.put_line(slot.0, &slot.1);
+            }
+        }
     }
 
     /// The lines, oldest first, without waiting for any lock.

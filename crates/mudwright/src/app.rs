@@ -1094,6 +1094,8 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             sink.flush();
             sink.break_file();
             log::info!("test hook: the log file is unwritable from frame {frame}");
+            // The write fails now, not whenever a busy worker runs the writer job.
+            sink.write_pending();
         }
         if hooks.panic_at_frame == Some(frame) {
             panic!("test hook: a debug command panics on purpose at frame {frame}");

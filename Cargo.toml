@@ -82,6 +82,13 @@ fixed_decimal = { version = "=0.7.3", default-features = false, features = ["ryu
 skrifa = { version = "=0.50.0", default-features = false, features = ["std"] }
 # The editor's UI (ADR-0029). Without default fonts: the editor uses the UI toolkit's built-in font.
 egui = { version = "=0.38.0", default-features = false }
+# The crash helper (ADR-0032): Embark's crash-handling crates, pure Rust. crash-handler catches
+# signals and exceptions in the game; minidumper carries the dump request over a local socket to
+# the helper process, which writes the minidump.
+crash-handler = "=0.8.1"
+minidumper = "=0.11.0"
+# The memory the game shares with its crash helper (ENG-DIAG, Crash reports): a file mapping.
+memmap2 = "=0.9.12"
 # The glyph atlas's rectangle allocator (ADR-0029).
 etagere = { version = "=0.3.1", default-features = false }
 

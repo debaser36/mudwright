@@ -336,6 +336,11 @@ impl LogSink {
         out
     }
 
+    /// Copies the ring buffer into the crash helper's shared memory.
+    pub(crate) fn mirror_ring(&self, region: &crate::crash::Region) {
+        self.ring.mirror_all(region);
+    }
+
     /// The ring buffer's lines, oldest first, read without waiting for any lock.
     pub fn ring_lines(&self) -> Vec<String> {
         self.ring.snapshot()

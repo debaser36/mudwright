@@ -1285,12 +1285,14 @@ name = "mudwright-core"
 version = "0.1.0"
 dependencies = [
  "crash-handler",
+ "crc32fast",
  "glam 0.34.1",
  "jiff",
  "log",
  "memmap2",
  "minidump-writer",
  "minidumper",
+ "miniz_oxide 0.9.1",
  "trybuild",
 ]
 

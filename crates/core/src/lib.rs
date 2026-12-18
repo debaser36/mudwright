@@ -1,6 +1,7 @@
 //! Core services shared by every engine crate: math, handles, errors, logging, timers,
 //! and the worker pool (ENG-CORE).
 
+pub mod bugreport;
 pub mod crash;
 pub mod error;
 pub mod handle;

@@ -349,3 +349,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `dep` crash-handler 0.8.1 and minidumper 0.11.0 (MIT OR Apache-2.0, ADR-0032): the crash helper's signal and exception handler, and its local-socket dump requests with the minidump writer. They bring minidump-writer, goblin, polling, uds, scroll, and uuid, all pure Rust.
 - `dep` memmap2 0.9.12 (MIT OR Apache-2.0), already in the tree through other crates: the file mapping the game shares with its crash helper for log lines and report sections.
 - `dep` minidump-writer 0.13.0 (MIT), already in the tree through minidumper, now a direct dependency of core: the crash helper writes the minidump of a hung game that keeps running, which minidumper only does for a crash the game requests.
+- `spec` ENG-DIAG (Bug reports): a bundle's name gives the time in UTC, like a crash report's, and takes a counter when two bundles are requested within one second.

@@ -17,6 +17,8 @@ crash-handler.workspace = true
 minidumper.workspace = true
 minidump-writer.workspace = true
 memmap2.workspace = true
+miniz_oxide.workspace = true
+crc32fast.workspace = true
 
 [dev-dependencies]
 trybuild.workspace = true

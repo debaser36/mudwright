@@ -85,7 +85,7 @@ pub(crate) fn prune(dir: &Path, keep: usize) {
 }
 
 /// Whether a file is a report: `YYYYMMDD-HHMMSS-<kind>[-n].txt`.
-fn is_report(path: &Path) -> bool {
+pub(crate) fn is_report(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -104,15 +104,24 @@ fn is_report(path: &Path) -> bool {
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.
-fn utc_stamp(time: SystemTime) -> String {
+pub(crate) fn utc_stamp(time: SystemTime) -> String {
+    let (year, month, day, hour, minute, second) = utc_parts(time);
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
+}
+
+/// The UTC year, month, day, hour, minute, and second of `time`.
+pub(crate) fn utc_parts(time: SystemTime) -> (u32, u32, u32, u32, u32, u32) {
     let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (days, rest) = (secs / 86_400, secs % 86_400);
     let (year, month, day) = civil_from_days(days as i64);
-    format!(
-        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60
+    let clock = |v: u64| v as u32;
+    (
+        u32::try_from(year).unwrap_or(0),
+        month,
+        day,
+        clock(rest / 3_600),
+        clock(rest % 3_600 / 60),
+        clock(rest % 60),
     )
 }
 

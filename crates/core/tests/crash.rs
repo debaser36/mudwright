@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, SystemTime};
 
+use mudwright_core::bugreport::{BundleRequest, read_bundle, write_bundle};
 use mudwright_core::crash::{install_panic_hook, register_section};
 use mudwright_core::logging::{self, LOG_FILE};
 use mudwright_core::privacy::{self, HOME_SHOWN};
@@ -64,7 +66,7 @@ impl Child {
         paths.sort();
         paths
             .iter()
-            .map(|p| fs::read_to_string(p).unwrap())
+            .map(|p| String::from_utf8_lossy(&fs::read(p).unwrap()).into_owned())
             .collect()
     }
 
@@ -138,9 +140,26 @@ fn crash_child() {
             panic!("test hook: panic while another thread is inside a log call");
         }
         "private" => {
-            let _sink = start(&dir, &dir);
+            let sink = start(&dir, &dir);
             let file = dir.join("mods").join("broken").join("items.ron");
             log::error!(target: "mudwright_content", "{}: unknown field `colour`", file.display());
+            sink.flush();
+            // An earlier crash's report and its minidump, whose module list holds full paths.
+            let reports = dir.join("crash-reports");
+            fs::create_dir_all(&reports).unwrap();
+            fs::write(
+                reports.join("20000101-000000-crash.txt"),
+                "Signal: SIGSEGV\n",
+            )
+            .unwrap();
+            let dump = format!("MDMP module {}", dir.join("game").display());
+            fs::write(reports.join("20000101-000000-crash.dmp"), dump).unwrap();
+            let mut request = BundleRequest::new(&dir, &reports);
+            request.settings = Some(dir.join("settings.toml"));
+            request.mods = format!("1. broken ({})", file.display());
+            write_bundle(&dir, &request, SystemTime::now()).unwrap();
+            request.minidumps = true;
+            write_bundle(&dir, &request, SystemTime::now() + Duration::from_secs(1)).unwrap();
             let save = dir.join("saves").join("slot1.save");
             panic!("test hook: panic reading {}", save.display());
         }
@@ -212,14 +231,29 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 
 // req: ENG-DIAG-004
 #[test]
-fn logs_and_crash_reports_never_name_the_os_user() {
+fn logs_crash_reports_and_bundles_never_name_the_os_user() {
     let child = Child::run_as("private", "diagtestuser");
     let files = files(&child.dir);
-    assert!(files.len() >= 2, "a log file and a report: {files:?}");
-    for file in &files {
+    assert!(files.len() >= 4, "a log file, reports, bundles: {files:?}");
+    let is = |file: &Path, extension: &str| file.extension().is_some_and(|e| e == extension);
+    for file in files.iter().filter(|f| !is(f, "dmp")) {
         let text = String::from_utf8_lossy(&fs::read(file).unwrap()).into_owned();
         assert!(!text.contains("diagtestuser"), "{}: {text}", file.display());
     }
+    let mut bundles: Vec<&PathBuf> = files.iter().filter(|f| is(f, "zip")).collect();
+    bundles.sort();
+    assert_eq!(bundles.len(), 2);
+    for (name, bytes) in read_bundle(bundles[0]).unwrap() {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("diagtestuser"), "{name}: {text}");
+    }
+    let opted_in = read_bundle(bundles[1]).unwrap();
+    let dump = opted_in.iter().find(|(n, _)| n.ends_with(".dmp"));
+    let dump = String::from_utf8_lossy(&dump.unwrap().1).into_owned();
+    assert!(
+        dump.contains("diagtestuser"),
+        "the minidump as written: {dump}"
+    );
     let shown = |rest: &[&str]| {
         let sep = std::path::MAIN_SEPARATOR.to_string();
         format!("{HOME_SHOWN}{sep}data{sep}{}", rest.join(&sep))
@@ -229,9 +263,9 @@ fn logs_and_crash_reports_never_name_the_os_user() {
             .log()
             .contains(&shown(&["mods", "broken", "items.ron"]))
     );
-    let report = &child.reports()[0];
-    assert!(report.contains(&format!(
+    let panic = format!(
         "test hook: panic reading {}",
         shown(&["saves", "slot1.save"])
-    )));
+    );
+    assert!(child.reports().iter().any(|r| r.contains(&panic)));
 }

@@ -89,7 +89,7 @@ fn ms(d: Duration) -> String {
     format!("{:.3}", d.as_secs_f64() * 1_000.0)
 }
 
-fn capture_line(frame: usize, t: &FrameTimes, details: usize) -> String {
+fn capture_line(frame: u64, t: &FrameTimes, details: usize) -> String {
     let mut line = format!("{frame},{},{}", t.ticks, t.dropped_ticks);
     for d in t
         .steps
@@ -129,6 +129,8 @@ pub struct Timers {
     running: Running,
     last: FrameTimes,
     recent: VecDeque<FrameTimes>,
+    /// The frames ended so far; the next frame's number.
+    frames: u64,
     capture: Option<Capture>,
     fail_writes: bool,
     /// The detail timers' column names, in the order registered.
@@ -146,6 +148,7 @@ impl Timers {
             running: Running::default(),
             last: FrameTimes::default(),
             recent: VecDeque::with_capacity(RECENT_FRAMES),
+            frames: 0,
             capture: None,
             fail_writes: false,
             details: Vec::new(),
@@ -275,6 +278,7 @@ impl Timers {
             self.recent.pop_front();
         }
         self.recent.push_back(self.current);
+        self.frames += 1;
         if let Some(capture) = &mut self.capture {
             capture.rows.push(self.current);
             if capture.rows.len() == capture.frames {
@@ -291,6 +295,29 @@ impl Timers {
     /// The rows of the last frames, oldest first, at most [`RECENT_FRAMES`].
     pub fn recent(&self) -> impl Iterator<Item = &FrameTimes> {
         self.recent.iter()
+    }
+
+    /// The rows of the last frames in the capture format, numbered by frame since start: the
+    /// timing capture of a bug report bundle (ENG-DIAG, Bug reports).
+    pub fn recent_capture(&self) -> String {
+        let mut text = self.header_line();
+        let first = self.frames - self.recent.len() as u64;
+        for (frame, row) in (first..).zip(&self.recent) {
+            text.push_str(&capture_line(frame, row, self.details.len()));
+            text.push('\n');
+        }
+        text
+    }
+
+    /// The capture's header, with the detail timers' columns, and a line break.
+    fn header_line(&self) -> String {
+        let mut text = capture_header();
+        for column in &self.details {
+            text.push(',');
+            text.push_str(column);
+        }
+        text.push('\n');
+        text
     }
 
     /// Starts a capture of `frames` frames from the next frame on; returns whether it
@@ -348,13 +375,8 @@ impl Timers {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "test hook"));
         }
         fs::create_dir_all(&self.captures_dir)?;
-        let mut text = capture_header();
-        for column in &self.details {
-            text.push(',');
-            text.push_str(column);
-        }
-        text.push('\n');
-        for (i, row) in capture.rows.iter().enumerate() {
+        let mut text = self.header_line();
+        for (i, row) in (0..).zip(&capture.rows) {
             text.push_str(&capture_line(i, row, self.details.len()));
             text.push('\n');
         }

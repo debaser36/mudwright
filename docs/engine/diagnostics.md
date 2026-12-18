@@ -126,7 +126,7 @@ The save makes most world-state bugs reproducible.
 
 The bundle's save is requested like any save and serialized at the save point (ENG-LOOP, Save point), but it ignores the game's rules for when saving is allowed, is written into the bundle instead of a slot, and never appears in the save list (ENG-SAVE, Save files and slots). The timing capture covers the last 300 frames: the core crate keeps their rows in a fixed-size ring in every build, and the bundle writes them in ENG-CORE's capture format. The engine's default settings screen has an entry that writes a bundle; a game that replaces that screen calls the same function. Development builds also bind a key to it.
 
-A bundle is named `bugreport-YYYYMMDD-HHMMSS.zip`, and the game shows its path when it is written. The 5 newest bundles are kept. Each log file goes into a bundle as its last 8 MB. No save is added in Edit or after Exit is entered, and the bundle says why.
+A bundle is named `bugreport-YYYYMMDD-HHMMSS.zip` after the time in UTC, with a counter, `-2`, `-3`, and so on, when that name exists, and the game shows its path when it is written. The 5 newest bundles are kept. Each log file goes into a bundle as its last 8 MB. No save is added in Edit or after Exit is entered, and the bundle says why.
 
 ### Failures
 

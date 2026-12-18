@@ -7,7 +7,7 @@ mod debug;
 mod hang;
 mod helper;
 mod region;
-mod reports;
+pub(crate) mod reports;
 
 pub(crate) use region::Region;
 

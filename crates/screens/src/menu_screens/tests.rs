@@ -416,3 +416,55 @@ fn the_main_menu_offers_the_editor_only_in_a_build_with_it() {
     assert_eq!(h.menus, [MenuRequest::Editor]);
     assert!(h.screens.is_open(MAIN_MENU_SCREEN));
 }
+
+// req: ENG-DIAG-005
+#[test]
+fn the_crash_notice_over_the_main_menu_holds_focus_and_its_button_asks_for_the_folder() {
+    for choice in [Some(true), Some(false), None] {
+        let mut h = Harness::main_menu(Vec::new());
+        h.screens.open(CRASH_NOTICE_SCREEN);
+        h.frame();
+        h.frame();
+        assert_eq!(h.screens.focus_holder(), Some(CRASH_NOTICE_SCREEN));
+        assert!(h.screens.is_open(MAIN_MENU_SCREEN), "the menu waits below");
+        let texts = h.ui.texts(CRASH_NOTICE_SCREEN);
+        assert_eq!(
+            texts,
+            [
+                CRASH_NOTICE_TEXT,
+                "text.crash_open_folder",
+                "text.crash_close"
+            ]
+        );
+        assert_eq!(
+            h.ui.focused(CRASH_NOTICE_SCREEN),
+            Some(crash_notice_button(false)),
+            "close has focus first"
+        );
+        // Open folder, close, and back.
+        match choice {
+            Some(open) => h.press(crash_notice_button(open)),
+            None => h.back(),
+        }
+        h.frame();
+        let expected: &[MenuRequest] = if choice == Some(true) {
+            &[MenuRequest::OpenCrashReports]
+        } else {
+            &[]
+        };
+        assert_eq!(h.menus, expected);
+        assert!(!h.screens.is_open(CRASH_NOTICE_SCREEN));
+        assert_eq!(h.screens.focus_holder(), Some(MAIN_MENU_SCREEN));
+    }
+}
+
+// req: ENG-DIAG-005, ENG-LOC-001
+#[test]
+fn in_a_language_that_prefixes_every_message_the_crash_notice_shows_only_messages() {
+    let mut h = Harness::new(MenuSetup::default());
+    h.texts = Some(TestTexts::prefixed(&[]));
+    h.screens.open(CRASH_NOTICE_SCREEN);
+    h.frame();
+    h.frame();
+    assert_eq!(unprefixed(&h.ui, CRASH_NOTICE_SCREEN, &[]), [""; 0]);
+}

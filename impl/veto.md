@@ -350,3 +350,5 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `dep` memmap2 0.9.12 (MIT OR Apache-2.0), already in the tree through other crates: the file mapping the game shares with its crash helper for log lines and report sections.
 - `dep` minidump-writer 0.13.0 (MIT), already in the tree through minidumper, now a direct dependency of core: the crash helper writes the minidump of a hung game that keeps running, which minidumper only does for a crash the game requests.
 - `spec` ENG-DIAG (Bug reports): a bundle's name gives the time in UTC, like a crash report's, and takes a counter when two bundles are requested within one second.
+- `spec` ENG-DIAG (Crash reports; ENG-DIAG-005): the crash notice is shown in front of the run's first main menu, holding focus, rather than before it, and opens the folder in the OS's file manager.
+- `defer` ENG-DIAG-005: `hardware`; the notice, its focus, and the folder request are tested on the dev server, and SDL_OpenURL opening the folder in a real Linux and Windows file manager waits for a laptop session.

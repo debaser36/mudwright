@@ -13,6 +13,10 @@ pub const REPORT_EXTENSION: &str = "txt";
 /// A minidump's file extension; a minidump shares its report's name.
 pub const DUMP_EXTENSION: &str = "dmp";
 
+/// The file in the report folder that names the newest report the player has been told about
+/// (ENG-DIAG-005).
+pub const SEEN_FILE: &str = "seen";
+
 /// What a report is about; its name says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -63,8 +67,17 @@ pub(crate) fn create(dir: &Path, kind: Kind, time: SystemTime) -> io::Result<(Fi
 /// Deletes all but the `keep` newest reports in `dir`, each with its minidump; other files
 /// stay.
 pub(crate) fn prune(dir: &Path, keep: usize) {
+    let reports = newest_first(dir);
+    for (_, report) in reports.into_iter().skip(keep) {
+        let _ = fs::remove_file(report.with_extension(DUMP_EXTENSION));
+        let _ = fs::remove_file(report);
+    }
+}
+
+/// The reports in `dir`, newest first: by modification time, then by name.
+fn newest_first(dir: &Path) -> Vec<(SystemTime, PathBuf)> {
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
     let mut reports: Vec<(SystemTime, PathBuf)> = entries
         .filter_map(Result::ok)
@@ -78,10 +91,24 @@ pub(crate) fn prune(dir: &Path, keep: usize) {
         })
         .collect();
     reports.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, report) in reports.into_iter().skip(keep) {
-        let _ = fs::remove_file(report.with_extension(DUMP_EXTENSION));
-        let _ = fs::remove_file(report);
-    }
+    reports
+}
+
+/// The newest report in `dir`, if the player hasn't been told about it: the [`SEEN_FILE`]
+/// names another report, or none (ENG-DIAG-005).
+pub fn unseen_report(dir: &Path) -> Option<PathBuf> {
+    let (_, newest) = newest_first(dir).into_iter().next()?;
+    let seen = fs::read_to_string(dir.join(SEEN_FILE)).unwrap_or_default();
+    let name = newest.file_name()?.to_str()?;
+    (seen.trim() != name).then_some(newest)
+}
+
+/// Records `report` as the newest report the player has been told about.
+pub fn mark_seen(report: &Path) -> io::Result<()> {
+    let (Some(dir), Some(name)) = (report.parent(), report.file_name()) else {
+        return Err(io::Error::other("a report path names a file in a folder"));
+    };
+    fs::write(dir.join(SEEN_FILE), name.as_encoded_bytes())
 }
 
 /// Whether a file is a report: `YYYYMMDD-HHMMSS-<kind>[-n].txt`.
@@ -172,6 +199,33 @@ mod tests {
         assert_eq!(name(&first), "20261107-235959-panic.txt");
         assert_eq!(name(&second), "20261107-235959-panic-2.txt");
         assert_eq!(name(&hang), "20261107-235959-hang.txt");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // req: ENG-DIAG-005
+    #[test]
+    fn each_newest_report_is_unseen_until_marked_seen() {
+        let dir = scratch("seen");
+        assert_eq!(unseen_report(&dir), None, "no folder");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("notes.txt"), b"").unwrap();
+        assert_eq!(unseen_report(&dir), None, "no report");
+        let start = UNIX_EPOCH + Duration::from_secs(1_794_000_000);
+        let (file, panic) = create(&dir, Kind::Panic, start).unwrap();
+        file.set_modified(start).unwrap();
+        assert_eq!(unseen_report(&dir).as_deref(), Some(&*panic));
+        mark_seen(&panic).unwrap();
+        assert_eq!(unseen_report(&dir), None, "told once");
+        // A newer report, of any kind, is told again; an older one alone isn't.
+        let later = start + Duration::from_secs(60);
+        let (file, hang) = create(&dir, Kind::Hang, later).unwrap();
+        file.set_modified(later).unwrap();
+        assert_eq!(unseen_report(&dir).as_deref(), Some(&*hang));
+        mark_seen(&hang).unwrap();
+        let earlier = start - Duration::from_secs(60);
+        let (file, _) = create(&dir, Kind::Lost, earlier).unwrap();
+        file.set_modified(earlier).unwrap();
+        assert_eq!(unseen_report(&dir), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 

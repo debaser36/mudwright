@@ -190,6 +190,9 @@ impl Fixture {
             .args(["--test-hooks", "--test-release", "--test-require-package"])
             .arg(self.dir.join("game.mwpk"))
             .args(["--test-log-texts", "boot", "--test-log-texts", "mods"])
+            // A killed run leaves a lost report, whose notice would take the keys pressed on
+            // the next start's main menu.
+            .arg("--test-no-crash-notice")
             .args(options)
             .env("SDL_VIDEO_DRIVER", "dummy")
             .stdout(Stdio::null())

@@ -17,7 +17,9 @@ pub use client::{
 };
 pub use debug::{Allocator, DebugCrash, debug_crash};
 pub use helper::run_helper_if_asked;
-pub use reports::{DUMP_EXTENSION, KEEP, Kind, REPORT_EXTENSION};
+pub use reports::{
+    DUMP_EXTENSION, KEEP, Kind, REPORT_EXTENSION, SEEN_FILE, mark_seen, unseen_report,
+};
 
 use std::backtrace::Backtrace;
 use std::fmt::Write as _;

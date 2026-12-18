@@ -48,5 +48,6 @@ pub use rumble::{Rumble, RumbleCall};
 pub use snapshot::{ActionValue, ButtonState, InputSnapshot};
 pub use window::{
     DisplayServer, FaceLabel, GamepadInfo, GamepadType, NativeHandles, Platform, PlatformEvent,
-    PointerEvent, Rect, WindowConfig, WindowMode, WindowSettings, fit, show_error_box, sleep_until,
+    PointerEvent, Rect, WindowConfig, WindowMode, WindowSettings, fit, open_folder, show_error_box,
+    sleep_until,
 };

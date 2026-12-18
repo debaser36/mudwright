@@ -110,7 +110,7 @@ The report also names the OS and its version, the CPU, RAM, the GPU and its driv
 
 **Privacy**: the log sink and the report writer replace the player's home directory in every path with `~` on Linux and `%USERPROFILE%` on Windows, so the OS user name never appears in a log or a report. Players post these files in public forums. A minidump isn't rewritten, and its module list holds full paths, so a bundle includes minidumps only when the player ticks an option whose text says they may contain the user name and fragments of memory.
 
-Reports stay on the player's machine; nothing is uploaded (ENG-GOAL, Non-goals). On the next start, the game tells the player that a report from an earlier run exists and offers to open the folder holding it, so the player can attach it to a bug report. A `seen` file in the folder records the newest report the player has been told about, so each report is announced once.
+Reports stay on the player's machine; nothing is uploaded (ENG-GOAL, Non-goals). On the next start, a notice in front of the first main menu tells the player that a report from an earlier run exists and offers to open the folder holding it in the OS's file manager, so the player can attach it to a bug report. A `seen` file in the folder records the newest report the player has been told about, so each report is announced once.
 
 ### Bug reports
 
@@ -162,7 +162,7 @@ The performance overlay takes at most 0.1 ms of main-thread time per frame. The 
 - **ENG-DIAG-004** (MUST): Logs, crash reports, and bug report bundles without minidumps never contain the OS user name in a path; minidumps, which aren't rewritten, enter a bundle only when the player opts in.
   - Accept: A test run under a user named `diagtestuser`, which logs a content error with a path, panics through a test hook, and writes a bundle first, leaves no file in the user data directory other than minidumps, and no file inside the bundle, that contains the string `diagtestuser`. A bundle written with the minidump option on contains the minidump.
 - **ENG-DIAG-005** (MUST): The first start after a crash or hang report tells the player and offers to open the folder that holds it.
-  - Accept: After a panic through a test hook, the next start shows the notice before the main menu, and its open-folder button opens the `crash-reports` folder. The start after that shows no notice. After a run whose only report is a recovered hang, the next start shows the notice.
+  - Accept: After a panic through a test hook, the next start shows the notice in front of the main menu, holding focus, and its open-folder button opens the `crash-reports` folder. The start after that shows no notice. After a run whose only report is a recovered hang, the next start shows the notice.
 - **ENG-DIAG-006** (MUST): No diagnostics feature opens a network connection or a socket other than a local inter-process one in a build without the profiler feature.
   - Accept: A release build of the test game, run through the benchmark scene with a crash, a hang, and a bundle along the way, shows no socket other than local inter-process ones in the OS's socket list for the game or the crash helper.
   - Refs: ENG-GOAL, Non-goals

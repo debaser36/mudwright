@@ -19,9 +19,11 @@ pub const FIRST_START_SIZE: (u32, u32) = (1280, 720);
 /// The smallest size of a windowed window.
 pub const MIN_SIZE: (u32, u32) = (640, 360);
 
+mod folder;
 mod gamepads;
 mod modes;
 
+pub use folder::open_folder;
 pub use gamepads::{FaceLabel, GamepadInfo, GamepadType};
 pub use modes::{Rect, WindowMode, WindowSettings, fit};
 

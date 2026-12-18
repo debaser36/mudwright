@@ -175,6 +175,14 @@ pub const SCREEN_TEXTS: &[(&str, &str)] = &[
     ("text.menu_close", "Close the game?"),
     ("text.menu_yes", "Yes"),
     ("text.menu_no", "No"),
+    // The crash notice.
+    (
+        "text.crash_notice",
+        "A problem in an earlier run was written to a report, which you can attach to a bug \
+         report.",
+    ),
+    ("text.crash_open_folder", "Open folder"),
+    ("text.crash_close", "Close"),
     // Settings.
     ("text.settings_title", "Settings"),
     ("text.settings_back", "Back"),

@@ -4,8 +4,9 @@
 //! and quit the game, which ask for confirmation while progress is unsaved. The menus open
 //! the other default screens themselves and leave the state changes to the facade, which
 //! carries out their [`MenuRequest`]s. The close confirmation is the screen a game's close
-//! handler may open (ENG-PLAT, OS events). Text is shown by its text key in the
-//! current language (ENG-LOC-001).
+//! handler may open (ENG-PLAT, OS events). The crash notice tells the player that a report
+//! from an earlier run exists (ENG-DIAG-005). Text is shown by its text key in the current
+//! language (ENG-LOC-001).
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -33,10 +34,16 @@ pub const CLOSE_CONFIRM_SCREEN: &str = "close_confirm";
 /// The name of the mod list screen the main menu's mods button opens (ENG-UI, Mod list).
 pub const MOD_LIST_SCREEN: &str = "mods";
 
+/// The name of the notice that a crash or hang report from an earlier run exists, which the
+/// facade opens over a run's first main menu (ENG-DIAG-005).
+pub const CRASH_NOTICE_SCREEN: &str = "crash_notice";
+
 /// The quit confirmation's question.
 pub const UNSAVED_TEXT: &str = "text.menu_unsaved";
 /// The close confirmation's question.
 pub const CLOSE_TEXT: &str = "text.menu_close";
+/// The crash notice's message.
+pub const CRASH_NOTICE_TEXT: &str = "text.crash_notice";
 
 const BODY: Key = Key::Name("body");
 const BUTTONS: Key = Key::Name("buttons");
@@ -58,6 +65,9 @@ pub enum MenuRequest {
     SkipMods,
     /// The mod list's change to the stored mod list, for the next start (ENG-UI-040).
     EditModList(ModListEdit),
+    /// The crash notice's button: open the folder that holds the crash and hang reports in
+    /// the OS's file manager (ENG-DIAG-005).
+    OpenCrashReports,
 }
 
 /// The game function that decides whether saving is allowed at the moment: `Err` holds the
@@ -153,13 +163,22 @@ pub fn close_button(yes: bool) -> WidgetId {
     yes_no_button(CLOSE_CONFIRM_SCREEN, yes)
 }
 
+/// The ID of the crash notice's open-folder button, or of its close button, which has focus
+/// first.
+pub fn crash_notice_button(open: bool) -> WidgetId {
+    let buttons = WidgetId::root(CRASH_NOTICE_SCREEN)
+        .child(BODY)
+        .child(BUTTONS);
+    buttons.child(Key::Name(if open { "open" } else { "close" }))
+}
+
 fn yes_no_button(screen: &str, yes: bool) -> WidgetId {
     let buttons = WidgetId::root(screen).child(BODY).child(BUTTONS);
     buttons.child(Key::Name(if yes { "yes" } else { "no" }))
 }
 
-/// Registers the main menu, the pause menu, the quit confirmation, and the pausing close
-/// confirmation, enabling `sets`; registering them again replaces them.
+/// Registers the main menu, the pause menu, the quit confirmation, the pausing close
+/// confirmation, and the crash notice, enabling `sets`; registering them again replaces them.
 pub fn register_menu_screens(screens: &mut Screens, sets: &[ActionSetId], setup: MenuSetup) {
     let decl = ScreenDecl::modal().sets(sets.to_vec());
     let pending = Rc::new(RefCell::new(None));
@@ -170,6 +189,7 @@ pub fn register_menu_screens(screens: &mut Screens, sets: &[ActionSetId], setup:
     };
     screens.register(PAUSE_MENU_SCREEN, decl.clone().pausing(), pause);
     screens.register(QUIT_CONFIRM_SCREEN, decl.clone(), QuitConfirm { pending });
+    screens.register(CRASH_NOTICE_SCREEN, decl.clone(), CrashNotice);
     screens.register(CLOSE_CONFIRM_SCREEN, decl.pausing(), CloseConfirm);
 }
 
@@ -355,6 +375,45 @@ impl crate::stack::ScreenCode for CloseConfirm {
                 MenuRequest::DismissClose
             });
             cx.close(CLOSE_CONFIRM_SCREEN);
+        }
+    }
+}
+
+/// The notice that a report from an earlier run exists: the message, open folder, and close.
+/// Close has focus first, so confirming blindly starts no file manager; back closes it too.
+struct CrashNotice;
+
+impl crate::stack::ScreenCode for CrashNotice {
+    fn declare(&mut self, cx: &mut ScreenCx<'_>, s: &mut Screen<'_>) {
+        cx.handle_back();
+        if cx.back() {
+            cx.close(CRASH_NOTICE_SCREEN);
+            return;
+        }
+        let mut open = None;
+        let t = cx.texts();
+        body(s, |s| {
+            s.label(Decl::new().style("heading"), &t.engine(CRASH_NOTICE_TEXT));
+            s.panel(Decl::new().key(BUTTONS).row().gap(16.0), |s| {
+                let folder = Decl::new().key(Key::Name("open"));
+                if s.text_button(folder, &t.engine("text.crash_open_folder"))
+                    .activated
+                {
+                    open = Some(true);
+                }
+                let close = Decl::new().key(Key::Name("close")).default_focus();
+                if s.text_button(close, &t.engine("text.crash_close"))
+                    .activated
+                {
+                    open = Some(false);
+                }
+            });
+        });
+        if let Some(open) = open {
+            if open {
+                cx.request_menu(MenuRequest::OpenCrashReports);
+            }
+            cx.close(CRASH_NOTICE_SCREEN);
         }
     }
 }

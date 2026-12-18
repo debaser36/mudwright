@@ -20,10 +20,10 @@ use mudwright_platform::{
 };
 
 use mudwright_screens::{
-    BOOT_SCREEN, CLOSE_CONFIRM_SCREEN, DialogueActions, InventorySetup, LocalizerTexts,
-    MAIN_MENU_SCREEN, MenuActions, MenuRequest, MenuSetup, ModListView, NavRepeat, Rebinding,
-    SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput, Screens, Settings, ShownTexts,
-    SubtitleSetup, Views, register_boot_screen, register_dialogue_screen,
+    BOOT_SCREEN, CLOSE_CONFIRM_SCREEN, CRASH_NOTICE_SCREEN, DialogueActions, InventorySetup,
+    LocalizerTexts, MAIN_MENU_SCREEN, MenuActions, MenuRequest, MenuSetup, ModListView, NavRepeat,
+    Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput, Screens, Settings,
+    ShownTexts, SubtitleSetup, Views, register_boot_screen, register_dialogue_screen,
     register_inventory_screen, register_menu_screens, register_mod_list_screens,
     register_notification_screen, register_rebinding_screens, register_save_screens,
     register_settings_screens, register_subtitle_screen,
@@ -253,6 +253,9 @@ pub struct TestHooks {
     /// A development build boots as a release build does: no content from sources, and the
     /// mods cooked (ENG-MOD, Cooking mods).
     pub release: bool,
+    /// No crash notice is shown, for tests whose runs end killed and so leave lost reports
+    /// (ENG-DIAG-005).
+    pub no_crash_notice: bool,
     /// The crash helper's start fails (ENG-DIAG-020).
     pub fail_crash_helper: bool,
     /// The crash helper stops answering from this frame, as if suspended (ENG-DIAG-020).
@@ -312,6 +315,7 @@ impl TestHooks {
                 }
                 "--test-release" => hooks.release = true,
                 "--test-fail-crash-helper" => hooks.fail_crash_helper = true,
+                "--test-no-crash-notice" => hooks.no_crash_notice = true,
                 "--test-stall-crash-helper-at-frame" => {
                     hooks.stall_crash_helper_at_frame = number();
                 }
@@ -380,6 +384,23 @@ fn log_dir(user_data: &std::path::Path, hooks: &TestHooks) -> std::path::PathBuf
 /// The folder of the user data directory that holds crash and hang reports (ENG-DIAG, Crash
 /// reports).
 pub const CRASH_REPORTS: &str = "crash-reports";
+
+/// Opens the crash report folder in the OS's file manager (ENG-DIAG-005). With the test hooks,
+/// it only logs that it would, so test runs start no file manager.
+fn open_crash_reports(reports: &std::path::Path, hooks: &TestHooks) {
+    if hooks.active {
+        log::info!("test hook: opens the folder {}", reports.display());
+        return;
+    }
+    // The folder may be gone if the player deleted it meanwhile.
+    if let Err(e) = std::fs::create_dir_all(reports) {
+        log::warn!("can't create the folder {}: {e}", reports.display());
+    }
+    match mudwright_platform::open_folder(reports) {
+        Ok(()) => log::info!("opened the folder {}", reports.display()),
+        Err(e) => log::warn!("can't open the folder {}: {e}", reports.display()),
+    }
+}
 
 /// The command that starts the crash helper: the game executable, or with the failing-helper
 /// hook a file that doesn't exist.
@@ -678,6 +699,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     let _helper = crash::start_helper(helper_command(&dirs.user_data, &hooks), &reports, &sink)
         .ok()
         .map(|()| HelperRun);
+    // A report from an earlier run that the player hasn't been told about, told over the
+    // first main menu (ENG-DIAG-005).
+    let mut unseen_report = crash::unseen_report(&reports).filter(|_| !hooks.no_crash_notice);
     // The report sections a crash report names (ENG-DIAG, Crash reports).
     let mods_section = crash::register_section("Active mods", "none");
     let state_section = crash::register_section("Application state", "boot");
@@ -923,6 +947,15 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if runner.states.current() != shown_state {
             shown_state = runner.states.current();
             state_section.set(runner.states.name(shown_state));
+            if shown_state == StateId::MAIN_MENU
+                && let Some(report) = unseen_report.take()
+            {
+                runner.screens.open(CRASH_NOTICE_SCREEN);
+                log::info!("told the player of the report {}", report.display());
+                if let Err(e) = crash::mark_seen(&report) {
+                    log::warn!("can't record the report as told: {e}");
+                }
+            }
         }
         // The game's own bindings, so the player can skip the mod cook.
         if let Some(bindings) = boot_mods
@@ -1042,6 +1075,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                         runner.request(request);
                     }
                 }
+                MenuRequest::OpenCrashReports => open_crash_reports(&reports, &hooks),
             }
         }
         // Rebinding first, so the settings file written when the settings screen closes

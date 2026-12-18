@@ -312,6 +312,41 @@ fn simulate(handler: &CrashHandler) {
     handler.simulate_exception(None);
 }
 
+/// Set once an allocation failure asked for a minidump.
+static ALLOCATION_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// On Windows, asks the helper for the minidump of a failed allocation as a crash with
+/// `STATUS_NO_MEMORY`, once per run, and waits for it; the abort that follows reaches no
+/// handler there. On other systems that abort's signal reaches the crash handler, so this
+/// does nothing. Allocates nothing.
+pub(super) fn dump_for_failed_allocation() {
+    if cfg!(not(windows)) || ALLOCATION_FAILED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let Some(active) = ACTIVE.get() else {
+        return;
+    };
+    if active.panicking.load(Ordering::Acquire) {
+        return;
+    }
+    // A failing allocation on the thread that holds the handler's lock can't wait for it.
+    let Ok(handler) = active.handler.try_lock() else {
+        return;
+    };
+    if let Some(h) = handler.as_ref() {
+        simulate_no_memory(h);
+    }
+}
+
+#[cfg(windows)]
+fn simulate_no_memory(handler: &CrashHandler) {
+    const STATUS_NO_MEMORY: u32 = 0xC000_0017;
+    handler.simulate_exception(Some(STATUS_NO_MEMORY as i32));
+}
+
+#[cfg(not(windows))]
+fn simulate_no_memory(_: &CrashHandler) {}
+
 /// Tells the helper the game exits cleanly, so it writes no report and exits with the game.
 pub fn stop_helper() {
     let Some(active) = ACTIVE.get() else {

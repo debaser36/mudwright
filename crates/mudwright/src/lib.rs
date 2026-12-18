@@ -40,6 +40,9 @@ pub use localization::{
     EngineTexts, LANGUAGE, LangFile, LangFiles, Localization, SAME_AS_TEXT, TableMemory,
     VOICE_LANGUAGE, add_engine_messages, register_language_settings,
 };
+/// The engine's global allocator, which a game's binary installs with `#[global_allocator]`
+/// (ADR-0032).
+pub use mudwright_core::crash::Allocator;
 pub use player_settings::{
     DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SETTINGS_TEXTS,
     SettingTargets, UI_SCALE, WINDOW_MODE, register_engine_settings, volume_setting,

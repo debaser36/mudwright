@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use mudwright_assets::{ShippedPackage, open_shipped};
 use mudwright_audio::{Audio, MixConfig};
 use mudwright_content::{
-    KindRegistry, LogicRegistry, ModSetup, NoValues, StoredList, bindings_kind, cook_content_mode,
-    installed_voices_in, store_mod_list,
+    KindRegistry, LogicRegistry, ModList, ModSetup, ModState, NoValues, StoredList, bindings_kind,
+    cook_content_mode, installed_voices_in, store_mod_list,
 };
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{WorkerPool, crash};
@@ -261,6 +261,8 @@ pub struct TestHooks {
     pub block_at_frame: Option<(u64, u64)>,
     /// The system seems suspended for 60 s at this frame (ENG-DIAG-002).
     pub suspend_at_frame: Option<u64>,
+    /// A debug command crashes the main thread at this frame without a panic (ENG-DIAG-001).
+    pub crash_at_frame: Option<(u64, crash::DebugCrash)>,
     /// A fatal error is forced at this frame, which Exit shows in a message box.
     pub fatal_at_frame: Option<u64>,
     /// Each native message box stays open this many seconds, as if the player left it open.
@@ -319,6 +321,15 @@ impl TestHooks {
                     }
                 }
                 "--test-suspend-at-frame" => hooks.suspend_at_frame = number(),
+                "--test-crash-at-frame" => {
+                    let frame = number();
+                    let kind = args
+                        .next()
+                        .and_then(|v| v.to_str().and_then(crash::DebugCrash::from_name));
+                    if let (Some(frame), Some(kind)) = (frame, kind) {
+                        hooks.crash_at_frame = Some((frame, kind));
+                    }
+                }
                 "--test-fatal-at-frame" => hooks.fatal_at_frame = number(),
                 "--test-hold-message-box" => hooks.hold_message_box = number(),
                 "--test-require-package" => {
@@ -379,6 +390,21 @@ fn helper_command(user_data: &std::path::Path, hooks: &TestHooks) -> std::proces
     std::process::Command::new(std::env::current_exe().unwrap_or_default())
 }
 
+/// The crash report's mod list: the mods this run loads, in load order.
+fn active_mods(list: &ModList) -> String {
+    let ids: Vec<&str> = list
+        .entries
+        .iter()
+        .filter(|e| e.state == ModState::Ready)
+        .filter_map(|e| e.id.as_deref())
+        .collect();
+    if ids.is_empty() {
+        "none".to_owned()
+    } else {
+        ids.join(", ")
+    }
+}
+
 /// The running crash helper, told of the clean exit when the run ends.
 struct HelperRun;
 
@@ -395,7 +421,9 @@ fn show_error_box(title: &str, message: &str) -> bool {
     mudwright_platform::show_error_box(title, message)
 }
 
-/// Runs the game with the process's arguments and returns its exit code.
+/// Runs the game with the process's arguments and returns its exit code. The game's binary
+/// installs [`Allocator`](crate::Allocator) as its global allocator, so a failed allocation
+/// leaves a crash report on Windows too (ENG-DIAG-001).
 pub fn run(game: Game) -> i32 {
     run_with_args(game, std::env::args_os().skip(1).collect())
 }
@@ -650,6 +678,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     let _helper = crash::start_helper(helper_command(&dirs.user_data, &hooks), &reports, &sink)
         .ok()
         .map(|()| HelperRun);
+    // The report sections a crash report names (ENG-DIAG, Crash reports).
+    let mods_section = crash::register_section("Active mods", "none");
+    let state_section = crash::register_section("Application state", "boot");
     for option in &hooks.ignored {
         log::warn!("ignored the test hook `{option}`: `{TEST_HOOKS}` isn't given");
     }
@@ -748,6 +779,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         let mut list = find_dev_mods(&game.mods, &dirs.user_data, mods_option.ids.as_deref());
         run_dev_mods(&mut list, &mut content);
         mod_view = ModListView::new(list, None);
+        mods_section.set(active_mods(mod_view.list()));
         content
     });
     if let Some(e) = &mods_option.error {
@@ -842,6 +874,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     let mut pacer = FramePacer::new();
     let mut baseline: Option<Instant> = None;
     let mut frame: u64 = 0;
+    let mut shown_state = StateId::BOOT;
     let mut nav = NavRepeat::default();
     let mut logged_texts: Vec<(String, String)> = hooks
         .log_texts
@@ -887,6 +920,10 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         };
         let report = runner.frame(frame_time, &mut steps);
         let events = steps.events;
+        if runner.states.current() != shown_state {
+            shown_state = runner.states.current();
+            state_section.set(runner.states.name(shown_state));
+        }
         // The game's own bindings, so the player can skip the mod cook.
         if let Some(bindings) = boot_mods
             .as_ref()
@@ -900,6 +937,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if let Some(done) = boot_mods.as_mut().and_then(BootMods::take) {
             let (list, active) = take_in(done, &mut packages);
             mod_view = ModListView::new(list, None);
+            mods_section.set(active_mods(mod_view.list()));
             // The active content, the mods' included. Its languages, texts, and theme don't
             // reach a release build's main loop yet.
             if let Some(bindings) = entry_bindings(&active, &game.registry) {
@@ -1188,6 +1226,11 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if hooks.fatal_at_frame == Some(frame) {
             log::info!("test hook: a fatal error at frame {frame}");
             runner.request(fatal(crate::exit::gpu_failure("a test hook forced it")));
+        }
+        if let Some((at, kind)) = hooks.crash_at_frame
+            && at == frame
+        {
+            crash::debug_crash(kind);
         }
         if hooks.panic_at_frame == Some(frame) {
             panic!("test hook: a debug command panics on purpose at frame {frame}");

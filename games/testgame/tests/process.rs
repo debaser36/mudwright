@@ -876,3 +876,139 @@ fn with_the_crash_helper_stalled_a_panic_ends_the_game_within_6_s_with_its_repor
         "{report}"
     );
 }
+
+/// The faulting thread's stack memory in a minidump, read from its exception and thread list
+/// streams; also checks the file is a minidump.
+fn faulting_stack(dump: &[u8]) -> Vec<u8> {
+    let u32_at = |at: usize| u32::from_le_bytes(dump[at..at + 4].try_into().unwrap());
+    assert_eq!(&dump[..4], b"MDMP", "not a minidump");
+    let (count, directory) = (u32_at(8) as usize, u32_at(12) as usize);
+    let stream = |kind: u32| {
+        (0..count)
+            .map(|i| directory + 12 * i)
+            .find(|&at| u32_at(at) == kind)
+            .map(|at| u32_at(at + 8) as usize)
+    };
+    const THREAD_LIST: u32 = 3;
+    const EXCEPTION: u32 = 6;
+    let thread = u32_at(stream(EXCEPTION).expect("no exception stream"));
+    let list = stream(THREAD_LIST).expect("no thread list");
+    let entry = (0..u32_at(list) as usize)
+        .map(|i| list + 4 + 48 * i)
+        .find(|&at| u32_at(at) == thread)
+        .expect("the faulting thread isn't in the thread list");
+    let (size, rva) = (u32_at(entry + 32) as usize, u32_at(entry + 36) as usize);
+    dump[rva..rva + size].to_vec()
+}
+
+/// Whether the faulting thread's stack in a minidump holds a return address into the
+/// function at `command`, so a debugger's backtrace with the build's symbols reaches it.
+fn reaches(dump: &[u8], command: u64) -> bool {
+    faulting_stack(dump)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|w| u64::from_le_bytes(*w))
+        .any(|word| (command..command + 1024).contains(&word))
+}
+
+/// Runs a crash debug command at frame 30 in the main menu and returns the crash report's
+/// text and its minidump.
+fn crash_run(kind: &str) -> (String, Vec<u8>) {
+    let dir = Dir::new(&format!("crash-{kind}"));
+    let out = run(&mut game(
+        &dir.0,
+        &["--test-hooks", "--test-crash-at-frame", "30", kind],
+    ));
+    assert!(!out.status.success());
+    assert!(helper_exited(&dir.0));
+    let reports_dir = dir.0.join(mudwright::CRASH_REPORTS);
+    let reports = reports_of(&reports_dir, "crash");
+    assert_eq!(reports.len(), 1, "{reports:?}: {}", log_of(&dir.0));
+    assert!(reports_of(&reports_dir, "lost").is_empty());
+    assert_eq!(crash_reports(&dir.0), 0);
+    let text = std::fs::read_to_string(&reports[0]).unwrap();
+    let dump = std::fs::read(reports[0].with_extension("dmp")).unwrap();
+    for expected in [
+        "Active mods:\nnone",
+        "Application state:\nmain_menu",
+        "log lines:",
+        "application state: boot -> main_menu",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    // The command's line is the last before the crash, so it is in the report.
+    let address = text
+        .lines()
+        .find_map(|l| l.split(" crashes at 0x").nth(1))
+        .and_then(|a| u64::from_str_radix(a.trim(), 16).ok())
+        .unwrap_or_else(|| panic!("no debug command line: {text}"));
+    assert!(reaches(&dump, address), "{text}");
+    (text, dump)
+}
+
+#[cfg(unix)]
+const C_NULL: &str = "Crash: signal 11 (SIGSEGV)";
+#[cfg(windows)]
+const C_NULL: &str = "Crash: exception 0xC0000005 (EXCEPTION_ACCESS_VIOLATION)";
+#[cfg(unix)]
+const OVERFLOW: &str = "Crash: signal 11 (SIGSEGV)";
+#[cfg(windows)]
+const OVERFLOW: &str = "Crash: exception 0xC00000FD (EXCEPTION_STACK_OVERFLOW)";
+#[cfg(unix)]
+const NO_MEMORY: &str = "Crash: signal 6 (SIGABRT)";
+#[cfg(windows)]
+const NO_MEMORY: &str = "Crash: exception 0xC0000017 (STATUS_NO_MEMORY)";
+
+// req: ENG-DIAG-001
+#[test]
+fn a_null_pointer_in_a_c_library_call_leaves_a_report_and_a_minidump_reaching_the_command() {
+    let (text, _) = crash_run("c-null");
+    assert!(text.contains(C_NULL), "{text}");
+}
+
+// req: ENG-DIAG-001
+#[test]
+fn a_main_thread_stack_overflow_leaves_a_report_and_a_minidump_reaching_the_command() {
+    let (text, _) = crash_run("stack-overflow");
+    assert!(text.contains(OVERFLOW), "{text}");
+}
+
+// req: ENG-DIAG-001
+#[test]
+fn an_abort_on_a_failed_allocation_leaves_a_report_and_a_minidump_reaching_the_command() {
+    let (text, _) = crash_run("allocation");
+    assert!(text.contains(NO_MEMORY), "{text}");
+}
+
+// req: ENG-DIAG-001
+#[test]
+fn a_killed_game_leaves_a_lost_report_with_the_last_log_lines() {
+    let dir = Dir::new("lost");
+    let mut child = game(&dir.0, &[])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The log file is written in batches; the state change is in the shared memory by then.
+    assert!(
+        wait_for_log(&dir.0, "application state: boot -> main_menu"),
+        "{}",
+        log_of(&dir.0)
+    );
+    // SIGKILL on Linux, TerminateProcess on Windows.
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(helper_exited(&dir.0));
+    let reports_dir = dir.0.join(mudwright::CRASH_REPORTS);
+    let lost = reports_of(&reports_dir, "lost");
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    let text = std::fs::read_to_string(&lost[0]).unwrap();
+    for expected in [
+        "Application state:\nmain_menu",
+        "application state: boot -> main_menu",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(!lost[0].with_extension("dmp").exists());
+}

@@ -229,6 +229,32 @@ fn tile_data_moves_to_another_thread() {
     assert!(nav.nearest_point([5.0, 0.0, 5.0], EXTENTS).is_some());
 }
 
+#[test]
+fn a_copy_of_tile_data_paths_as_the_original_does() {
+    let (v, t) = floor(-10.0, 60.0);
+    let build = |x| {
+        build_tile(&config(x, 0), &v, &t, &[], &[], &[])
+            .unwrap()
+            .unwrap()
+    };
+    let mut original = navmesh();
+    let mut copied = navmesh();
+    for x in 0..2 {
+        let tile = build(x);
+        let copy = TileData::from_bytes(tile.bytes()).unwrap();
+        assert_eq!(copy.bytes(), tile.bytes());
+        original.add_tile(tile).unwrap();
+        copied.add_tile(copy).unwrap();
+    }
+    let path = |nav: &mut NavMesh| {
+        nav.find_path([2.0, 0.0, 2.0], [48.0, 0.0, 20.0], EXTENTS)
+            .unwrap()
+            .points
+    };
+    assert_eq!(path(&mut copied), path(&mut original));
+    assert!(TileData::from_bytes(&[]).is_err());
+}
+
 /// Appends a quad at height `y` over x from `x0` to `x1` and z from `z0` to `z1`, facing up.
 fn quad(v: &mut Vec<[f32; 3]>, t: &mut Vec<[u32; 3]>, y: f32, x: [f32; 2], z: [f32; 2]) {
     let base = v.len() as u32;

@@ -33,8 +33,8 @@ pub use loose::MAX_AWAKE;
 pub use nav::{
     ARRIVAL_DISTANCE, CELL_HEIGHT, CELL_SIZE, DOOR_LOOKAHEAD, DROP_MARGIN, Doorway, Invoker,
     LINK_REACH, LinkCrossing, MAX_TILE_JOBS, NAV_SLICE, NavAgent, NavError, NavLink, NavPath,
-    NavState, NavTile, NavTiles, PLANS_PER_TICK, RouteGraph, TILE_BORDER, TILE_SIZE, TileBuild,
-    TileCoord, TileInput,
+    NavState, NavTile, NavTiles, PLANS_PER_TICK, RouteGraph, RouteTileCache, TILE_BORDER,
+    TILE_SIZE, TileBuild, TileCoord, TileInput,
 };
 pub use platform::{BlockedMode, Crushed};
 pub use shape::{Contact, HeightField, Pose, QueryShape, Shape, ShapeError};

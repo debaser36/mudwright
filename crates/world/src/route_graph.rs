@@ -13,7 +13,7 @@ use mudwright_core::serial::{Serial, Value};
 use mudwright_ecs::Transform;
 use mudwright_physics::{
     BodyDesc, BodyKind, COLLISION_SUB_ASSET, DEFAULT_MASS, Layer, Layers, NavAgent, Owner,
-    PhysicsWorld, Pose, WaterDesc,
+    PhysicsWorld, Pose, RouteTileCache, WaterDesc,
 };
 
 use crate::define::{CHARACTER_KIND, Definitions};
@@ -43,6 +43,22 @@ pub fn cook_route_graphs<'a>(
     source: &dyn BoundsSource,
     agent: NavAgent,
 ) -> (RouteGraphs, Vec<String>) {
+    let mut cache = RouteTileCache::new();
+    cook_route_graphs_cached(entries, definitions, source, agent, &mut cache)
+}
+
+/// As [`cook_route_graphs`], through the cook cache of route graph tiles: only tiles whose
+/// inputs `cache` doesn't hold are built, so cooking content again with a mod rebuilds only the
+/// tiles under the areas the mod adds or changes (ENG-PHYS-051). The routes and area tables
+/// are then built again from the graphs. Afterwards the cache holds only the tiles of these
+/// graphs.
+pub fn cook_route_graphs_cached<'a>(
+    entries: impl IntoIterator<Item = &'a Checked>,
+    definitions: &Definitions,
+    source: &dyn BoundsSource,
+    agent: NavAgent,
+    cache: &mut RouteTileCache,
+) -> (RouteGraphs, Vec<String>) {
     let mut regions: BTreeMap<String, PhysicsWorld> = BTreeMap::new();
     let entries: Vec<&Checked> = entries.into_iter().collect();
     let mut warnings: Vec<String> = entries
@@ -67,7 +83,7 @@ pub fn cook_route_graphs<'a>(
         let Some((min, max)) = world.nav_extent() else {
             continue;
         };
-        match world.cook_route_graph(agent, min, max) {
+        match world.cook_route_graph_cached(agent, min, max, cache) {
             Ok(graph) => {
                 graphs.insert(region, Arc::new(graph));
             }
@@ -76,6 +92,7 @@ pub fn cook_route_graphs<'a>(
             )),
         }
     }
+    cache.prune();
     (RouteGraphs(graphs), warnings)
 }
 

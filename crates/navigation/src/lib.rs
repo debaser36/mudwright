@@ -131,6 +131,29 @@ impl TileData {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    /// The data's bytes, which a navmesh can take again through [`TileData::from_bytes`]
+    /// while no navmesh has taken this copy.
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: the pointer is Detour's allocation of `len` bytes, owned by this value and
+        // unchanged until a navmesh takes it, which consumes the value.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len()) }
+    }
+
+    /// A copy of tile data's bytes, as [`TileData::bytes`] gave them, in Detour's
+    /// allocator.
+    pub fn from_bytes(bytes: &[u8]) -> Result<TileData, Error> {
+        let len = c_int::try_from(bytes.len()).map_err(|_| Error::Input("too much tile data"))?;
+        if len == 0 {
+            return Err(Error::Input("empty tile data"));
+        }
+        // SAFETY: `bytes` holds `len` readable bytes; the shim copies them and keeps no
+        // reference to them.
+        let ptr = unsafe { ffi::mw_copy_tile_data(bytes.as_ptr(), len) };
+        NonNull::new(ptr)
+            .map(|ptr| TileData { ptr, len })
+            .ok_or(Error::OutOfMemory)
+    }
 }
 
 impl fmt::Debug for TileData {
@@ -900,6 +923,7 @@ mod ffi {
             out_size: *mut c_int,
         ) -> c_int;
         pub fn mw_free_tile_data(data: *mut c_uchar);
+        pub fn mw_copy_tile_data(data: *const c_uchar, size: c_int) -> *mut c_uchar;
         pub fn mw_navmesh_new(
             origin: *const c_float,
             tile_size: c_float,

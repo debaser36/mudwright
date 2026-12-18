@@ -421,10 +421,7 @@ pub(crate) fn validate_with(
     mudwright_content::Validated,
     Arc<crate::define::Definitions>,
 ) {
-    let mut kinds = KindRegistry::with_engine_kinds();
-    register_world_kinds(&mut kinds, source);
-    let entity_kinds = crate::define::EntityKinds::new(crate::define::ComponentTypes::of(world));
-    entity_kinds.register(&mut kinds);
+    let (kinds, entity_kinds) = content_kinds(world, source);
     let mut files = Vec::new();
     if !places.contains("[[region]]") {
         files.push((
@@ -442,6 +439,19 @@ pub(crate) fn validate_with(
     let v = validate(&files, &kinds, logic);
     let definitions = Arc::new(entity_kinds.definitions(v.entries.values()));
     (v, definitions)
+}
+
+/// The content kinds test content validates against, with the defining kinds of `world`'s
+/// components.
+pub(crate) fn content_kinds(
+    world: &World,
+    source: Arc<dyn BoundsSource>,
+) -> (KindRegistry, crate::define::EntityKinds) {
+    let mut kinds = KindRegistry::with_engine_kinds();
+    register_world_kinds(&mut kinds, source);
+    let entity_kinds = crate::define::EntityKinds::new(crate::define::ComponentTypes::of(world));
+    entity_kinds.register(&mut kinds);
+    (kinds, entity_kinds)
 }
 
 /// As [`validate_content`], for content that must be valid.

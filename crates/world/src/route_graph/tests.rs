@@ -517,3 +517,5 @@ fn a_movement_table_holds_positive_settings_and_a_slope_below_90_degrees() {
     assert!((s.max_slope - 60f32.to_radians()).abs() < 1.0e-6);
     assert_eq!(s.height, 1.8);
 }
+
+mod mods;

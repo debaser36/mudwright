@@ -5,7 +5,7 @@
 //! Detour searches, then pulled straight through the portals.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use mudwright_core::math::Vec3;
 use mudwright_navigation as recast;
 
-use super::{NavAgent, NavError, NavTile, PATH_EXTENTS, TILE_SIZE, TileCoord, nav_error};
+use super::{NavAgent, NavError, PATH_EXTENTS, TILE_SIZE, TileCoord, TileInput, nav_error};
 use crate::world::PhysicsWorld;
 
 /// How much the search's estimate of the rest of a route undercounts it, as Detour's does.
@@ -63,6 +63,62 @@ impl fmt::Debug for RouteGraph {
     }
 }
 
+/// The cook cache of route graph tiles (ENG-PHYS, Route graph): each built tile's Detour
+/// data, or its emptiness, keyed by a hash of the tile's build inputs. A cook through it builds
+/// only the tiles whose inputs it doesn't hold, so a changed area, such as one a mod adds or
+/// changes, rebuilds only the tiles it overlaps.
+#[derive(Default)]
+pub struct RouteTileCache {
+    tiles: HashMap<u64, Option<Box<[u8]>>>,
+    used: HashSet<u64>,
+    builds: usize,
+}
+
+impl fmt::Debug for RouteTileCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RouteTileCache")
+            .field("tiles", &self.tiles.len())
+            .field("builds", &self.builds)
+            .finish()
+    }
+}
+
+impl RouteTileCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many tiles cooks through it have built, cached tiles not counted.
+    pub fn builds(&self) -> usize {
+        self.builds
+    }
+
+    /// How many tiles it holds.
+    pub fn len(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// Whether it holds no tile.
+    pub fn is_empty(&self) -> bool {
+        self.tiles.is_empty()
+    }
+
+    /// Drops the tiles that no cook used since the last prune, so the cache holds what the
+    /// current content needs.
+    pub fn prune(&mut self) {
+        let used = std::mem::take(&mut self.used);
+        self.tiles.retain(|key, _| used.contains(key));
+    }
+}
+
+/// One tile of a cook: its place, its cache key, and its data if it was built now.
+struct Cooked {
+    coord: TileCoord,
+    key: u64,
+    built: Option<Option<recast::TileData>>,
+}
+
 impl PhysicsWorld {
     /// Cooks the route graph of the tiles that hold any point from `min` to `max`, seen from
     /// above, from this world's static collision, water bodies, doorways, and navigation
@@ -74,6 +130,18 @@ impl PhysicsWorld {
         min: Vec3,
         max: Vec3,
     ) -> Result<RouteGraph, NavError> {
+        self.cook_route_graph_cached(agent, min, max, &mut RouteTileCache::new())
+    }
+
+    /// As [`PhysicsWorld::cook_route_graph`], building only the tiles whose inputs `cache`
+    /// doesn't hold, and adding them to it. The graph is the same as without the cache.
+    pub fn cook_route_graph_cached(
+        &self,
+        agent: NavAgent,
+        min: Vec3,
+        max: Vec3,
+        cache: &mut RouteTileCache,
+    ) -> Result<RouteGraph, NavError> {
         let (lo, hi) = (TileCoord::containing(min), TileCoord::containing(max));
         let coords: Vec<TileCoord> = (lo.x..=hi.x)
             .flat_map(|x| (lo.z..=hi.z).map(move |z| TileCoord { x, z }))
@@ -83,8 +151,23 @@ impl PhysicsWorld {
             .map_err(|_| NavError("a route graph of too many tiles".to_owned()))?;
         let mut mesh =
             recast::NavMesh::new([0.0; 3], TILE_SIZE, max_tiles, 64).map_err(nav_error)?;
-        for tile in build_all(inputs)? {
-            if let Some(data) = tile.data {
+        for tile in build_all(inputs, cache)? {
+            cache.used.insert(tile.key);
+            let data = match tile.built {
+                Some(data) => {
+                    cache.builds += 1;
+                    let bytes = data.as_ref().map(|d| Box::from(d.bytes()));
+                    cache.tiles.insert(tile.key, bytes);
+                    data
+                }
+                None => match cache.tiles.get(&tile.key) {
+                    Some(Some(bytes)) => {
+                        Some(recast::TileData::from_bytes(bytes).map_err(nav_error)?)
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(data) = data {
                 mesh.add_tile(data).map_err(nav_error)?;
             }
         }
@@ -122,8 +205,9 @@ impl PhysicsWorld {
     }
 }
 
-/// Builds every tile on all cores; the tiles come back in coordinate order.
-fn build_all(inputs: Vec<super::TileInput>) -> Result<Vec<NavTile>, NavError> {
+/// Keys every tile on all cores, and builds those `cache` doesn't hold; the tiles come back
+/// in coordinate order.
+fn build_all(inputs: Vec<TileInput>, cache: &RouteTileCache) -> Result<Vec<Cooked>, NavError> {
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(inputs.len().max(1));
@@ -135,7 +219,21 @@ fn build_all(inputs: Vec<super::TileInput>) -> Result<Vec<NavTile>, NavError> {
                 loop {
                     let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
                     let Some(input) = next else { break };
-                    let tile = input.build();
+                    let args = input.args();
+                    let key = input.key(args.as_ref());
+                    let tile = if cache.tiles.contains_key(&key) {
+                        Ok(Cooked {
+                            coord: input.coord(),
+                            key,
+                            built: None,
+                        })
+                    } else {
+                        input.build_with(args.as_ref()).map(|t| Cooked {
+                            coord: t.coord,
+                            key,
+                            built: Some(t.data),
+                        })
+                    };
                     built
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -148,7 +246,7 @@ fn build_all(inputs: Vec<super::TileInput>) -> Result<Vec<NavTile>, NavError> {
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner)
         .into_iter()
-        .collect::<Result<Vec<NavTile>, NavError>>()?;
+        .collect::<Result<Vec<Cooked>, NavError>>()?;
     tiles.sort_by_key(|t| t.coord);
     Ok(tiles)
 }

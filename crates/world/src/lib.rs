@@ -161,7 +161,7 @@ pub use place::{
 };
 pub use random::{DEFAULT_SEED, SimRandom};
 pub use regions::Regions;
-pub use route_graph::cook_route_graphs;
+pub use route_graph::{cook_route_graphs, cook_route_graphs_cached};
 pub use routine::{ACTIVITY_KIND, DEFAULT_PACE, Period, Plan, Routine, activity_kind};
 pub use savefile::{
     BuildInfo, CONTAINER_VERSION, Header, Listing, MAGIC, SaveError, SaveFile, SaveKind,

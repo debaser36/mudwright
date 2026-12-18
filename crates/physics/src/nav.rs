@@ -5,12 +5,14 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::hash::Hasher as _;
 
 use mudwright_core::math::Vec3;
 use mudwright_navigation as recast;
 use parry3d::bounding_volume::Aabb;
 use parry3d::shape::TypedShape;
 use rapier3d::prelude as rp;
+use twox_hash::XxHash3_64;
 
 use crate::character::CharacterSettings;
 use crate::layers::Layer;
@@ -61,7 +63,7 @@ mod tiles;
 pub use crowd::{ARRIVAL_DISTANCE, NavState, PLANS_PER_TICK};
 pub use doors::{DOOR_LOOKAHEAD, Doorway};
 pub use links::{LINK_REACH, LinkCrossing, NavLink};
-pub use routes::RouteGraph;
+pub use routes::{RouteGraph, RouteTileCache};
 pub use tiles::{DROP_MARGIN, Invoker, MAX_TILE_JOBS, NAV_SLICE, NavTiles, TileBuild};
 
 /// A navmesh tile's place in the grid of tiles: tile (x, z) covers x × [`TILE_SIZE`] to
@@ -260,17 +262,19 @@ impl TileInput {
     /// Builds the tile. A build takes milliseconds to tens of them, so it runs as a worker job,
     /// never on the main thread (ENG-PHYS, Tile jobs and the worker pool).
     pub fn build(self) -> Result<NavTile, NavError> {
+        let args = self.args();
+        self.build_with(args.as_ref())
+    }
+
+    /// What the generator takes for this tile: its settings, its triangles, and the deep
+    /// water that leaves it; `None` if no triangle reaches the tile.
+    fn args(&self) -> Option<BuildArgs> {
         let rect = self.coord.rect(TILE_BORDER);
         let mut geometry = Geometry::within(rect);
         for part in &self.solids {
             geometry.add(&part.pose, &part.shape);
         }
-        let Some((low, high)) = geometry.height_range() else {
-            return Ok(NavTile {
-                coord: self.coord,
-                data: None,
-            });
-        };
+        let (low, high) = geometry.height_range()?;
         let deep: Vec<recast::Volume> = self
             .waters
             .iter()
@@ -297,11 +301,26 @@ impl TileInput {
             detail_sample_dist: CELL_SIZE * 6.0,
             detail_sample_max_error: CELL_HEIGHT,
         };
+        Some(BuildArgs {
+            config,
+            geometry,
+            deep,
+        })
+    }
+
+    /// The build with `args`, as [`TileInput::args`] gave them.
+    fn build_with(&self, args: Option<&BuildArgs>) -> Result<NavTile, NavError> {
+        let Some(args) = args else {
+            return Ok(NavTile {
+                coord: self.coord,
+                data: None,
+            });
+        };
         let data = recast::build_tile(
-            &config,
-            &geometry.vertices,
-            &geometry.triangles,
-            &deep,
+            &args.config,
+            &args.geometry.vertices,
+            &args.geometry.triangles,
+            &args.deep,
             &self.doors,
             &self.links,
         )
@@ -311,6 +330,31 @@ impl TileInput {
             data,
         })
     }
+
+    /// The key of a build with `args`: a hash of everything the generator takes, so two
+    /// builds with the same key give the same tile (ENG-PHYS, Route graph).
+    fn key(&self, args: Option<&BuildArgs>) -> u64 {
+        let mut h = XxHash3_64::new();
+        h.write(format!("{:?}|{:?}|{:?}", self.coord, self.doors, self.links).as_bytes());
+        if let Some(args) = args {
+            h.write(format!("|{:?}|{:?}|", args.config, args.deep).as_bytes());
+            for v in args.geometry.vertices.iter().flatten() {
+                h.write(&v.to_bits().to_le_bytes());
+            }
+            h.write(&[0xff]);
+            for i in args.geometry.triangles.iter().flatten() {
+                h.write(&i.to_le_bytes());
+            }
+        }
+        h.finish()
+    }
+}
+
+/// What the generator takes for one tile beside its doorways and links.
+struct BuildArgs {
+    config: recast::TileConfig,
+    geometry: Geometry,
+    deep: Vec<recast::Volume>,
 }
 
 impl PhysicsWorld {

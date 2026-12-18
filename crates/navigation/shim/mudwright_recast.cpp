@@ -293,6 +293,19 @@ int mw_build_tile(const MwTileConfig* c, const float* verts, int nverts, const i
 
 void mw_free_tile_data(unsigned char* data) { dtFree(data); }
 
+// A copy of `size` bytes of tile data in Detour's allocator, so a navmesh can take it; null
+// if the allocation fails.
+unsigned char* mw_copy_tile_data(const unsigned char* data, int size) {
+    if (size <= 0) {
+        return nullptr;
+    }
+    unsigned char* out = static_cast<unsigned char*>(dtAlloc(size, DT_ALLOC_PERM));
+    if (out) {
+        std::memcpy(out, data, static_cast<size_t>(size));
+    }
+    return out;
+}
+
 // The most path corners an agent steers by, and the most neighbors and navmesh edges its
 // avoidance sees. DetourCrowd sees 6 neighbors, which in a group are all its own members, so
 // an oncoming group shows up only at contact.

@@ -1176,6 +1176,7 @@ dependencies = [
  "parry3d",
  "rapier3d",
  "serde_json",
+ "twox-hash",
 ]
 
 [[package]]

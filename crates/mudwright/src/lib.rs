@@ -52,8 +52,8 @@ pub use runner::{DEVELOPMENT, DebugRequest, FrameReport, FrameSteps, Runner, Tic
 #[cfg(feature = "editor")]
 pub use runner::{InputHolder, PLAY_TEST_SET, PlayTestActions};
 pub use session::{
-    Focus, GATE_WARNING, LOAD_SET_TICKS, PLAY_SLICE, PLAYER_ID, ReadyGate, Session, WorldContent,
-    WorldSource,
+    BUNDLE_SAVE_NAME, Focus, GATE_WARNING, LOAD_SET_TICKS, PLAY_SLICE, PLAYER_ID, ReadyGate,
+    Session, WorldContent, WorldSource,
 };
 #[cfg(feature = "editor")]
 pub use session::{MoveDrag, PlayStart, RoutineGhost};

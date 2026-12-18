@@ -3163,5 +3163,6 @@ mod extract {
 }
 
 mod audio;
+mod bundle;
 mod cooking;
 mod ui_commands;

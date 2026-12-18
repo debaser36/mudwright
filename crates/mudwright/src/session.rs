@@ -22,8 +22,10 @@ use mudwright_world::{
 
 use crate::states::{Request, RequestKind, ShownError, StateId, States, Target};
 
+mod bundle;
 #[cfg(feature = "editor")]
 mod edit;
+pub use bundle::BUNDLE_SAVE_NAME;
 mod reload;
 
 #[cfg(feature = "editor")]
@@ -137,6 +139,7 @@ pub struct Session {
     loading_save: Option<std::rc::Rc<CheckedSave>>,
     counter: u64,
     thumbnails: Option<ThumbnailRequests>,
+    bundle: bundle::BundleState,
     #[cfg(feature = "editor")]
     editor: edit::Editor,
 }
@@ -175,6 +178,7 @@ impl Session {
             loading_save: None,
             counter: 1,
             thumbnails: None,
+            bundle: bundle::BundleState::default(),
             #[cfg(feature = "editor")]
             editor: edit::Editor::default(),
         }
@@ -512,10 +516,11 @@ impl Session {
     /// command waits to be applied; otherwise they are held back. Then writes progress.
     pub fn save_point(&mut self, states: &States, frozen: bool) {
         let waiting = !frozen && ui_commands_queued(&self.world) > 0;
-        if !self.pending.is_empty() && !waiting && !self.held_back(states) {
+        if !waiting && !self.held_back(states) {
             for slot in std::mem::take(&mut self.pending) {
                 self.serialize(slot);
             }
+            self.serialize_bundle();
         }
         self.pump_writes();
     }
@@ -551,6 +556,7 @@ impl Session {
                 });
             }
         }
+        self.bundle_before_unload(loaded);
         self.pump_writes();
     }
 
@@ -658,6 +664,7 @@ impl Session {
                     result: Err(e),
                 });
             }
+            self.bundle_dropped("the game exited while the save was held back");
         }
     }
 

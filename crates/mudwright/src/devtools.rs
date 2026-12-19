@@ -9,8 +9,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use mudwright_content::{ContentStore, KindRegistry, LogicRegistry, Names};
+use mudwright_core::LogSink;
 use mudwright_devtools::{
-    Console, ConsoleLogic, DebugViews, bind_console_default, register_console_action,
+    Console, ConsoleLogic, DebugViews, ErrorBadge, bind_console_default, egui,
+    register_console_action,
 };
 use mudwright_ecs::World;
 use mudwright_platform::{ActionId, ActionRegistry, Bindings};
@@ -38,6 +40,8 @@ pub struct DevTools {
     pub views: DebugViews,
     /// The engine-defined action that opens the console.
     pub action: ActionId,
+    /// The badge counting errors and warnings, with its log panel.
+    pub badge: ErrorBadge,
     /// Tick-debugging requests the console's commands made, for the runner.
     requests: Rc<RefCell<Vec<DebugRequest>>>,
 }
@@ -61,6 +65,7 @@ impl DevTools {
             console,
             views: DebugViews::new(),
             action,
+            badge: ErrorBadge::new(),
             requests,
         }
     }
@@ -99,6 +104,12 @@ impl DevTools {
             runner.debug(request);
         }
         out
+    }
+
+    /// Draws the error badge with the sink's counts since start, and its log panel with the
+    /// sink's recent lines while it is open (ENG-DIAG, Errors while playing).
+    pub fn badge_ui(&mut self, ctx: &egui::Context, sink: &LogSink) {
+        self.badge.ui(ctx, sink.counts(), || sink.ring_lines());
     }
 
     /// Reads the console's history and the views that are on from the user data directory.

@@ -1,6 +1,6 @@
 [package]
 name = "mudwright-devtools"
-description = "Development builds' diagnostics view, debug console, and debug view list (ENG-DIAG)"
+description = "Development builds' diagnostics view, debug console, debug view list, and error badge (ENG-DIAG)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ layer = 4
 
 [dependencies]
 mudwright-content.workspace = true
+mudwright-core.workspace = true
 mudwright-ecs.workspace = true
 mudwright-platform.workspace = true
 mudwright-ui.workspace = true

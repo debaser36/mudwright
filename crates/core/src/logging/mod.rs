@@ -73,6 +73,16 @@ impl LogConfig {
     }
 }
 
+/// The errors and warnings logged since the sink started, repeats included: what a
+/// development build's badge shows (ENG-DIAG, Errors while playing).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LogCounts {
+    /// Lines logged at the error level.
+    pub errors: u64,
+    /// Lines logged at the warning level.
+    pub warnings: u64,
+}
+
 /// A formatted line and its level, which the file's size limit reads.
 struct Line {
     level: Level,
@@ -188,6 +198,8 @@ pub struct LogSink {
     file_bytes: AtomicU64,
     /// Whether the file reached [`FILE_LIMIT`] and takes only errors.
     errors_only: AtomicBool,
+    errors: AtomicU64,
+    warnings: AtomicU64,
 }
 
 /// Locks a mutex whose holder can only have panicked by aborting the process.
@@ -231,6 +243,8 @@ impl LogSink {
             file_failed: AtomicBool::new(open_error.is_some()),
             file_bytes: AtomicU64::new(0),
             errors_only: AtomicBool::new(false),
+            errors: AtomicU64::new(0),
+            warnings: AtomicU64::new(0),
         });
         if let Some(e) = open_error {
             sink.warn_file(&path, &e);
@@ -266,6 +280,11 @@ impl LogSink {
     /// counts it instead; a different line first sends the count. A held log call
     /// ([`LogSink::hold_next_log_call`]) waits holding the buffer.
     fn line(&self, level: Level, target: &str, message: &str) {
+        match level {
+            Level::Error => self.errors.fetch_add(1, Ordering::Relaxed),
+            Level::Warn => self.warnings.fetch_add(1, Ordering::Relaxed),
+            _ => 0,
+        };
         let message = self.redactor.apply(message);
         let mut repeat = lock(&self.repeat);
         if repeat.counts(level, target, &message) {
@@ -339,6 +358,14 @@ impl LogSink {
     /// Copies the ring buffer into the crash helper's shared memory.
     pub(crate) fn mirror_ring(&self, region: &crate::crash::Region) {
         self.ring.mirror_all(region);
+    }
+
+    /// The errors and warnings logged since start, repeats included, read without waiting.
+    pub fn counts(&self) -> LogCounts {
+        LogCounts {
+            errors: self.errors.load(Ordering::Relaxed),
+            warnings: self.warnings.load(Ordering::Relaxed),
+        }
     }
 
     /// The ring buffer's lines, oldest first, read without waiting for any lock.
@@ -734,5 +761,40 @@ mod tests {
             "the count, before the line it precedes"
         );
         assert_eq!(buffer.dropped, 0);
+    }
+
+    // req: ENG-DIAG-018
+    #[test]
+    fn the_counts_hold_every_error_and_warning_since_start_repeats_included() {
+        let dir = std::env::temp_dir().join(format!("mudwright-log-counts-{}", std::process::id()));
+        let sink = LogSink::start(LogConfig {
+            dir: dir.clone(),
+            cook: false,
+            filter: None,
+            stderr: None,
+            home: None,
+        });
+        assert_eq!(sink.counts(), LogCounts::default());
+        for i in 0..20 {
+            sink.line(
+                Level::Error,
+                "mudwright_content",
+                &format!("entry {i} is invalid"),
+            );
+        }
+        // Repeats are written once with a count, but each still counts.
+        for _ in 0..3 {
+            sink.line(Level::Warn, "mudwright_content", "a repeated warning");
+        }
+        sink.line(Level::Info, "mudwright_content", "not counted");
+        assert_eq!(
+            sink.counts(),
+            LogCounts {
+                errors: 20,
+                warnings: 3
+            }
+        );
+        sink.flush();
+        let _ = fs::remove_dir_all(dir);
     }
 }

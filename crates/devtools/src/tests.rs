@@ -123,3 +123,77 @@ fn a_duplicate_view_panics_naming_both_registrations() {
 fn a_view_name_is_dotted() {
     DebugViews::new().register("navmesh", "no crate prefix");
 }
+
+/// One frame of the badge alone; returns its output.
+fn badge_frame(
+    ctx: &egui::Context,
+    badge: &mut ErrorBadge,
+    counts: mudwright_core::LogCounts,
+    events: Vec<Event>,
+) -> egui::FullOutput {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+        events,
+        ..RawInput::default()
+    };
+    ctx.run_pass(input, |ctx| {
+        badge.ui(ctx, counts, || {
+            vec!["     1.000 ERROR main mudwright_content: entry 0 is invalid\n".to_owned()]
+        });
+    })
+}
+
+/// The texts a frame drew.
+fn drawn_texts(output: &egui::FullOutput) -> Vec<String> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+// req: ENG-DIAG-018
+#[test]
+fn the_badge_shows_the_counts_in_a_corner_and_a_click_opens_the_log_panel() {
+    use mudwright_core::LogCounts;
+    let ctx = devtools_context();
+    let mut badge = ErrorBadge::new();
+    let counts = LogCounts {
+        errors: 20,
+        warnings: 3,
+    };
+    // egui lays out a new area in its second frame.
+    badge_frame(&ctx, &mut badge, counts, vec![]).drop_without_applying_deltas();
+    let out = badge_frame(&ctx, &mut badge, counts, vec![]);
+    assert_eq!(drawn_texts(&out), vec![badge_text(counts)]);
+    assert_eq!(badge_text(counts), "20 errors, 3 warnings");
+    let rect = badge.rect().unwrap();
+    assert!(rect.right() > 780.0 && rect.top() < 20.0, "{rect:?}");
+    assert!(!badge.is_open());
+
+    let pos = rect.center();
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    badge_frame(
+        &ctx,
+        &mut badge,
+        counts,
+        vec![Event::PointerMoved(pos), button(true)],
+    )
+    .drop_without_applying_deltas();
+    badge_frame(&ctx, &mut badge, counts, vec![button(false)]).drop_without_applying_deltas();
+    assert!(badge.is_open());
+    let out = badge_frame(&ctx, &mut badge, counts, vec![]);
+    let texts = drawn_texts(&out);
+    assert!(
+        texts.iter().any(|t| t.contains("entry 0 is invalid")),
+        "the panel shows the log: {texts:?}"
+    );
+}

@@ -19,7 +19,7 @@ use mudwright_render::{
 };
 use mudwright_screens::{
     SETTINGS_SCREEN, Screens, SettingDef, SettingValue, Settings, SettingsError, SettingsWarning,
-    register_subtitle_settings,
+    register_performance_setting, register_subtitle_settings,
 };
 
 /// The master bus's volume setting.
@@ -250,6 +250,8 @@ pub fn register_engine_settings(
     settings.register(scale.category(DISPLAY_CATEGORY).risky(), |t, v| {
         t.ui_scale = decimal(v);
     })?;
+    // The performance overlay's toggle, on the display page (ENG-DIAG-011).
+    register_performance_setting(settings)?;
     register_graphics_settings(settings)?;
     register_frame_cap(settings)?;
     register_subtitle_settings(settings)

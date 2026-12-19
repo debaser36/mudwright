@@ -2,6 +2,7 @@
 //! each side, over a game HUD of 50 widgets, with 3 bark subtitles and 4 notifications
 //! showing, navigated with a gamepad while the per-phase timers time the UI update and,
 //! with a detail timer, the formatting of its messages through a localizer (ENG-LOC, Budget).
+//! The performance overlay's cost is measured over it too (ENG-DIAG, Budget).
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -38,10 +39,11 @@ use crate::settings::Settings;
 use crate::stack::{ScreenDecl, Screens, StateClass, ViewCamera, Views};
 use crate::texts::{LocalizerTexts, SCREEN_TEXTS, TEXT_FORMAT_COLUMN};
 use crate::{
-    INVENTORY_SCREEN, InventorySetup, NOTIFICATION_SCREEN, SUBTITLE_SCREEN, SubtitleSetup,
-    follow_transfer, notification_widget, open_transfer, register_inventory_screen,
-    register_notification_screen, register_subtitle_screen, register_subtitle_settings,
-    subtitle_widget, transfer_row,
+    FrameReadout, INVENTORY_SCREEN, InventorySetup, NOTIFICATION_SCREEN, PERFORMANCE_OVERLAY,
+    PERFORMANCE_SCREEN, SUBTITLE_SCREEN, SettingValue, SubtitleSetup, follow_transfer,
+    notification_widget, open_transfer, register_inventory_screen, register_notification_screen,
+    register_performance_overlay, register_performance_setting, register_subtitle_screen,
+    register_subtitle_settings, subtitle_widget, transfer_row,
 };
 
 /// A frame of 60 fps.
@@ -182,6 +184,7 @@ impl Scene {
 
         let mut settings = Settings::new();
         register_subtitle_settings(&mut settings).unwrap();
+        register_performance_setting(&mut settings).unwrap();
         let mut screens = Screens::new();
         let decl = ScreenDecl::modal().pausing().sets(vec![menu.set]);
         register_inventory_screen(&mut screens, decl, InventorySetup::default());
@@ -192,6 +195,7 @@ impl Scene {
             },
         );
         register_notification_screen(&mut screens);
+        register_performance_overlay(&mut screens);
         screens.register(HUD, ScreenDecl::overlay(), hud());
         screens.set_state(&[HUD.to_owned()], false, false);
         let mut timers = Timers::new(std::env::temp_dir().join("mudwright-ui-budget"));
@@ -280,10 +284,18 @@ impl Scene {
             rotation: Quat::IDENTITY,
         };
         let texts = LocalizerTexts::new(&mut self.localizer, &NoValues);
+        // The last frame's times, at the frame rate the scene runs at, as the facade hands
+        // them to the performance overlay.
+        let readout = FrameReadout {
+            frame_time: FRAME,
+            cpu: self.timers.last().main_thread,
+            gpu: Some(Duration::from_millis(9)),
+        };
         let views = Views::new(&self.settings)
             .with_world(&self.world)
             .with_camera(camera)
-            .with_texts(&texts);
+            .with_texts(&texts)
+            .with_frame(readout);
         self.screens.declare(&mut self.ui, views);
         self.timers.add_detail(self.format_timer, texts.spent());
         self.formatted = texts.formatted();
@@ -489,4 +501,56 @@ fn navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms_an
     );
     assert!(formatted >= 80, "{formatted} messages formatted");
     assert!(measured <= bound * factor, "{measured:?} over {bound:?}");
+}
+
+// req: ENG-DIAG-012
+#[test]
+fn the_performance_overlay_adds_at_most_0_1_ms_to_the_mean_ui_update() {
+    let mut s = Scene::new();
+    for i in 0..STACKS {
+        s.give(PLAYER, i % ITEMS);
+    }
+    let g = s.guard(Vec3::new(0.0, 0.0, -5.0));
+    s.guards.push(g);
+    let body = s.guards[0];
+    for i in 0..STACKS {
+        s.give(body, (i + 7) % ITEMS);
+    }
+    open_transfer(&mut s.world, body);
+    let overlay = |s: &mut Scene, on: bool| {
+        s.settings
+            .set(&mut (), PERFORMANCE_OVERLAY, SettingValue::Toggle(on))
+            .unwrap();
+    };
+    // Warm up both ways, and check the overlay shows its lines while on.
+    for on in [true, false] {
+        overlay(&mut s, on);
+        for _ in 0..60 {
+            s.keep_overlays();
+            s.frame(&[]);
+        }
+        assert_eq!(s.ui.texts(PERFORMANCE_SCREEN).len(), if on { 4 } else { 0 });
+    }
+    // Two runs of 600 frames each, with the overlay on and off, taken in alternating blocks
+    // of 60 frames so a change in the machine's load weighs on both alike.
+    let (mut with, mut without) = (Vec::new(), Vec::new());
+    for block in 0..20 {
+        let on = block % 2 == 0;
+        overlay(&mut s, on);
+        for _ in 0..60 {
+            s.keep_overlays();
+            s.frame(&[]);
+            let time = s.timers.last().row(BudgetRow::UiUpdate);
+            if on { &mut with } else { &mut without }.push(time);
+        }
+    }
+    assert!(s.ui.texts(PERFORMANCE_SCREEN).is_empty());
+    let mean = |times: &[Duration]| times.iter().sum::<Duration>() / times.len() as u32;
+    let (on, off) = (mean(&with), mean(&without));
+    let shared = std::env::var_os("CI").is_some() || std::env::var_os("MUDWRIGHT_SLOT").is_some();
+    let bound = Duration::from_micros(100) * if shared { 3 } else { 1 };
+    eprintln!(
+        "the budget scene's mean UI update: {on:?} with the performance overlay, {off:?} without"
+    );
+    assert!(on.saturating_sub(off) <= bound, "{on:?} against {off:?}");
 }

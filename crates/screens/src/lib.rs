@@ -5,8 +5,9 @@
 //! the choice of the theme screens use (ENG-UI, Themes), the player settings with their file
 //! (ENG-UI, Settings mechanism), the menu action set and back (ENG-UI, Navigation), the
 //! player's rebinding (ENG-UI, Rebinding), the dialogue action set, the subtitle settings,
-//! the save list and save check the save and load screens read, and the engine's default
-//! screens (ENG-UI, Default screens), with the Hold state's fade drawn beneath them.
+//! the save list and save check the save and load screens read, the engine's default
+//! screens (ENG-UI, Default screens), with the Hold state's fade drawn beneath them, and the
+//! performance overlay (ENG-DIAG).
 //! It is a layer 4 front end (ENG-ARCH, Crate layering); the facade owns the stack and the
 //! settings and carries out what they report.
 
@@ -20,6 +21,7 @@ mod menu;
 mod menu_screens;
 mod mod_list_screen;
 mod notification_screen;
+mod performance_overlay;
 mod prompt;
 mod rebinding;
 mod rebinding_screen;
@@ -63,6 +65,12 @@ pub use mod_list_screen::{
 pub use notification_screen::{
     NOTIFICATION_FADE, NOTIFICATION_SCREEN, NOTIFICATION_TIME, NOTIFICATIONS_SHOWN,
     notification_opacity, notification_text, notification_widget, register_notification_screen,
+};
+pub use performance_overlay::{
+    CPU_TEXT, FPS_TEXT, FRAME_TEXT, FrameReadout, GPU_NONE_TEXT, GPU_TEXT, GRAPH_FRAMES,
+    GRAPH_HEIGHT, GRAPH_SCALE, OVERLAY_REFRESH, PERFORMANCE_CATEGORY, PERFORMANCE_OVERLAY,
+    PERFORMANCE_SCREEN, PerformanceLine, performance_widget, register_performance_overlay,
+    register_performance_setting,
 };
 pub use prompt::{input_prompt, prompt_glyph};
 pub use rebinding::{BindingRequest, Conflict, Pressed, Rebinding, is_reserved};

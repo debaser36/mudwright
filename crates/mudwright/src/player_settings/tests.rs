@@ -120,6 +120,7 @@ fn a_new_game_registers_the_engines_settings_at_their_defaults() {
             PLAY_UNFOCUSED,
             WINDOW_MODE,
             UI_SCALE,
+            mudwright_screens::PERFORMANCE_OVERLAY,
             PRESET,
             RENDER_SCALE,
             ANTI_ALIASING,

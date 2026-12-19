@@ -204,6 +204,13 @@ pub const SCREEN_TEXTS: &[(&str, &str)] = &[
     ("ui.subtitles.size.large", "Large"),
     ("ui.subtitles.background", "Subtitle background"),
     ("ui.subtitles.speaker_names", "Speaker names"),
+    // The performance overlay.
+    ("ui.performance_overlay", "Performance overlay"),
+    ("text.performance_fps", "{fps} FPS"),
+    ("text.performance_frame", "Frame {ms} ms"),
+    ("text.performance_cpu", "CPU {ms} ms"),
+    ("text.performance_gpu", "GPU {ms} ms"),
+    ("text.performance_gpu_none", "GPU n/a"),
     // Rebinding.
     ("text.bindings_title", "Controls"),
     ("text.bindings_back", "Back"),

@@ -12,7 +12,7 @@ use mudwright_content::{
     cook_content_mode, installed_voices_in, store_mod_list,
 };
 use mudwright_core::logging::{self, LogConfig, LogSink};
-use mudwright_core::{WorkerPool, crash};
+use mudwright_core::{Timers, WorkerPool, crash};
 use mudwright_platform::{
     ActionRegistry, ActionSetId, AudioOut, Bindings, Dirs, Environment, FramePacer, GameDir,
     InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError, PlatformEvent,
@@ -20,13 +20,14 @@ use mudwright_platform::{
 };
 
 use mudwright_screens::{
-    BOOT_SCREEN, CLOSE_CONFIRM_SCREEN, CRASH_NOTICE_SCREEN, DialogueActions, InventorySetup,
-    LocalizerTexts, MAIN_MENU_SCREEN, MenuActions, MenuRequest, MenuSetup, ModListView, NavRepeat,
-    Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput, Screens, Settings,
-    ShownTexts, SubtitleSetup, Views, register_boot_screen, register_dialogue_screen,
-    register_inventory_screen, register_menu_screens, register_mod_list_screens,
-    register_notification_screen, register_rebinding_screens, register_save_screens,
-    register_settings_screens, register_subtitle_screen,
+    BOOT_SCREEN, CLOSE_CONFIRM_SCREEN, CRASH_NOTICE_SCREEN, DialogueActions, FrameReadout,
+    InventorySetup, LocalizerTexts, MAIN_MENU_SCREEN, MenuActions, MenuRequest, MenuSetup,
+    ModListView, NavRepeat, Rebinding, SETTINGS_FILE, SaveScreenSetup, ScreenDecl, ScreenInput,
+    Screens, Settings, ShownTexts, SubtitleSetup, Views, register_boot_screen,
+    register_dialogue_screen, register_inventory_screen, register_menu_screens,
+    register_mod_list_screens, register_notification_screen, register_performance_overlay,
+    register_rebinding_screens, register_save_screens, register_settings_screens,
+    register_subtitle_screen,
 };
 use mudwright_ui::Viewport;
 use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
@@ -141,6 +142,7 @@ impl Game {
         register_settings_screens(&mut screens, &[menu.set]);
         register_rebinding_screens(&mut screens, &[menu.set]);
         register_notification_screen(&mut screens);
+        register_performance_overlay(&mut screens);
         // A game registers the subtitle overlay again with its bark subtitle distance.
         register_subtitle_screen(&mut screens, SubtitleSetup::default());
         // A game registers the inventory again with its tabs, columns, and detail lines.
@@ -912,6 +914,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     let mut close = CloseRequests::new();
     let mut exit: Option<ExitLifecycle> = None;
     let mut pacer = FramePacer::new();
+    // The main-thread time of each frame, which the performance overlay shows. Only the
+    // frame's two clock reads run yet; the steps' timers join with the benchmark scene (M22).
+    let mut timers = Timers::new(&dirs.user_data);
     let mut baseline: Option<Instant> = None;
     let mut frame: u64 = 0;
     let mut shown_state = StateId::BOOT;
@@ -927,6 +932,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         let start = Instant::now();
         let frame_time = baseline.map_or(Duration::ZERO, |b| start - b);
         baseline = Some(start);
+        timers.begin_frame();
         if let Some(c) = &mut content {
             c.poll(start, &mut pool);
         }
@@ -1026,7 +1032,13 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
             .with_rebinding(&rebinding)
             .with_mods(&mod_view)
             .with_texts(&texts)
-            .with_editor(EDITOR_BUILT);
+            .with_editor(EDITOR_BUILT)
+            // The last frame's times; the process draws no world yet, so no GPU time.
+            .with_frame(FrameReadout {
+                frame_time,
+                cpu: timers.last().main_thread,
+                gpu: None,
+            });
         views.boot = boot_view.as_ref();
         let viewport = Viewport::new(width, height).with_scale_setting(player.targets.ui_scale);
         runner.ui_update(viewport, views);
@@ -1302,6 +1314,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if exit.is_none() {
             sink.submit_writer(&mut pool);
         }
+        timers.end_frame();
         // `--frame-cap` overrides the player's cap for this run (ENG-PLAT, Timing).
         let cap = options
             .frame_cap

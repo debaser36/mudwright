@@ -14,6 +14,7 @@ use mudwright_world::{UiCommand, take_refusal};
 use crate::boot_screen::BootView;
 use crate::menu_screens::MenuRequest;
 use crate::mod_list_screen::ModListView;
+use crate::performance_overlay::FrameReadout;
 use crate::rebinding::{BindingRequest, Pressed, Rebinding};
 use crate::save_screen::{SaveRequest, SaveView};
 use crate::settings::{SettingRequest, SettingsView};
@@ -138,6 +139,9 @@ pub struct Views<'a> {
     pub texts: Option<&'a dyn Texts>,
     /// Whether the build has the editor, so the main menu offers it (ENG-GOAL-017).
     pub editor: bool,
+    /// The last finished frame's times, which the performance overlay shows, where the
+    /// facade measures them.
+    pub frame: Option<FrameReadout>,
 }
 
 impl<'a> Views<'a> {
@@ -154,6 +158,7 @@ impl<'a> Views<'a> {
             device: DeviceType::KeyboardMouse,
             texts: None,
             editor: false,
+            frame: None,
         }
     }
 
@@ -205,6 +210,12 @@ impl<'a> Views<'a> {
         self
     }
 
+    /// The same views with the last finished frame's times.
+    pub fn with_frame(mut self, frame: FrameReadout) -> Self {
+        self.frame = Some(frame);
+        self
+    }
+
     /// The same views with the device type the player last used.
     pub fn with_device(mut self, device: DeviceType) -> Self {
         self.device = device;
@@ -253,6 +264,11 @@ impl<'a> ScreenCx<'a> {
     /// so the next frame's declarations see it (ENG-UI, Settings mechanism).
     pub fn change_setting(&mut self, request: SettingRequest) {
         self.setting_requests.push(request);
+    }
+
+    /// The last finished frame's times, where the facade measures them.
+    pub fn frame(&self) -> Option<FrameReadout> {
+        self.views.frame
     }
 
     /// The bindings, as they are at the start of step 4, where the facade has them.

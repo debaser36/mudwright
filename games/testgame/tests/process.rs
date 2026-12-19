@@ -823,6 +823,11 @@ fn without_the_crash_helper_the_game_reaches_the_main_menu_and_a_panic_writes_it
         1,
         "{log}"
     );
+    let warning = log
+        .lines()
+        .find(|l| l.contains("the crash helper can't start"))
+        .unwrap();
+    assert_eq!(warning.split_whitespace().nth(1), Some("WARN"), "{warning}");
     let report = crash_report(&dir.0);
     assert!(
         report.contains("a debug command panics on purpose"),
@@ -916,9 +921,19 @@ fn reaches(dump: &[u8], command: u64) -> bool {
 /// text and its minidump.
 fn crash_run(kind: &str) -> (String, Vec<u8>) {
     let dir = Dir::new(&format!("crash-{kind}"));
+    write_mods(&dir.0);
     let out = run(&mut game(
         &dir.0,
-        &["--test-hooks", "--test-crash-at-frame", "30", kind],
+        &[
+            "--test-hooks",
+            "--test-log-lines",
+            "300",
+            "--test-crash-at-frame",
+            "30",
+            kind,
+            "--mods",
+            "zeta,alpha",
+        ],
     ));
     assert!(!out.status.success());
     assert!(helper_exited(&dir.0));
@@ -930,13 +945,16 @@ fn crash_run(kind: &str) -> (String, Vec<u8>) {
     let text = std::fs::read_to_string(&reports[0]).unwrap();
     let dump = std::fs::read(reports[0].with_extension("dmp")).unwrap();
     for expected in [
-        "Active mods:\nnone",
+        &format!("Active mods:\n1. {}\n2. {}\n", MODS[0], MODS[1]),
         "Application state:\nmain_menu",
-        "log lines:",
+        "Last 200 log lines:\n",
+        "test hook: line 300 of 300",
         "application state: boot -> main_menu",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
     }
+    let lines = text.split("Last 200 log lines:\n").nth(1).unwrap();
+    assert_eq!(lines.lines().count(), 200, "{lines}");
     // The command's line is the last before the crash, so it is in the report.
     let address = text
         .lines()
@@ -1037,15 +1055,20 @@ fn assert_saves_unchanged(saves: &BTreeMap<PathBuf, Vec<u8>>) {
 /// Two mods, given in a load order that isn't alphabetical.
 const MODS: [&str; 2] = ["zeta", "alpha"];
 
-/// A run with the two mods and 300 lines logged at Boot, ended by a debug panic on `thread`
-/// at frame 30; returns its output.
-fn panic_run(dir: &Path, thread: &str) -> Output {
+/// Installs [`MODS`] in a run's user data directory.
+fn write_mods(dir: &Path) {
     for id in MODS {
         let root = dir.join("mods").join(id);
         std::fs::create_dir_all(&root).unwrap();
         let manifest = format!("id = \"{id}\"\nname = \"Mod {id}\"\nversion = \"1\"\n");
         std::fs::write(root.join("mod.toml"), manifest).unwrap();
     }
+}
+
+/// A run with the two mods and 300 lines logged at Boot, ended by a debug panic on `thread`
+/// at frame 30; returns its output.
+fn panic_run(dir: &Path, thread: &str) -> Output {
+    write_mods(dir);
     let mut cmd = game(
         dir,
         &[

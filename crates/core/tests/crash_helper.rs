@@ -279,6 +279,11 @@ fn without_a_helper_a_panic_still_writes_its_report() {
         1,
         "{log}"
     );
+    let warning = log
+        .lines()
+        .find(|l| l.contains("the crash helper can't start"))
+        .unwrap();
+    assert_eq!(warning.split_whitespace().nth(1), Some("WARN"), "{warning}");
     let (report, text) = run.only_report();
     assert!(text.contains("Panic: debug command: panic"), "{text}");
     assert!(!report.with_extension(DUMP_EXTENSION).exists());

@@ -74,7 +74,8 @@ pub(crate) fn prune(dir: &Path, keep: usize) {
     }
 }
 
-/// The reports in `dir`, newest first: by modification time, then by name.
+/// The reports in `dir`, newest first: by modification time, then by the time in the name,
+/// then by its counter, so a coarse file time still puts `…-panic-2.txt` after `…-panic.txt`.
 fn newest_first(dir: &Path) -> Vec<(SystemTime, PathBuf)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -90,8 +91,23 @@ fn newest_first(dir: &Path) -> Vec<(SystemTime, PathBuf)> {
             (modified, p)
         })
         .collect();
-    reports.sort_unstable_by(|a, b| b.cmp(a));
+    reports.sort_unstable_by_key(|(modified, path)| {
+        std::cmp::Reverse((*modified, name_order(path), path.clone()))
+    });
     reports
+}
+
+/// A report name's time stamp and counter, which is 1 without a suffix.
+fn name_order(report: &Path) -> (String, u32) {
+    let stem = report
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let counter = stem
+        .rsplit_once('-')
+        .and_then(|(_, n)| n.parse().ok())
+        .unwrap_or(1);
+    (stem.get(..15).unwrap_or_default().to_owned(), counter)
 }
 
 /// The newest report in `dir`, if the player hasn't been told about it: the [`SEEN_FILE`]
@@ -226,6 +242,28 @@ mod tests {
         let (file, _) = create(&dir, Kind::Lost, earlier).unwrap();
         file.set_modified(earlier).unwrap();
         assert_eq!(unseen_report(&dir), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // req: ENG-DIAG-005, ENG-DIAG-007
+    #[test]
+    fn reports_with_equal_file_times_are_ordered_by_the_counter_in_their_names() {
+        let dir = scratch("equal-times");
+        let now = UNIX_EPOCH + Duration::from_secs(1_794_000_000);
+        let mut paths = Vec::new();
+        for _ in 0..11 {
+            let (file, path) = create(&dir, Kind::Panic, now).unwrap();
+            file.set_modified(now).unwrap();
+            paths.push(path);
+        }
+        assert_eq!(
+            unseen_report(&dir).as_deref(),
+            Some(&*paths[10]),
+            "-11 is newest"
+        );
+        prune(&dir, 2);
+        let left: Vec<PathBuf> = paths.iter().filter(|p| p.exists()).cloned().collect();
+        assert_eq!(left, paths[9..], "-10 and -11 are kept");
         fs::remove_dir_all(&dir).unwrap();
     }
 

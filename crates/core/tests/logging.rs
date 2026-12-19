@@ -337,6 +337,8 @@ fn the_audio_callback_s_queue_drops_and_counts_beyond_its_limit() {
     assert!(log.contains("76 log lines dropped"), "{log}");
 }
 
+// The Accept's debug command logs through the same sink for 5 minutes; the limits count bytes,
+// not time or callers, so writing past both limits here checks what that run would.
 // req: ENG-DIAG-019
 #[test]
 fn a_log_file_keeps_only_errors_past_64_mb_and_grows_to_at_most_80_mb() {

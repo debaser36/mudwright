@@ -503,6 +503,9 @@ fn navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms_an
     assert!(measured <= bound * factor, "{measured:?} over {bound:?}");
 }
 
+// The 0.1 ms bound holds on the dev server; CI runners and parallel slots share their CPU and
+// allow 3 times it, and the reference machine's check is deferred (ENG-DIAG-012 in
+// impl/deferred.toml).
 // req: ENG-DIAG-012
 #[test]
 fn the_performance_overlay_adds_at_most_0_1_ms_to_the_mean_ui_update() {

@@ -26,6 +26,9 @@ const NETWORK_TABLES: [(&str, usize); 9] = [
 /// TCP's listening state in `/proc/net/tcp`.
 const LISTEN: &str = "0A";
 
+/// The ports Tracy's listener tries, from 8086, when `TRACY_PORT` doesn't name one.
+const TRACY_PORTS: std::ops::Range<u16> = 8086..8106;
+
 /// One network socket a process held.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct NetSocket {
@@ -36,16 +39,18 @@ struct NetSocket {
 }
 
 impl NetSocket {
-    /// A TCP socket listening on the loopback address only, as the profiler's Tracy does in a
-    /// profiling build (ADR-0033).
-    fn is_loopback_listener(&self) -> bool {
-        let address = self.local.split(':').next().unwrap_or_default();
+    /// A TCP socket listening on the loopback address only, on one of the ports Tracy's
+    /// listener searches, as the profiler does in a profiling build (ADR-0033). No other
+    /// socket is allowed, so a build without the profiler, which drops Tracy, opens none.
+    fn is_tracy_listener(&self) -> bool {
+        let (address, port) = self.local.split_once(':').unwrap_or_default();
+        let tracy = u16::from_str_radix(port, 16).is_ok_and(|p| TRACY_PORTS.contains(&p));
         let loopback = match self.table.as_str() {
             "tcp" => address == "0100007F",
             "tcp6" => address == "00000000000000000000000001000000",
             _ => false,
         };
-        loopback && self.state == LISTEN
+        loopback && tracy && self.state == LISTEN
     }
 }
 
@@ -191,6 +196,7 @@ fn the_game_and_its_crash_helper_open_no_network_socket_through_a_hang_and_a_cra
             "c-null",
         ])
         .env("SDL_VIDEO_DRIVER", "dummy")
+        .env_remove("TRACY_PORT")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -246,8 +252,9 @@ fn the_game_and_its_crash_helper_open_no_network_socket_through_a_hang_and_a_cra
     assert!(samples > 100, "only {samples} samples");
 
     // A profiling build's Tracy listens on loopback, in the game and in the helper, which
-    // is the game's executable; without the profiler nothing is allowed.
-    let allowed = |s: &NetSocket| mudwright_core::profiler::ENABLED && s.is_loopback_listener();
+    // is the game's executable; without the profiler nothing is allowed. The gate's builds
+    // have the profiler, so they allow only Tracy's listener: what a build without it keeps.
+    let allowed = |s: &NetSocket| mudwright_core::profiler::ENABLED && s.is_tracy_listener();
     let network: Vec<(u32, &NetSocket)> = seen
         .iter()
         .flat_map(|(&pid, sockets)| sockets.iter().map(move |s| (pid, s)))

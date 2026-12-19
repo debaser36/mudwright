@@ -111,7 +111,9 @@ fn export(trace: &Path, gpu: bool) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-// req: ENG-DIAG-024
+// A viewer on the same machine connects through the loopback address (ENG-DIAG-023); core's
+// profiler test checks the listener is bound to loopback only, so another machine finds none.
+// req: ENG-DIAG-023, ENG-DIAG-024
 #[test]
 fn a_capture_has_a_span_for_each_system_and_job_kind_and_a_gpu_span_for_each_pass() {
     let dir = std::env::temp_dir().join(format!("mudwright-profiler-{}", std::process::id()));

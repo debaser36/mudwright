@@ -63,6 +63,8 @@ fn loopback(address: &str) -> bool {
     }
 }
 
+// A viewer on another machine finds nothing, since the listener is bound to loopback and no
+// broadcast announces it; the facade's capture test connects a viewer on the same machine.
 // req: ENG-DIAG-023
 #[test]
 fn the_profiler_listens_on_the_loopback_address_only_and_sends_no_broadcast() {

@@ -207,3 +207,81 @@ fn frames_drawn_on_the_main_thread_are_presented_to_a_wayland_window() {
     // vsync on presentation stalls there, as a compositor may (ENG-REN-025 covers that).
     frames_reach_the_window("wayland", |_| false);
 }
+
+/// A target whose first present panics, as a debug command on render's present thread does.
+struct Panicking;
+
+impl PresentTarget for Panicking {
+    fn present(&mut self, _frame: OutputFrame) -> Presented {
+        panic!("test hook: panic on the present thread");
+    }
+}
+
+const PANIC_DIR: &str = "MUDWRIGHT_PRESENT_PANIC_DIR";
+
+/// The child of the test below: starts the log sink and the panic hook as a game start does,
+/// then lets the present thread panic on its first frame. Joining the thread waits for the
+/// hook, and the abort follows it as the release profile's would.
+#[test]
+fn present_panic_child() {
+    let Some(dir) = std::env::var_os(PANIC_DIR).map(std::path::PathBuf::from) else {
+        return;
+    };
+    let sink = mudwright_core::LogSink::start(mudwright_core::LogConfig {
+        dir: dir.clone(),
+        cook: false,
+        filter: Some("trace".to_owned()),
+        stderr: None,
+        home: None,
+    });
+    mudwright_core::logging::install(std::sync::Arc::clone(&sink));
+    mudwright_core::crash::install_panic_hook(sink, dir.join("crash-reports"));
+    log::info!(target: "testgame", "the last line before the present thread panics");
+    let mut presenter = Presenter::start(Panicking).unwrap();
+    assert!(presenter.wait_for_output(Instant::now()).texture.is_some());
+    presenter.queue(0, true, None);
+    // Waits until the present thread has taken the frame, so the drop's stop can't come first.
+    while presenter.wait_for_output(Instant::now()).texture.is_none() {}
+    drop(presenter);
+    std::process::abort();
+}
+
+// req: ENG-ARCH-004
+#[test]
+fn a_panic_on_the_present_thread_writes_one_crash_report() {
+    let dir = std::env::temp_dir().join(format!("mudwright-present-panic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "present::tests::present_panic_child",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(PANIC_DIR, &dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "the child aborted: {stderr}");
+    let reports: Vec<_> = std::fs::read_dir(dir.join("crash-reports"))
+        .unwrap_or_else(|e| panic!("{e}: {stderr}"))
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(reports.len(), 1, "one report");
+    let report = &reports[0];
+    assert!(
+        report.contains("Panic: test hook: panic on the present thread"),
+        "{report}"
+    );
+    assert!(report.contains("Thread: present"), "{report}");
+    assert!(report.contains("Backtrace:"), "{report}");
+    assert!(
+        report.contains("Panicking"),
+        "the backtrace runs through the target: {report}"
+    );
+    assert!(
+        report.contains("the last line before the present thread panics"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

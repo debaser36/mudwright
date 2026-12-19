@@ -351,6 +351,12 @@ fn paused_and_hold_frames_change_the_world_only_through_commands_and_loading() {
         }
         last = h.session.borrow().snapshot();
         h.frame_ticking();
+        // Waits for a streaming job, as `until` does, so a slow runner's reads finish within
+        // the frames.
+        let pending = h.session.borrow().pool.pending();
+        if pending > 0 {
+            h.session.borrow_mut().pool.wait_for_results(1);
+        }
     }
     assert_eq!(h.state(), StateId::PLAY);
     let mut after = last.unwrap();

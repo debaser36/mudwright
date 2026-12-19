@@ -1221,6 +1221,7 @@ dependencies = [
  "mudwright-audio",
  "mudwright-content",
  "mudwright-core",
+ "mudwright-devtools",
  "mudwright-ecs",
  "mudwright-editor",
  "mudwright-physics",
@@ -1304,6 +1305,7 @@ dependencies = [
  "log",
  "mudwright-content",
  "mudwright-ecs",
+ "mudwright-platform",
  "mudwright-ui",
  "mudwright-world",
 ]

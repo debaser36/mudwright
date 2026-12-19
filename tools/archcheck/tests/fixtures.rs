@@ -3,8 +3,8 @@
 mod fixture;
 
 use archcheck::{
-    Allowlist, RELEASE_TARGETS, check_ecs_free, check_editor_feature, check_game_names, check_glam,
-    check_layers, check_native, check_panic_lints, check_release_tree,
+    Allowlist, RELEASE_TARGETS, check_dev_only_features, check_ecs_free, check_game_names,
+    check_glam, check_layers, check_native, check_panic_lints, check_release_tree,
 };
 use fixture::Fixture;
 
@@ -361,7 +361,7 @@ fn the_editor_is_only_an_optional_feature_of_the_facade() {
     let game = "[dependencies]\nmudwright = { path = \"../mudwright\" }\n\n\
                 [features]\neditor = [\"mudwright/editor\"]\n";
     let fx = editor_fixture("editor-ok", "", game);
-    let errors = check_editor_feature(&fx.load());
+    let errors = check_dev_only_features(&fx.load());
     assert!(errors.is_empty(), "{errors:?}");
 
     // Building the workspace with the game's editor feature on doesn't put the editor into
@@ -398,7 +398,7 @@ fn an_editor_reachable_another_way_fails() {
         "layer = 4",
         &[("dependencies", "mudwright-editor")],
     );
-    let errors = check_editor_feature(&fx.load());
+    let errors = check_dev_only_features(&fx.load());
     assert_eq!(
         errors,
         [
@@ -410,6 +410,85 @@ fn an_editor_reachable_another_way_fails() {
     );
     let errors = check_release_tree(&fx.root.join("Cargo.toml"), "game");
     assert_eq!(errors, ["the release build of game links mudwright-editor"]);
+}
+
+// req: ENG-DIAG-013
+#[test]
+fn devtools_and_egui_stay_out_of_a_release_build() {
+    let fx = Fixture::new("devtools");
+    let package = |name: &str, decl: &str, rest: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [package.metadata.mudwright]\n{decl}\n{rest}"
+        )
+    };
+    fx.vendor("egui", None, &[]);
+    fx.krate(
+        "mudwright-devtools",
+        "layer = 4",
+        &[("dependencies", "vendor/egui")],
+    );
+    fx.krate("mudwright-screens", "layer = 4", &[]);
+    let facade = "[dependencies]\nmudwright-devtools = { path = \"../mudwright-devtools\", optional = true }\n\
+                  mudwright-screens = { path = \"../mudwright-screens\" }\n\n\
+                  [features]\neditor = [\"devtools\"]\ndevtools = [\"dep:mudwright-devtools\"]\n";
+    fx.file(
+        "crates/mudwright/Cargo.toml",
+        &package("mudwright", "layer = 5", facade),
+    );
+    fx.file("crates/mudwright/src/lib.rs", "");
+    let game = "[dependencies]\nmudwright = { path = \"../mudwright\" }\n\n\
+                [features]\neditor = [\"mudwright/editor\"]\n";
+    fx.file(
+        "crates/game/Cargo.toml",
+        &package("game", "kind = \"game\"", game),
+    );
+    fx.file("crates/game/src/main.rs", "fn main() {}\n");
+    let errors = check_dev_only_features(&fx.load());
+    assert!(errors.is_empty(), "{errors:?}");
+    // The workspace built with the development tools on leaves them, and egui, out of the
+    // game's release build.
+    let build = [
+        "build",
+        "--quiet",
+        "--workspace",
+        "--features",
+        "game/editor",
+        "--offline",
+    ];
+    let (ok, stderr) = fx.cargo(&build);
+    assert!(ok, "the fixture builds:\n{stderr}");
+    let errors = check_release_tree(&fx.root.join("Cargo.toml"), "game");
+    assert!(errors.is_empty(), "{errors:?}");
+
+    // A game that turns them on by default through the facade's `editor` feature, and egui
+    // reached through another crate, fail.
+    fx.file(
+        "crates/game/Cargo.toml",
+        &package(
+            "game",
+            "kind = \"game\"",
+            &format!("{game}default = [\"editor\"]\n"),
+        ),
+    );
+    fx.krate(
+        "mudwright-screens",
+        "layer = 4",
+        &[("dependencies", "vendor/egui")],
+    );
+    let errors = check_dev_only_features(&fx.load());
+    assert_eq!(
+        errors,
+        ["game: the default features enable mudwright's `editor` feature"]
+    );
+    let errors = check_release_tree(&fx.root.join("Cargo.toml"), "game");
+    assert_eq!(
+        errors,
+        [
+            "the release build of game links mudwright-devtools",
+            "the release build of game links egui",
+        ]
+    );
 }
 
 // req: ENG-CORE-047

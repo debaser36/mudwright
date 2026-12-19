@@ -84,6 +84,10 @@ pub struct Game {
     /// The play-test action set, which the engine registers (ENG-EDIT, Play tests).
     #[cfg(feature = "editor")]
     pub play_test_actions: crate::PlayTestActions,
+    /// The debug console and debug views, where engine and game crates register their
+    /// commands and views (ENG-DIAG, Debug views and the debug console).
+    #[cfg(feature = "devtools")]
+    pub devtools: crate::DevTools,
     /// The action sets the rebinding screen lists, in order (ENG-UI, Rebinding).
     pub rebindable: Vec<ActionSetId>,
     /// The application states.
@@ -127,6 +131,8 @@ impl Game {
         let dialogue_actions = DialogueActions::register(&mut registry);
         #[cfg(feature = "editor")]
         let play_test_actions = crate::PlayTestActions::register(&mut registry);
+        #[cfg(feature = "devtools")]
+        let devtools = crate::DevTools::register(&mut registry);
         let bindings = Bindings::new(&registry);
         let mut screens = Screens::new();
         // A game registers the menus again with its function that decides whether saving is
@@ -169,6 +175,8 @@ impl Game {
             bindings,
             #[cfg(feature = "editor")]
             play_test_actions,
+            #[cfg(feature = "devtools")]
+            devtools,
             rebindable: Vec::new(),
             states,
             screens,
@@ -821,6 +829,14 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     }
     // Without content, they were made before the game registered its actions.
     game.bindings.cover(&game.registry);
+    // The console compiles `do` and `eval` against the content, and keeps its history and
+    // the debug views that are on across runs.
+    #[cfg(feature = "devtools")]
+    {
+        let store = content.as_ref().and_then(DevContent::store);
+        game.devtools.set_content(store, &kinds, logic.clone());
+        game.devtools.restore(&dirs.user_data);
+    }
 
     // The active content's languages and translations (ENG-LOC, Languages). Its language
     // settings are registered once they are known, before the settings file is read.
@@ -1120,7 +1136,13 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         audio.flush(frame_time.as_secs_f64());
         // A reload batch applied in step 2: kinds pick up their new content. New bindings
         // apply at the next step 1 (ENG-PLAT-017).
-        if let Some(reload) = content.as_mut().and_then(DevContent::take_applied)
+        let applied = content.as_mut().and_then(DevContent::take_applied);
+        #[cfg(feature = "devtools")]
+        if applied.is_some() {
+            let store = content.as_ref().and_then(DevContent::store);
+            game.devtools.set_content(store, &kinds, logic.clone());
+        }
+        if let Some(reload) = applied
             && touches_bindings(&reload)
             && let Some(store) = content.as_ref().and_then(DevContent::store)
         {
@@ -1221,7 +1243,11 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
                     }
                     x.confirm();
                 }
-                ExitStep::Done(code) => break code,
+                ExitStep::Done(code) => {
+                    #[cfg(feature = "devtools")]
+                    game.devtools.store(&dirs.user_data);
+                    break code;
+                }
             }
         }
 
@@ -1321,11 +1347,14 @@ fn stored_text(list: &StoredList) -> String {
 }
 
 /// The default bindings with the engine's own defaults for the actions they leave unbound:
-/// the play-test keys in a build with the editor.
-#[cfg_attr(not(feature = "editor"), expect(unused_variables, unused_mut))]
+/// the play-test keys in a build with the editor, and the console's key in a development
+/// build.
+#[cfg_attr(not(feature = "devtools"), expect(unused_variables, unused_mut))]
 fn with_engine_defaults(game: &Game, mut bindings: Bindings) -> Bindings {
     #[cfg(feature = "editor")]
     game.play_test_actions.bind_defaults(&mut bindings);
+    #[cfg(feature = "devtools")]
+    game.devtools.bind_defaults(&mut bindings);
     bindings
 }
 

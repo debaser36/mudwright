@@ -179,7 +179,7 @@ The performance overlay takes at most 0.1 ms of main-thread time per frame. The 
 - **ENG-DIAG-012** (MUST): The performance overlay takes at most 0.1 ms of main-thread time per frame.
   - Accept: On the reference machine, the mean UI update time in captures of the benchmark run with the overlay on exceeds the mean with it off by at most 0.1 ms.
 - **ENG-DIAG-013** (MUST): Release builds contain no diagnostics view, debug console, or debug view.
-  - Accept: A CI check finds no egui symbols and no registered console commands or debug views in the release build, and the console's action is not registered.
+  - Accept: A CI check finds neither egui nor the crate that holds the console, the debug views, and the console's action in the release build's dependency graph of each shipped game, as ENG-ARCH-046 checks for the editor, so the release build has no egui symbols, no registered console commands or debug views, and no console action. A development build registers the console's action in the engine's action set.
   - Refs: ENG-GOAL-017, ADR-0029
 - **ENG-DIAG-014** (MUST): The debug console applies any effect that content can contain, written as in content.
   - Accept: In a development build, `do quest.missing_smith.asked = true` followed, after one tick, by `eval quest.missing_smith.asked` prints true, and `do give_item(letter)` adds a letter to the player's inventory in the next tick.

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use archcheck::{ECS, ECS_FREE, Workspace, check_workspace};
 
-// req: ENG-ARCH-001, ENG-ARCH-011, ENG-ARCH-012, ENG-ARCH-037, ENG-ARCH-043, ENG-ARCH-046, ENG-GOAL-001, ENG-GOAL-017
+// req: ENG-ARCH-001, ENG-ARCH-011, ENG-ARCH-012, ENG-ARCH-037, ENG-ARCH-043, ENG-ARCH-046, ENG-DIAG-013, ENG-GOAL-001, ENG-GOAL-017
 #[test]
 fn this_workspace_passes_every_check() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");

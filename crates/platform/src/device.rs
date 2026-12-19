@@ -30,6 +30,7 @@ impl Scancode {
     pub const TAB: Self = Self(43);
     pub const SPACE: Self = Self(44);
     pub const F1: Self = Self(58);
+    pub const F2: Self = Self(59);
     pub const F11: Self = Self(68);
     pub const F12: Self = Self(69);
     pub const PRINT_SCREEN: Self = Self(70);

@@ -10,14 +10,19 @@ publish.workspace = true
 layer = 5
 
 [features]
-# Edit mode, which only a development build turns on (ENG-ARCH-046).
-editor = ["dep:mudwright-editor"]
+# Edit mode, which only a development build turns on (ENG-ARCH-046), with the rest of a
+# development build's tools.
+editor = ["dep:mudwright-editor", "devtools"]
+# The debug console, debug views, and diagnostics view, which only a development build turns
+# on (ENG-DIAG-013).
+devtools = ["dep:mudwright-devtools"]
 
 [dependencies]
 mudwright-assets.workspace = true
 mudwright-audio.workspace = true
 mudwright-content.workspace = true
 mudwright-core.workspace = true
+mudwright-devtools = { workspace = true, optional = true }
 mudwright-ecs.workspace = true
 mudwright-editor = { workspace = true, optional = true }
 mudwright-physics.workspace = true

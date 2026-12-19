@@ -7,6 +7,8 @@ pub mod audio;
 pub mod boot_mods;
 pub mod content;
 pub mod dev_mods;
+#[cfg(feature = "devtools")]
+pub mod devtools;
 pub mod edit_entry;
 pub mod events;
 pub mod exit;
@@ -30,6 +32,8 @@ pub use content::{DevContent, POLL_INTERVAL, content_bindings, entry_bindings, t
 #[cfg(debug_assertions)]
 pub use dev_mods::dev_roots;
 pub use dev_mods::{MODS_OPTION, ModsOption, find_dev_mods, run_dev_mods, take_mods_option};
+#[cfg(feature = "devtools")]
+pub use devtools::{DevTools, TICK_COMMANDS};
 pub use edit_entry::{EDITOR_BUILT, EDITOR_OPTION, take_editor_option};
 pub use events::{EventCx, EventHandler, for_game, pass_events};
 pub use exit::{
@@ -43,6 +47,9 @@ pub use localization::{
 /// The engine's global allocator, which a game's binary installs with `#[global_allocator]`
 /// (ADR-0032).
 pub use mudwright_core::crash::Allocator;
+/// The development build's tools, for games that register console commands and debug views.
+#[cfg(feature = "devtools")]
+pub use mudwright_devtools;
 pub use player_settings::{
     DISPLAY_CATEGORY, MASTER_VOLUME, PLAY_UNFOCUSED, PlayerSettings, SETTINGS_TEXTS,
     SettingTargets, UI_SCALE, WINDOW_MODE, register_engine_settings, volume_setting,

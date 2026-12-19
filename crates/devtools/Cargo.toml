@@ -12,6 +12,7 @@ layer = 4
 [dependencies]
 mudwright-content.workspace = true
 mudwright-ecs.workspace = true
+mudwright-platform.workspace = true
 mudwright-ui.workspace = true
 mudwright-world.workspace = true
 egui.workspace = true

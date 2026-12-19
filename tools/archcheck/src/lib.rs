@@ -1,13 +1,14 @@
 //! Workspace checks that ENG-ARCH and ENG-GOAL require of CI: crate declarations and layers
 //! (ENG-ARCH-001, ENG-ARCH-037), panic strategy (ENG-ARCH-011), panic lints in crates that
-//! parse untrusted input (ENG-ARCH-043), native code wrapped once (ENG-ARCH-012), no editor
-//! in release builds (ENG-ARCH-046), no game names in engine crates (ENG-GOAL-001), glam in
-//! the core crate only (ENG-CORE-047), and exact pins of the physics library (ENG-PHYS-002).
+//! parse untrusted input (ENG-ARCH-043), native code wrapped once (ENG-ARCH-012), no editor,
+//! debug console, or egui in release builds (ENG-ARCH-046, ENG-DIAG-013), no game names in
+//! engine crates (ENG-GOAL-001), glam in the core crate only (ENG-CORE-047), and exact pins
+//! of the physics library (ENG-PHYS-002).
 //!
 //! The checks run as tests: `tests/workspace.rs` checks this workspace, so `just gate` and CI
 //! run them with every other test.
 
-mod editor;
+mod dev_only;
 mod games;
 mod layers;
 mod lints;
@@ -19,7 +20,10 @@ mod workspace;
 
 use std::path::Path;
 
-pub use editor::{EDITOR, EDITOR_FEATURE, FACADE, check_editor_feature, check_release_tree};
+pub use dev_only::{
+    DEV_ONLY, DEV_ONLY_THIRD_PARTY, DEVTOOLS, DEVTOOLS_FEATURE, EDITOR, EDITOR_FEATURE, FACADE,
+    check_dev_only_features, check_release_tree,
+};
 pub use games::{cfg_names, check_game_names};
 pub use layers::{ECS, ECS_FREE, check_ecs_free, check_layers};
 pub use lints::{
@@ -38,7 +42,7 @@ pub use workspace::{Decl, DeclaredDep, DepKind, Package, Workspace};
 pub fn check_workspace(manifest: &Path) -> Result<Vec<String>, String> {
     let ws = Workspace::load(manifest)?;
     let mut out = check_all(&ws);
-    out.extend(check_editor_feature(&ws));
+    out.extend(check_dev_only_features(&ws));
     let allow = Allowlist::parse(&read(&ws.root.join(ALLOWLIST), &mut out))?;
     for target in RELEASE_TARGETS {
         out.extend(check_native(

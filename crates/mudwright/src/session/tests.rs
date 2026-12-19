@@ -3165,4 +3165,6 @@ mod extract {
 mod audio;
 mod bundle;
 mod cooking;
+#[cfg(feature = "devtools")]
+mod devtools;
 mod ui_commands;

@@ -12,6 +12,9 @@ kind = "game"
 [features]
 # Edit mode in a development build (ENG-ARCH-046).
 editor = ["mudwright/editor"]
+# A profiling build: a release build with the full profiler (ENG-DIAG, Builds), built with
+# `cargo build --release -p testgame --features profiler`.
+profiler = ["mudwright/profiler"]
 
 [dependencies]
 mudwright.workspace = true

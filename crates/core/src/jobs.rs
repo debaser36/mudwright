@@ -69,6 +69,8 @@ type Apply<C> = Box<dyn FnOnce(Output, &mut C)>;
 
 struct Job {
     class: JobClass,
+    /// Its job kind, which names its profiler span (ENG-DIAG, Full profiler).
+    kind: &'static str,
     long: bool,
     id: u64,
     submitted: Instant,
@@ -264,6 +266,7 @@ impl<C> WorkerPool<C> {
         );
         let job = Job {
             class,
+            kind: crate::profiler::job_kind::<W>(),
             long,
             id,
             submitted: Instant::now(),
@@ -409,6 +412,9 @@ impl<C> Drop for WorkerPool<C> {
 }
 
 fn work_loop(shared: &Shared, results: &Sender<(u64, Output)>) {
+    if let Some(name) = thread::current().name() {
+        crate::profiler::register_thread(name);
+    }
     loop {
         let job = {
             let mut queue = shared.lock();
@@ -426,7 +432,10 @@ fn work_loop(shared: &Shared, results: &Sender<(u64, Output)>) {
             }
         };
         let long = job.long;
-        let output = (job.work)();
+        let output = {
+            crate::span!(job.kind);
+            (job.work)()
+        };
         if long {
             shared.lock().long_running -= 1;
             // A long job held back may start now, on a worker that is waiting.

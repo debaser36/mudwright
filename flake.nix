@@ -63,6 +63,11 @@
             openbox # a window manager on private X11 displays, for fullscreen tests
             xrdb # sets Xft.dpi on a private X11 display, for scale-factor tests
 
+            # The full profiler's viewer, tracy-capture, and tracy-csvexport (ADR-0033): Tracy
+            # 0.13.1, the version of the client the workspace pins (Cargo.toml); a viewer of
+            # another version doesn't connect, so check both when nixpkgs is updated.
+            tracy
+
             # Windowing and input (ADR-0005): SDL, pinned with nixpkgs to the version
             # sdl3-sys's `+SDL-` suffix names, found through pkg-config.
             sdl3

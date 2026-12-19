@@ -19,6 +19,14 @@ minidump-writer.workspace = true
 memmap2.workspace = true
 miniz_oxide.workspace = true
 crc32fast.workspace = true
+profiling.workspace = true
+tracy-client = { workspace = true, optional = true }
+tracy-client-sys = { workspace = true, optional = true }
+
+[features]
+# The full profiler (ENG-DIAG, Full profiler; ADR-0033): development builds and profiling
+# builds turn it on through the facade; release builds shipped to players never do.
+profiler = ["profiling/profile-with-tracy", "dep:tracy-client", "dep:tracy-client-sys"]
 
 [dev-dependencies]
 trybuild.workspace = true

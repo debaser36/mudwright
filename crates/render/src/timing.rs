@@ -266,6 +266,8 @@ pub(crate) struct GpuTimer {
     /// Nanoseconds per timestamp tick.
     period: f64,
     latest: Option<GpuTimes>,
+    /// The profiler's GPU timeline, which gets each pass as a span (ENG-DIAG, Full profiler).
+    timeline: mudwright_core::profiler::GpuTimeline,
 }
 
 impl GpuTimer {
@@ -306,6 +308,7 @@ impl GpuTimer {
             recording: None,
             period,
             latest: None,
+            timeline: mudwright_core::profiler::GpuTimeline::new(),
         }
     }
 
@@ -439,11 +442,30 @@ impl GpuTimer {
                     *share += time;
                 }
             }
+            if mudwright_core::profiler::ENABLED {
+                for (pass, start, end) in pass_spans(&slot.passes, &ticks) {
+                    self.timeline
+                        .span(pass.column(), start, end, self.period as f32);
+                }
+            }
             if self.latest.is_none_or(|l| l.frame < times.frame) {
                 self.latest = Some(times);
             }
         }
     }
+}
+
+/// The profiler's GPU spans of a frame: each run of intervals of one pass, its terrain shares
+/// included, from its first timestamp to the one after its last interval.
+fn pass_spans(passes: &[Span], ticks: &[u64]) -> Vec<(GpuPass, u64, u64)> {
+    let mut spans: Vec<(GpuPass, u64, u64)> = Vec::new();
+    for (span, pair) in passes.iter().zip(ticks.windows(2)) {
+        match spans.last_mut() {
+            Some((pass, _, end)) if *pass == span.pass => *end = pair[1],
+            _ => spans.push((span.pass, pair[0], pair[1])),
+        }
+    }
+    spans
 }
 
 /// Render's main-thread work, the rows of the main-thread budget table.

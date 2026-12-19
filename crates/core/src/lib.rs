@@ -1,5 +1,5 @@
 //! Core services shared by every engine crate: math, handles, errors, logging, timers,
-//! and the worker pool (ENG-CORE).
+//! the worker pool (ENG-CORE), and the profiler's span macros (ENG-DIAG).
 
 pub mod bugreport;
 pub mod crash;
@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod logging;
 pub mod math;
 pub mod privacy;
+pub mod profiler;
 pub mod serial;
 pub mod timers;
 pub mod timing;

@@ -709,6 +709,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     let _helper = crash::start_helper(helper_command(&dirs.user_data, &hooks), &reports, &sink)
         .ok()
         .map(|()| HelperRun);
+    // In a development or profiling build, the profiler listens from here on, so a viewer can
+    // connect during Boot (ENG-DIAG, Full profiler); in other builds this is nothing.
+    mudwright_core::profiler::start();
     // A report from an earlier run that the player hasn't been told about, told over the
     // first main menu (ENG-DIAG-005).
     let mut unseen_report = crash::unseen_report(&reports).filter(|_| !hooks.no_crash_notice);
@@ -1328,6 +1331,7 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
         // The frame signal that hang detection watches.
         crash::frame_done();
+        mudwright_core::profiler::frame_mark();
         frame += 1;
     };
     runner.states.run_exit_hooks();

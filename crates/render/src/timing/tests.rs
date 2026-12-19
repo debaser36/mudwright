@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use mudwright_terrain::testkit::{fractal, shaped};
 
-use super::{GPU_PASSES, GpuPass, GpuTimes, MainPart, RenderTimers, TerrainShare};
+use super::{
+    GPU_PASSES, GpuPass, GpuTimes, MainPart, RenderTimers, Span, TerrainShare, pass_spans,
+};
 use crate::gpu::Gpu;
 use crate::material::Material;
 use crate::opaque::cover_tests::{scene_with_tufts, tufted};
@@ -376,4 +378,29 @@ fn render_s_main_thread_parts_are_shown_by_the_per_phase_timers() {
     assert!((mean(&header, &rows, "render_submit") - expected).abs() < 0.001);
     // The GPU columns stay zero in frames that add no GPU times.
     assert_eq!(mean(&header, &rows, "gpu_opaque"), 0.0);
+}
+
+// req: ENG-DIAG-024
+#[test]
+fn each_pass_is_one_gpu_span_on_the_profiler_s_timeline_with_its_terrain_shares_inside() {
+    let span = |pass, share| Span { pass, share };
+    let passes = [
+        span(GpuPass::Uploads, None),
+        span(GpuPass::Shadows, None),
+        span(GpuPass::Shadows, Some(TerrainShare::Shadows)),
+        span(GpuPass::Shadows, None),
+        span(GpuPass::Prepass, Some(TerrainShare::Prepass)),
+        span(GpuPass::OpaqueShading, None),
+    ];
+    let ticks = [100, 110, 150, 170, 200, 260, 400];
+    assert_eq!(
+        pass_spans(&passes, &ticks),
+        [
+            (GpuPass::Uploads, 100, 110),
+            (GpuPass::Shadows, 110, 200),
+            (GpuPass::Prepass, 200, 260),
+            (GpuPass::OpaqueShading, 260, 400),
+        ]
+    );
+    assert!(pass_spans(&[], &[5]).is_empty());
 }

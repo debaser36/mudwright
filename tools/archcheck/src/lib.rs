@@ -15,6 +15,7 @@ mod lints;
 mod math;
 mod native;
 mod pins;
+mod profiler;
 mod profiles;
 mod workspace;
 
@@ -33,6 +34,10 @@ pub use lints::{
 pub use math::{GLAM, GLAM_OWNER, check_glam};
 pub use native::{ALLOWLIST, Allowlist, RELEASE_TARGETS, check_native};
 pub use pins::{EXACT_PINS, check_pins};
+pub use profiler::{
+    PROFILER_FEATURES, TRACY_FORBIDDEN, TRACY_REQUIRED, check_profiler_features,
+    check_release_profiler,
+};
 pub use profiles::{check_build_commands, check_config_profiles, check_profiles, panic_strategies};
 pub use workspace::{Decl, DeclaredDep, DepKind, Package, Workspace};
 
@@ -53,6 +58,9 @@ pub fn check_workspace(manifest: &Path) -> Result<Vec<String>, String> {
     }
     for (_, game) in ws.member_packages().filter(|(_, p)| p.decl == Decl::Game) {
         out.extend(check_release_tree(manifest, &game.name));
+        out.extend(check_release_profiler(manifest, &game.name));
+        let features = game.features.keys().cloned().collect();
+        out.extend(check_profiler_features(manifest, &game.name, &features));
     }
     Ok(out)
 }

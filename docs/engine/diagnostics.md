@@ -47,7 +47,7 @@ The full profiler records named spans on every thread, and GPU timings, and show
 
 Code marks spans through the core crate's span macros, which wrap the `profiling` crate; profiling builds enable its Tracy backend (ADR-0033). Without the profiler feature the macros compile to nothing. GPU timings come from render's timestamp queries (ENG-REN), which core forwards to Tracy's GPU timeline.
 
-- Every engine system is a span, named after the system, so a profile shows the same breakdown as the per-phase timers and below it. Worker jobs are spans named after their job kind.
+- Every engine system is a span, named after the system, so a profile shows the same breakdown as the per-phase timers and below it. Worker jobs are spans named after their job kind: the function that submitted the job.
 - Tracy runs in on-demand mode: it records nothing until a viewer connects, listens on localhost only, and doesn't broadcast (ADR-0033).
 
 Crates add spans inside their systems and jobs only where a profile shows the need, beyond the automatic ones above.
@@ -202,7 +202,7 @@ The performance overlay takes at most 0.1 ms of main-thread time per frame. The 
   - Accept: Debug commands that panic on the main thread and on a worker thread each leave a report and a minidump whose faulting thread's backtrace, read with the build's debug symbols, reaches the debug command.
   - Refs: ADR-0032
 - **ENG-DIAG-022** (MUST): A release build without the profiler feature contains no profiler code.
-  - Accept: A CI check finds neither Tracy symbols nor a `profiling` backend in the release build of the test game.
+  - Accept: A CI check finds neither a Tracy crate nor a `profiling` backend feature in the dependency graph of the test game's release build.
   - Refs: ADR-0033
 - **ENG-DIAG-023** (MUST): In a profiling or development build, the profiler accepts connections from the local machine only.
   - Accept: With a profiling build running, a Tracy viewer on the same machine connects, and one on another machine in the same network finds and reaches no profiler.

@@ -592,7 +592,11 @@ impl Schedule {
             if phase == Phase::RenderExtract {
                 world.extracting.set(Some(system.name));
             }
-            (system.run)(world, &mut context);
+            {
+                // Every system is a profiler span named after it (ENG-DIAG, Full profiler).
+                mudwright_core::span!(system.name);
+                (system.run)(world, &mut context);
+            }
             world.extracting.set(None);
             world.set_since(0);
             self.row_times[system.row.index()] += start.elapsed();

@@ -12,10 +12,13 @@ layer = 5
 [features]
 # Edit mode, which only a development build turns on (ENG-ARCH-046), with the rest of a
 # development build's tools.
-editor = ["dep:mudwright-editor", "devtools"]
+editor = ["dep:mudwright-editor", "devtools", "profiler"]
 # The debug console, debug views, and diagnostics view, which only a development build turns
 # on (ENG-DIAG-013).
 devtools = ["dep:mudwright-devtools"]
+# The full profiler (ENG-DIAG, Full profiler; ADR-0033): on in development builds, and in a
+# profiling build, a release build with only this feature on; never in builds shipped to players.
+profiler = ["mudwright-core/profiler"]
 
 [dependencies]
 mudwright-assets.workspace = true

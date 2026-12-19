@@ -4,7 +4,7 @@ use std::path::Path;
 
 use archcheck::{ECS, ECS_FREE, Workspace, check_workspace};
 
-// req: ENG-ARCH-001, ENG-ARCH-011, ENG-ARCH-012, ENG-ARCH-037, ENG-ARCH-043, ENG-ARCH-046, ENG-DIAG-013, ENG-GOAL-001, ENG-GOAL-017
+// req: ENG-ARCH-001, ENG-ARCH-011, ENG-ARCH-012, ENG-ARCH-037, ENG-ARCH-043, ENG-ARCH-046, ENG-DIAG-013, ENG-DIAG-022, ENG-DIAG-023, ENG-GOAL-001, ENG-GOAL-017
 #[test]
 fn this_workspace_passes_every_check() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
@@ -13,6 +13,17 @@ fn this_workspace_passes_every_check() {
         ws.member_named("testgame").is_some(),
         "the test game is a member"
     );
+    // The profiler check covers the test game's development and profiling builds.
+    let testgame = ws
+        .member_named("testgame")
+        .and_then(|id| ws.package(id))
+        .unwrap();
+    for feature in archcheck::PROFILER_FEATURES {
+        assert!(
+            testgame.features.contains_key(feature),
+            "the test game has the `{feature}` feature"
+        );
+    }
     // The ECS check skips crates that don't exist; all of them do.
     for name in ECS_FREE.iter().chain([&ECS]) {
         assert!(ws.member_named(name).is_some(), "{name} is a member");

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "games/*", "tools/archcheck"]
+# Third-party sources patched into the graph below: never workspace members.
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -94,6 +96,20 @@ minidump-writer = "=0.13.0"
 memmap2 = "=0.9.12"
 # The glyph atlas's rectangle allocator (ADR-0029).
 etagere = { version = "=0.3.1", default-features = false }
+# The full profiler (ADR-0033): span macros behind the profiling facade, whose Tracy backend
+# only the core crate's profiler feature enables. Tracy runs in on-demand mode, listens on
+# localhost only, doesn't broadcast, and leaves crashes to the crash helper: Tracy's defaults
+# without `broadcast` and `crash-handler`. `delayed-init` starts it at first use, not before
+# main. tracy-client-sys 0.28.0 is Tracy 0.13.1: the dev shell's viewer and tracy-capture are
+# that version (flake.nix), and a viewer of another version doesn't connect.
+profiling = { version = "=1.0.18", default-features = false }
+tracy-client = { version = "=0.18.4", default-features = false, features = ["enable", "ondemand", "only-localhost", "delayed-init", "system-tracing", "context-switch-tracing", "sampling", "code-transfer", "callstack-inlines"] }
+tracy-client-sys = { version = "=0.28.0", default-features = false }
+
+# profiling 1.0.18 with tracy-client's default features off, for every crate that uses it
+# (third_party/profiling/Cargo.toml says why).
+[patch.crates-io]
+profiling = { path = "third_party/profiling" }
 
 # Every profile that builds a runnable game aborts on panic (ENG-ARCH-011); test profiles
 # unwind, as Cargo requires.

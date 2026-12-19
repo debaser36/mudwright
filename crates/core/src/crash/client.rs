@@ -284,7 +284,7 @@ pub(super) fn dump_for_panic(report: Option<&Path>) {
         .name("panic dump watchdog".to_owned())
         .spawn(|| {
             std::thread::sleep(PANIC_DUMP_WAIT);
-            std::process::exit(PANIC_EXIT_CODE);
+            end_now(PANIC_EXIT_CODE);
         });
     let mut handler = active
         .handler
@@ -299,6 +299,36 @@ pub(super) fn dump_for_panic(report: Option<&Path>) {
     if let Some(h) = handler.take() {
         h.detach();
     }
+}
+
+/// Ends the process at once, without the runtime's cleanup or exit handlers, which can wait
+/// on the panicking thread's dump request.
+#[cfg(unix)]
+fn end_now(code: i32) -> ! {
+    std::process::exit(code)
+}
+
+/// Ends the process at once: `ExitProcess`, which `std::process::exit` calls, runs cleanup
+/// that waits while the panicking thread is blocked in its dump request.
+#[cfg(windows)]
+fn end_now(code: i32) -> ! {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn TerminateProcess(process: *mut c_void, code: u32) -> i32;
+    }
+    // SAFETY: the pseudo handle of the current process needs no closing, and terminating it
+    // with an exit code has no other precondition.
+    unsafe {
+        TerminateProcess(GetCurrentProcess(), code.cast_unsigned());
+    }
+    std::process::exit(code)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn end_now(code: i32) -> ! {
+    std::process::exit(code)
 }
 
 #[cfg(unix)]

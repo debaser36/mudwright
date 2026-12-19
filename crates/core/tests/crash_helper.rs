@@ -331,7 +331,11 @@ fn after_12_panics_the_next_start_keeps_the_10_newest_reports_with_their_minidum
             .find_map(|l| l.strip_prefix("crash report written to "))
             .map(PathBuf::from)
             .unwrap_or_else(|| panic!("no report: {stderr}"));
-        assert!(newest.with_extension(DUMP_EXTENSION).exists());
+        assert!(
+            newest.with_extension(DUMP_EXTENSION).exists(),
+            "no minidump for {newest:?}: {stderr}\n{}",
+            fs::read_to_string(dir.join(LOG_FILE)).unwrap_or_default()
+        );
         names.push(newest);
     }
     let run = Run::in_dir("clean", dir.clone());

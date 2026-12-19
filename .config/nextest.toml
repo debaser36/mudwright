@@ -56,3 +56,7 @@ threads-required = "num-test-threads"
 [[profile.default.overrides]]
 filter = "binary(mudwright_screens) & test(=mod_list_screen::tests::two_hundred_mods_and_ten_thousand_conflicts_stay_within_the_ui_budget)"
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "binary(mudwright_screens) & test(=budget_scene::the_performance_overlay_adds_at_most_0_1_ms_to_the_mean_ui_update)"
+threads-required = "num-test-threads"

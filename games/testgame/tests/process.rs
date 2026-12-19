@@ -1012,3 +1012,158 @@ fn a_killed_game_leaves_a_lost_report_with_the_last_log_lines() {
     }
     assert!(!lost[0].with_extension("dmp").exists());
 }
+
+/// Save files with known bytes in a run's save folder, as a playthrough's saves.
+fn write_saves(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let folder = dir.join("saves").join("0123456789abcdef0123456789abcdef");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut saves = BTreeMap::new();
+    for (i, name) in ["quick", "auto-1", "manual-1"].into_iter().enumerate() {
+        let bytes: Vec<u8> = (0..4096u32).map(|b| (b * 7 + i as u32) as u8).collect();
+        std::fs::write(folder.join(name), &bytes).unwrap();
+        saves.insert(folder.join(name), bytes);
+    }
+    saves
+}
+
+/// Asserts every save file still holds the bytes it had before the run.
+fn assert_saves_unchanged(saves: &BTreeMap<PathBuf, Vec<u8>>) {
+    for (path, bytes) in saves {
+        let now = std::fs::read(path).unwrap();
+        assert!(&now == bytes, "{} changed", path.display());
+    }
+}
+
+/// Two mods, given in a load order that isn't alphabetical.
+const MODS: [&str; 2] = ["zeta", "alpha"];
+
+/// A run with the two mods and 300 lines logged at Boot, ended by a debug panic on `thread`
+/// at frame 30; returns its output.
+fn panic_run(dir: &Path, thread: &str) -> Output {
+    for id in MODS {
+        let root = dir.join("mods").join(id);
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = format!("id = \"{id}\"\nname = \"Mod {id}\"\nversion = \"1\"\n");
+        std::fs::write(root.join("mod.toml"), manifest).unwrap();
+    }
+    let mut cmd = game(
+        dir,
+        &[
+            "--test-hooks",
+            "--test-log-lines",
+            "300",
+            "--test-panic-at-frame-on",
+            "30",
+            thread,
+            "--mods",
+            "zeta,alpha",
+        ],
+    );
+    run(&mut cmd)
+}
+
+/// Asserts a panic report has the panic's message, a backtrace through the debug command, the
+/// last 200 log lines, the build version, and the active mods in load order.
+fn assert_complete(report: &str, message: &str) {
+    let expected = [
+        format!("Panic: {message}"),
+        "\nBacktrace:\n".to_owned(),
+        "debug_panic".to_owned(),
+        format!("Build version:\n{} (", env!("CARGO_PKG_VERSION")),
+        format!("Active mods:\n1. {}\n2. {}\n", MODS[0], MODS[1]),
+        "Last 200 log lines:\n".to_owned(),
+        "test hook: line 300 of 300".to_owned(),
+    ];
+    for text in &expected {
+        assert!(report.contains(text.as_str()), "no `{text}` in {report}");
+    }
+    let lines = report.split("Last 200 log lines:\n").nth(1).unwrap();
+    assert_eq!(lines.lines().count(), 200, "{lines}");
+    // The first 100 of the 300 lines, and more, were pushed out by the later ones.
+    assert!(!lines.contains("line 100 of 300\n"), "{lines}");
+}
+
+// req: ENG-ARCH-004
+#[test]
+fn a_panic_on_the_main_a_worker_and_the_audio_thread_each_writes_a_complete_report() {
+    for (thread, message) in [
+        ("main", "on the main thread at frame 30"),
+        ("worker", "on a worker thread at frame 30"),
+        ("audio", "in the audio callback"),
+    ] {
+        let dir = Dir::new(&format!("panic-{thread}"));
+        let saves = write_saves(&dir.0);
+        let out = panic_run(&dir.0, thread);
+        assert!(!out.status.success(), "{thread}");
+        let report = crash_report(&dir.0);
+        assert_complete(
+            &report,
+            &format!("test hook: a debug command panics on purpose {message}"),
+        );
+        assert!(helper_exited(&dir.0), "{thread}");
+        assert_saves_unchanged(&saves);
+    }
+}
+
+// req: ENG-ARCH-004
+#[test]
+fn two_threads_panicking_at_once_write_one_complete_report() {
+    for run_index in 0..3 {
+        let dir = Dir::new(&format!("panic-two-{run_index}"));
+        let saves = write_saves(&dir.0);
+        let out = panic_run(&dir.0, "two");
+        assert!(!out.status.success());
+        let report = crash_report(&dir.0);
+        let message = report.lines().next().unwrap();
+        assert!(message.contains("of two at frame 30"), "{report}");
+        assert_complete(&report, message.trim_start_matches("Panic: "));
+        assert!(helper_exited(&dir.0));
+        assert_eq!(crash_reports(&dir.0), 1);
+        assert_saves_unchanged(&saves);
+    }
+}
+
+// req: ENG-ARCH-004
+#[cfg(unix)]
+#[test]
+fn with_the_user_data_directory_read_only_the_report_goes_to_the_temporary_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("panic-read-only");
+    let temp = Dir::new("panic-read-only-temp");
+    // A first run creates the folders and files a run writes to.
+    let out = run(&mut game(
+        &dir.0,
+        &["--test-hooks", "--test-quit-at-frame", "10"],
+    ));
+    assert!(out.status.success(), "{}", log_of(&dir.0));
+    let saves = write_saves(&dir.0);
+    let read_only = |mode| {
+        for d in [
+            dir.0.clone(),
+            dir.0.join(mudwright::CRASH_REPORTS),
+            dir.0.join("saves"),
+        ] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    read_only(0o555);
+    let out = run(game(
+        &dir.0,
+        &["--test-hooks", "--test-panic-at-frame-on", "30", "worker"],
+    )
+    .env("TMPDIR", &temp.0));
+    read_only(0o755);
+    assert!(!out.status.success());
+    assert!(
+        reports_of(&dir.0.join(mudwright::CRASH_REPORTS), "panic").is_empty(),
+        "a report in the read-only folder"
+    );
+    let reports = reports_of(&temp.0, "panic");
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let report = std::fs::read_to_string(&reports[0]).unwrap();
+    assert!(
+        report.contains("panics on purpose on a worker thread at frame 30"),
+        "{report}"
+    );
+    assert_saves_unchanged(&saves);
+}

@@ -6,6 +6,7 @@ pub mod asset_kinds;
 pub mod audio;
 pub mod boot_mods;
 pub mod content;
+pub mod debug_panic;
 pub mod dev_mods;
 #[cfg(feature = "devtools")]
 pub mod devtools;

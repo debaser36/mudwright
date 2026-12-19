@@ -14,9 +14,9 @@ use mudwright_content::{
 use mudwright_core::logging::{self, LogConfig, LogSink};
 use mudwright_core::{Timers, WorkerPool, crash};
 use mudwright_platform::{
-    ActionRegistry, ActionSetId, AudioOut, Bindings, Dirs, Environment, FramePacer, GameDir,
-    InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError, PlatformEvent,
-    WindowConfig, scancode_from_name, sleep_until,
+    ActionRegistry, ActionSetId, AudioOut, AudioSource, Bindings, Dirs, Environment, FramePacer,
+    GameDir, InputMapper, InstanceLock, Options, OutputConfig, Platform, PlatformError,
+    PlatformEvent, WindowConfig, scancode_from_name, sleep_until,
 };
 
 use mudwright_screens::{
@@ -35,6 +35,7 @@ use mudwright_world::dialogue::{DialogueSettings, LineAdvance};
 use crate::audio::{AudioStateSettings, audio_mode};
 use crate::boot_mods::{BootMods, start_at_boot, take_in};
 use crate::content::{DevContent, content_bindings, entry_bindings, touches_bindings};
+use crate::debug_panic::{self, PanicThread, PanickingSource};
 use crate::dev_mods::{MODS_OPTION, find_dev_mods, run_dev_mods, take_mods_option};
 use crate::edit_entry::{EDITOR_BUILT, boot_request, editor_request, take_editor_option};
 use crate::events::{EventCx, EventHandler, pass_events};
@@ -65,6 +66,8 @@ pub struct Game {
     pub dir: GameDir,
     /// The game's name, the window title.
     pub title: String,
+    /// The game's version, which crash reports name (ENG-ARCH, Error handling and panics).
+    pub version: String,
     /// The default language's BCP 47 tag: the language of inline text in the game's
     /// content and code (ENG-LOC, Languages). English unless the game sets another.
     pub default_language: String,
@@ -168,6 +171,7 @@ impl Game {
         Self {
             dir: GameDir::new(dir),
             title: title.to_owned(),
+            version: "unversioned".to_owned(),
             default_language: "en".to_owned(),
             startup_translations: Vec::new(),
             tick: TickSettings::default(),
@@ -241,6 +245,10 @@ pub struct TestHooks {
     pub close_at_frames: Vec<u64>,
     /// A debug command that panics on purpose at this frame.
     pub panic_at_frame: Option<u64>,
+    /// A debug command that panics on purpose on a thread at a frame (ENG-ARCH-004).
+    pub panic_on: Option<(PanicThread, u64)>,
+    /// This many numbered lines are logged at Boot, to fill the log's ring buffer.
+    pub log_lines: Option<u64>,
     /// Extra required packages, by file name, to test missing ones (ENG-LOOP-048).
     pub require_packages: Vec<String>,
     /// Another data content source root, to hot reload a copy (ENG-PLAT-017).
@@ -345,6 +353,16 @@ impl TestHooks {
                     }
                 }
                 "--test-fatal-at-frame" => hooks.fatal_at_frame = number(),
+                "--test-log-lines" => hooks.log_lines = number(),
+                "--test-panic-at-frame-on" => {
+                    let frame = number();
+                    let thread = args
+                        .next()
+                        .and_then(|v| v.to_str().and_then(PanicThread::from_name));
+                    if let (Some(frame), Some(thread)) = (frame, thread) {
+                        hooks.panic_on = Some((thread, frame));
+                    }
+                }
                 "--test-hold-message-box" => hooks.hold_message_box = number(),
                 "--test-require-package" => {
                     if let Some(name) = args.next().and_then(|v| v.into_string().ok()) {
@@ -421,19 +439,39 @@ fn helper_command(user_data: &std::path::Path, hooks: &TestHooks) -> std::proces
     std::process::Command::new(std::env::current_exe().unwrap_or_default())
 }
 
-/// The crash report's mod list: the mods this run loads, in load order.
+/// The crash report's mod section before the mod list has been read (ENG-ARCH, Error
+/// handling and panics).
+const MODS_NOT_READ: &str = "the mod list has not been read yet";
+
+/// The crash report's mod list: the mods this run loads, numbered in load order.
 fn active_mods(list: &ModList) -> String {
-    let ids: Vec<&str> = list
+    let lines: Vec<String> = list
         .entries
         .iter()
         .filter(|e| e.state == ModState::Ready)
         .filter_map(|e| e.id.as_deref())
+        .enumerate()
+        .map(|(i, id)| format!("{}. {id}", i + 1))
         .collect();
-    if ids.is_empty() {
+    if lines.is_empty() {
         "none".to_owned()
     } else {
-        ids.join(", ")
+        lines.join("\n")
     }
+}
+
+/// The crash report's build version: the game's version, the kind of build, and the engine's
+/// version.
+fn build_version(game: &str) -> String {
+    let kind = if DEVELOPMENT {
+        "development"
+    } else if cfg!(feature = "profiler") {
+        "profiling"
+    } else {
+        "release"
+    };
+    let engine = env!("CARGO_PKG_VERSION");
+    format!("{game} ({kind} build, engine {engine})")
 }
 
 /// The running crash helper, told of the clean exit when the run ends.
@@ -716,10 +754,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     // first main menu (ENG-DIAG-005).
     let mut unseen_report = crash::unseen_report(&reports).filter(|_| !hooks.no_crash_notice);
     // The report sections a crash report names (ENG-DIAG, Crash reports).
-    let mods_section = crash::register_section("Active mods", "none");
+    crash::register_section("Build version", build_version(&game.version));
+    let mods_section = crash::register_section("Active mods", MODS_NOT_READ);
     let state_section = crash::register_section("Application state", "boot");
     for option in &hooks.ignored {
         log::warn!("ignored the test hook `{option}`: `{TEST_HOOKS}` isn't given");
+    }
+    if let Some(n) = hooks.log_lines {
+        for i in 1..=n {
+            log::info!("test hook: line {i} of {n}");
+        }
     }
     log::info!("user data: {}", dirs.user_data.display());
     match game_settings(&game) {
@@ -759,7 +803,16 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
     // The audio output runs the mixer on SDL's device thread, or silently without a device
     // (ENG-AUD, Output devices). It is opened after the platform and dropped before it.
     let (mut audio, mixer) = Audio::open(MixConfig::default());
-    let mut audio_out = AudioOut::open(&OutputConfig::default(), Box::new(mixer));
+    // With the audio panic hook, the mixer is wrapped so a debug command panics inside the
+    // audio callback (ENG-ARCH-004).
+    let (source, panic_audio): (Box<dyn AudioSource>, _) =
+        if matches!(hooks.panic_on, Some((PanicThread::Audio, _))) {
+            let (source, armed) = PanickingSource::new(Box::new(mixer));
+            (Box::new(source), Some(armed))
+        } else {
+            (Box::new(mixer), None)
+        };
+    let mut audio_out = AudioOut::open(&OutputConfig::default(), source);
 
     // Boot: the shipped packages. A required one that is missing or damaged is fatal.
     let install = std::env::current_exe()
@@ -1309,6 +1362,11 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         }
         if hooks.panic_at_frame == Some(frame) {
             panic!("test hook: a debug command panics on purpose at frame {frame}");
+        }
+        if let Some((thread, at)) = hooks.panic_on
+            && at == frame
+        {
+            debug_panic::panic_on(thread, frame, &mut pool, panic_audio.as_deref());
         }
 
         // End of step 7: the log writer, then the frame cap wait.

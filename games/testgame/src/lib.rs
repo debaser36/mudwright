@@ -146,6 +146,7 @@ fn on_event(cx: &mut EventCx<'_>, event: &PlatformEvent) {
 /// handler that pauses on focus loss, and a simulation that logs the actions it sees.
 pub fn game() -> Game {
     let mut game = Game::new("mudwright-testgame", "Mudwright Test Game");
+    game.version = env!("CARGO_PKG_VERSION").to_owned();
     let on_foot = game.registry.add_set("on_foot");
     let jump = game
         .registry

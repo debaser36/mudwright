@@ -98,6 +98,8 @@ struct Hook {
 }
 
 /// Held while a report is written, so a second panicking thread waits for the first report.
+/// Where a panic aborts, the first report keeps it until the process ends, so a thread that
+/// panics meanwhile writes no second report, partial or whole.
 static REPORTING: Mutex<()> = Mutex::new(());
 
 /// Installs the panic hook: it flushes the log file unless another thread holds the log
@@ -113,7 +115,7 @@ pub fn install_panic_hook(sink: Arc<LogSink>, dir: impl Into<PathBuf>) {
 
 impl Hook {
     fn run(&self, info: &PanicHookInfo<'_>) {
-        let _first = REPORTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let first = REPORTING.lock().unwrap_or_else(PoisonError::into_inner);
         // The flush first, so the ring buffer has the count of repeats it writes.
         self.sink.try_flush();
         let report = report(info, &self.sink.ring_lines());
@@ -129,6 +131,10 @@ impl Hook {
             let _ = writeln!(stderr, "crash report written to {}", path.display());
         }
         client::dump_for_panic(written.as_deref());
+        // The abort follows the hook; until it does, every other panicking thread waits.
+        if cfg!(panic = "abort") {
+            std::mem::forget(first);
+        }
     }
 }
 

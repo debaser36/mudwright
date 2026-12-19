@@ -76,11 +76,11 @@ The set of views that are on is kept across runs in the user data directory, so 
 Engine and game crates register console commands in Rust at startup, as they register components: a name, typed parameters, a help line, and a function. Besides registered commands, the console has two built-ins that reach the content language (ADR-0003, ENG-DATA):
 
 - `eval <condition>` evaluates a condition and prints its value.
-- `do <effect>` applies an effect, written as in content (ENG-DATA, Effects in content), such as `do give_item(letter)` or `do asked = true`.
+- `do <effect>` applies an effect, written as in content (ENG-DATA, Effects in content), such as `do give_item(letter)` or `do quest.missing_smith.asked = true`.
 
 Every effect type a game registers is therefore usable from the console without its own command. Effects and commands that change world state are queued as UI commands and applied as any UI command is (ENG-LOOP, Pre-tick queue), so a console change is as reproducible as any other input. With no world present, `do` and `eval` print that there is no world and change nothing. A duplicate command or debug view name panics at startup, naming both registrations.
 
-The console's condition context has the player as its subject and no conversation, so a name that needs a conversation fails with an error naming it. Tick freeze and step (ENG-LOOP, Tick debugging), switching debug views, and writing a bug report bundle are also console commands. The console keeps a history across runs in the user data directory.
+The console's condition context belongs to no entry, so it names a variable by its full name (ENG-DATA, World-state variables); it has the player as its subject and no conversation, so a name that needs a conversation fails with an error naming it. Tick freeze and step (ENG-LOOP, Tick debugging), switching debug views, and writing a bug report bundle are also console commands. The console keeps a history across runs in the user data directory.
 
 #### Errors while playing
 
@@ -182,13 +182,13 @@ The performance overlay takes at most 0.1 ms of main-thread time per frame. The 
   - Accept: A CI check finds no egui symbols and no registered console commands or debug views in the release build, and the console's action is not registered.
   - Refs: ENG-GOAL-017, ADR-0029
 - **ENG-DIAG-014** (MUST): The debug console applies any effect that content can contain, written as in content.
-  - Accept: In a development build, `do asked = true` followed, after one tick, by `eval asked` prints true, and `do give_item(letter)` adds a letter to the player's inventory in the next tick.
+  - Accept: In a development build, `do quest.missing_smith.asked = true` followed, after one tick, by `eval quest.missing_smith.asked` prints true, and `do give_item(letter)` adds a letter to the player's inventory in the next tick.
   - Refs: ADR-0003
 - **ENG-DIAG-015** (MUST): World changes from the console are applied at the start of a tick's pre-tick phase, like any UI command.
-  - Accept: With the simulation frozen, `do tries = tries + 1` leaves `tries` unchanged until one step, after which it has risen by exactly 1.
+  - Accept: With the simulation frozen, `do quest.missing_smith.tries = quest.missing_smith.tries + 1` leaves the variable unchanged until one step, after which it has risen by exactly 1.
   - Refs: ENG-LOOP, Pre-tick queue
 - **ENG-DIAG-016** (MUST): Console input that fails to parse or names something unknown changes nothing and prints an error.
-  - Accept: `do give_item(no_such_item)` and `do asked =` each print an error naming the problem, and the serialized world state is unchanged.
+  - Accept: `do give_item(no_such_item)` and `do quest.missing_smith.asked =` each print an error naming the problem, and the serialized world state is unchanged.
 - **ENG-DIAG-017** (MUST): Every registered debug view can be switched on and off from the console and from the diagnostics view.
   - Accept: For each view registered in the test game, switching it on draws it and switching it off removes it, both from the console and from the diagnostics view's list.
 - **ENG-DIAG-018** (SHOULD): In a development build, the count of errors and warnings logged since start is visible on screen.

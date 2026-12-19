@@ -557,34 +557,7 @@ pub(crate) fn validate_texts(
     let mut names = Names::default();
     let mut checked: BTreeMap<(String, String), Checked> = BTreeMap::new();
     for (key, entry) in entries {
-        names
-            .entries
-            .entry(entry.kind.clone())
-            .or_default()
-            .push(entry.id.clone());
-        for sub in &entry.sub_entries {
-            names
-                .sub_entries
-                .entry((entry.kind.clone(), entry.id.clone()))
-                .or_default()
-                .push(sub.id.clone());
-        }
-        for marks in kinds.sub_marks(&entry.kind) {
-            for (sub, mark) in marks(entry) {
-                names
-                    .marks
-                    .entry((entry.kind.clone(), entry.id.clone(), sub))
-                    .or_default()
-                    .push(mark);
-            }
-        }
-        if entry.kind == CONDITION_KIND {
-            names.named.push(entry.id.clone());
-        }
-        // A unique entry's ID names its entity (ENG-ENT, Entity definitions).
-        if entry.fields.get("unique").and_then(Value::as_bool) == Some(true) {
-            names.unique.insert(entry.id.clone(), entry.kind.clone());
-        }
+        names.add_entry(entry, kinds);
         let vars = declared_vars(&mut p, entry);
         for v in &vars {
             names.vars.insert(v.full_name.clone(), v.ty.clone());

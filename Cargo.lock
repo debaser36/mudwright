@@ -1297,6 +1297,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mudwright-devtools"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "log",
+ "mudwright-content",
+ "mudwright-ecs",
+ "mudwright-ui",
+ "mudwright-world",
+]
+
+[[package]]
 name = "mudwright-ecs"
 version = "0.1.0"
 dependencies = [

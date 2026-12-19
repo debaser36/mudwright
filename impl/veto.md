@@ -352,3 +352,4 @@ Kinds: `spec` (a spec edit that fills a gap or fixes a requirement), `adr` (an A
 - `spec` ENG-DIAG (Bug reports): a bundle's name gives the time in UTC, like a crash report's, and takes a counter when two bundles are requested within one second.
 - `spec` ENG-DIAG (Crash reports; ENG-DIAG-005): the crash notice is shown in front of the run's first main menu, holding focus, rather than before it, and opens the folder in the OS's file manager.
 - `defer` ENG-DIAG-005: `hardware`; the notice, its focus, and the folder request are tested on the dev server, and SDL_OpenURL opening the folder in a real Linux and Windows file manager waits for a laptop session.
+- `spec` ENG-DIAG (Console commands; ENG-DIAG-014, -015, -016): the console belongs to no entry, so `do` and `eval` name variables by their full names, as content outside an entry does; the Accepts' `asked` and `tries` became `quest.missing_smith.asked` and `.tries`.

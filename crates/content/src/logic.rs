@@ -282,6 +282,52 @@ pub struct Names {
 }
 
 impl Names {
+    /// The index of validated entries, as validation built it, for logic compiled after
+    /// validation, such as the debug console's (ENG-DIAG, Console commands).
+    pub fn of<'a>(
+        entries: impl IntoIterator<Item = &'a crate::Checked>,
+        kinds: &crate::KindRegistry,
+    ) -> Self {
+        let mut names = Self::default();
+        for c in entries {
+            names.add_entry(&c.entry, kinds);
+            for v in &c.vars {
+                names.vars.insert(v.full_name.clone(), v.ty.clone());
+            }
+        }
+        names
+    }
+
+    /// Adds an entry's ID, sub-entries, marks, and what its kind and fields name, but not its
+    /// variables.
+    pub fn add_entry(&mut self, entry: &crate::parse::Entry, kinds: &crate::KindRegistry) {
+        self.entries
+            .entry(entry.kind.clone())
+            .or_default()
+            .push(entry.id.clone());
+        for sub in &entry.sub_entries {
+            self.sub_entries
+                .entry((entry.kind.clone(), entry.id.clone()))
+                .or_default()
+                .push(sub.id.clone());
+        }
+        for marks in kinds.sub_marks(&entry.kind) {
+            for (sub, mark) in marks(entry) {
+                self.marks
+                    .entry((entry.kind.clone(), entry.id.clone(), sub))
+                    .or_default()
+                    .push(mark);
+            }
+        }
+        if entry.kind == crate::CONDITION_KIND {
+            self.named.push(entry.id.clone());
+        }
+        // A unique entry's ID names its entity (ENG-ENT, Entity definitions).
+        if entry.fields.get("unique").and_then(crate::Value::as_bool) == Some(true) {
+            self.unique.insert(entry.id.clone(), entry.kind.clone());
+        }
+    }
+
     /// Whether a sub-entry carries a mark.
     pub fn marked(&self, kind: &str, entry: &str, sub: &str, mark: &str) -> bool {
         self.marks

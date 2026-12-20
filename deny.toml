@@ -1,0 +1,33 @@
+# License policy for every dependency, checked by `just licenses` in `just gate`.
+# A license not on this list fails the gate: adding one is Nico's decision (CLAUDE.md,
+# Implementation authority). The engine's own license is in LICENSE.
+
+[graph]
+all-features = true
+
+[licenses]
+# Listed licenses no dependency uses yet are fine.
+unused-allowed-license = "allow"
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+    "BSL-1.0",  # the Boost license
+    "CC0-1.0",
+    # Weak copyleft, per file: changed files of the dependency stay MPL, the engine's own
+    # code is unaffected. Used by symphonia (audio decoding).
+    "MPL-2.0",
+]
+
+[licenses.private]
+# The workspace's own crates carry no license field; LICENSE covers them.
+ignore = true

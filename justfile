@@ -98,9 +98,19 @@ gate:
     @{{ quiet }} cargo fmt --all --check
     @just clippy
     @just test
+    @{{ quiet }} cargo deny --log-level error check licenses
+    @{{ quiet }} tools/notices.sh --check
     @{{ quiet }} python3 tools/trace.py check
     @{{ quiet }} just check
     @echo "gate: ok"
+
+# Check that every dependency's license is on deny.toml's list
+licenses:
+    @{{ quiet }} cargo deny --log-level error check licenses
+
+# Rewrite THIRD-PARTY-NOTICES.txt after a dependency or a vendored part changed (tools/notices.sh)
+notices:
+    @tools/notices.sh
 
 # --- Implementation progress ---
 

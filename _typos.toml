@@ -12,4 +12,4 @@ loca = "loca"
 [files]
 # Generated fixtures of hashes, which hold random letter runs; and translation files, whose
 # messages are in other languages (templates, `lang/*.pot`, stay checked).
-extend-exclude = ["flake.lock", "third_party", "**/lang/*/*.po", "crates/navigation/vendor", "crates/assets/src/identity/ids.txt", "crates/world/src/ids/xxh3_reference.tsv"]
+extend-exclude = ["flake.lock", "THIRD-PARTY-NOTICES.txt", "third_party", "**/lang/*/*.po", "crates/navigation/vendor", "crates/assets/src/identity/ids.txt", "crates/world/src/ids/xxh3_reference.tsv"]

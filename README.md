@@ -58,3 +58,7 @@ Claude may push only `main` and milestone tags (`m<n>`); a hook blocks every oth
 **Parallel runs**: `just auto 6 10 auto 3` (or `/implement-batch 6 10 3`) runs up to three units at once. Each runs in a slot: a git worktree in `../mudwright-slots/<k>` on branch `slot/<k>`, kept between batches with its own `target/` (the first use copies the main checkout's compiled dependencies, about 6 GB a slot). A unit claims its requirements with `just claim`, so the others pick different ones, and when it's done, `just land` puts its commits on top of `main`, runs the gate on the result, and moves `main` in this checkout, one unit at a time. A unit resolves its own conflicts; one that can't is left on its branch, and the batch stops. A milestone close waits until no unit runs. Leave this checkout alone while a parallel batch runs: a landing needs it clean.
 
 Claude commits each finished work unit to `main` on its own and tags each closed milestone `m<n>`. Other changes are committed only when you ask. Hooks lint every doc and format every Rust file Claude edits, and a hook runs `just gate` before every commit Claude makes, blocking it if anything fails.
+
+## License
+
+Mudwright is source-available under the Business Source License 1.1, free for games up to US$1M lifetime gross revenue; see [LICENSING.md](LICENSING.md) and [LICENSE](LICENSE).

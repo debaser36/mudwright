@@ -19,7 +19,7 @@ The engine is built in Rust (ADR-0001) from its specs, milestone by milestone (`
 
 | Claude… | When | Recorded in |
 | --- | --- | --- |
-| decides | Anything the specs and ADRs leave open: module layout, internal types and APIs, algorithms, test design, a pure-Rust dependency under a permissive license | Code, commit message |
+| decides | Anything the specs and ADRs leave open: module layout, internal types and APIs, algorithms, test design, a pure-Rust dependency under a license the Rust rules allow | Code, commit message |
 | decides and records | A spec gap, ambiguity, or contradiction, or an Accept that can't work as written: make the smallest fix, written as plain spec text | The spec, in the same commit; a `spec` line in `impl/veto.md` |
 | writes and accepts an ADR | A costly-to-reverse choice between real alternatives that stays within the accepted ADRs and ENG-GOAL. Its context says it was decided by Claude during implementation | The ADR; an `adr` line in `impl/veto.md` |
 | parks the work and moves on | Changing an accepted ADR, ENG-GOAL's goals, budgets, platforms, or non-goals, or the engine/game boundary. A native-code dependency no ADR covers. Anything that spends money, creates accounts, accepts a license in Nico's name, or publishes, such as a CI runner or cargo-xwin's Microsoft SDK. The one exception: `/milestone-close` pushes `main` and milestone tags to `origin` (a hook allows nothing else) | An open question, plus `blocked:Q-NNN` in `impl/deferred.toml` |

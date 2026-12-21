@@ -23,8 +23,8 @@ allow = [
     "Unlicense",
     "BSL-1.0",  # the Boost license
     "CC0-1.0",
-    # Weak copyleft, per file: changed files of the dependency stay MPL, the engine's own
-    # code is unaffected. Used by symphonia (audio decoding).
+    # Weak copyleft, per file: allowed for dependencies used unmodified (ADR-0037), such as
+    # symphonia (audio decoding). The engine never patches an MPL crate.
     "MPL-2.0",
 ]
 

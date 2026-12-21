@@ -18,7 +18,7 @@ Specs say what the engine does; these rules say how its code is written. Where a
 ## Dependencies
 
 - Declare every dependency once in the root `[workspace.dependencies]`, third-party ones with an exact version (`"=1.2.3"`), and use it as `name.workspace = true`.
-- A pure-Rust crate under MIT, Apache-2.0, BSD, ISC, Zlib, or a Unicode license, with a release in the last two years, may be added without asking. Prefer the standard library or an existing dependency for small things. Each new third-party crate gets a `dep` line in `impl/veto.md`.
+- A pure-Rust crate under MIT, Apache-2.0, BSD, ISC, Zlib, a Unicode license, or MPL-2.0 (used unmodified, ADR-0037), with a release in the last two years, may be added without asking. Prefer the standard library or an existing dependency for small things. Each new third-party crate gets a `dep` line in `impl/veto.md`.
 - After adding, updating, or removing a dependency, run `just notices`; the gate fails while THIRD-PARTY-NOTICES.txt is out of date, and `deny.toml` fails it for a license not on its list.
 - Crates that build native code come only from ADRs and are wrapped once (ENG-ARCH-012).
 

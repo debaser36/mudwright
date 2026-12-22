@@ -13,7 +13,7 @@ Mudwright's source is public, but it isn't open source yet: it's under the Busin
 - A game whose gross revenue passes US$1,000,000 needs a commercial license. Its standard royalty is 4% of the game's gross revenue above the first US$1,000,000. Gross revenue is counted before the store's or platform's cut, and includes sales, downloadable content, in-game purchases, advertising, and publisher advances; LICENSE defines it exactly.
 - A game's expansions, downloadable content, demos, ports, and editions count as one game.
 - Offering Mudwright, or an engine, framework, or tool built from it, to others needs a commercial license, whatever it earns.
-- Payment and reporting terms are in the commercial license agreement. Contact: `<LICENSING ADDRESS>`.
+- Payment and reporting terms are in the commercial license agreement. Contact: <nico.burkholder@web.de>.
 
 ## Becoming open source
 

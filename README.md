@@ -26,17 +26,17 @@ Requires Nix with flakes enabled. With nix-direnv, run `direnv allow` once; othe
 
 Day-to-day development runs on an aarch64 server, with no real GPU. The engine targets x86-64, so:
 
-- **CI** (`.github/workflows/ci.yml`) checks x86-64: the gate and device tests on Linux, and a native build with the tests on Windows. It runs when `main` is pushed. `/milestone-close` pushes once per milestone and waits for the result, which keeps a private repository within GitHub's 2,000 free minutes a month.
+- **CI** (`.github/workflows/ci.yml`) checks x86-64: the gate and device tests on Linux, and a native build with the tests on Windows. It runs when `main` is pushed. `/milestone-close` pushes once per milestone and waits for the result.
 - **Laptop sessions** cover real hardware. `just trace deferred hardware` lists the requirements waiting for one. On Linux, run `DEVICES=host just test-devices`.
 - **The reference machine** (ENG-GOAL) covers the performance budgets, listed by `just trace deferred ref-machine`.
 
 To turn CI on:
 
-1. Create a private GitHub repository and add it as `origin`. With an SSH URL (`git@github.com:…`), git pushes with the server's SSH key.
+1. Create a GitHub repository and add it as `origin`. With an SSH URL (`git@github.com:…`), git pushes with the server's SSH key.
 2. Create a fine-grained personal access token for that repository only, with Actions read and Metadata read. With an HTTPS remote instead, it also needs Contents read and write.
 3. In the dev shell on the server, run `gh auth login --with-token` with that token. With an HTTPS remote, also run `gh auth setup-git`.
 
-The repository is `git@github.com:debaser36/mudwright.git`, a private repository with an SSH remote.
+The repository is `git@github.com:debaser36/mudwright.git`, with an SSH remote.
 
 Claude may push only `main` and milestone tags (`m<n>`); a hook blocks every other push.
 

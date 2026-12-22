@@ -2,9 +2,9 @@ Business Source License 1.1
 
 Parameters
 
-Licensor:             <LICENSOR> (see Q-028)
+Licensor:             Nico Burkholder
 Licensed Work:        Mudwright, every version. The Licensed Work is
-                      (c) 2026 <LICENSOR>.
+                      (c) 2026 Nico Burkholder.
                       The Licensed Work is the contents of this repository,
                       except docs/game/, which is not licensed (all rights
                       reserved), and the third-party parts listed in
@@ -57,7 +57,7 @@ Change License:       MIT License. Additionally, at your option, Apache
                       License, Version 2.0.
 
 For information about commercial licensing of the Licensed Work, see
-LICENSING.md or contact <LICENSING ADDRESS> (see Q-028).
+LICENSING.md or contact nico.burkholder@web.de.
 
 Notice
 

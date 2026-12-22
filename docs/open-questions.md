@@ -33,8 +33,3 @@ Next free number: 029
 
 - Context: ENG-DATA-021's Accept asks for a nightly CI fuzz run of 1 hour against the TOML path, the dialogue parser, and the condition and effect parser, and ENG-MOD-024's for a fuzz job that runs each of its targets for at least 10 minutes per release: the archive reader, the message parser, and the cook of each of the 8 engine asset kinds. Both are in place as tests: `malformed_input_never_panics` in the content crate and the `fuzz` test binary of the `mudwright` crate, one test per target. A short pass of each runs in every gate, and `just fuzz [seconds] [seed]` runs them for longer. A nightly job of an hour each for the parsers uses about 1,800 runner minutes a month or more, and the release job about 100 minutes per release, which can exceed a plan's free minutes and cost money, so scheduling them is Nico's decision (CLAUDE.md, Implementation authority). Without them, longer runs happen only by hand.
 - Blocks: ENG-DATA-021, ENG-MOD-024.
-
-## Q-028: Who is the engine's Licensor, and what is its licensing contact?
-
-- Context: ADR-0037 licenses the engine under BSL 1.1 with a commercial license above US$1M gross revenue per game. `LICENSE` and `LICENSING.md` hold placeholders for the Licensor and the contact studios write to. Nico chose his legal name or a company as Licensor, and an address made just for licensing, so his personal inbox stays out of a public file. A company, such as a UG or GmbH, would limit his personal liability.
-- Blocks: publishing the repository.

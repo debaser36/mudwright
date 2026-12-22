@@ -36,12 +36,15 @@ jobs:
         run: tools/ci-patches.sh
       - uses: cachix/install-nix-action@v31
       # Compiled dependencies from earlier runs. Every Linux job's key holds the flake because
-      # they link libraries by their Nix store paths, which a changed lock moves.
+      # they link libraries by their Nix store paths, which a changed lock moves. Every job's
+      # key also holds the root manifest: the action's own part of the key leaves out the build
+      # profiles, and with a changed profile it would restore the old builds, which Cargo can't
+      # use, and never save the new ones.
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust
           cmd-format: nix develop --command {0}
-          key: ${{ hashFiles('flake.lock', 'flake.nix') }}
+          key: ${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.toml') }}
           cache-on-failure: true
       - name: The gate without its tests
         run: nix develop --command just static
@@ -80,8 +83,8 @@ jobs:
         with:
           prefix-key: v1-rust
           cmd-format: nix develop --command {0}
-          # The action ignores `key` beside a shared key, so the flake's hash goes in here.
-          shared-key: linux-tests-${{ hashFiles('flake.lock', 'flake.nix') }}
+          # The action ignores `key` beside a shared key, so the hash goes in here.
+          shared-key: linux-tests-${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.toml') }}
           save-if: ${{ matrix.tests == 'test' && matrix.slice == '1/2' }}
           cache-on-failure: true
       - name: Build
@@ -114,7 +117,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust
-          shared-key: windows-tests
+          shared-key: windows-tests-${{ hashFiles('Cargo.toml') }}
           save-if: ${{ matrix.part == 1 }}
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
@@ -149,6 +152,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v1-rust
+          key: ${{ hashFiles('Cargo.toml') }}
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:

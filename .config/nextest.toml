@@ -32,6 +32,14 @@ filter = "binary(mudwright_world) & test(=terrain::reload_tests::a_maximum_size_
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
+filter = "binary(mudwright_world) & test(=physics::tests::budget::physics_and_movement_stay_within_their_budget_and_each_part_within_its_share)"
+threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = "package(testgame) & binary(it) & (test(=graphics::the_main_menu_runs_at_the_cap_in_the_settings) | test(=graphics::frame_cap_sets_the_cap_for_one_run_and_leaves_the_setting))"
+threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
 filter = "package(mudwright) & test(=session::tests::reload::edit_world::a_hundred_commits_to_a_placed_entity_each_show_within_half_a_second)"
 threads-required = "num-test-threads"
 

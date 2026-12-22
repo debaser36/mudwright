@@ -45,12 +45,11 @@ fn a_windows_runner_builds_and_tests_the_workspace_natively() {
 #[test]
 fn ci_checks_the_physics_public_api_on_a_pinned_nightly() {
     let ci = ci();
-    let linux = job(&ci, "linux");
+    let job = job(&ci, "linux-static");
     assert!(
-        linux
-            .iter()
+        job.iter()
             .any(|l| l.contains("nix develop .#public-api --command tools/public-api.sh")),
-        "the linux job doesn't run the public API check"
+        "the linux-static job doesn't run the public API check"
     );
     // The nightly sits in a shell of its own, pinned to a date; the engine stays on stable.
     let flake = read("flake.nix");
@@ -71,4 +70,27 @@ fn ci_checks_the_physics_public_api_on_a_pinned_nightly() {
     for name in ["rapier3d", "parry3d", "mudwright_navigation"] {
         assert!(script.contains(name), "the check misses {name}");
     }
+}
+
+/// CI runs `just gate` as separate jobs, so a check added to the gate must be in one of them.
+#[test]
+fn ci_runs_both_halves_of_the_gate_and_the_device_tests() {
+    let justfile = read("justfile");
+    assert!(
+        justfile.lines().any(|l| l == "gate: static test"),
+        "the gate has other parts than CI's jobs"
+    );
+    let ci = ci();
+    let half = job(&ci, "linux-static");
+    assert!(half.iter().any(|l| l.contains("--command just static")));
+    let linux = job(&ci, "linux");
+    let has = |text: &str| linux.iter().any(|l| l.contains(text));
+    for tests in ["test", "test-devices"] {
+        let entry = format!("- tests: {tests}");
+        assert!(
+            linux.iter().any(|l| l.trim() == entry),
+            "no job runs {tests}"
+        );
+    }
+    assert!(has("--command just ${{ matrix.tests }}"));
 }

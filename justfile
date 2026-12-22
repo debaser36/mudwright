@@ -93,16 +93,19 @@ fmt:
 disk-clean:
     @tools/disk-clean.sh
 
-# Everything that must pass before a commit (the commit hook runs it)
-gate:
+# Everything that must pass before a commit (the commit hook runs it); CI runs its two halves
+# as jobs of their own
+gate: static test
+    @echo "gate: ok"
+
+# The gate without the tests: formatting, Clippy, licenses, requirement coverage, and docs
+static:
     @{{ quiet }} cargo fmt --all --check
     @just clippy
-    @just test
     @{{ quiet }} cargo deny --log-level error check licenses
     @{{ quiet }} tools/notices.sh --check
     @{{ quiet }} python3 tools/trace.py check
     @{{ quiet }} just check
-    @echo "gate: ok"
 
 # Check that every dependency's license is on deny.toml's list
 licenses:

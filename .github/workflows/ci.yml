@@ -1,6 +1,7 @@
 # CI on x86-64, the engine's only target architecture (ENG-GOAL-002); local development runs
-# on aarch64. Linux runs everything through the dev shell, as locally. Windows builds natively
-# and runs the tests; its build is the authoritative Windows build (ENG-PLAT).
+# on aarch64. Linux runs everything through the dev shell, as locally: `just gate` in its two
+# halves, and the device tests, each on a runner of its own. Windows builds natively and runs
+# the tests; its build is the authoritative Windows build (ENG-PLAT).
 #
 # Runs when main is pushed: /milestone-close pushes once per milestone, and Nico pushes by hand.
 # Pushing a milestone tag doesn't run it again; the tagged commit was tested when main was pushed.
@@ -20,13 +21,39 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# A failing step prints this many lines of its output (tools/quiet.sh); the default 60 cut off
+# the reason of a failed compile-fail test behind its first compiler lines.
+env:
+  QUIET_LINES: 600
+
 jobs:
+  linux-static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      # Compiled dependencies from earlier runs. Every Linux job's key holds the flake because
+      # they link libraries by their Nix store paths, which a changed lock moves.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cmd-format: nix develop --command {0}
+          key: ${{ hashFiles('flake.lock', 'flake.nix') }}
+          cache-on-failure: true
+      - name: The gate without its tests
+        run: nix develop --command just static
+      - name: No rapier, parry, or Recast type in the physics crate's public API, on the pinned nightly
+        run: nix develop .#public-api --command tools/public-api.sh
+
   linux:
     runs-on: ubuntu-latest
-    env:
-      # A failing step prints this many lines of its output (tools/quiet.sh); the default 60 cut
-      # off the reason of a failed compile-fail test behind its first compiler lines.
-      QUIET_LINES: 600
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tests: test
+          # On the simulated GPU and displays, which take every core for themselves.
+          - tests: test-devices
+    name: linux (${{ matrix.tests }})
     steps:
       # The build needs about 25 GB. Runners have had 86 GB free, but a disk that fills up fails
       # as a linker's bus error, so a runner with less gives up its other languages' toolchains.
@@ -39,19 +66,18 @@ jobs:
           fi
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
-      # Compiled dependencies from earlier runs. The key holds flake.lock because they link
-      # libraries by their Nix store paths, which a changed lock moves.
+      # Both jobs build the same, so they share one cache, which the first one saves.
       - uses: Swatinem/rust-cache@v2
         with:
           cmd-format: nix develop --command {0}
           key: ${{ hashFiles('flake.lock', 'flake.nix') }}
+          shared-key: linux-tests
+          save-if: ${{ matrix.tests == 'test' }}
           cache-on-failure: true
-      - name: Gate
-        run: nix develop --command just gate
-      - name: Device tests on the simulated GPU and displays
-        run: nix develop --command just test-devices
-      - name: No rapier, parry, or Recast type in the physics crate's public API, on the pinned nightly
-        run: nix develop .#public-api --command tools/public-api.sh
+      - name: Build
+        run: nix develop --command just build
+      - name: Test
+        run: nix develop --command just ${{ matrix.tests }}
       - name: Disk space left
         if: always()
         run: df -h /

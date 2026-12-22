@@ -35,6 +35,9 @@ fn a_windows_runner_builds_and_tests_the_workspace_natively() {
     // The native build covers the engine and the test game: every workspace member.
     assert!(has("cargo build --workspace --all-targets"));
     assert!(has("cargo nextest run --workspace"));
+    // Its parts are all the slices the tests are cut into.
+    assert!(has("part: [1, 2]"));
+    assert!(has("--partition slice:${{ matrix.part }}/2"));
     // The tests that job leaves out run in one of their own.
     assert!(has("-E 'not binary(compile_fail)'"));
     let compile_fail = job(&ci, "windows-compile-fail");

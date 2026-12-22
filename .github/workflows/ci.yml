@@ -84,14 +84,22 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each builds everything and runs every second test (nextest's slices).
+        part: [1, 2]
+    name: windows (${{ matrix.part }} of 2)
     steps:
       - uses: actions/checkout@v7
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install
       # Saved after a failed run too: otherwise every retry of a failed test compiles again what
-      # the last changed manifest invalidated.
+      # the last changed manifest invalidated. Both parts build the same, so they share one.
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: windows-tests
+          save-if: ${{ matrix.part == 1 }}
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:
@@ -102,7 +110,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --features testgame/editor --locked
       - name: Test
-        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast -E 'not binary(compile_fail)'
+        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast --partition slice:${{ matrix.part }}/2 -E 'not binary(compile_fail)'
       # Device tests need a software Vulkan driver on the runner; added with M11 (impl/plan.md).
 
   # On a runner of its own: trybuild builds its own copy of the dependencies, minutes of load on

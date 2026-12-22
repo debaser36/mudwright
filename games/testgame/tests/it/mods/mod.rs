@@ -385,14 +385,16 @@ fn closing_2_s_into_a_60_s_cook_exits_within_1_s_without_the_confirmation() {
         .find_map(close_into_the_cook)
         .expect("a close request after the cook's first file");
 
-    // The next start cooks only what wasn't cooked: with the mod cut to the finished
-    // textures and 10 more, so this doesn't take the rest of the 60 s, at most those 10.
-    for i in finished + 10..5_000 {
+    // The next start cooks only what wasn't cooked: with the mod cut to the finished textures
+    // and some more, so this doesn't take the rest of the 60 s, at most those. Some of them
+    // finished too, between the last count shown and the exit: over 10 on a fast runner.
+    const MORE: usize = 200;
+    for i in finished + MORE..5_000 {
         std::fs::remove_file(f.mod_dir("slow").join(texture_file(i))).unwrap();
     }
     let log = f.to_main_menu();
     let rest = cooked(&log, "slow").unwrap();
-    assert!((1..=10).contains(&rest), "{rest}:\n{log}");
+    assert!((1..=MORE).contains(&rest), "{rest}:\n{log}");
 }
 
 // req: ENG-MOD-017, ENG-MOD-028, ENG-DATA-049

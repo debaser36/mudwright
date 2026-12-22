@@ -31,11 +31,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Patched crates outside the repository, so their builds stay cached
+        shell: bash
+        run: tools/ci-patches.sh
       - uses: cachix/install-nix-action@v31
       # Compiled dependencies from earlier runs. Every Linux job's key holds the flake because
       # they link libraries by their Nix store paths, which a changed lock moves.
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           cmd-format: nix develop --command {0}
           key: ${{ hashFiles('flake.lock', 'flake.nix') }}
           cache-on-failure: true
@@ -67,10 +71,14 @@ jobs:
             df -h /
           fi
       - uses: actions/checkout@v7
+      - name: Patched crates outside the repository, so their builds stay cached
+        shell: bash
+        run: tools/ci-patches.sh
       - uses: cachix/install-nix-action@v31
       # These jobs build the same, so they share one cache, which the first one saves.
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           cmd-format: nix develop --command {0}
           # The action ignores `key` beside a shared key, so the flake's hash goes in here.
           shared-key: linux-tests-${{ hashFiles('flake.lock', 'flake.nix') }}
@@ -96,12 +104,16 @@ jobs:
     name: windows (${{ matrix.part }} of 2)
     steps:
       - uses: actions/checkout@v7
+      - name: Patched crates outside the repository, so their builds stay cached
+        shell: bash
+        run: tools/ci-patches.sh
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install
       # Saved after a failed run too: otherwise every retry of a failed test compiles again what
       # the last changed manifest invalidated. Both parts build the same, so they share one.
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           shared-key: windows-tests
           save-if: ${{ matrix.part == 1 }}
           cache-on-failure: true
@@ -129,10 +141,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Patched crates outside the repository, so their builds stay cached
+        shell: bash
+        run: tools/ci-patches.sh
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:

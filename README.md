@@ -15,6 +15,7 @@ Requires Nix with flakes enabled. With nix-direnv, run `direnv allow` once; othe
 | `just index` | Regenerate the index in `docs/README.md` |
 | `just links` | Check external links (needs network) |
 | `just build`, `just test [package]`, `just clippy` | Build, test, lint; quiet on success |
+| `just typecheck [package]` | Type-check without building, in seconds after an edit |
 | `just test-devices` | Tests that need a display, GPU, or audio device, on a simulated GPU (Mesa's lavapipe) and virtual X11 and Wayland displays; `DEVICES=host` uses the real ones |
 | `just devices <cmd>` | Run any command on the simulated GPU and displays, e.g. `just devices vkcube --c 30` |
 | `just gate` | Everything that must pass before a commit |

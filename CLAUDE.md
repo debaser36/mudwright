@@ -48,7 +48,8 @@ When Nico answers a parked question, record the answer in its doc or ADR, delete
 
 - Read specs in slices: `just outline <doc>`, `just section <doc> <heading>`, `just req <IDs>`. Find docs through the index and each doc's `depends`. Never read a whole spec to implement part of it, and never all of `docs/`.
 - Get progress from `just trace`, not from reading specs or code. Learn a lower crate through `just api <crate>`, not its source. Never read `target/` or `Cargo.lock`.
-- `just build | test | clippy | gate` print nothing on success and at most 60 lines on failure. Rerun with more output only when a failure needs it.
+- While editing Rust, check with `just typecheck [package]` (seconds), then `just test <package>`; the commit hook's gate runs the full tests (5 minutes or more), so don't run them all before it.
+- `just build | typecheck | test | clippy | gate` print nothing on success and at most 60 lines on failure. Rerun with more output only when a failure needs it.
 - One work unit per session: `/clear` after `/implement` in interactive use; `just auto` starts a fresh session per unit.
 - Use subagents only through `/review` and `/review-batch` (spec-reviewer), `/decide` (researcher, when external facts are needed), and `/milestone-close` (conformance-reviewer). Don't spawn others.
 - Hooks lint and check Markdown and rustfmt Rust after every edit, silently on success; a hook runs `just gate` before every `git commit`. If one reports errors, fix them before moving on.
@@ -56,5 +57,5 @@ When Nico answers a parked question, record the answer in its doc or ADR, delete
 
 ## Commands
 
-Dev shell (direnv or `nix develop`): docs `just check | fix | index | links`; Rust `just build | test [package] | test-devices | devices <cmd> | clippy | fmt | gate | fuzz [seconds] [seed] | disk-clean`; specs `just outline | section | req | api`; progress `just trace [next | milestone M<n> | <spec ID> | deferred [reason] | check]`; CI `just ci-wait [commit]`; `just auto [N] [budget] [mode] [jobs]`; in a parallel slot `just claim <IDs> | land`.
+Dev shell (direnv or `nix develop`): docs `just check | fix | index | links`; Rust `just build | typecheck [package] | test [package] | test-devices | devices <cmd> | clippy | fmt | gate | fuzz [seconds] [seed] | disk-clean`; specs `just outline | section | req | api`; progress `just trace [next | milestone M<n> | <spec ID> | deferred [reason] | check]`; CI `just ci-wait [commit]`; `just auto [N] [budget] [mode] [jobs]`; in a parallel slot `just claim <IDs> | land`.
 Skills: `/status`, `/implement [next | <spec ID> | <IDs>]`, `/implement-batch [N] [budget] [jobs]`, `/milestone-close M<n>`, `/interview <topic>`, `/decide <question>`, `/review <doc ID>`, `/review-batch <doc IDs> | all`.

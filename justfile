@@ -64,6 +64,10 @@ api crate:
 build:
     @{{ quiet }} cargo build --workspace {{ editor }} --all-targets --message-format short
 
+# Type-check every crate and target, or one package's, without building: seconds after an edit
+typecheck package="":
+    @{{ quiet }} cargo check {{ if package == "" { "--workspace " + editor } else if package == "mudwright" { "-p mudwright --features editor" } else { "-p " + package } }} --all-targets --message-format short
+
 # Run tests: all, or one package's (`just test mudwright-core`)
 test package="":
     @{{ quiet }} cargo nextest run {{ if package == "" { "--workspace " + editor } else if package == "mudwright" { "-p mudwright --features editor" } else { "-p " + package } }} {{ slice }} --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar

@@ -121,6 +121,9 @@ opt-level = 1
 # Line tables keep file and line in backtraces at a fraction of full debug info's size;
 # full debug info made each test binary several hundred MB.
 debug = "line-tables-only"
+# No thin LTO between a crate's own codegen units, which rustc does by default from opt-level 1:
+# it made a one-line edit in mudwright-world rebuild in 103 s instead of 40 s.
+lto = "off"
 
 # Dependencies build without overflow checks, as in release: a dependency's arithmetic on a
 # mod file's values, such as symphonia's on a WAV header, wraps there, and must not instead

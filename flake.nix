@@ -47,6 +47,7 @@
 
             # Engine toolchain. Version and components are pinned in rust-toolchain.toml (ADR-0001).
             (rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+            mold # links in a fraction of GNU ld's time; the shell's RUSTFLAGS variables below use it
             cargo-nextest # test runner; `just test` prints only failures
             cargo-deny # `just licenses`: every dependency's license is on deny.toml's list
             cargo-about # `just notices`: THIRD-PARTY-NOTICES.html, shipped with every build
@@ -79,6 +80,12 @@
             # crate, with no CMake. Other native libraries and cargo-xwin are added with the
             # milestone that first needs them (impl/plan.md).
           ];
+
+          # Link with mold. Set here and not in .cargo/config.toml, so a build outside this shell,
+          # such as the public-api shell's, still links with its default linker. The Linux
+          # targets only: Windows builds natively.
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-Clink-arg=-fuse-ld=mold";
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-Clink-arg=-fuse-ld=mold";
 
           # Software Vulkan driver used by tools/devices.sh; the shell doesn't force it, so
           # `DEVICES=host` still reaches a real GPU on a machine that has one.

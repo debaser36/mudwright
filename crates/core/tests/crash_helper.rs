@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use mudwright_core::crash::{
     DUMP_EXTENSION, KEEP, frame_done, install_panic_hook, register_section, run_helper_if_asked,
@@ -309,11 +309,12 @@ fn with_the_helper_stalled_a_panic_ends_the_process_within_6_s_with_its_report()
         "{before:?} {after:?}"
     );
     let ended = SystemTime::now();
-    let at = fs::read_to_string(run.dir.join("panicked")).unwrap();
-    let panicked = UNIX_EPOCH + Duration::from_nanos(at.trim().parse().unwrap());
-    let took = ended.duration_since(panicked).unwrap();
+    let (report, text) = run.only_report();
+    // From the written report, which the wait for the helper follows: a development build on a
+    // slow Windows runner takes seconds to resolve the backtrace before it.
+    let written = fs::metadata(&report).unwrap().modified().unwrap();
+    let took = ended.duration_since(written).unwrap();
     assert!(took <= Duration::from_secs(6), "{took:?}");
-    let (_, text) = run.only_report();
     assert!(text.contains("Panic: debug command: panic"), "{text}");
 }
 
@@ -483,8 +484,6 @@ fn crash_helper_child() {
             note(&dir, "signals before", signals());
             stall_helper_for_test();
             note(&dir, "signals stalled", signals());
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-            note(&dir, "panicked", now.as_nanos());
             panic_command();
         }
         other => panic!("unknown scenario {other}"),

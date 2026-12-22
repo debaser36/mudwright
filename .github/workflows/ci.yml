@@ -66,5 +66,10 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --features testgame/editor --locked
       - name: Test
-        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast
+        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast -E 'not binary(compile_fail)'
+      # Apart from the others: each builds its own copy of the dependencies, up to 10 minutes of
+      # load on every core, beside which the tests that measure time fail on this runner.
+      - name: Compile-fail tests
+        if: ${{ !cancelled() }}
+        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast -E 'binary(compile_fail)'
       # Device tests need a software Vulkan driver on the runner; added with M11 (impl/plan.md).

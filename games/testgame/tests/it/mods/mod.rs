@@ -351,22 +351,39 @@ fn skipping_mid_cook_reaches_the_main_menu_without_the_mod_and_the_next_start_re
     assert!(!mods_shown(&log).contains("Skipped"), "{log}");
 }
 
-// req: ENG-LOOP-052, ENG-PLAT-062
-#[test]
-fn closing_2_s_into_a_60_s_cook_exits_within_1_s_without_the_confirmation() {
-    let f = Fixture::new("quit");
+/// Closes the game at a frame of Boot with a mod whose cook takes 60 s, and checks that it
+/// exits within 1 s without asking. Returns how many files the cook had finished, or nothing
+/// if it hadn't finished one.
+fn close_into_the_cook(frame: u32) -> Option<(Fixture, usize)> {
+    let f = Fixture::new(&format!("quit-{frame}"));
     // On the dev server's test build, 5,000 textures take over 60 s.
     f.install("slow", "", 5_000);
     f.activate(&["slow"]);
-    let options = ["--frame-cap", "30", "--test-close-at-frame", "60"];
+    let frame = frame.to_string();
+    let options = ["--frame-cap", "30", "--test-close-at-frame", &frame];
     let log = f.start(&options).wait_for_exit();
     const REQUEST: &str = "close request: requesting Exit";
     let took = time_of(&log, "exiting with code 0") - time_of(&log, REQUEST);
     assert!(took < 1.0, "{took} s:\n{log}");
     assert!(!log.contains("the game's close handler"), "{log}");
     assert!(!log.contains("main_menu"), "{log}");
-    let finished = counts(&log, "Mod slow").last().unwrap().0;
-    assert!((1..5_000).contains(&finished), "{log}");
+    let (finished, _) = *counts(&log, "Mod slow").last()?;
+    if finished == 0 {
+        return None;
+    }
+    assert!(finished < 5_000, "{log}");
+    Some((f, finished))
+}
+
+// req: ENG-LOOP-052, ENG-PLAT-062
+#[test]
+fn closing_2_s_into_a_60_s_cook_exits_within_1_s_without_the_confirmation() {
+    // The close comes 2 s after the start. A slow machine can spend them reading the mod's
+    // files, before the cook finishes its first; there a fresh game closes later.
+    let (f, finished) = [60, 120, 240]
+        .into_iter()
+        .find_map(close_into_the_cook)
+        .expect("a close request after the cook's first file");
 
     // The next start cooks only what wasn't cooked: with the mod cut to the finished
     // textures and 10 more, so this doesn't take the rest of the 60 s, at most those 10.

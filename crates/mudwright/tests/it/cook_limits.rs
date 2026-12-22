@@ -270,7 +270,7 @@ fn a_source_file_of_every_asset_kind_at_its_size_limits_cooks_within_60_s() {
         &model(724 / quarter, 8192 / quarter, 100 / sixteenth),
     );
     root.write("a/sound.wav", &sound(limit / sixteenth));
-    let mut font = include_bytes!("../../ui/fonts/SourceSans3-Regular.ttf").to_vec();
+    let mut font = include_bytes!("../../../ui/fonts/SourceSans3-Regular.ttf").to_vec();
     font.resize(limit / sixteenth, 0);
     root.write("a/font.ttf", &font);
     write_terrain(

@@ -3,10 +3,10 @@
 //! (ENG-ASSET, Cooking). The sources are the fuzz targets' seeds.
 
 #[allow(dead_code)]
-#[path = "fuzz/harness.rs"]
+#[path = "../fuzz/harness.rs"]
 mod harness;
 #[allow(dead_code)]
-#[path = "fuzz/seeds.rs"]
+#[path = "../fuzz/seeds.rs"]
 mod seeds;
 
 use std::collections::BTreeMap;

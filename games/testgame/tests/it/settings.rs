@@ -31,7 +31,7 @@ fn without_a_leave_text_startup_stops_naming_the_setting_and_with_only_one_repor
     std::fs::create_dir_all(&user_data).unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
         .args([
-            "without_a_leave_text_startup_stops_naming_the_setting_and_with_only_one_reports_the_defaults",
+            "settings::without_a_leave_text_startup_stops_naming_the_setting_and_with_only_one_reports_the_defaults",
             "--exact",
             "--nocapture",
         ])

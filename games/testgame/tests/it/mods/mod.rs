@@ -109,7 +109,7 @@ impl Fixture {
         let dir = Self::dir(name);
         let root = dir.join("sources");
         std::fs::create_dir_all(&root).unwrap();
-        let bindings = include_str!("../../content/bindings.toml");
+        let bindings = include_str!("../../../content/bindings.toml");
         for (file, text) in files.iter().chain(&[("bindings.toml", bindings)]) {
             std::fs::write(root.join(file), text).unwrap();
         }

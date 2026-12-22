@@ -603,7 +603,12 @@ fn a_commit_is_in_its_file_when_the_process_dies_right_after_it() {
     let root = Root::new("killed");
     root.write("town.toml", TOWN);
     let out = Command::new(std::env::current_exe().unwrap())
-        .args(["kill_child", "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            "commits::kill_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(KILL, &root.0)
         .output()
         .unwrap();

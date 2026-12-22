@@ -132,7 +132,12 @@ fn order_child() {
 fn child(mode: &str) -> Vec<String> {
     let exe = std::env::current_exe().unwrap();
     let out = Command::new(exe)
-        .args(["order_child", "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            "order::order_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(MODE, mode)
         .output()
         .unwrap();

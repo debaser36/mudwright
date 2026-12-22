@@ -1,6 +1,6 @@
 //! A development build's error badge (ENG-DIAG-018): a hot reload of a file with 20 invalid
 //! entries raises the badge's error count by 20, through the installed log sink, and puts
-//! nothing else on screen. Its own test binary, since it installs the process's logger.
+//! nothing else on screen. It installs the process's logger, which nextest's process per test allows.
 #![cfg(feature = "devtools")]
 
 use std::path::PathBuf;

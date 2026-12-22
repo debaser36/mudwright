@@ -376,7 +376,12 @@ fn a_log_file_keeps_only_errors_past_64_mb_and_grows_to_at_most_80_mb() {
     );
     let log = read(path);
     let notice = log.find("the log file reached 64 MB").unwrap();
-    assert!(notice as u64 <= FILE_LIMIT);
+    // What precedes the notice's line fills the first limit; the line itself may pass it.
+    let filled = log[..notice].rfind('\n').unwrap() as u64 + 1;
+    assert!(
+        (FILE_LIMIT - 2_000..=FILE_LIMIT).contains(&filled),
+        "{filled} bytes"
+    );
     assert_eq!(log.matches("the log file reached 64 MB").count(), 1);
     let after = &log[notice..];
     assert!(

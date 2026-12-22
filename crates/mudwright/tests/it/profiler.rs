@@ -128,7 +128,7 @@ fn a_capture_has_a_span_for_each_system_and_job_kind_and_a_gpu_span_for_each_pas
         .expect("tracy-capture, from the dev shell");
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
-            "profiled_child",
+            "profiler::profiled_child",
             "--exact",
             "--nocapture",
             "--test-threads=1",

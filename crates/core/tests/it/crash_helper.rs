@@ -18,7 +18,7 @@ use mudwright_core::{LogConfig, LogSink};
 
 const SCENARIO: &str = "MUDWRIGHT_HELPER_SCENARIO";
 const DIR: &str = "MUDWRIGHT_HELPER_DIR";
-const CHILD: &str = "crash_helper_child";
+const CHILD: &str = "crash_helper::crash_helper_child";
 
 /// A scenario's user data directory.
 struct Run {

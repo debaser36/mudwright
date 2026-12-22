@@ -47,7 +47,12 @@ impl Child {
     fn spawn(scenario: &str, dir: PathBuf, home: Option<&Path>) -> Self {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
+            .args([
+                "crash::crash_child",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
             .env(SCENARIO, scenario)
             .env(DIR, &dir);
         if let Some(home) = home {

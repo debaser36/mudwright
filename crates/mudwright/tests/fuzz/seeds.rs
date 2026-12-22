@@ -7,7 +7,7 @@ use mudwright_assets::{ZipEntry, write_zip};
 use mudwright_terrain::testkit::{gray16, rgba8, source};
 use serde_json::{Value, json};
 
-use crate::harness::Input;
+use super::harness::Input;
 
 /// A glTF document under construction, with its one buffer.
 struct Gltf {

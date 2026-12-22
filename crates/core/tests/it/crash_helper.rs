@@ -318,6 +318,16 @@ fn with_the_helper_stalled_a_panic_ends_the_process_within_6_s_with_its_report()
     assert!(text.contains("Panic: debug command: panic"), "{text}");
 }
 
+// The panic comes 7 s after the last frame, as after a backtrace that takes seconds to resolve,
+// and waits its 5 s for the stalled helper: 12 s without a frame, but the game is ending.
+// req: ENG-DIAG-002
+#[test]
+fn a_panic_waiting_for_its_minidump_is_not_reported_as_a_hang_too() {
+    let run = Run::new("stalled_late");
+    let (_, text) = run.only_report();
+    assert!(text.contains("Panic: debug command: panic"), "{text}");
+}
+
 // req: ENG-DIAG-007
 #[test]
 fn after_12_panics_the_next_start_keeps_the_10_newest_reports_with_their_minidumps() {
@@ -484,6 +494,14 @@ fn crash_helper_child() {
             note(&dir, "signals before", signals());
             stall_helper_for_test();
             note(&dir, "signals stalled", signals());
+            panic_command();
+        }
+        "stalled_late" => {
+            let (_sink, started) = start(&dir, helper);
+            assert!(started);
+            frame_done();
+            stall_helper_for_test();
+            thread::sleep(Duration::from_secs(7));
             panic_command();
         }
         other => panic!("unknown scenario {other}"),

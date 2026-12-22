@@ -304,6 +304,9 @@ pub(super) fn dump_for_panic(report: Option<&Path>) {
     if active.panicking.swap(true, Ordering::AcqRel) {
         return;
     }
+    // The process ends within the wait below, so the wait is no hang. Until here the hang watch
+    // counts, so a panic that gets stuck before its report leaves a hang report.
+    let _pause = pause_hang_watch();
     let stem = report
         .and_then(Path::file_stem)
         .and_then(OsStr::to_str)

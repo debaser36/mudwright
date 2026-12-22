@@ -117,6 +117,8 @@ fn start(mut command: Command, report_dir: &Path, sink: &LogSink) -> Result<(), 
         let _ = std::fs::remove_file(&region_path);
         HelperError(why)
     };
+    #[cfg(windows)]
+    keep_standard_handles();
     let mut child = command
         .spawn()
         .map_err(|e| fail(None, format!("can't run {:?}: {e}", command.get_program())))?;
@@ -142,6 +144,35 @@ fn start(mut command: Command, report_dir: &Path, sink: &LogSink) -> Result<(), 
         return Err(HelperError("it was already started once".to_owned()));
     }
     Ok(())
+}
+
+/// Stops the helper from inheriting the game's standard handles. Windows gives a child every
+/// inheritable handle of its parent, whatever the child's own standard streams are, and a pipe
+/// given to the game as standard error is one: a launcher that reads it to its end would wait
+/// for the helper too, not just for the game.
+#[cfg(windows)]
+fn keep_standard_handles() {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle as _;
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetHandleInformation(object: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    for handle in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() {
+            continue;
+        }
+        // SAFETY: the handle is one of this process's standard handles, and clearing its
+        // inherit flag changes nothing for its users here. A failure leaves it inheritable.
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
+    }
 }
 
 /// The OS ID of the calling thread, the main thread when the game starts the helper. On Linux

@@ -112,7 +112,15 @@ fn the_views_that_are_on_are_kept_across_runs() {
 }
 
 #[test]
-#[should_panic(expected = "is registered twice: at crates/devtools/src/tests.rs:")]
+// Rust writes source paths with the build machine's separators.
+#[cfg_attr(
+    not(windows),
+    should_panic(expected = "is registered twice: at crates/devtools/src/tests.rs:")
+)]
+#[cfg_attr(
+    windows,
+    should_panic(expected = "is registered twice: at crates\\devtools\\src\\tests.rs:")
+)]
 fn a_duplicate_view_panics_naming_both_registrations() {
     let mut views = registered();
     views.register("world.areas", "again");

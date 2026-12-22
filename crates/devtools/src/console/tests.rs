@@ -252,7 +252,15 @@ fn commands_queue_world_changes_as_ui_commands() {
 }
 
 #[test]
-#[should_panic(expected = "is registered twice: at crates/devtools/src/console/tests.rs:")]
+// Rust writes source paths with the build machine's separators.
+#[cfg_attr(
+    not(windows),
+    should_panic(expected = "is registered twice: at crates/devtools/src/console/tests.rs:")
+)]
+#[cfg_attr(
+    windows,
+    should_panic(expected = "is registered twice: at crates\\devtools\\src\\console\\tests.rs:")
+)]
 fn a_duplicate_command_panics_naming_both_registrations() {
     let mut c = Console::new();
     c.register("noclip", Vec::new(), "a", |_, _| Ok(()));

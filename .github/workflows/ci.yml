@@ -103,9 +103,24 @@ jobs:
         run: cargo build --workspace --all-targets --features testgame/editor --locked
       - name: Test
         run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast -E 'not binary(compile_fail)'
-      # Apart from the others: each builds its own copy of the dependencies, up to 10 minutes of
-      # load on every core, beside which the tests that measure time fail on this runner.
-      - name: Compile-fail tests
-        if: ${{ !cancelled() }}
-        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast -E 'binary(compile_fail)'
       # Device tests need a software Vulkan driver on the runner; added with M11 (impl/plan.md).
+
+  # On a runner of its own: trybuild builds its own copy of the dependencies, minutes of load on
+  # every core, beside which the tests that measure time fail.
+  windows-compile-fail:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: SDL, as tools/sdl.toml pins it
+        shell: pwsh
+        run: tools/fetch-sdl.ps1
+      - name: Compile-fail tests
+        run: cargo nextest run -p mudwright-assets -p mudwright-core -p mudwright-ecs -p mudwright-platform -p mudwright-world --test compile_fail --locked --no-fail-fast

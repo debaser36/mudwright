@@ -35,6 +35,14 @@ fn a_windows_runner_builds_and_tests_the_workspace_natively() {
     // The native build covers the engine and the test game: every workspace member.
     assert!(has("cargo build --workspace --all-targets"));
     assert!(has("cargo nextest run --workspace"));
+    // The tests that job leaves out run in one of their own.
+    assert!(has("-E 'not binary(compile_fail)'"));
+    let compile_fail = job(&ci, "windows-compile-fail");
+    assert!(
+        compile_fail
+            .iter()
+            .any(|l| l.contains("cargo nextest run") && l.contains("--test compile_fail"))
+    );
     // SDL comes from the pinned, hash-checked package.
     assert!(has("tools/fetch-sdl.ps1"));
     // CI runs on every push to main, so a change that breaks only Windows fails it.

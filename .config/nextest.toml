@@ -39,6 +39,10 @@ filter = "package(testgame) & binary(it) & (test(=graphics::the_main_menu_runs_a
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
+filter = "binary(mudwright_world) & test(=stream::tests::a_large_area_spawns_in_slices_or_in_one_pass_in_hold)"
+threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
 filter = "package(mudwright) & test(=session::tests::reload::edit_world::a_hundred_commits_to_a_placed_entity_each_show_within_half_a_second)"
 threads-required = "num-test-threads"
 

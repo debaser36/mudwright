@@ -94,12 +94,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install
+      - name: Dev Drive
+        if: ${{ matrix.part == 1 }}
+        shell: pwsh
+        run: tools/dev-drive.ps1
       # Saved after a failed run too: otherwise every retry of a failed test compiles again what
-      # the last changed manifest invalidated. Both parts build the same, so they share one.
+      # the last changed manifest invalidated.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-tests
-          save-if: ${{ matrix.part == 1 }}
+          shared-key: windows-tests-${{ matrix.part }}
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:

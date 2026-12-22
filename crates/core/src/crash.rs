@@ -116,6 +116,9 @@ pub fn install_panic_hook(sink: Arc<LogSink>, dir: impl Into<PathBuf>) {
 impl Hook {
     fn run(&self, info: &PanicHookInfo<'_>) {
         let first = REPORTING.lock().unwrap_or_else(PoisonError::into_inner);
+        // The backtrace can take seconds to resolve. A panic that gets stuck still leaves a hang
+        // report, 10 s from here.
+        client::restart_hang_watch();
         // The flush first, so the ring buffer has the count of repeats it writes.
         self.sink.try_flush();
         let report = report(info, &self.sink.ring_lines());

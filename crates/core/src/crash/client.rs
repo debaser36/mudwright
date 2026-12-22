@@ -200,6 +200,11 @@ pub fn frame_done() {
     }
 }
 
+/// Starts the hang watch's 10 s again, as a finished frame does.
+pub(super) fn restart_hang_watch() {
+    frame_done();
+}
+
 /// Held while a native message box is open, so the hang watch doesn't count that time.
 #[derive(Debug)]
 #[must_use = "the pause ends when this is dropped"]
@@ -304,8 +309,7 @@ pub(super) fn dump_for_panic(report: Option<&Path>) {
     if active.panicking.swap(true, Ordering::AcqRel) {
         return;
     }
-    // The process ends within the wait below, so the wait is no hang. Until here the hang watch
-    // counts, so a panic that gets stuck before its report leaves a hang report.
+    // The process ends within the wait below, so the wait is no hang.
     let _pause = pause_hang_watch();
     let stem = report
         .and_then(Path::file_stem)

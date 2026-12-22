@@ -10,68 +10,86 @@ test-group = "trybuild"
 
 # Tests that assert a wall-clock bound from their Accept run alone, so the other tests' load
 # doesn't delay their threads' wake-ups past it.
+# Every run-alone test has the same high priority, so they all run first, one after another: in
+# the middle of a run, each would leave cores idle until the tests before it have ended.
 [[profile.default.overrides]]
 filter = "binary(mudwright_render) & test(=present::tests::with_presentation_withheld_every_frame_ends_within_52_ms_of_its_start)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_physics) & test(=nav::tiles::tests::after_a_teleport_to_40_tiles_and_uncooked_assets_3_long_jobs_run_at_most_and_urgent_loads_start_within_5_ms)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_physics) & test(=terrain::tests::a_maximum_size_terrain_expands_in_jobs_of_at_most_5_ms_and_one_constructor_call)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=terrain::tests::a_maximum_size_terrains_build_logs_expansion_jobs_within_5_ms_and_one_height_field_job)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=terrain::reload_tests::a_maximum_size_terrains_hot_reload_runs_the_same_jobs_and_no_terrain_step_over_5_ms)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=physics::tests::budget::physics_and_movement_stay_within_their_budget_and_each_part_within_its_share)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "package(testgame) & binary(it) & (test(=graphics::the_main_menu_runs_at_the_cap_in_the_settings) | test(=graphics::frame_cap_sets_the_cap_for_one_run_and_leaves_the_setting))"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=stream::tests::a_large_area_spawns_in_slices_or_in_one_pass_in_hold)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "package(mudwright) & test(=session::tests::reload::edit_world::a_hundred_commits_to_a_placed_entity_each_show_within_half_a_second)"
 threads-required = "num-test-threads"
+priority = 100
 
 # A test that submits 60,000 particles a frame for 600 frames runs alone, so its memory traffic
 # doesn't slow the budget tests that would run beside it.
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=animation::vfx_tests::an_instance_keeps_to_4096_particles_and_a_frame_to_60000_nearest_first)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_screens) & test(=budget_scene::navigating_the_budget_scene_with_a_gamepad_keeps_the_ui_update_within_1_ms_and_formatting_within_0_1_ms)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_content) & test(=mod_boot::tests::two_hundred_unchanged_mods_check_within_1_s_and_their_data_content_cooks_within_10_s)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "package(mudwright) & binary(it) & test(=cook_limits::a_source_file_of_every_asset_kind_at_its_size_limits_cooks_within_60_s)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_screens) & test(=mod_list_screen::tests::two_hundred_mods_and_ten_thousand_conflicts_stay_within_the_ui_budget)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_screens) & test(=budget_scene::the_performance_overlay_adds_at_most_0_1_ms_to_the_mean_ui_update)"
 threads-required = "num-test-threads"
+priority = 100
 
 [[profile.default.overrides]]
 filter = "binary(mudwright_world) & test(=dialogue::conversation::tests::building_the_menu_of_200_topics_fits_its_budget)"
 threads-required = "num-test-threads"
+priority = 100

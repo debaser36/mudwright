@@ -36,13 +36,13 @@ Do one work unit from start to finish, and never ask the user anything: nobody m
 ## 4. Build
 
 1. Write the tests first: at least one per requirement, tagged and written as `.claude/rules/rust.md` says. For a part of an Accept that can't run yet, add an entry to `impl/deferred.toml`; a tag plus an entry makes the requirement partial.
-2. Write the code until the tests pass. Inner loop: `just test <package>` and `just clippy`; `just build` when the change crosses crates.
+2. Write the code until the tests pass. Inner loop: `just typecheck` after each edit (seconds, all crates), then `just test <package>`.
 3. When a spec has a gap, an ambiguity, or a contradiction, or an Accept can't work as written, act as the authority table says. Spec edits go in the same commit.
 4. Leave unrelated problems alone; mention them in one line of the commit body.
 
 ## 5. Commit
 
-- `just gate` must pass. The commit hook runs it again and blocks a commit that fails it.
+- `just static` must pass, and `just test <package>` for each crate you changed. Don't run `just gate` or the full `just test` yourself: the commit hook runs the gate (5 minutes or more) and blocks a commit that fails it.
 - Add one line to `impl/veto.md` for each spec edit, accepted ADR, new third-party dependency, change to `impl/plan.md`, and MUST requirement deferred for any reason but `later:` or `after:`.
 - `git add` the unit's files and commit with this message format. Include only the trailer lines that apply:
 

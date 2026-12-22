@@ -99,6 +99,7 @@ fn watch_hangs(region: &Region, dir: &Path, redactor: &Redactor) {
             wall: wall + jump,
             frames: region.frames(),
             paused: region.paused(),
+            panicking: region.panicking(),
         };
         if !watch.sample(sample) {
             continue;
@@ -133,7 +134,7 @@ fn write_hang(region: &Region, dir: &Path, redactor: &Redactor, process: u32, ma
         "Hang: the main thread finished no frame for {} s; the game kept running.\n\
          Thread: main\n{dump}\n\nBacktrace: none in this report; the minidump holds the \
          stack of every thread.\n",
-        super::hang::HANG_AFTER.as_secs()
+        super::hang::limit(region.panicking()).as_secs()
     );
     let _ = report.write_all(body(Some(region), redactor, &head).as_bytes());
 }

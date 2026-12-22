@@ -200,9 +200,11 @@ pub fn frame_done() {
     }
 }
 
-/// Starts the hang watch's 10 s again, as a finished frame does.
-pub(super) fn restart_hang_watch() {
-    frame_done();
+/// Tells the hang watch whether a panic is being reported.
+pub(super) fn set_panicking(panicking: bool) {
+    if let Some(region) = REGION.get() {
+        region.set_panicking(panicking);
+    }
 }
 
 /// Held while a native message box is open, so the hang watch doesn't count that time.
@@ -309,8 +311,6 @@ pub(super) fn dump_for_panic(report: Option<&Path>) {
     if active.panicking.swap(true, Ordering::AcqRel) {
         return;
     }
-    // The process ends within the wait below, so the wait is no hang.
-    let _pause = pause_hang_watch();
     let stem = report
         .and_then(Path::file_stem)
         .and_then(OsStr::to_str)

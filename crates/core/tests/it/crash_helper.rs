@@ -322,7 +322,7 @@ fn with_the_helper_stalled_a_panic_ends_the_process_within_6_s_with_its_report()
 // and waits its 5 s for the stalled helper: 12 s without a frame, but the game is ending.
 // req: ENG-DIAG-002
 #[test]
-fn a_panic_waiting_for_its_minidump_is_not_reported_as_a_hang_too() {
+fn a_panic_over_10_s_after_the_last_frame_is_not_reported_as_a_hang_too() {
     let run = Run::new("stalled_late");
     let (_, text) = run.only_report();
     assert!(text.contains("Panic: debug command: panic"), "{text}");

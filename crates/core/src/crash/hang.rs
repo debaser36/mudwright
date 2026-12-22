@@ -4,7 +4,21 @@
 use std::time::Duration;
 
 /// How long the main thread may finish no frame before it counts as hung.
-pub(super) const HANG_AFTER: Duration = Duration::from_secs(10);
+const HANG_AFTER: Duration = Duration::from_secs(10);
+/// The same once the game panics, counted from the panic. The panic's own report says why the
+/// frames stopped, and resolving its backtrace can take over 10 s in a development build, so
+/// only a panic that got stuck before the process ended is a hang.
+const PANIC_HANG_AFTER: Duration = Duration::from_secs(60);
+
+/// How long the main thread may finish no frame, by whether a panic is being reported.
+pub(super) fn limit(panicking: bool) -> Duration {
+    if panicking {
+        PANIC_HANG_AFTER
+    } else {
+        HANG_AFTER
+    }
+}
+
 /// A clock that moves this much further than expected between two samples restarts the
 /// count, as after the system resumes from suspend.
 const JUMP: Duration = Duration::from_secs(10);
@@ -22,6 +36,8 @@ pub(super) struct Sample {
     pub frames: u64,
     /// Whether a native message box is open.
     pub paused: bool,
+    /// Whether a panic is being reported.
+    pub panicking: bool,
 }
 
 /// The watch over the frame signal.
@@ -35,6 +51,8 @@ pub(super) struct Watch {
     last: Option<(Duration, Duration)>,
     /// Whether this stall was reported; a finished frame arms the watch again.
     reported: bool,
+    /// Whether a panic was being reported at the last sample.
+    panicking: bool,
 }
 
 impl Watch {
@@ -58,11 +76,13 @@ impl Watch {
             self.since = s.mono;
             return false;
         }
-        if s.frames == 0 || s.paused || jumped {
+        let panicked = s.panicking && !self.panicking;
+        self.panicking = s.panicking;
+        if s.frames == 0 || s.paused || jumped || panicked {
             self.since = s.mono;
             return false;
         }
-        if self.reported || s.mono.saturating_sub(self.since) < HANG_AFTER {
+        if self.reported || s.mono.saturating_sub(self.since) < limit(s.panicking) {
             return false;
         }
         self.reported = true;
@@ -101,6 +121,7 @@ mod tests {
                 wall: EPOCH + Duration::from_secs_f64(t + wall_ahead(t)),
                 frames: frames(t),
                 paused: paused(t),
+                panicking: false,
             };
             if watch.sample(sample) {
                 due.push((t * 10.0).round() / 10.0);
@@ -222,6 +243,26 @@ mod tests {
             |_| 0.0,
         ));
         assert!(due.is_empty(), "{due:?}");
+    }
+
+    // req: ENG-DIAG-002
+    #[test]
+    fn a_panic_is_a_hang_only_if_it_is_stuck_for_60_s() {
+        let mut watch = Watch::default();
+        // The last frame at 0 s, a panic at 7 s that never ends the process.
+        let due: Vec<u64> = (0..=1_500)
+            .filter(|i| {
+                let t = Duration::from_millis(i * 100);
+                watch.sample(Sample {
+                    mono: t,
+                    wall: EPOCH + t,
+                    frames: 1,
+                    paused: false,
+                    panicking: t >= Duration::from_secs(7),
+                })
+            })
+            .collect();
+        assert_eq!(due, [670], "once, 60 s after the panic");
     }
 
     #[test]

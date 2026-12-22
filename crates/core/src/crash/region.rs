@@ -23,11 +23,13 @@ const NAME_BYTES: usize = 64;
 const TEXT_BYTES: usize = 2048;
 
 /// The header: the magic number, the frame signal, the count of native message boxes open,
-/// and the game's process and main thread IDs.
-const HEADER: usize = 32;
+/// the game's process and main thread IDs, and whether a panic is being reported. Padded to a
+/// multiple of 16.
+const HEADER: usize = 48;
 const FRAMES_AT: usize = 8;
 const PAUSES_AT: usize = 16;
 const IDS_AT: usize = 24;
+const PANIC_AT: usize = 32;
 /// A slot: the sequence number, the text's length, then the text.
 const SLOT_HEADER: usize = 16;
 const LINE_SLOT: usize = SLOT_HEADER + LINE_BYTES;
@@ -97,6 +99,17 @@ impl Region {
     /// Whether a native message box is open.
     pub(crate) fn paused(&self) -> bool {
         self.word(PAUSES_AT).load(Ordering::Acquire) != 0
+    }
+
+    /// Says whether a panic is being reported, which gives the hang watch more patience.
+    pub(crate) fn set_panicking(&self, panicking: bool) {
+        self.word(PANIC_AT)
+            .store(u64::from(panicking), Ordering::Release);
+    }
+
+    /// Whether a panic is being reported.
+    pub(crate) fn panicking(&self) -> bool {
+        self.word(PANIC_AT).load(Ordering::Acquire) != 0
     }
 
     /// Records the game's process ID and main thread ID, which a hang's minidump blames.
@@ -281,6 +294,9 @@ mod tests {
         assert_eq!(helper.ids(), (41, 42));
         game.pause(false);
         assert!(!helper.paused());
+        assert!(!helper.panicking());
+        game.set_panicking(true);
+        assert!(helper.panicking());
         drop((game, helper));
         std::fs::remove_file(&path).unwrap();
     }

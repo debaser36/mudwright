@@ -116,9 +116,7 @@ pub fn install_panic_hook(sink: Arc<LogSink>, dir: impl Into<PathBuf>) {
 impl Hook {
     fn run(&self, info: &PanicHookInfo<'_>) {
         let first = REPORTING.lock().unwrap_or_else(PoisonError::into_inner);
-        // The backtrace can take seconds to resolve. A panic that gets stuck still leaves a hang
-        // report, 10 s from here.
-        client::restart_hang_watch();
+        client::set_panicking(true);
         // The flush first, so the ring buffer has the count of repeats it writes.
         self.sink.try_flush();
         let report = report(info, &self.sink.ring_lines());
@@ -137,6 +135,8 @@ impl Hook {
         // The abort follows the hook; until it does, every other panicking thread waits.
         if cfg!(panic = "abort") {
             std::mem::forget(first);
+        } else {
+            client::set_panicking(false);
         }
     }
 }

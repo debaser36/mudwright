@@ -49,11 +49,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - tests: test
-          # On the simulated GPU and displays, which take every core for themselves.
-          - tests: test-devices
-    name: linux (${{ matrix.tests }})
+        # The device tests run on the simulated GPU and displays, which take every core for
+        # themselves. Each job builds everything and runs every second test of its kind.
+        tests: [test, test-devices]
+        slice: [1/2, 2/2]
+    name: linux (${{ matrix.tests }} ${{ matrix.slice }})
+    env:
+      TEST_SLICE: ${{ matrix.slice }}
     steps:
       # The build needs about 25 GB. Runners have had 86 GB free, but a disk that fills up fails
       # as a linker's bus error, so a runner with less gives up its other languages' toolchains.
@@ -66,13 +68,13 @@ jobs:
           fi
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
-      # Both jobs build the same, so they share one cache, which the first one saves.
+      # These jobs build the same, so they share one cache, which the first one saves.
       - uses: Swatinem/rust-cache@v2
         with:
           cmd-format: nix develop --command {0}
           # The action ignores `key` beside a shared key, so the flake's hash goes in here.
           shared-key: linux-tests-${{ hashFiles('flake.lock', 'flake.nix') }}
-          save-if: ${{ matrix.tests == 'test' }}
+          save-if: ${{ matrix.tests == 'test' && matrix.slice == '1/2' }}
           cache-on-failure: true
       - name: Build
         run: nix develop --command just build

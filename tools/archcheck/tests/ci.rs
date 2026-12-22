@@ -96,12 +96,7 @@ fn ci_runs_both_halves_of_the_gate_and_the_device_tests() {
     assert!(half.iter().any(|l| l.contains("--command just static")));
     let linux = job(&ci, "linux");
     let has = |text: &str| linux.iter().any(|l| l.contains(text));
-    for tests in ["test", "test-devices"] {
-        let entry = format!("- tests: {tests}");
-        assert!(
-            linux.iter().any(|l| l.trim() == entry),
-            "no job runs {tests}"
-        );
-    }
+    assert!(has("tests: [test, test-devices]"));
+    assert!(has("slice: [1/2, 2/2]") && has("TEST_SLICE: ${{ matrix.slice }}"));
     assert!(has("--command just ${{ matrix.tests }}"));
 }

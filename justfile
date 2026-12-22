@@ -3,6 +3,8 @@ set shell := ["bash", "-uo", "pipefail", "-c"]
 quiet := "tools/quiet.sh"
 # Workspace builds and tests turn edit mode on; release builds of a game don't (ENG-ARCH-046).
 editor := "--features testgame/editor"
+# TEST_SLICE=1/2 runs every second test, from the first; CI spreads the slices over runners.
+slice := if env("TEST_SLICE", "") == "" { "" } else { "--partition slice:" + env("TEST_SLICE") }
 
 # List recipes
 default:
@@ -64,12 +66,12 @@ build:
 
 # Run tests: all, or one package's (`just test mudwright-core`)
 test package="":
-    @{{ quiet }} cargo nextest run {{ if package == "" { "--workspace " + editor } else if package == "mudwright" { "-p mudwright --features editor" } else { "-p " + package } }} --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
+    @{{ quiet }} cargo nextest run {{ if package == "" { "--workspace " + editor } else if package == "mudwright" { "-p mudwright --features editor" } else { "-p " + package } }} {{ slice }} --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
 
 # Run only the tests that need a display, GPU, or audio device (marked #[ignore = "device: …"]),
 # on the simulated GPU and displays of tools/devices.sh; DEVICES=host uses the real ones
 test-devices:
-    @{{ quiet }} tools/devices.sh cargo nextest run --workspace {{ editor }} --run-ignored only --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
+    @{{ quiet }} tools/devices.sh cargo nextest run --workspace {{ editor }} --run-ignored only {{ slice }} --cargo-quiet --cargo-message-format short --no-fail-fast --no-tests pass --status-level fail --final-status-level fail --failure-output final --success-output never --hide-progress-bar
 
 # Run any command on the simulated GPU and displays, e.g. `just devices vkcube --c 30`
 devices +cmd:

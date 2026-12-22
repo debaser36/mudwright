@@ -13,8 +13,5 @@ layer = 1
 mudwright-core.workspace = true
 log.workspace = true
 
-[dev-dependencies]
-trybuild.workspace = true
-
 [lints]
 workspace = true

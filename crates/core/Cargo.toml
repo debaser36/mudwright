@@ -28,8 +28,5 @@ tracy-client-sys = { workspace = true, optional = true }
 # builds turn it on through the facade; release builds shipped to players never do.
 profiler = ["profiling/profile-with-tracy", "dep:tracy-client", "dep:tracy-client-sys"]
 
-[dev-dependencies]
-trybuild.workspace = true
-
 [lints]
 workspace = true

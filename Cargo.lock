@@ -196,6 +196,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "compile-fail"
+version = "0.1.0"
+dependencies = [
+ "mudwright-assets",
+ "mudwright-core",
+ "mudwright-ecs",
+ "mudwright-platform",
+ "mudwright-world",
+ "trybuild",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1288,7 +1300,6 @@ dependencies = [
  "mudwright-core",
  "ruzstd",
  "toml",
- "trybuild",
  "twox-hash",
 ]
 
@@ -1339,7 +1350,6 @@ dependencies = [
  "profiling",
  "tracy-client",
  "tracy-client-sys",
- "trybuild",
 ]
 
 [[package]]
@@ -1362,7 +1372,6 @@ version = "0.1.0"
 dependencies = [
  "log",
  "mudwright-core",
- "trybuild",
 ]
 
 [[package]]
@@ -1422,7 +1431,6 @@ dependencies = [
  "log",
  "mudwright-core",
  "sdl3-sys",
- "trybuild",
 ]
 
 [[package]]
@@ -1500,7 +1508,6 @@ dependencies = [
  "png",
  "ruzstd",
  "serde_json",
- "trybuild",
  "twox-hash",
 ]
 

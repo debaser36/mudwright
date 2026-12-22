@@ -29,7 +29,7 @@ note: required because it appears within the type `Vec<Box<(dyn mudwright_ecs::s
   | pub struct Vec<T, #[unstable(feature = "allocator_api", issue = "32838")] A: Allocator = Global> {
   |            ^^^
 note: required because it appears within the type `World`
- --> src/world.rs
+ --> $WORKSPACE/crates/ecs/src/world.rs
   |
   | pub struct World {
   |            ^^^^^
@@ -72,7 +72,7 @@ note: required because it appears within the type `HashMap<TypeId, Box<(dyn Any 
   | pub struct HashMap<
   |            ^^^^^^^
 note: required because it appears within the type `World`
- --> src/world.rs
+ --> $WORKSPACE/crates/ecs/src/world.rs
   |
   | pub struct World {
   |            ^^^^^
@@ -115,7 +115,7 @@ note: required because it appears within the type `HashMap<TypeId, Box<(dyn even
   | pub struct HashMap<
   |            ^^^^^^^
 note: required because it appears within the type `World`
- --> src/world.rs
+ --> $WORKSPACE/crates/ecs/src/world.rs
   |
   | pub struct World {
   |            ^^^^^

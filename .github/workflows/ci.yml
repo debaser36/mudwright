@@ -123,4 +123,4 @@ jobs:
         shell: pwsh
         run: tools/fetch-sdl.ps1
       - name: Compile-fail tests
-        run: cargo nextest run -p mudwright-assets -p mudwright-core -p mudwright-ecs -p mudwright-platform -p mudwright-world --test compile_fail --locked --no-fail-fast
+        run: cargo nextest run -p compile-fail --locked --no-fail-fast

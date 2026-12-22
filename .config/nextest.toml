@@ -1,6 +1,5 @@
 # trybuild builds every compile-fail case into one shared directory under target/, so two
-# compile-fail tests running at once, even from different crates, overwrite each other's
-# binaries. They run one at a time.
+# compile-fail tests running at once overwrite each other's binaries. They run one at a time.
 
 [test-groups]
 trybuild = { max-threads = 1 }

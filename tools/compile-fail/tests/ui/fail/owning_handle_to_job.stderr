@@ -10,7 +10,7 @@ error[E0277]: `Rc<loader::Token>` cannot be sent between threads safely
   |
   = help: within `{closure@$DIR/tests/ui/fail/owning_handle_to_job.rs:5:39: 5:46}`, the trait `Send` is not implemented for `Rc<loader::Token>`
 note: required because it appears within the type `OwningHandle`
- --> src/loader.rs
+ --> $WORKSPACE/crates/assets/src/loader.rs
   |
   | pub struct OwningHandle(Rc<Token>);
   |            ^^^^^^^^^^^^

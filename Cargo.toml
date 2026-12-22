@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "games/*", "tools/archcheck"]
+members = ["crates/*", "games/*", "tools/archcheck", "tools/compile-fail"]
 # Third-party sources patched into the graph below: never workspace members.
 exclude = ["third_party"]
 

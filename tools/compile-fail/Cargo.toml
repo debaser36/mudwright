@@ -1,0 +1,21 @@
+[package]
+name = "compile-fail"
+description = "The engine crates' compile-fail tests, in one crate so trybuild builds the engine once"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.mudwright]
+kind = "tool"
+
+[dev-dependencies]
+mudwright-assets.workspace = true
+mudwright-core.workspace = true
+mudwright-ecs.workspace = true
+mudwright-platform.workspace = true
+mudwright-world.workspace = true
+trybuild.workspace = true
+
+[lints]
+workspace = true

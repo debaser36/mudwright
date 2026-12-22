@@ -5,7 +5,7 @@ error[E0061]: this function takes 3 arguments but 2 arguments were supplied
   |             ^^^^^^^^^^^^^^^^^^^^------------------------------------------------ argument #3 is missing
   |
 note: associated function defined here
- --> src/error.rs
+ --> $WORKSPACE/crates/core/src/error.rs
   |
   |     pub fn new(file: impl Into<String>, position: Position, entry: impl Into<String>) -> Self {
   |            ^^^

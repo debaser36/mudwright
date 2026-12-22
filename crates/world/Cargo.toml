@@ -20,7 +20,6 @@ editor = [
 [dev-dependencies]
 png.workspace = true
 serde_json.workspace = true
-trybuild.workspace = true
 mudwright-terrain = { workspace = true, features = ["testkit"] }
 mudwright-render = { workspace = true, features = ["testkit"] }
 

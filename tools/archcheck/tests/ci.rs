@@ -41,7 +41,7 @@ fn a_windows_runner_builds_and_tests_the_workspace_natively() {
     assert!(
         compile_fail
             .iter()
-            .any(|l| l.contains("cargo nextest run") && l.contains("--test compile_fail"))
+            .any(|l| l.contains("cargo nextest run") && l.contains("-p compile-fail"))
     );
     // SDL comes from the pinned, hash-checked package.
     assert!(has("tools/fetch-sdl.ps1"));

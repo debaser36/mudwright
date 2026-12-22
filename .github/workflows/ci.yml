@@ -84,6 +84,8 @@ jobs:
         if: always()
         run: df -h /
 
+  # target/ on a Dev Drive (ReFS) built no faster here (935 s against 849 s from a cold cache),
+  # and the runner image already turns Defender's real-time scanning off.
   windows:
     runs-on: windows-latest
     strategy:
@@ -96,15 +98,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install
-      - name: Dev Drive
-        if: ${{ matrix.part == 1 }}
-        shell: pwsh
-        run: tools/dev-drive.ps1
       # Saved after a failed run too: otherwise every retry of a failed test compiles again what
-      # the last changed manifest invalidated.
+      # the last changed manifest invalidated. Both parts build the same, so they share one.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-tests-${{ matrix.part }}
+          shared-key: windows-tests
+          save-if: ${{ matrix.part == 1 }}
           cache-on-failure: true
       - uses: taiki-e/install-action@v2
         with:

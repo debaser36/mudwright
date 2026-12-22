@@ -112,7 +112,13 @@ jobs:
         shell: pwsh
         run: tools/fetch-sdl.ps1
       - name: Build
-        run: cargo build --workspace --all-targets --features testgame/editor --locked
+        run: cargo build --workspace --all-targets --features testgame/editor --locked --timings
+      - name: Slowest build units
+        shell: pwsh
+        run: |
+          $html = Get-Content target/cargo-timings/cargo-timing.html -Raw
+          $units = [regex]::Match($html, '(?s)UNIT_DATA = (\[.*?\n?\]);').Groups[1].Value | ConvertFrom-Json
+          $units | Sort-Object duration -Descending | Select-Object -First 45 name, target, mode, start, duration, rmeta_time | Format-Table -AutoSize | Out-String -Width 200
       - name: Test
         run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast --partition slice:${{ matrix.part }}/2 -E 'not binary(compile_fail)'
       # Device tests need a software Vulkan driver on the runner; added with M11 (impl/plan.md).

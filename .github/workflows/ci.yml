@@ -66,5 +66,5 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --features testgame/editor --locked
       - name: Test
-        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass
+        run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast
       # Device tests need a software Vulkan driver on the runner; added with M11 (impl/plan.md).

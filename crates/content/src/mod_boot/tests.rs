@@ -523,10 +523,13 @@ fn two_hundred_mods() -> Game {
 }
 
 /// The budget's bound on the reference machine, where `MUDWRIGHT_MOD_BENCH` is set; elsewhere,
-/// such as on the dev server with the gate's other tests running beside it, three times that.
+/// such as on the dev server with the gate's other tests running beside it, three times that,
+/// and on CI runners, whose shared Windows disks cooked 200 mods in 37 s, five times.
 fn budget(seconds: f64) -> f64 {
     if std::env::var_os("MUDWRIGHT_MOD_BENCH").is_some() {
         seconds
+    } else if std::env::var_os("CI").is_some() {
+        seconds * 5.0
     } else {
         seconds * 3.0
     }

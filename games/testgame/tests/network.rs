@@ -196,6 +196,9 @@ fn the_game_and_its_crash_helper_open_no_network_socket_through_a_hang_and_a_cra
             "c-null",
         ])
         .env("SDL_VIDEO_DRIVER", "dummy")
+        // Without a server named, libpulse starts a daemon when none runs, a short-lived second
+        // child of the game that would count as a crash helper.
+        .env("PULSE_SERVER", "unix:/nonexistent")
         .env_remove("TRACY_PORT")
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -93,3 +93,22 @@ priority = 100
 filter = "binary(mudwright_world) & test(=dialogue::conversation::tests::building_the_menu_of_200_topics_fits_its_budget)"
 threads-required = "num-test-threads"
 priority = 100
+
+# The other tests that bound milliseconds or less of wall-clock time.
+[[profile.default.overrides]]
+filter = """
+(package(mudwright-audio) & binary(it) & test(=output::without_a_device_voices_start_and_end_on_time_and_one_warning_is_logged))
+| (package(mudwright-core) & binary(it) & test(=timers::timer_cost_fits_its_budget))
+| (binary(mudwright_world) & (
+    test(=animation::frame_rate_tests::fifty_sweeping_npcs_animate_within_1_3_ms_a_tick)
+    | test(=animation::vfx_tests::simulating_ten_combat_effects_of_1000_particles_takes_at_most_0_5_ms_a_frame)
+    | test(=combat::budget_tests::combat_stays_within_its_share_of_the_ai_and_npcs_budget)
+    | test(=npc::tests::reduced_simulation_of_200_npcs_fits_its_budget)
+    | test(=quest::tests::checking_200_quests_of_three_false_transitions_fits_its_budget)
+    | test(=sim::tests::a_route_is_deterministic_and_a_point_along_it_is_cheap_to_read)
+    | test(=sim::tests::derivation_reads_no_file_and_gives_the_position_the_pace_gives)
+    | test(=voice_over::tests::budget::step_6_of_a_busy_scene_stays_within_0_3_ms_at_the_99th_percentile)
+))
+"""
+threads-required = "num-test-threads"
+priority = 100

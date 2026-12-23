@@ -28,20 +28,26 @@ pub fn hints_applied() -> Vec<bool> {
     HINTS_APPLIED.with_borrow(Clone::clone)
 }
 
-/// The test game's data content sources, hot reloaded in development builds.
+/// The directory next to the executable that holds the content sources of a build made
+/// elsewhere, such as CI's Windows build (ENG-PLAT-003).
+pub const INSTALLED_CONTENT: &str = "content";
+
+/// The test game's data content sources, hot reloaded in development builds: those in
+/// [`INSTALLED_CONTENT`] if it exists, and otherwise the checkout's.
 fn content_root() -> std::path::PathBuf {
-    std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/content"))
+    beside_executable(INSTALLED_CONTENT)
+        .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/content").into())
+}
+
+/// The directory `name` in the install directory, if there is one.
+fn beside_executable(name: &str) -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(name)).filter(|dir| dir.is_dir())
 }
 
 /// The directory next to the executable whose mods the test game finds beside those in the
 /// user data directory (ENG-MOD-015), if it exists.
 pub const INSTALLED_MODS: &str = "mods";
-
-/// [`INSTALLED_MODS`] in the install directory, if there is one.
-fn installed_mods() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join(INSTALLED_MODS)).filter(|dir| dir.is_dir())
-}
 
 /// The set Play enables after the on-foot set, whose lantern shares F with the on-foot
 /// attack (ENG-PLAT-020).
@@ -183,7 +189,9 @@ pub fn game() -> Game {
         .add_action(tools, "lantern", ValueType::Button, false);
     // The default bindings are data content (ENG-PLAT-017).
     game.content_sources = Some(content_root());
-    game.mods.registered.extend(installed_mods());
+    game.mods
+        .registered
+        .extend(beside_executable(INSTALLED_MODS));
     // Startup messages show before content loads, so their German is compiled in
     // (ENG-PLAT-053).
     game.startup_translations = mudwright::startup_translations!("content", "de");

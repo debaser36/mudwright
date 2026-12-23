@@ -29,7 +29,7 @@ SDL is linked dynamically and its shared library ships next to the executable on
 
 The SDL version is pinned, and the Windows SDL binary is chosen once, when the Windows build is first set up: the source build if it works with the cross toolchain, otherwise the prebuilt package. The choice is recorded in the repository.
 
-Each SDL binary, the Windows DLL and the Linux shared library, is built or downloaded once per pinned SDL version and stored as a versioned build artifact, with its SHA-256 recorded in the repository. CI, the day-to-day cross build, and release builds fetch that artifact and verify its hash; none of them rebuilds SDL. Changing the SDL pin is the only event that changes a recorded hash.
+Each SDL binary, the Windows DLL and the Linux shared library, is built or downloaded once per pinned SDL version and stored as a versioned build artifact, with its SHA-256 recorded in the repository. CI and release builds fetch that artifact and verify its hash; none of them rebuilds SDL. Changing the SDL pin is the only event that changes a recorded hash.
 
 ### Window and display
 
@@ -266,8 +266,9 @@ The floor is glibc 2.31 (the Ubuntu 20.04 generation), the oldest glibc still co
 
 How the Windows build is produced:
 
-- Day to day, the Windows build is cross-compiled from the Linux dev shell (for example with cargo-xwin, which fetches the MSVC runtime and Windows SDK) and tested by booting Windows on the reference machine.
-- A Windows CI runner builds natively and runs the test suite. Its build is the authoritative one: a cross-compiled build that works while the CI build fails counts as broken. The Windows release ships the CI runner's build.
+- A Windows CI runner builds natively and runs the test suite. The Windows release ships the CI runner's build.
+- Every CI run offers its development build of the test game for download, which is tested by booting Windows on the reference machine. It holds the executable, its PDB, SDL's DLL, and the content sources, which the test game takes from the folder next to its executable if they are there, and otherwise from the checkout it was built in.
+- The Linux dev shell doesn't cross-compile to Windows. The tools for it, such as cargo-xwin, download Microsoft's C runtime and Windows SDK, whose license grants use only together with Visual Studio and doesn't mention Linux, and their build would use another compiler for C++ code than the build that ships.
 
 ### Failures
 
@@ -299,11 +300,11 @@ Accepts that name devices or setups need this test hardware: an Xbox, a PlayStat
   - Accept: The test game reaches the main menu and accepts input in a Wayland session with `DISPLAY` unset, and in an X11 session. The log names the display server in use each time.
 - **ENG-PLAT-002** (MUST): The Linux release build runs on distributions whose glibc is at least the glibc floor, without installing extra packages.
   - Accept: The highest required `GLIBC_` symbol version of the release binary and of every bundled library is at most the floor. The `DT_NEEDED` entries of the executable and of every bundled library list only bundled libraries and linked libraries on the system-library allowlist. A run to the main menu with `LD_DEBUG=libs` shows that the executable and the bundled libraries load no system library directly that isn't on the allowlist; libraries that an allowlisted library loads in turn are exempt. The test game reaches the main menu in windowed mode on fresh default desktop installs of Ubuntu 20.04, whose glibc equals the floor, and of the current Fedora release.
-- **ENG-PLAT-003** (MUST): The Windows build can be produced from the Linux dev shell.
-  - Accept: One `just` command in the Nix dev shell produces a Windows executable with a PDB, which reaches the main menu on the reference machine under Windows.
+- **ENG-PLAT-003** (MUST): Every CI run offers its Windows build of the test game for download, ready to run.
+  - Accept: The download of a CI run on `main` holds the executable, its PDB, and everything else it needs. Unpacked into any folder on the reference machine under Windows, without the repository or a toolchain there, it reaches the main menu with the content next to it and no error in the log.
 - **ENG-PLAT-004** (MUST): A Windows CI runner builds the engine and the test game natively and runs the test suite.
   - Accept: A change that breaks compilation or a test only on Windows fails CI.
-  - Why: Cross-compiled builds can hide toolchain differences; the native build is authoritative.
+  - Why: Development happens on Linux, so only the runner sees what breaks on Windows, and its build is the one that ships.
 - **ENG-PLAT-005** (MUST): The engine offers a windowed mode and a borderless fullscreen mode, switchable at run time without restarting.
   - Accept: In the test game, switching between the two modes in settings takes effect within 1 s, with no restart and no change to the display's resolution, on Windows, Wayland, and X11. Switching back to windowed restores the last windowed size on all three, and the position on Windows and X11.
 - **ENG-PLAT-006** (MUST): When the window loses focus, all held input is released without generating edge events, mouse capture is released, a focus-lost event is emitted, and gamepads and joysticks drive no action until focus returns.

@@ -77,8 +77,8 @@
             pkg-config
 
             # Recast and Detour (ADR-0020) build with mkShell's C++ compiler through the `cc`
-            # crate, with no CMake. Other native libraries and cargo-xwin are added with the
-            # milestone that first needs them (impl/plan.md).
+            # crate, with no CMake. Other native libraries are added with the milestone that
+            # first needs them (impl/plan.md).
           ];
 
           # Link with mold. Set here and not in .cargo/config.toml, so a build outside this shell,

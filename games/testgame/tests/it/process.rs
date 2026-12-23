@@ -453,7 +453,7 @@ fn editing_the_bindings_file_while_running_reloads_the_bindings_within_2_s() {
 }
 
 /// Copies a directory's files and folders to `to`.
-fn copy_dir(from: &Path, to: &Path) {
+pub(crate) fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let path = entry.unwrap().path();
@@ -467,7 +467,7 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// The test game's German `engine` translations with the main menu's "New game" as `shown`.
-fn german_new_game(content: &Path, shown: &str) {
+pub(crate) fn german_new_game(content: &Path, shown: &str) {
     let path = content.join("lang/de/engine.po");
     // A checkout may have Windows line ends.
     let text = std::fs::read_to_string(&path)

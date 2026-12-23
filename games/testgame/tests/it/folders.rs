@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use mudwright_screens::SETTINGS_FILE;
 
+use crate::process::{copy_dir, german_new_game};
+
 /// The test game's registered directory name.
 const GAME: &str = "mudwright-testgame";
 
@@ -183,6 +185,30 @@ fn in_portable_mode_the_os_folders_stay_absent_and_the_folders_lie_next_to_the_e
     assert!(data.join(SETTINGS_FILE).is_file(), "{:?}", names(&data));
     assert!(dir.0.join("cache").is_dir());
     assert_untouched(&home.0);
+}
+
+// req: ENG-PLAT-003
+#[test]
+fn a_copy_with_its_content_beside_it_reaches_the_main_menu_with_that_content() {
+    let home = Dir::new("download-home");
+    let dir = Dir::new("download");
+    let exe = install(&dir.0);
+    let content = dir.0.join(testgame::INSTALLED_CONTENT);
+    copy_dir(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/content")),
+        &content,
+    );
+    // A text that only the copy has tells it from the checkout's content.
+    german_new_game(&content, "Neues Spiel nebenan");
+    let (data, _) = os_dirs(&home.0);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(
+        data.join(SETTINGS_FILE),
+        "[localization]\nlanguage = \"de\"\n",
+    )
+    .unwrap();
+    let log = run(&exe, &home.0, &data, &["--test-log-texts", "main_menu"]);
+    assert!(log.contains("Neues Spiel nebenan"), "{log}");
 }
 
 // req: ENG-PLAT-029

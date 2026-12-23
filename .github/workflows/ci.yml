@@ -134,6 +134,23 @@ jobs:
           $html = Get-Content target/cargo-timings/cargo-timing.html -Raw
           $units = [regex]::Match($html, '(?s)UNIT_DATA = (\[.*?\n?\]);').Groups[1].Value | ConvertFrom-Json
           $units | Sort-Object duration -Descending | Select-Object -First 45 name, target, mode, start, duration, rmeta_time | Format-Table -AutoSize | Out-String -Width 200
+      # The Windows build for the reference machine (ENG-PLAT-003): unpack it anywhere and start
+      # testgame.exe. Before the tests, so a build that fails them can be looked at too.
+      - name: Gather the test game
+        if: matrix.part == 1
+        shell: pwsh
+        run: |
+          $out = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'testgame-windows')
+          $sdl = (Get-Command SDL3.dll -CommandType Application | Select-Object -First 1).Source
+          Copy-Item target/debug/testgame.exe, target/debug/testgame.pdb, $sdl, LICENSE, THIRD-PARTY-NOTICES.txt -Destination $out
+          Copy-Item games/testgame/content -Destination $out -Recurse
+      - name: Offer the test game for download
+        if: matrix.part == 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: testgame-windows
+          path: ${{ runner.temp }}/testgame-windows
+          if-no-files-found: error
       - name: Test
         run: cargo nextest run --workspace --features testgame/editor --locked --no-tests pass --no-fail-fast --partition slice:${{ matrix.part }}/2 -E 'not binary(compile_fail)'
       # Device tests need a software Vulkan driver on the runner; added with M11 (impl/plan.md).

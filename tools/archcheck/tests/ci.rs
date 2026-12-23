@@ -52,6 +52,25 @@ fn a_windows_runner_builds_and_tests_the_workspace_natively() {
     assert!(ci.contains("branches: [main]"));
 }
 
+// req: ENG-PLAT-003
+#[test]
+fn the_windows_job_offers_the_test_game_for_download() {
+    let ci = ci();
+    let windows = job(&ci, "windows");
+    let at = |text: &str| {
+        windows
+            .iter()
+            .position(|l| l.contains(text))
+            .unwrap_or_else(|| panic!("the windows job lacks `{text}`"))
+    };
+    // The executable, its PDB, SDL, and the content.
+    let gather = at("Copy-Item target/debug/testgame.exe, target/debug/testgame.pdb, $sdl");
+    let content = at("Copy-Item games/testgame/content");
+    let upload = at("uses: actions/upload-artifact@");
+    assert!(at("- name: Build") < gather && gather < upload && content < upload);
+    at("if-no-files-found: error");
+}
+
 // req: ENG-PHYS-001
 #[test]
 fn ci_checks_the_physics_public_api_on_a_pinned_nightly() {

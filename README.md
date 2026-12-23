@@ -27,7 +27,7 @@ Requires Nix with flakes enabled. With nix-direnv, run `direnv allow` once; othe
 
 Day-to-day development runs on an aarch64 server, with no real GPU. The engine targets x86-64, so:
 
-- **CI** (`.github/workflows/ci.yml`) checks x86-64: the gate and device tests on Linux, and a native build with the tests on Windows. Its jobs run side by side: the gate without its tests (`just static`), the tests and the device tests in two slices each (`TEST_SLICE=1/2 just test`), and on Windows the tests in two slices and the compile-fail tests. The Windows jobs decide how long a run takes; their log lists the slowest build units. CI runs when `main` is pushed. `/milestone-close` pushes once per milestone and waits for the result.
+- **CI** (`.github/workflows/ci.yml`) checks x86-64: the gate and device tests on Linux, and a native build with the tests on Windows. Its jobs run side by side: the gate without its tests (`just static`), the tests and the device tests in two slices each (`TEST_SLICE=1/2 just test`), and on Windows the tests in two slices and the compile-fail tests. The Windows jobs decide how long a run takes; their log lists the slowest build units. Each run offers its Windows build of the test game for download, for laptop sessions: `gh run download -n testgame-windows`, or from the run's page on GitHub. CI runs when `main` is pushed. `/milestone-close` pushes once per milestone and waits for the result.
 - **Laptop sessions** cover real hardware. `just trace deferred hardware` lists the requirements waiting for one. On Linux, run `DEVICES=host just test-devices`.
 - **The reference machine** (ENG-GOAL) covers the performance budgets, listed by `just trace deferred ref-machine`.
 

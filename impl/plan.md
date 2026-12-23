@@ -8,7 +8,7 @@ Milestones follow ENG-ARCH's subsystem spec order, since each spec depends only 
 
 **Test environment**: the dev shell simulates a GPU and displays for device tests (`tools/devices.sh`: Mesa's lavapipe, the Vulkan validation layers, Xvfb, a headless Weston). Development runs on aarch64, so x86-64 code paths are checked only by CI (`.github/workflows/ci.yml`): the gate and the device tests on x86-64 Linux, and a native build with the tests on Windows, run once per milestone by `/milestone-close`. A real GPU and its driver, gamepads, audio devices, and monitors wait for Nico's laptop sessions (`hardware` deferrals, listed by `just trace deferred hardware`); budget measurements wait for the reference machine (`ref-machine`).
 
-**Dev-shell additions** come with the milestone that first needs them, as `flake.nix` packages: SDL3 in M2 (ADR-0005), the C++ toolchain and cmake for Recast and Detour in M12 (ADR-0020); a software Vulkan driver on the Windows runner comes in M11. The Windows cross-build from the dev shell (ENG-PLAT-003) needs cargo-xwin, which accepts Microsoft's SDK license; that waits for Q-025. Until then, Windows builds come from the CI runner.
+**Dev-shell additions** come with the milestone that first needs them, as `flake.nix` packages: SDL3 in M2 (ADR-0005), the C++ toolchain and cmake for Recast and Detour in M12 (ADR-0020); a software Vulkan driver on the Windows runner comes in M11. Windows builds come from the CI runner, which offers them for download (ENG-PLAT-003).
 
 ## M0: Workspace and build checks
 

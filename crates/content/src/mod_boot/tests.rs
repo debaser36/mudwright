@@ -146,6 +146,15 @@ impl Game {
         progress: &mut dyn FnMut(&str, usize, usize),
         stop: &dyn Fn() -> bool,
     ) -> (ModList, BootCook) {
+        self.start_with_stops(progress, stop, &|| false)
+    }
+
+    fn start_with_stops(
+        &self,
+        progress: &mut dyn FnMut(&str, usize, usize),
+        stop: &dyn Fn() -> bool,
+        quit: Quit<'_>,
+    ) -> (ModList, BootCook) {
         let mut list = find_mods(&ModSetup {
             user_data: self.dir.0.join("user"),
             new_active: true,
@@ -162,8 +171,13 @@ impl Game {
             cook_cache: self.dir.0.join("cook_cache"),
             format_version: self.format_version,
         };
-        let cook = cook_mod_list_until(&mut list, &setup, progress, stop);
+        let cook = cook_mod_list_until(&mut list, &setup, progress, stop, quit);
         (list, cook)
+    }
+
+    /// One start whose game exits once `quit` says so.
+    fn start_and_quit(&self, quit: Quit<'_>) -> (ModList, BootCook) {
+        self.start_with_stops(&mut |_, _, _| {}, &|| false, quit)
     }
 
     fn start(&self) -> (ModList, BootCook) {
@@ -489,6 +503,40 @@ fn skipping_mid_cook_skips_the_cooking_and_queued_mods_and_the_next_start_cooks_
     );
     assert!(has(&next, "b_item") && has(&next, "c_item"));
     assert!(game.start().1.reused);
+}
+
+// req: ENG-LOOP-052
+#[test]
+fn quitting_in_any_step_ends_the_cook_at_the_next_file_or_mod_and_the_next_start_cooks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // How often a whole cook asks: at every file it lists or reads and every mod it validates.
+    let asked = AtomicUsize::new(0);
+    let game = three_mods();
+    let (whole, _) = game.start_and_quit(&|| {
+        asked.fetch_add(1, Ordering::Relaxed);
+        false
+    });
+    let whole = whole.ready().len();
+    let total = asked.load(Ordering::Relaxed);
+    assert!(total > 30, "asked only {total} times");
+    for at in 0..total {
+        let game = three_mods();
+        let asked = AtomicUsize::new(0);
+        let (list, cook) = game.start_and_quit(&|| asked.fetch_add(1, Ordering::Relaxed) >= at);
+        // Each of the 4 threads ends at its next question, and so does each step after it.
+        let after = asked.load(Ordering::Relaxed) - at;
+        assert!(after <= 40, "asked {after} times after quitting at {at}");
+        if cook.packages.len() == whole {
+            // It had finished, but for writing its record.
+            continue;
+        }
+        assert!(list.ready().is_empty() && cook.packages.is_empty(), "{at}");
+        assert!(cook.content.is_empty(), "{at}");
+        assert!(!game.cache().join(RECORD_FILE).exists(), "{at}");
+        let (list, next) = game.start();
+        assert_eq!(list.ready().len(), whole, "{at}");
+        assert!(!next.reused, "{at}");
+    }
 }
 
 /// Installs 200 folder mods holding 100,000 source files: in each, 250 content files of one

@@ -184,7 +184,7 @@ pub fn validate_stack(
     kinds: &KindRegistry,
     logic: &LogicRegistry,
 ) -> StackReport {
-    stack(None, layers, kinds, logic)
+    stack(None, layers, kinds, logic, &|| false)
 }
 
 /// Validates mods over the game's cooked entries, as a release build's mod cooker does with
@@ -196,7 +196,19 @@ pub fn validate_mods_over(
     kinds: &KindRegistry,
     logic: &LogicRegistry,
 ) -> StackReport {
-    stack(Some(shipped), mods, kinds, logic)
+    validate_mods_until(shipped, mods, kinds, logic, &|| false)
+}
+
+/// [`validate_mods_over`], asking `quit` before each layer. Once it says so, which it never
+/// takes back, the rest is left out, so the caller drops the report.
+pub(crate) fn validate_mods_until(
+    shipped: &[Checked],
+    mods: &[Layer],
+    kinds: &KindRegistry,
+    logic: &LogicRegistry,
+    quit: &(dyn Fn() -> bool + Sync),
+) -> StackReport {
+    stack(Some(shipped), mods, kinds, logic, quit)
 }
 
 type Key = (String, String);
@@ -280,6 +292,7 @@ fn stack(
     layers: &[Layer],
     kinds: &KindRegistry,
     logic: &LogicRegistry,
+    quit: &(dyn Fn() -> bool + Sync),
 ) -> StackReport {
     let shipped_files: Vec<(String, String)> = Vec::new();
     let shipped = shipped.map(|entries| {
@@ -294,7 +307,10 @@ fn stack(
         (None, root, &shipped_files[..])
     });
     // Each layer parses on its own, so they parse at once.
-    let parsed = in_parallel(layers, |_, l| check_root(&l.files, kinds));
+    let parsed = in_parallel(layers, |_, l| {
+        let files = if quit() { &[][..] } else { &l.files[..] };
+        check_root(files, kinds)
+    });
     let prepared: Vec<Prepared<'_>> = shipped
         .into_iter()
         .chain(
@@ -313,7 +329,7 @@ fn stack(
     let mut texts = StackTexts::default();
     let mut changes = Changes::default();
     let mut next = 0;
-    while next < prepared.len() {
+    while next < prepared.len() && !quit() {
         // The game's content first, alone; then rounds of mods. Each mod of a round is
         // validated over the content before it, assuming every mod before it in the round
         // runs and keeps all its entries. The results are taken in load order, and once a

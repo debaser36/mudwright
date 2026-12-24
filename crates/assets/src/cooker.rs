@@ -142,7 +142,7 @@ impl<'a> Cooker<'a> {
 
     /// [`Self::cook_into`], calling `progress` with the files cooked and the files to cook,
     /// first with none cooked and then after each file (ENG-MOD-020). `stop` is asked before
-    /// each file: once it says so, the cook stops, a file being cooked finishes, and no
+    /// each file is listed and before each is cooked, and never takes a yes back: once it says so, the cook stops, a file being cooked finishes, and no
     /// package is written (ENG-MOD-021, ENG-LOOP-052).
     pub fn cook_into_with(
         &self,
@@ -167,10 +167,11 @@ impl<'a> Cooker<'a> {
         Ok(report)
     }
 
-    /// The source files and rules files under the root, relative to it, sorted.
-    fn scan(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    /// The source files and rules files under the root, relative to it, sorted; cut short once
+    /// `stop` says so.
+    fn scan(&self, stop: &dyn Fn() -> bool) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let (mut sources, mut rules) = (Vec::new(), Vec::new());
-        for rel in self.source.files() {
+        for rel in self.source.files_until(stop) {
             if rel.file_name().is_some_and(|n| n == RULES_FILE) {
                 rules.push(rel);
             } else if rel
@@ -199,7 +200,11 @@ impl<'a> Cooker<'a> {
         stop: &dyn Fn() -> bool,
     ) -> CookReport {
         let mut report = CookReport::default();
-        let (sources, rule_files) = self.scan();
+        let (sources, rule_files) = self.scan(stop);
+        if stop() {
+            report.stopped = true;
+            return report;
+        }
         let mut rules = RuleSet::new();
         for file in &rule_files {
             let text = self

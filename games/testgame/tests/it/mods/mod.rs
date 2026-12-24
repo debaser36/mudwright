@@ -378,6 +378,8 @@ fn close_into_the_cook(frame: u32) -> Option<(Fixture, usize)> {
 // req: ENG-LOOP-052, ENG-PLAT-062
 #[test]
 fn closing_2_s_into_a_60_s_cook_exits_within_1_s_without_the_confirmation() {
+    // A close while the cook still lists the mod's files and cooks its data content.
+    close_into_the_cook(5);
     // The close comes 2 s after the start. A slow machine can spend them reading the mod's
     // files, before the cook finishes its first; there a fresh game closes later.
     let (f, finished) = [60, 120, 240]

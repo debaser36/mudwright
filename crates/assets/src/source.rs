@@ -70,6 +70,11 @@ impl SourceRoot {
 
     /// Every file under the root, relative to it, sorted.
     pub fn files(&self) -> Vec<PathBuf> {
+        self.files_until(&|| false)
+    }
+
+    /// [`Self::files`], asking `stop` before each file: once it says so, the list is cut short.
+    pub fn files_until(&self, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
         let mut files = Vec::new();
         match self {
             Self::Folder(root) => {
@@ -79,6 +84,9 @@ impl SourceRoot {
                         continue;
                     };
                     for entry in entries.flatten() {
+                        if stop() {
+                            return files;
+                        }
                         let path = entry.path();
                         if path.is_dir() {
                             stack.push(path);

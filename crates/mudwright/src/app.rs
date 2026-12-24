@@ -1275,9 +1275,9 @@ pub fn run_with_args(mut game: Game, args: Vec<OsString>) -> i32 {
         if report.applied.iter().any(|a| a.to == StateId::EXIT) {
             let fatal = runner.states.exit_errors().to_vec();
             exit = Some(ExitLifecycle::enter(Instant::now(), fatal));
-            // A mod cook stops after the file it is cooking (ENG-LOOP-052).
+            // A mod cook stops after the file it is at (ENG-LOOP-052).
             if let Some(m) = &boot_mods {
-                m.stop();
+                m.quit();
             }
             pool.shutdown();
             platform.stop_rumble();

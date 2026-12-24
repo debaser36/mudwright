@@ -255,7 +255,7 @@ fn quitting_during_a_cook_of_jobs_under_100_ms_ends_it_within_1_s() {
     started.recv().unwrap();
     // Exit: queued jobs are dropped, and the cook stops after the file being cooked.
     let quit = Instant::now();
-    mods.stop();
+    mods.quit();
     pool.shutdown();
     go.send(()).unwrap();
     let (list, _) = finish(&mut pool, &mut mods);

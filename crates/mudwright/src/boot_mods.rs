@@ -45,7 +45,10 @@ pub struct ModCookInputs {
 /// What the worker and the main thread share.
 #[derive(Default)]
 struct Shared {
+    /// The player starts without the mods still cooking.
     stop: AtomicBool,
+    /// The game exits.
+    quit: AtomicBool,
     progress: Mutex<Vec<ModProgress>>,
     /// The game's own `bindings` entries, once decoded.
     base_bindings: Mutex<Option<Vec<Checked>>>,
@@ -61,8 +64,8 @@ pub struct BootMods {
 }
 
 impl BootMods {
-    /// Starts the cook of `list`'s active mods as one long background job, which asks to stop
-    /// before each asset file, so skipping or quitting waits for one file at most. The result
+    /// Starts the cook of `list`'s active mods as one long background job, which asks before
+    /// each asset file whether the player skips, and in every step whether the game exits. The result
     /// arrives when the pool applies its results.
     pub fn start<C>(pool: &mut WorkerPool<C>, mut list: ModList, inputs: ModCookInputs) -> Self {
         let shared = Arc::new(Shared::default());
@@ -79,7 +82,11 @@ impl BootMods {
             move || {
                 let mut log = Vec::new();
                 let mut shipped: Vec<Checked> = Vec::new();
+                let quit = || worker.quit.load(Ordering::Relaxed);
                 for path in &inputs.shipped {
+                    if quit() {
+                        break;
+                    }
                     match Package::open(path)
                         .map_err(|e| e.to_string())
                         .and_then(|p| read_all(&p).map_err(|e| format!("{}: {e}", path.display())))
@@ -101,7 +108,7 @@ impl BootMods {
                     kinds: &inputs.kinds,
                     logic: &inputs.logic,
                     assets: &inputs.assets,
-                    game_build: inputs.game_build.unwrap_or_else(executable_hash),
+                    game_build: inputs.game_build.unwrap_or_else(|| executable_hash(&quit)),
                     cache: inputs.cache.clone(),
                     cook_cache: inputs.cook_cache.clone(),
                     format_version: inputs.format_version,
@@ -123,6 +130,7 @@ impl BootMods {
                         }
                     },
                     &|| worker.stop.load(Ordering::Relaxed),
+                    &quit,
                 );
                 log.extend(cook.log);
                 (list, BootCook { log, ..cook })
@@ -160,11 +168,17 @@ impl BootMods {
             .take()
     }
 
-    /// The player starts without the mods still cooking (ENG-MOD-021), or Exit stops the cook
-    /// (ENG-LOOP-052): the mod whose assets are cooking and the later ones are skipped, and the
-    /// cook ends after the file being cooked.
+    /// The player starts without the mods still cooking (ENG-MOD-021): the mod whose assets are
+    /// cooking and the later ones are skipped, and the cook ends after the file being cooked,
+    /// with the content of the mods that run.
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// The game exits (ENG-LOOP-052): the cook ends before the next file or mod, whatever step
+    /// it is in, with no mod running.
+    pub fn quit(&self) {
+        self.shared.quit.store(true, Ordering::Relaxed);
     }
 
     /// Whether the cook has finished or stopped and its result was applied.

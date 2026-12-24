@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::hash::Hasher as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -21,7 +22,7 @@ use crate::mods::{MANIFEST, ModError, ModForm, ModList, ModState};
 use crate::parallel::in_parallel;
 use crate::parse::{ContentError, SOURCE_EXTENSIONS};
 use crate::schema::KindRegistry;
-use crate::stack::{Layer, ModStatus, validate_mods_over};
+use crate::stack::{Layer, ModStatus, validate_mods_until};
 use crate::validate::Checked;
 
 /// The mod cook record in the cache directory.
@@ -32,6 +33,10 @@ pub const MOD_PACKAGES_DIR: &str = "mod_packages";
 const RECORD_FORMAT: u8 = 1;
 /// The extension of translation files, which the cooker reads (ENG-LOC, Translation files).
 const TRANSLATION_EXTENSION: &str = "po";
+
+/// Whether the game exits, asked throughout the cook from several threads, so quitting never
+/// waits for a step over many files or mods (ENG-LOOP-052). It never takes a yes back.
+pub type Quit<'a> = &'a (dyn Fn() -> bool + Sync);
 
 /// What Boot's mod cook needs besides the mod list.
 pub struct ModCookSetup<'a> {
@@ -73,11 +78,25 @@ pub struct BootCook {
     pub log: Vec<String>,
 }
 
-/// A hash of the running game executable, read once per start; 0 if it can't be read.
-pub fn executable_hash() -> u64 {
-    std::env::current_exe()
-        .and_then(std::fs::read)
-        .map_or(0, |bytes| XxHash3_64::oneshot(&bytes))
+/// A hash of the running game executable, read once per start; 0 if it can't be read or once
+/// `quit` says so.
+pub fn executable_hash(quit: Quit<'_>) -> u64 {
+    let hash = || -> std::io::Result<u64> {
+        let mut file = std::fs::File::open(std::env::current_exe()?)?;
+        let mut h = XxHash3_64::new();
+        let mut block = vec![0; 1 << 20];
+        loop {
+            let n = file.read(&mut block)?;
+            if n == 0 {
+                return Ok(h.finish());
+            }
+            if quit() {
+                return Ok(0);
+            }
+            h.write(&block[..n]);
+        }
+    };
+    hash().unwrap_or(0)
 }
 
 /// Whether the cooker reads a file of a mod root, by its name.
@@ -98,8 +117,15 @@ fn modified(meta: &std::fs::Metadata) -> u128 {
 }
 
 /// Collects (path relative to the root, size, modification time) of every file under `dir`
-/// the cooker reads; a directory that can't be read counts as one entry of its own.
-fn walk(root: &Path, dir: &Path, assets: &AssetKinds, out: &mut Vec<(String, u64, u128)>) {
+/// the cooker reads, until `quit`; a directory that can't be read counts as one entry of its
+/// own.
+fn walk(
+    root: &Path,
+    dir: &Path,
+    assets: &AssetKinds,
+    quit: Quit<'_>,
+    out: &mut Vec<(String, u64, u128)>,
+) {
     let rel = |p: &Path| {
         p.strip_prefix(root)
             .unwrap_or(p)
@@ -111,6 +137,9 @@ fn walk(root: &Path, dir: &Path, assets: &AssetKinds, out: &mut Vec<(String, u64
         return;
     };
     for entry in entries.flatten() {
+        if quit() {
+            return;
+        }
         let path = entry.path();
         let meta = match entry.file_type() {
             Ok(t) if t.is_symlink() => std::fs::metadata(&path),
@@ -118,7 +147,7 @@ fn walk(root: &Path, dir: &Path, assets: &AssetKinds, out: &mut Vec<(String, u64
         };
         let Ok(meta) = meta else { continue };
         if meta.is_dir() {
-            walk(root, &path, assets, out);
+            walk(root, &path, assets, quit, out);
         } else if cooker_reads(&entry.file_name().to_string_lossy(), assets) {
             out.push((rel(&path), meta.len(), modified(&meta)));
         }
@@ -128,9 +157,13 @@ fn walk(root: &Path, dir: &Path, assets: &AssetKinds, out: &mut Vec<(String, u64
 /// A mod's source fingerprint (ENG-MOD, Cooking mods): the path, size, and modification
 /// time of every file the cooker reads, or for an archive its size and modification time.
 pub fn fingerprint(location: &Path, form: ModForm, assets: &AssetKinds) -> u64 {
+    fingerprint_until(location, form, assets, &|| false)
+}
+
+fn fingerprint_until(location: &Path, form: ModForm, assets: &AssetKinds, quit: Quit<'_>) -> u64 {
     let mut files = Vec::new();
     match form {
-        ModForm::Folder => walk(location, location, assets, &mut files),
+        ModForm::Folder => walk(location, location, assets, quit, &mut files),
         ModForm::Archive => {
             let (size, time) =
                 std::fs::metadata(location).map_or((u64::MAX, 0), |m| (m.len(), modified(&m)));
@@ -214,8 +247,9 @@ fn package_of(cache: &Path, id: &str) -> PathBuf {
     cache.join(MOD_PACKAGES_DIR).join(format!("{id}.mwpk"))
 }
 
-/// A mod's data content as a layer, or the error that disables it.
-fn read_layer(m: &ToCook) -> Result<Layer, ContentError> {
+/// A mod's data content as a layer, cut short once `quit` says so, or the error that disables
+/// it.
+fn read_layer(m: &ToCook, quit: Quit<'_>) -> Result<Layer, ContentError> {
     let fail = |file: &str, message: String| ContentError {
         location: ContentLocation::new(
             file.to_owned(),
@@ -227,7 +261,10 @@ fn read_layer(m: &ToCook) -> Result<Layer, ContentError> {
     };
     let root = source_root(m).map_err(|e| fail(&m.location.to_string_lossy(), e))?;
     let mut files = Vec::new();
-    for rel in root.files() {
+    for rel in root.files_until(quit) {
+        if quit() {
+            break;
+        }
         let name = rel.to_string_lossy().replace('\\', "/");
         let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("");
         let file_name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -275,10 +312,17 @@ pub fn mod_sources(list: &ModList) -> Vec<(String, Result<SourceRoot, String>)> 
 /// `mods/<id>/<path>`; a mod that can't be read is disabled. A development build runs these
 /// from sources (ENG-MOD, Mods in development builds).
 pub fn mod_layers(list: &mut ModList) -> Vec<Layer> {
+    mod_layers_until(list, &|| false)
+}
+
+fn mod_layers_until(list: &mut ModList, quit: Quit<'_>) -> Vec<Layer> {
     let mut layers = Vec::new();
     let mut unreadable = Vec::new();
     let mods = ready_mods(list);
-    for (m, read) in mods.iter().zip(in_parallel(&mods, |_, m| read_layer(m))) {
+    for (m, read) in mods
+        .iter()
+        .zip(in_parallel(&mods, |_, m| read_layer(m, quit)))
+    {
         match read {
             Ok(layer) => layers.push(layer),
             Err(e) => unreadable.push(ModStatus {
@@ -304,9 +348,13 @@ fn apply(list: &mut ModList, cook: &ModCook, cache: &Path) -> Vec<PathBuf> {
 
 /// Validates and merges the running mods' data content in memory, without storing it, after
 /// mods were skipped (ENG-MOD, Cooking mods).
-fn merge_in_memory(list: &mut ModList, setup: &ModCookSetup<'_>) -> (ModCook, Vec<PathBuf>) {
-    let layers = mod_layers(list);
-    let report = validate_mods_over(setup.shipped, &layers, setup.kinds, setup.logic);
+fn merge_in_memory(
+    list: &mut ModList,
+    setup: &ModCookSetup<'_>,
+    quit: Quit<'_>,
+) -> (ModCook, Vec<PathBuf>) {
+    let layers = mod_layers_until(list, quit);
+    let report = validate_mods_until(setup.shipped, &layers, setup.kinds, setup.logic, quit);
     let cook = ModCook {
         content: report.content.entries.into_values().collect(),
         mods: report.mods,
@@ -338,19 +386,38 @@ pub fn cook_mod_list(
     setup: &ModCookSetup<'_>,
     progress: &mut dyn FnMut(&str, usize, usize),
 ) -> BootCook {
-    cook_mod_list_until(list, setup, progress, &|| false)
+    cook_mod_list_until(list, setup, progress, &|| false, &|| false)
+}
+
+/// What a cook gives once the game exits: no content, and every mod skipped, since nothing
+/// runs them anymore. The next start cooks again, without the asset files already cooked.
+fn quit_cook(list: &mut ModList, assets_cooked: usize, mut log: Vec<String>) -> BootCook {
+    let left: Vec<String> = list.ready().iter().map(|id| (*id).to_owned()).collect();
+    list.skip(&left.iter().map(String::as_str).collect::<Vec<_>>());
+    log.push("the mod cook stopped, since the game exits".to_owned());
+    BootCook {
+        content: Vec::new(),
+        packages: Vec::new(),
+        reused: false,
+        assets_cooked,
+        data_content: Duration::ZERO,
+        log,
+    }
 }
 
 /// [`cook_mod_list`], asking `stop` before each asset file. Once it says so, when the player
-/// skips or quits, the mod whose assets are cooking and every later one not yet cooked are
+/// skips, the mod whose assets are cooking and every later one not yet cooked are
 /// skipped (ENG-MOD-021): no record is written, a file being cooked finishes and stays in the
-/// cook cache, and the data content of the remaining mods is merged again without them.
+/// cook cache, and the data content of the remaining mods is merged again without them. `quit`
+/// ends the cook in every step, before the next file or mod, and nothing is merged or recorded.
 pub fn cook_mod_list_until(
     list: &mut ModList,
     setup: &ModCookSetup<'_>,
     progress: &mut dyn FnMut(&str, usize, usize),
     stop: &dyn Fn() -> bool,
+    quit: Quit<'_>,
 ) -> BootCook {
+    let stop: &dyn Fn() -> bool = &|| stop() || quit();
     let cache = setup.cache.as_path();
     let build = XxHash3_64::oneshot(
         format!(
@@ -368,13 +435,16 @@ pub fn cook_mod_list_until(
         mods: mods
             .iter()
             .zip(in_parallel(&mods, |_, m| {
-                fingerprint(&m.location, m.form, setup.assets)
+                fingerprint_until(&m.location, m.form, setup.assets, quit)
             }))
             .map(|(m, fp)| (m.id.clone(), fp))
             .collect(),
     };
-    let record = read_record(cache);
     let mut log = Vec::new();
+    if quit() {
+        return quit_cook(list, 0, log);
+    }
+    let record = read_record(cache);
     if record.as_ref() == Some(&current)
         && let Some(cook) = stored_mods(cache, None)
     {
@@ -422,7 +492,10 @@ pub fn cook_mod_list_until(
             ));
         }
         let started = Instant::now();
-        let (cook, packages) = merge_in_memory(list, setup);
+        let (cook, packages) = merge_in_memory(list, setup, quit);
+        if quit() {
+            return quit_cook(list, 0, log);
+        }
         return BootCook {
             content: cook.content,
             packages,
@@ -433,8 +506,19 @@ pub fn cook_mod_list_until(
         };
     }
     let started = Instant::now();
-    let layers = mod_layers(list);
-    let cook = cook_and_store(setup.shipped, &layers, setup.kinds, setup.logic, cache, 0);
+    let layers = mod_layers_until(list, quit);
+    let cook = cook_and_store(
+        setup.shipped,
+        &layers,
+        setup.kinds,
+        setup.logic,
+        cache,
+        0,
+        quit,
+    );
+    if quit() {
+        return quit_cook(list, 0, log);
+    }
     let packages = apply(list, &cook, cache);
     let data_content = started.elapsed();
     log.push(format!(
@@ -508,7 +592,10 @@ pub fn cook_mod_list_until(
         log.push(format!("mod `{id}` skipped: {e}"));
         list.skip_with_error(&id, ModError::Cook(e));
     }
-    let (cook, packages) = merge_in_memory(list, setup);
+    let (cook, packages) = merge_in_memory(list, setup, quit);
+    if quit() {
+        return quit_cook(list, assets_cooked, log);
+    }
     BootCook {
         content: cook.content,
         packages,

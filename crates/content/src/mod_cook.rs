@@ -14,7 +14,7 @@ use crate::cooked::{Decode, Reader, Writer, cook_entries, encode, read_all};
 use crate::logic::LogicRegistry;
 use crate::parse::ContentError;
 use crate::schema::KindRegistry;
-use crate::stack::{Layer, ModStatus, validate_mods_over};
+use crate::stack::{Layer, ModStatus, validate_mods_until};
 use crate::validate::Checked;
 
 /// The cooked mods' package in the cache directory.
@@ -200,7 +200,7 @@ pub fn cook_mods(
 ) -> ModCook {
     let key = cache_key(build_id(kinds, logic), shipped, mods);
     stored_mods(cache, Some(key))
-        .unwrap_or_else(|| cook_and_store(shipped, mods, kinds, logic, cache, key))
+        .unwrap_or_else(|| cook_and_store(shipped, mods, kinds, logic, cache, key, &|| false))
 }
 
 /// The stored result of the last mod cook in the cache directory, if it matches the key or,
@@ -219,7 +219,8 @@ pub(crate) fn stored_mods(cache: &Path, key: Option<u64>) -> Option<ModCook> {
 }
 
 /// Validates and merges the mods over the game's entries and stores the result under `key`.
-/// A cache that can't be written is logged; the result stands without it.
+/// A cache that can't be written is logged; the result stands without it. Once `quit` says so,
+/// which it never takes back, nothing is stored and the caller drops the result.
 pub(crate) fn cook_and_store(
     shipped: &[Checked],
     mods: &[Layer],
@@ -227,8 +228,17 @@ pub(crate) fn cook_and_store(
     logic: &LogicRegistry,
     cache: &Path,
     key: u64,
+    quit: &(dyn Fn() -> bool + Sync),
 ) -> ModCook {
-    let report = validate_mods_over(shipped, mods, kinds, logic);
+    let report = validate_mods_until(shipped, mods, kinds, logic, quit);
+    if quit() {
+        return ModCook {
+            content: Vec::new(),
+            mods: Vec::new(),
+            conflicts: Vec::new(),
+            reused: false,
+        };
+    }
     // The index goes last, so a cache cut short never matches.
     let index = cache.join(MODS_INDEX);
     let written = std::fs::create_dir_all(cache)

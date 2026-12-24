@@ -11,6 +11,10 @@ use mudwright_core::ContentLocation;
 
 use super::DIALOGUE_KIND;
 
+/// How deep blocks may nest below a topic's or node's body. The parser calls itself once per
+/// level, so without a limit a mod's file could exhaust the stack (ENG-DLG-062).
+const MAX_NESTING: i64 = 32;
+
 /// A syntax error: its byte offset in the file, and what is wrong.
 struct Error {
     at: usize,
@@ -280,6 +284,10 @@ impl<'a> Parser<'a> {
         let Some(width) = self.block(parent) else {
             return Ok(());
         };
+        if depth > MAX_NESTING {
+            let at = self.peek().map_or(0, |l| l.at);
+            return err(at, format!("blocks nest at most {MAX_NESTING} levels deep"));
+        }
         let mut previous: Option<&str> = None;
         while let Some(line) = self.peek() {
             if line.width <= parent {

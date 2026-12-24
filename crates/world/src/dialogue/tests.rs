@@ -609,3 +609,31 @@ fn a_line_or_an_item_description_naming_a_passed_value_fails_the_cook_at_its_pos
         mudwright_content::cook_content_mode(&root.0, &kinds(), &gendered_logic(), &package);
     assert!(cooked.is_ok(), "{cooked:?}");
 }
+
+/// A node whose `if` blocks nest `levels` deep, with a line in the innermost.
+fn nested_ifs(levels: usize) -> String {
+    let mut text = "dialogue deep\nnode n\n".to_owned();
+    for level in 1..=levels {
+        text.push_str(&format!("{}if a\n", " ".repeat(level)));
+    }
+    text.push_str(&format!(
+        "{}speaker: Hi. #line:aaaaaa\n",
+        " ".repeat(levels + 1)
+    ));
+    text
+}
+
+// req: ENG-DLG-062, ENG-DATA-021
+#[test]
+fn blocks_nested_beyond_32_levels_are_a_syntax_error_not_a_stack_overflow() {
+    let parse = |levels| mudwright_content::parse_source("deep.dlg", &nested_ifs(levels), &kinds());
+    let errors = parse(32).errors;
+    assert!(errors.is_empty(), "{errors:?}");
+    for levels in [5_000, 33] {
+        let errors = parse(levels).errors;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.contains("32 levels"), "{errors:?}");
+        // The first element too deep: below the entry, the node, and 33 `if`s.
+        assert_eq!(line_column(&errors[0]).0, 36);
+    }
+}

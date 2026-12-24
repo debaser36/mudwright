@@ -430,3 +430,49 @@ pub fn mutate_settings(rng: &mut Rng, input: &mut Input) {
         }
     }
 }
+
+/// Inserts one of `tokens` up to 65,536 times in a row, for deep nesting and long chains.
+pub fn repeat_token(rng: &mut Rng, seeds: &[Input], tokens: &[&str]) -> Input {
+    let mut input = rng.pick(seeds).clone();
+    let bytes = &mut input.files[0].1;
+    let at = rng.below(bytes.len() + 1);
+    let run = rng.pick(tokens).repeat(1 << rng.below(17));
+    bytes.splice(at..at, run.into_bytes());
+    input
+}
+
+/// Up to 40 random `tokens` as the whole file.
+pub fn random_tokens(rng: &mut Rng, seeds: &[Input], tokens: &[&str]) -> Input {
+    let mut input = rng.pick(seeds).clone();
+    let text: String = (0..rng.below(40)).map(|_| *rng.pick(tokens)).collect();
+    input.files[0].1 = text.into_bytes();
+    input
+}
+
+/// Applies 1 to 4 changes to whole lines: one removed, copied elsewhere, taken from another
+/// seed, or indented differently.
+pub fn mutate_lines(rng: &mut Rng, seeds: &[Input]) -> Input {
+    let mut input = rng.pick(seeds).clone();
+    let donor = String::from_utf8_lossy(rng.pick(seeds).bytes()).into_owned();
+    let donor: Vec<&str> = donor.lines().collect();
+    let text = String::from_utf8_lossy(input.bytes()).into_owned();
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    for _ in 0..=rng.below(4) {
+        let at = rng.below(lines.len() + 1);
+        let line = lines.get(at).cloned();
+        match (rng.below(4), line) {
+            (0, Some(_)) => {
+                lines.remove(at);
+            }
+            (1, Some(line)) => lines.insert(rng.below(lines.len() + 1), line),
+            (2, Some(line)) => {
+                let indent = rng.pick(&[" ", "\t"]).repeat(rng.below(9));
+                lines[at] = format!("{indent}{}", line.trim_start());
+            }
+            _ if !donor.is_empty() => lines.insert(at, (*rng.pick(&donor)).to_owned()),
+            _ => {}
+        }
+    }
+    input.files[0].1 = lines.join("\n").into_bytes();
+    input
+}

@@ -404,3 +404,62 @@ pub fn message() -> Vec<Input> {
     .map(|m| Input::file("m.txt", m.as_bytes().to_vec()))
     .collect()
 }
+
+fn texts(name: &str, texts: &[&str]) -> Vec<Input> {
+    texts
+        .iter()
+        .map(|t| Input::file(name, t.as_bytes().to_vec()))
+        .collect()
+}
+
+/// TOML content seeds: entries of the engine's kinds, with references, lists, conditions,
+/// and a patch.
+pub fn content() -> Vec<Input> {
+    texts(
+        "a.toml",
+        &[
+            "[[region]]\nid = \"north\"\nview_distance = 250\n\n[[place]]\nid = \"camp\"\n\
+             region = \"north\"\nload_distance = 200\nscenery = [{ position = [1, 0, 2.5] }]\n\
+             entities = [{ id = \"start\", position = [0, 0, 0] }]\n",
+            "[[condition]]\nid = \"open\"\nwhen = \"not a.b and (told(c#d) or n > 2)\"\n",
+            "# A comment.\n[[language]]\nid = \"german\"\ntag = \"de\"\nname = \"Deutsch\"\n\n\
+             [[text]]\nid = \"hello\"\nmessage = \"Hello, {name}!\"\n",
+            "[[place]]\nid = \"camp\"\npatch = true\nload_distance = 300\n",
+        ],
+    )
+}
+
+/// Dialogue syntax seeds: every element, in both indentation characters.
+pub fn dialogue() -> Vec<Input> {
+    texts(
+        "a.dlg",
+        &[
+            "// A comment.\ndialogue smith_talk\nvar asked = false\nvar n = 3\n\n\
+             topic ask_work for smith\n  with smithy#wife as wife\n  when not asked\n  \
+             menu \"Any \\\"work\\\"?\" #line:p2x8rm\n  order 5\n\n  \
+             speaker: My apprentice left. #line:k3f9qa\n  \
+             choice \"I'll find him.\" #line:a81bz0\n    when n > 2\n    shown\n    \
+             do asked = true\n    wife: Bless you. #line:q7v2lc\n  \
+             choice \"No.\" #line:h5w1tn\n    -> grumble\n  if asked\n    \
+             player: Again? #line:c9e3ub\n  else\n    speaker: Well. #line:t2n8wd\n\n\
+             node grumble\n  speaker: Nobody helps. #line:x4r6pd\n  -> end\n",
+            "dialogue smith_more replace\ntopic news for smith\n\trepeatable\n\t\
+             menu \"News?\" #line:aaaaa1\n\n\tspeaker: None today. #line:aaaaa2\n",
+        ],
+    )
+}
+
+/// Condition and effect seeds.
+pub fn condition() -> Vec<Input> {
+    texts(
+        "a.txt",
+        &[
+            "not asked and (n > 2 or told(smith_talk#ask_work))",
+            "quest_at(missing_smith#found_ring) or x.y == \"p/q-1\"",
+            "-(a + 2.5) - 3 <= n",
+            "asked = true",
+            "n = n + 1",
+            "set_step(missing_smith#ask_around)",
+        ],
+    )
+}

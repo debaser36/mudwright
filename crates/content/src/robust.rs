@@ -1,11 +1,9 @@
 //! Robustness against malformed input (ENG-DATA-021): seeded random and deeply nested
-//! input through the TOML path and the condition and effect parser. Every run of the test
-//! suite runs a short pass; `MUDWRIGHT_FUZZ_SECONDS` makes it run for that long.
+//! input through the TOML path and the condition and effect parser. The `mudwright` crate's
+//! fuzz targets run the same parsers, and the dialogue syntax, for longer.
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use crate::condition::{parse_condition, parse_effect};
     use crate::parse::parse_file;
     use crate::schema::{ContentKind, Field, FieldType, KindRegistry, Schema};
@@ -104,11 +102,6 @@ mod tests {
     // req: ENG-DATA-021
     #[test]
     fn malformed_input_never_panics() {
-        let seconds = std::env::var("MUDWRIGHT_FUZZ_SECONDS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        let deadline = Instant::now() + Duration::from_secs(seconds);
         let kinds = kinds();
         let mut rng = Rng(0x00c0_ffee);
         // Deep nesting: far past the limit, without a stack overflow.
@@ -126,25 +119,17 @@ mod tests {
             "]".repeat(2_000)
         );
         let _ = parse_file("deep.toml", &deep_toml, &kinds);
-        let mut rounds = 0u64;
-        loop {
-            for _ in 0..2_000 {
-                let len = (rng.next() % 40) as usize;
-                let text: String = (0..len)
-                    .map(|_| rng.pick(&CONDITION_PARTS))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let _ = parse_condition(&text);
-                let _ = parse_effect(&text);
-                let len = (rng.next() % 30) as usize;
-                let toml: String = (0..len).map(|_| rng.pick(&TOML_PARTS)).collect();
-                let _ = parse_file("fuzz.toml", &toml, &kinds);
-                rounds += 1;
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
+        for _ in 0..2_000 {
+            let len = (rng.next() % 40) as usize;
+            let text: String = (0..len)
+                .map(|_| rng.pick(&CONDITION_PARTS))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = parse_condition(&text);
+            let _ = parse_effect(&text);
+            let len = (rng.next() % 30) as usize;
+            let toml: String = (0..len).map(|_| rng.pick(&TOML_PARTS)).collect();
+            let _ = parse_file("fuzz.toml", &toml, &kinds);
         }
-        assert!(rounds >= 2_000);
     }
 }

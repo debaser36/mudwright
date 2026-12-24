@@ -82,9 +82,11 @@ devices +cmd:
     tools/devices.sh {{ cmd }}
 
 # Fuzz what mods hand the engine for SECONDS per target (ENG-DATA-021, ENG-MOD-024); another
-# SEED makes other inputs. A failure names the directory that keeps its input.
-fuzz seconds="600" seed="1":
-    MUDWRIGHT_FUZZ_SECONDS={{ seconds }} MUDWRIGHT_FUZZ_SEED={{ seed }} cargo nextest run -p mudwright -p mudwright-content -E 'binary_id(mudwright::fuzz) | test(=robust::tests::malformed_input_never_panics)' --cargo-quiet --no-fail-fast --success-output final --hide-progress-bar
+# SEED makes other inputs. TARGETS is `parsers` (TOML, dialogue, conditions and effects),
+# `mods` (archives, messages, and asset cooks), or `all`. A failure names the directory that
+# keeps its input.
+fuzz seconds="600" seed="1" targets="all":
+    MUDWRIGHT_FUZZ_SECONDS={{ seconds }} MUDWRIGHT_FUZZ_SEED={{ seed }} cargo nextest run -p mudwright -E 'binary_id(mudwright::fuzz) & {{ if targets == "parsers" { "test(/^parsers::/)" } else if targets == "mods" { "not test(/^parsers::/)" } else if targets == "all" { "all()" } else { error("targets: parsers, mods, or all") } }}' --cargo-quiet --no-fail-fast --success-output final --hide-progress-bar
 
 # Clippy over every crate and target, warnings denied
 clippy:

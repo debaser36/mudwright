@@ -1,0 +1,73 @@
+# Fuzzing on x86-64 Linux: the content parsers for an hour each every night (ENG-DATA-021), and
+# the archive reader, the message parser, and every asset kind's cook for 10 minutes each per
+# milestone tag (ENG-MOD-024). A manual run does both. Apart from ci.yml, so it never holds up a
+# milestone close.
+#
+# The run's ID is the seed, so every run makes new inputs, and running it again makes the same
+# ones; `just fuzz <seconds> <seed> <targets>` does so elsewhere. A failure uploads its input.
+# In a public repository, GitHub turns the schedule off after 60 days without activity.
+name: fuzz
+
+on:
+  schedule:
+    - cron: '17 1 * * *'
+  push:
+    tags: ['m*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parsers:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - name: Patched crates outside the repository, so their builds stay cached
+        run: tools/ci-patches.sh
+      - uses: cachix/install-nix-action@v31
+      # The dependencies ci.yml's test jobs built.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          cmd-format: nix develop --command {0}
+          shared-key: linux-tests-${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.toml') }}
+          save-if: false
+      - name: Fuzz each parser for an hour
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuzz"
+          nix develop --command env TMPDIR="$RUNNER_TEMP/fuzz" just fuzz 3600 ${{ github.run_id }} parsers
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-parsers
+          path: ${{ runner.temp }}/fuzz/mudwright-fuzz-*
+
+  mods:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - name: Patched crates outside the repository, so their builds stay cached
+        run: tools/ci-patches.sh
+      - uses: cachix/install-nix-action@v31
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          cmd-format: nix develop --command {0}
+          shared-key: linux-tests-${{ hashFiles('flake.lock', 'flake.nix', 'Cargo.toml') }}
+          save-if: false
+      - name: Fuzz each mod target for 10 minutes
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuzz"
+          nix develop --command env TMPDIR="$RUNNER_TEMP/fuzz" just fuzz 600 ${{ github.run_id }} mods
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-mods
+          path: ${{ runner.temp }}/fuzz/mudwright-fuzz-*

@@ -23,8 +23,3 @@ Next free number: 029
 
 - Context: ENG-GOAL budgets the process at 6 GB peak RAM on an 8 GB reference machine, and a budget run that uses swap fails. A Windows 11 desktop alone often uses 3 to 4 GB, so a 6 GB process may push Windows into the page file. Once the benchmark scene runs, measure the reference machine's idle desktop use under Windows and Linux, then either keep 6 GB with the page-file rule on Windows, lower the budget, or allow paging on Windows.
 - Blocks: ENG-GOAL's RAM budget and its page-file rule on Windows; ENG-GOAL-004.
-
-## Q-026: May CI run fuzz jobs on GitHub Actions?
-
-- Context: ENG-DATA-021's Accept asks for a nightly CI fuzz run of 1 hour against the TOML path, the dialogue parser, and the condition and effect parser, and ENG-MOD-024's for a fuzz job that runs each of its targets for at least 10 minutes per release: the archive reader, the message parser, and the cook of each of the 8 engine asset kinds. Both are in place as tests: `malformed_input_never_panics` in the content crate and the `fuzz` test binary of the `mudwright` crate, one test per target. A short pass of each runs in every gate, and `just fuzz [seconds] [seed]` runs them for longer. A nightly job of an hour each for the parsers uses about 1,800 runner minutes a month or more, and the release job about 100 minutes per release, which can exceed a plan's free minutes and cost money, so scheduling them is Nico's decision (CLAUDE.md, Implementation authority). Without them, longer runs happen only by hand.
-- Blocks: ENG-DATA-021, ENG-MOD-024.

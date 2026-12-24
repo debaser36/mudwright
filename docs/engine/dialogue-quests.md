@@ -97,7 +97,7 @@ node grumble
 
 Conditions and effects go through the same parser as in TOML (ENG-DATA, Condition language), so an error inside one points at its position in the dialogue file.
 
-Indentation is significant, so a choice's reply stays next to it and short branches need no labels. A file indents with one character, tabs or spaces, fixed by its first indented line; a line indented with the other is a syntax error, reported with its line and column.
+Indentation is significant, so a choice's reply stays next to it and short branches need no labels. A file indents with one character, tabs or spaces, fixed by its first indented line; a line indented with the other is a syntax error, reported with its line and column. Blocks nest at most 32 levels deep below a topic's or node's body, so no file exhausts the parser's stack.
 
 The file extension is `.dlg`, and a file can hold several `dialogue` entries. A comment is a line whose first non-blank characters are `//`; there are no comments at the end of a line, so line text runs to the end of the line, less its tag, and may contain `//`. In the quoted text of `choice` and `menu`, `\"` stands for a quote and `\\` for a backslash. Line text is a message that may read message globals but no passed values (ADR-0030). A choice's text appears only in the menu; a topic that wants the player character to say it writes a `player:` line.
 
@@ -466,6 +466,8 @@ Game code reaches the same operations, and the journal query, through the world 
 - **ENG-DLG-061** (MUST): A dialogue entry can be replaced but not patched.
   - Accept: A test mod whose dialogue file starts an entry with `dialogue <id> patch` for a game dialogue entry is disabled with a syntax error naming that line. The same mod with `dialogue <id> replace` loads, and the game entry's topics are the mod's.
   - Refs: ADR-0031
+- **ENG-DLG-062** (MUST): Dialogue blocks nested beyond the limit are a syntax error, not a stack overflow.
+  - Accept: A test file whose `if` blocks nest 32 levels deep parses. One with 33 levels and one with 5,000 each report one syntax error at the first line that is too deep.
 
 ## Open questions
 

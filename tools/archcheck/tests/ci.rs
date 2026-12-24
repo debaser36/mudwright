@@ -14,6 +14,23 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+// req: ENG-DATA-021, ENG-MOD-024
+#[test]
+fn ci_fuzzes_the_parsers_every_night_and_the_mod_targets_per_milestone() {
+    let fuzz = read(".github/workflows/fuzz.yml");
+    assert!(fuzz.contains("- cron: "));
+    assert!(fuzz.contains("tags: ['m*']"));
+    let parsers = job(&fuzz, "parsers").join("\n");
+    assert!(parsers.contains("github.event_name != 'push'"));
+    assert!(parsers.contains("just fuzz 3600 ${{ github.run_id }} parsers"));
+    let mods = job(&fuzz, "mods").join("\n");
+    assert!(mods.contains("github.event_name != 'schedule'"));
+    assert!(mods.contains("just fuzz 600 ${{ github.run_id }} mods"));
+    for job in [parsers, mods] {
+        assert!(job.contains("if: failure()") && job.contains("actions/upload-artifact@"));
+    }
+}
+
 /// The lines of one job of the workflow, from its key to the next job.
 fn job<'a>(ci: &'a str, name: &str) -> Vec<&'a str> {
     let mut lines = ci.lines().skip_while(|l| *l != format!("  {name}:"));

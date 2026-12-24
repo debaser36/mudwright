@@ -2,12 +2,13 @@
 //! parser, and the cook function of every engine asset kind, each a test of its own, so
 //! `cargo nextest list -p mudwright --test fuzz` lists them. Each test runs a short seeded pass
 //! in every gate; `just fuzz` runs each for longer. A cook that succeeds also loads: its parts
-//! go through their kind's load function. ENG-DATA-021's test in
-//! the content crate covers the TOML path, the dialogue syntax, and conditions and effects.
+//! go through their kind's load function. The targets for the TOML path, the dialogue syntax,
+//! and conditions and effects (ENG-DATA-021) are in `parsers`.
 //!
 //! A binary of its own, so the counting allocator sees only these targets.
 
 mod harness;
+mod parsers;
 mod seeds;
 
 use std::path::Path;

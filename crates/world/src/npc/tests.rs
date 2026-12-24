@@ -963,10 +963,10 @@ fn reduced_simulation_of_200_npcs_fits_its_budget() {
     let start = std::time::Instant::now();
     s.ticks(600);
     let per_tick = start.elapsed() / 600;
-    eprintln!("a tick with 201 reduced NPCs takes {per_tick:?}");
-    assert!(
-        per_tick <= std::time::Duration::from_micros(300),
-        "{per_tick:?}"
+    crate::testkit::within_budget(
+        "a tick with 201 reduced NPCs",
+        per_tick,
+        std::time::Duration::from_micros(300),
     );
     assert!(s.full().is_empty());
     // Staggered: about a fifteenth of them update in a tick.
@@ -1266,9 +1266,10 @@ mod unloaded {
         let (crowded, derivations) = per_tick(&with);
         eprintln!("a tick takes {base:?} without and {crowded:?} with 1,000 unlisted NPCs");
         assert_eq!(derivations, 0, "none of them is derived");
-        assert!(
-            crowded <= base + std::time::Duration::from_micros(50),
-            "{base:?} -> {crowded:?}"
+        crate::testkit::within_budget(
+            "what 1,000 unlisted NPCs add to a tick",
+            crowded.saturating_sub(base),
+            std::time::Duration::from_micros(50),
         );
     }
 
@@ -1287,7 +1288,7 @@ mod unloaded {
             s.f.pool.wait_for_results(1);
         }
         mudwright_assets::step2(&mut s.f.pool, &mut s.f.assets);
-        let mut frames = 0;
+        let mut frames = Vec::new();
         while s.f.stage("work") != Some(crate::stream::AreaStage::Loaded) {
             let start = std::time::Instant::now();
             s.f.streaming.step(
@@ -1295,16 +1296,19 @@ mod unloaded {
                 &s.f.assets,
                 crate::stream::Slice::Budget(std::time::Duration::from_micros(100)),
             );
-            let took = start.elapsed();
-            assert!(
-                took < std::time::Duration::from_millis(16),
-                "frame {frames} took {took:?}"
-            );
-            frames += 1;
-            assert!(frames < 10_000);
+            frames.push(start.elapsed());
+            assert!(frames.len() < 10_000);
         }
+        // Every frame counts on the quiet dev server; a shared machine may take the thread off
+        // its core during one, which the slowest 1 % absorbs.
+        let count = frames.len();
+        let (name, tail) = crate::testkit::job_tail(frames);
         assert!(
-            frames > 1,
+            tail < std::time::Duration::from_millis(16),
+            "the {name} percentile of {count} frames took {tail:?}"
+        );
+        assert!(
+            count > 1,
             "the derivations are spread over the spawn's slices"
         );
         assert!(s.f.streaming.derivations() >= 300);

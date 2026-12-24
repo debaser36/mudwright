@@ -351,14 +351,10 @@ fn skipping_mid_cook_reaches_the_main_menu_without_the_mod_and_the_next_start_re
     assert!(!mods_shown(&log).contains("Skipped"), "{log}");
 }
 
-/// Closes the game at a frame of Boot with a mod whose cook takes 60 s, and checks that it
-/// exits within 1 s without asking. Returns how many files the cook had finished, or nothing
-/// if it hadn't finished one.
-fn close_into_the_cook(frame: u32) -> Option<(Fixture, usize)> {
-    let f = Fixture::new(&format!("quit-{frame}"));
-    // On the dev server's test build, 5,000 textures take over 60 s.
-    f.install("slow", "", 5_000);
-    f.activate(&["slow"]);
+/// Closes the game at a frame of Boot while its mod `slow` cooks, and checks that it exits
+/// within 1 s without asking. Returns how many of the mod's 5,000 files were cooked, or nothing
+/// if none was.
+fn close_into_the_cook(f: &Fixture, frame: u32) -> Option<usize> {
     let frame = frame.to_string();
     let options = ["--frame-cap", "30", "--test-close-at-frame", &frame];
     let log = f.start(&options).wait_for_exit();
@@ -372,19 +368,23 @@ fn close_into_the_cook(frame: u32) -> Option<(Fixture, usize)> {
         return None;
     }
     assert!(finished < 5_000, "{log}");
-    Some((f, finished))
+    Some(finished)
 }
 
 // req: ENG-LOOP-052, ENG-PLAT-062
 #[test]
 fn closing_2_s_into_a_60_s_cook_exits_within_1_s_without_the_confirmation() {
+    let f = Fixture::new("quit");
+    // On the dev server's test build, 5,000 textures take over 60 s.
+    f.install("slow", "", 5_000);
+    f.activate(&["slow"]);
     // A close while the cook still lists the mod's files and cooks its data content.
-    close_into_the_cook(5);
+    close_into_the_cook(&f, 5);
     // The close comes 2 s after the start. A slow machine can spend them reading the mod's
-    // files, before the cook finishes its first; there a fresh game closes later.
-    let (f, finished) = [60, 120, 240]
+    // files, before the cook finishes its first; there the next start closes later.
+    let finished = [60, 120, 240]
         .into_iter()
-        .find_map(close_into_the_cook)
+        .find_map(|frame| close_into_the_cook(&f, frame))
         .expect("a close request after the cook's first file");
 
     // The next start cooks only what wasn't cooked: with the mod cut to the finished textures
